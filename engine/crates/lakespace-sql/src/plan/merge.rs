@@ -3,6 +3,11 @@
 //! rows and become one function the writer applies to matched rows with
 //! their source rows ([`MergeApply`]).
 //!
+//! `INSERT VALUES` takes source columns, and any other value of the source
+//! row (a literal, an expression): those are computed by the source query
+//! as columns named `$merge_insert_<n>` ([`insert_values`]). A column the
+//! `INSERT` leaves out gets NULL, as in `INSERT ALL BY NAME`.
+//!
 //! Inside `BEGIN` the same bound statement changes the transaction's view
 //! instead: its matched rows become one [`BaseChange`] keyed by the
 //! materialized source, and its not-matched source rows are staged as
@@ -227,7 +232,12 @@ impl Binding<'_> {
             ));
         }
         let dest = &self.target[t].data_type;
-        if field.data_type() != dest && !(field.data_type().is_string() && dest.is_string()) {
+        // A computed INSERT value is cast to its column, as a SET value is.
+        let computed = source.starts_with(INSERT_VALUE);
+        if !computed
+            && field.data_type() != dest
+            && !(field.data_type().is_string() && dest.is_string())
+        {
             return Err(LakeSpaceError::new(
                 ErrorCode::TypeMismatch,
                 format!("source column {source} must have the type of target column {target}"),
@@ -328,9 +338,6 @@ impl Binding<'_> {
             }
             self.value(name, value)?;
         }
-        if names.len() != self.target.len() {
-            return Err(unsupported("an INSERT that omits target columns"));
-        }
         Ok(())
     }
 }
@@ -388,6 +395,69 @@ fn source_query(stmt: &ParsedStatement, source: &TableFactor) -> Result<ParsedSt
         statement: Statement::Query(query),
         ..stmt.clone()
     })
+}
+
+/// The name prefix of an `INSERT` value the source query computes.
+const INSERT_VALUE: &str = "$merge_insert_";
+
+/// `merge` with each `INSERT VALUES` value that is not a source column
+/// replaced by the source column that computes it, and those values, in
+/// order: the `n`th is named `$merge_insert_<n>`.
+fn insert_values(merge: &Merge, source_alias: &str) -> (Merge, Vec<Expr>) {
+    let mut merge = merge.clone();
+    let mut computed = vec![];
+    for clause in &mut merge.clauses {
+        let MergeAction::Insert(action) = &mut clause.action else {
+            continue;
+        };
+        let MergeInsertKind::Values(values) = &mut action.kind else {
+            continue;
+        };
+        for row in &mut values.rows {
+            for value in row.iter_mut() {
+                if qualified(value).is_ok_and(|(alias, _)| alias == source_alias) {
+                    continue;
+                }
+                let name = format!("{INSERT_VALUE}{}", computed.len());
+                computed.push(std::mem::replace(
+                    value,
+                    Expr::CompoundIdentifier(vec![
+                        Ident::with_quote('"', source_alias),
+                        Ident::with_quote('"', name),
+                    ]),
+                ));
+            }
+        }
+    }
+    (merge, computed)
+}
+
+/// `SELECT *, <values> FROM <source>`: the source with the computed
+/// `INSERT` values after its own columns, which keep their places.
+fn source_with_values(
+    stmt: &ParsedStatement,
+    source: &TableFactor,
+    values: Vec<Expr>,
+) -> Result<ParsedStatement> {
+    let mut query = source_query(stmt, source)?;
+    let Statement::Query(q) = &mut query.statement else {
+        unreachable!()
+    };
+    let SetExpr::Select(select) = q.body.as_mut() else {
+        unreachable!()
+    };
+    select
+        .projection
+        .extend(
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(i, expr)| SelectItem::ExprWithAlias {
+                    expr,
+                    alias: Ident::with_quote('"', format!("{INSERT_VALUE}{i}")),
+                }),
+        );
+    Ok(query)
 }
 
 /// A `WHEN MATCHED` action before its values are planned.
@@ -720,15 +790,31 @@ impl LakeSpaceSession {
                 format!("table {reference} does not exist"),
             )
         })?;
+        let (rewritten, computed) = insert_values(merge, &source_alias);
+        let merge = &rewritten;
         let (plan, consumes, access) = self
             .plan_consuming(&source_query(stmt, &merge.source)?, params)
             .await?;
         if !consumes.is_empty() {
             return Err(unsupported("a consuming stream source"));
         }
+        // The source as it is read: with the computed INSERT values after
+        // its own columns. `plan` keeps the source's own columns for the
+        // values and conditions planned over a target and a source row.
+        let (read_plan, access) = if computed.is_empty() {
+            (plan.clone(), access)
+        } else {
+            let (read_plan, consumes, access) = self
+                .plan_consuming(&source_with_values(stmt, &merge.source, computed)?, params)
+                .await?;
+            if !consumes.is_empty() {
+                return Err(unsupported("a consuming stream source"));
+            }
+            (read_plan, access)
+        };
         let mut binding = Binding {
             target: &target.columns,
-            source: plan.schema(),
+            source: read_plan.schema(),
             target_alias: &target_alias,
             source_alias: &source_alias,
             slots: BTreeMap::new(),
@@ -739,6 +825,7 @@ impl LakeSpaceSession {
         let mut matched_clauses: Vec<(Option<&Expr>, Matched<'_>)> = vec![];
         let mut insert: Option<Option<&Expr>> = None;
         let mut insert_by_name = false;
+        let mut insert_partial = false;
         for clause in &merge.clauses {
             let condition = clause.predicate.as_ref();
             match &clause.action {
@@ -803,6 +890,22 @@ impl LakeSpaceSession {
                         insert_by_name = true;
                     } else {
                         binding.insert(&action.columns, &action.kind)?;
+                        insert_partial = !action.columns.is_empty()
+                            && action.columns.len() < target.columns.len();
+                        if insert_partial {
+                            let named = action
+                                .columns
+                                .iter()
+                                .map(plain_column)
+                                .collect::<Result<HashSet<_>>>()?;
+                            // The writer matches and inserts by the key: an
+                            // INSERT that leaves it out would get its value.
+                            if let Some(key) = keys.iter().find(|k| !named.contains(*k)) {
+                                return Err(unsupported(&format!(
+                                    "an INSERT that leaves out the ON key column {key}"
+                                )));
+                            }
+                        }
                     }
                     insert = Some(condition);
                 }
@@ -810,12 +913,12 @@ impl LakeSpaceSession {
             }
         }
         // `INSERT ALL BY NAME` writes each source column into the target
-        // column of its name and gives every other column its write default,
-        // or NULL.
+        // column of its name, and `INSERT (<columns>) VALUES` the values it
+        // names; every other column gets its write default, or NULL.
         let mut defaults = vec![];
-        if insert_by_name {
+        if insert_by_name || insert_partial {
             let fields = plan.schema().fields();
-            for key in &keys {
+            for key in keys.iter().filter(|_| insert_by_name) {
                 let paired = target
                     .columns
                     .iter()
@@ -847,7 +950,7 @@ impl LakeSpaceSession {
                         return Err(LakeSpaceError::new(
                             ErrorCode::ConstraintViolation,
                             format!(
-                                "column {} is NOT NULL and INSERT ALL BY NAME gives it no value",
+                                "column {} is NOT NULL and the INSERT gives it no value",
                                 column.name
                             ),
                         ));
@@ -949,7 +1052,7 @@ impl LakeSpaceSession {
         let insert = insert.is_some();
         read.sort_unstable();
         read.dedup();
-        let columns = plan.schema().columns();
+        let columns = read_plan.schema().columns();
         let mut exprs = binding
             .slots
             .into_iter()
@@ -964,7 +1067,7 @@ impl LakeSpaceSession {
             read.into_iter()
                 .map(|s| DfExpr::Column(columns[s].clone()).alias(source_value(s))),
         );
-        let plan = LogicalPlanBuilder::from(plan)
+        let plan = LogicalPlanBuilder::from(read_plan)
             .project(exprs)
             .and_then(|b| b.build())
             .map_err(engine_error)?;

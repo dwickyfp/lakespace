@@ -160,8 +160,10 @@ async fn run() -> Result<(), String> {
     let address = listener
         .local_addr()
         .map_err(|_| "the listen address is unknown".to_owned())?;
-    println!("lakespace-gateway listening on {address}");
+    // Ready before the line that says so: a caller that reads it may ask
+    // `/ready` at once. The socket is bound, so connections queue.
     coordinator.listening();
+    println!("lakespace-gateway listening on {address}");
 
     // SIGINT or SIGTERM drains: not ready, no new statement, running ones
     // get `drain_secs`, then the rest are cancelled. A newer instance

@@ -788,15 +788,18 @@ async fn check_materialized_aggregate_access() {
     ]));
     let digest = session
         .source_policy_digest(&source, &schema, false)
+        .await
         .unwrap();
     let zoned = TableReference::full("lakespace", "public", "zoned");
     let original_zone = session
         .source_policy_digest(&zoned, &schema, false)
+        .await
         .unwrap();
     let intermediate = TableReference::full("lakespace", "public", "intermediate");
     let result_schema = Arc::new(Schema::new(vec![field("total", DataType::Int32, "1")]));
     let intermediate_policy = session
         .source_policy_digest(&intermediate, &result_schema, true)
+        .await
         .unwrap();
     let aggregate = RecordBatch::try_new(
         result_schema.clone(),
@@ -835,6 +838,7 @@ async fn check_materialized_aggregate_access() {
         original_zone,
         session
             .source_policy_digest(&zoned, &schema, false)
+            .await
             .unwrap()
     );
     let deferred = session.sql("SELECT MAX(total) FROM report").await.unwrap();
@@ -1468,4 +1472,114 @@ fn show_effective_access_reports_what_a_scan_and_a_statement_would_decide() {
     assert_eq!(e.code, ErrorCode::ObjectNotFound, "{e}");
     let e = inspect_as("securityadmin", "show effective access to role analyst").unwrap_err();
     assert_eq!(e.code, ErrorCode::SyntaxError, "{e}");
+}
+
+/// With the policy store as the only source of grants, the provider refuses
+/// a table and the store names its owner. A dynamic table over that table
+/// takes its source's policy digest as a scan reads it (the owner's
+/// policies), and its owner reads the published result; another role does
+/// not. Before, both refused the owner, so every dynamic table failed.
+#[test]
+fn a_store_owned_source_feeds_and_reads_a_dynamic_table() {
+    run_policy_test(check_store_owned_source);
+}
+
+async fn check_store_owned_source() {
+    use lakespace_sql::plan::materialized::{PublishedTable, SourceAccess};
+    use lakespace_sql::plan::policy::{OwnerLookup, Securable};
+
+    #[derive(Debug)]
+    struct Owners;
+    #[async_trait::async_trait]
+    impl OwnerLookup for Owners {
+        async fn owner(&self, object: &Securable) -> lakespace_sql::error::Result<Option<String>> {
+            Ok(matches!(object, Securable::Table(t) if t.table() == "pay")
+                .then(|| "builder".to_owned()))
+        }
+    }
+    #[derive(Debug)]
+    struct StoreOnly(Arc<Owners>);
+    impl PolicyProvider for StoreOnly {
+        fn table_policy(
+            &self,
+            table: &TableReference,
+            role: &str,
+        ) -> lakespace_sql::error::Result<TablePolicy> {
+            Err(LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                format!("role {role} cannot read table {table}"),
+            ))
+        }
+        fn owner_table_policy(
+            &self,
+            _: &TableReference,
+            _: &str,
+        ) -> lakespace_sql::error::Result<TablePolicy> {
+            Ok(TablePolicy::default())
+        }
+        fn dynamic_table_policy(
+            &self,
+            _: &TableReference,
+            _: &str,
+        ) -> lakespace_sql::error::Result<TablePolicy> {
+            Ok(TablePolicy::default())
+        }
+        fn may_activate(&self, _: &str, _: &str) -> lakespace_sql::error::Result<bool> {
+            Ok(true)
+        }
+        fn revision(&self) -> lakespace_sql::error::Result<String> {
+            Ok("1".into())
+        }
+        fn owners(&self) -> Option<Arc<dyn OwnerLookup>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let mut session = LakeSpaceSession::new();
+    session.set_user("alice");
+    session.set_role("builder");
+    session.set_policy_provider(Arc::new(StoreOnly(Arc::new(Owners))));
+    let source = TableReference::full("lakespace", "public", "pay");
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "amount",
+        DataType::Int32,
+        false,
+    )]));
+    let digest = session
+        .source_policy_digest(&source, &schema, false)
+        .await
+        .expect("the store's owner takes the source's digest");
+    let result =
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![30]))]).unwrap();
+    let inner = Arc::new(MemTable::try_new(schema.clone(), vec![vec![result]]).unwrap());
+    let access = vec![SourceAccess {
+        name: source.clone(),
+        schema: schema.clone(),
+        digest,
+        dynamic: false,
+    }];
+    session
+        .context()
+        .register_table("totals", Arc::new(PublishedTable::new(inner, access)))
+        .unwrap();
+    let rows = session.execute("SELECT amount FROM totals").await.unwrap();
+    assert_eq!(rows[0].num_rows(), 1);
+
+    session.set_role("analyst");
+    assert_eq!(
+        session
+            .source_policy_digest(&source, &schema, false)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        session
+            .execute("SELECT amount FROM totals")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
 }

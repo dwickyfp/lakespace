@@ -1,0 +1,12 @@
+-- Reverses 0141_accountadmin_create_connection.sql. Run only by the metadata
+-- migrator (--revert 141), in maintenance, as the schema owner. accountadmin
+-- keeps CREATE CONNECTION only when an administrator granted it besides the
+-- seed; as in the forward migration, the change writes no audit event.
+ALTER TABLE lakespace_meta.lakespace_scope_privileges
+    DISABLE TRIGGER lakespace_scope_privileges_audit;
+DELETE FROM lakespace_meta.lakespace_scope_privileges
+ WHERE scope='account' AND privilege='CREATE CONNECTION' AND grantee_role='accountadmin'
+   AND granted_by='lakespace-migration';
+ALTER TABLE lakespace_meta.lakespace_scope_privileges
+    ENABLE TRIGGER lakespace_scope_privileges_audit;
+PERFORM lakespace_meta.policy_store_bump();

@@ -122,3 +122,72 @@ fn values_the_merge_cannot_serve_are_refused_before_writing() {
     }
     assert!(store.merges.lock().unwrap().is_empty());
 }
+
+/// `INSERT VALUES` takes literals and expressions of the source row: the
+/// source query computes them and the writer receives them under their
+/// target columns, cast to the columns' types. A column the `INSERT` leaves
+/// out is NULL; the `ON` key column must be named.
+#[test]
+fn insert_values_are_computed_for_their_target_columns() {
+    let merge = |insert: &str| {
+        format!(
+            "merge into t dst using (
+                select cast(1 as bigint) as k, name as person, salary from src
+            ) s on s.k = dst.id when not matched then {insert}"
+        )
+    };
+    let source = |insert: &str| {
+        let store = Arc::new(Store::default());
+        ok(&store, "owner", &merge(insert));
+        let merges = store.merges.lock().unwrap();
+        let [request] = merges.as_slice() else {
+            panic!("expected one commit request")
+        };
+        assert!(request.insert);
+        let batch = concat_batches(&request.source[0].schema(), &request.source).unwrap();
+        let names: Vec<_> = batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| (f.name().clone(), f.data_type().clone()))
+            .collect();
+        let mut rows = format_rows(&[batch]);
+        rows.sort();
+        (names, rows)
+    };
+    let typed = vec![
+        ("id".to_owned(), DataType::Int64),
+        ("name".to_owned(), DataType::Utf8),
+        ("qty".to_owned(), DataType::Int32),
+    ];
+    assert_eq!(
+        source("insert (id, name, qty) values (s.k, 'new-' || s.person, s.salary + 1)"),
+        (
+            typed.clone(),
+            vec![
+                "1|new-ana|301".into(),
+                "1|new-bo|201".into(),
+                "1|new-cy|101".into()
+            ]
+        )
+    );
+    // A column left out is NULL; the values may name columns in any order.
+    assert_eq!(
+        source("insert (name, id) values (upper(s.person), s.k)"),
+        (
+            typed,
+            vec!["1|ANA|NULL".into(), "1|BO|NULL".into(), "1|CY|NULL".into()]
+        )
+    );
+    // The writer matches and inserts by the ON key, so the INSERT names it.
+    let store = Arc::new(Store::default());
+    assert_eq!(
+        code(run(
+            &store,
+            "owner",
+            &merge("insert (name) values (s.person)")
+        )),
+        ErrorCode::FeatureUnsupported
+    );
+    assert!(store.merges.lock().unwrap().is_empty());
+}

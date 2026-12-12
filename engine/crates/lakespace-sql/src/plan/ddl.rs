@@ -845,8 +845,9 @@ fn promotable(column: &str, from: &LakeSpaceType, to: &LakeSpaceType) -> Result<
     let ok = match (from, to) {
         (LakeSpaceType::SmallInt, LakeSpaceType::Int | LakeSpaceType::BigInt)
         | (LakeSpaceType::Varchar(Some(_)), LakeSpaceType::Varchar(None))
-        | (LakeSpaceType::Int, LakeSpaceType::BigInt)
         | (LakeSpaceType::Real, LakeSpaceType::Double) => true,
+        (LakeSpaceType::Varchar(Some(n1)), LakeSpaceType::Varchar(Some(n2))) => n2 >= n1,
+        (LakeSpaceType::Int, LakeSpaceType::BigInt) => true,
         (
             LakeSpaceType::Decimal {
                 precision: p1,

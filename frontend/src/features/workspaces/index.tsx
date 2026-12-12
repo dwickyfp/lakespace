@@ -4187,6 +4187,8 @@ export function WorkspacesPage() {
 
   return (
     <div data-layout="fixed" className="flex h-full min-h-0 flex-col">
+      {/* The phone header carries the page title on a phone. */}
+      {compact ? null : <h1 className="sr-only">Workspaces</h1>}
       {compact && phoneRunAllOpen && runSteps && activeTab ? (
         <PhoneRunAllResults
           title={activeTab.title}

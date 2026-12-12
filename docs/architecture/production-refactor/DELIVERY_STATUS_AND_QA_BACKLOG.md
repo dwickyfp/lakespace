@@ -598,6 +598,36 @@ findings. In particular:
   builds and the PG17 suite ran in CI only, because the disk was below the
   floor. The live recheck after the merge is still open.
 
+- SQL syntax sweep on prod-local (13 December 2026,
+  `scripts/qa/sql_syntax_suite.py`). The suite replays every runnable `/docs`
+  SQL example and the rest of the SQL reference in `qa_lakespace`, drops
+  what it creates, and records per-statement engine time and container
+  memory. The first run, on v0.1.3, passed 175 of 203 checks. The failures
+  came from four engine and store defects, plus mistakes in the suite itself,
+  which were corrected against the documented syntax:
+  - Every `CREATE DYNAMIC TABLE` failed with `LAKESPACE_FEATURE_UNSUPPORTED`
+    on a gateway whose grants come only from the policy store. The refresh
+    took its source policy digest from the provider's own table policy,
+    which refuses a table the role owns or is granted in the store. Reading
+    a published dynamic table had the same gap: its sources never got the
+    store's answer. Both now resolve a source as a scan does
+    (`read_policy`, `owned_reads`), and a refusal keeps its own error code.
+    CI's docs test runs under a static policy file, so it did not show this.
+  - SQL `CREATE CONNECTION` was refused for `ACCOUNTADMIN`. The store seeded
+    only `CREATE DATABASE` on the account (0128). Metadata 0141 seeds
+    `CREATE CONNECTION` the same way.
+  - `MERGE ... INSERT VALUES` refused anything but source columns, and an
+    `INSERT` list that left out a column. Values may now be expressions over
+    the source row, and a column left out gets its write default or NULL.
+    The `ON` key column must still be named.
+  - `SET DATA TYPE` from `VARCHAR(n)` to a longer `VARCHAR(m)` was refused.
+    The declared length now widens in the schema commit.
+
+  `DEFAULT`, `ALTER TABLE ... RENAME TO` and `SECURE VIEW` stay refused, as
+  the docs say. Engine unit tests cover the dynamic-table and MERGE fixes.
+  The catalog-stack test covers `VARCHAR` widening, and the PG17 suite covers
+  0141. The live rerun on the release with these fixes is still open.
+
 ## Existing validation to reuse only when applicable
 
 The Workspace files checkpoint passes 571 real-PG tests (40 new Workspace file

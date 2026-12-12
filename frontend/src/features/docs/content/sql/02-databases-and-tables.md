@@ -191,7 +191,8 @@ ALTER TABLE customers DROP COLUMN contact_email;
 ```
 
 Renaming a table with `ALTER TABLE ... RENAME TO` is not available yet.
-A column can be widened in place, for example from `INT` to `BIGINT`, with
+A column can be widened in place, for example from `INT` to `BIGINT` or
+from `VARCHAR(20)` to `VARCHAR(50)`, with
 `ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`. Other type changes need a
 new table made with `CREATE TABLE ... AS`.
 

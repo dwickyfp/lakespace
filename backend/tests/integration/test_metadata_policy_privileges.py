@@ -72,8 +72,10 @@ async def privileges(fixture, actor=ADMIN, workload="web"):
         return await cursor.fetchall()
 
 
-#: What a fresh store holds (0128): accountadmin creates databases.
-SEED = ("account", None, "CREATE DATABASE", "accountadmin")
+#: What a fresh store holds: accountadmin creates databases (0128) and
+#: connections (0141).
+SEED = (("account", None, "CREATE CONNECTION", "accountadmin"),
+        ("account", None, "CREATE DATABASE", "accountadmin"))
 
 
 def granted(rows):
@@ -81,8 +83,9 @@ def granted(rows):
     def key(row):
         return (row["scope"], row["database_name"], row["privilege"], row["grantee_role"])
 
-    assert [key(r) for r in rows].count(SEED) == 1
-    return [r for r in rows if key(r) != SEED]
+    keys = [key(r) for r in rows]
+    assert all(keys.count(seed) == 1 for seed in SEED), keys
+    return [r for r in rows if key(r) not in SEED]
 
 
 async def privilege_events(fixture):
@@ -106,7 +109,8 @@ async def test_object_grants_are_keyed_by_object_id_and_audited(store):  # noqa:
     rows = await privileges(store)
     assert [(r["scope"], r["object_id"], r["object_kind"], r["privilege"], r["grantee_role"],
              r["grant_option"]) for r in rows] == [
-        # accountadmin creates databases (0128).
+        # accountadmin creates connections (0141) and databases (0128).
+        ("account", None, None, "CREATE CONNECTION", "accountadmin", False),
         ("account", None, None, "CREATE DATABASE", "accountadmin", False),
         ("object", orders, "table", "ALL", "analyst", False),
         ("object", orders, "table", "SELECT", "analyst", True),
@@ -244,9 +248,9 @@ async def test_accountadmin_keeps_its_grants_and_dropped_roles_lose_theirs(store
         with pytest.raises(MetadataPermissionDenied):
             await change
     await store.drop("analyst", 1)
-    # The two grants above, and CREATE DATABASE on the account (0128).
-    assert [r["grantee_role"] for r in await privileges(store)] == [
-        "accountadmin", "accountadmin", "accountadmin"]
+    # The two grants above, and CREATE CONNECTION (0141) and CREATE
+    # DATABASE (0128) on the account.
+    assert [r["grantee_role"] for r in await privileges(store)] == ["accountadmin"] * 4
     assert [e["action"] for e in await privilege_events(store)][-1] == "REVOKE_PRIVILEGE"
 
 

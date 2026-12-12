@@ -752,6 +752,78 @@ fn transactional_merge_values_read_the_view_row_and_the_source_row() {
     assert_eq!(store.rows(), merged);
 }
 
+/// `INSERT VALUES` takes any value of the source row, not only its columns:
+/// literals and expressions are computed by the source query and cast to
+/// their columns. A column the `INSERT` leaves out is NULL; a `NOT NULL`
+/// one is refused, as is a key column given another value than its key.
+#[test]
+fn merge_insert_values_compute_literals_and_expressions() {
+    let store = Store::new();
+    let read = "SELECT id, name, qty FROM t ORDER BY id";
+    let outcomes = run_each(
+        &store,
+        "owner",
+        &[
+            "BEGIN",
+            "MERGE INTO t USING s ON t.id = s.id \
+             WHEN MATCHED THEN UPDATE SET qty = s.qty * 2 \
+             WHEN NOT MATCHED THEN INSERT (id, name, qty) VALUES (s.id, 'new-' || s.name, s.qty + 1)",
+            read,
+            "COMMIT",
+        ],
+    );
+    let outcomes: Vec<_> = outcomes.into_iter().map(|o| o.unwrap()).collect();
+    let merged = [
+        "1|ana|10",
+        "2|bo|40",
+        "3|NULL|30",
+        "4|new-d|41",
+        "5|new-e2|56",
+    ];
+    assert_eq!(outcomes[2].0, merged);
+    assert_eq!(store.rows(), merged);
+
+    // A column left out is NULL.
+    let store = Store::new();
+    let outcomes = run_each(
+        &store,
+        "owner",
+        &[
+            "BEGIN",
+            "MERGE INTO t USING s ON t.id = s.id \
+             WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, UPPER(s.name))",
+            read,
+            "COMMIT",
+        ],
+    );
+    let outcomes: Vec<_> = outcomes.into_iter().map(|o| o.unwrap()).collect();
+    assert_eq!(
+        outcomes[2].0,
+        [
+            "1|ana|10",
+            "2|bo|NULL",
+            "3|NULL|30",
+            "4|D|NULL",
+            "5|E2|NULL"
+        ]
+    );
+
+    let store = Store::new();
+    for sql in [
+        // `id` is NOT NULL and the INSERT gives it no value.
+        "MERGE INTO t USING s ON t.name = s.name \
+         WHEN NOT MATCHED THEN INSERT (name) VALUES (s.name)",
+        // The key column takes its key, not another value.
+        "MERGE INTO t USING s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT (id, name, qty) VALUES (s.id + 100, s.name, s.qty)",
+    ] {
+        let mut outcomes = run_each(&store, "owner", &["BEGIN", sql]).into_iter();
+        assert!(outcomes.next().unwrap().is_ok());
+        assert!(outcomes.next().unwrap().is_err(), "{sql}");
+    }
+    assert_eq!(store.rows(), ["1|ana|10", "2|bo|NULL", "3|NULL|30"]);
+}
+
 /// A transactional `MERGE` keeps the standalone rules: a target row that
 /// matches two source rows, a `NULL` for a `NOT NULL` column and a masked
 /// target fail the statement and abort the transaction, and a target that
