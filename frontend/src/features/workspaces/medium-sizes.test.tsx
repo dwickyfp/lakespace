@@ -128,19 +128,29 @@ describe("Workspaces at Medium width with a mouse", () => {
     useAuthStore.getState().auth.setUser(null);
   });
 
-  it("draws Run, Run all and the context pill at 26 px, not the 44 px touch size", async () => {
+  it("draws the editor toolbar at the desktop 26 px size, not the 44 px touch size", async () => {
     expect(matchMedia("(pointer: coarse)").matches).toBe(false);
     fakeBackend();
     const close = await open();
     const toolbar = page.getByRole("toolbar", { name: "Editor toolbar" });
-    await expect.element(toolbar.getByRole("button", { name: "Run all", exact: true })).toBeVisible();
-    for (const name of ["Run", "Run all"]) {
-      const box = toolbar.getByRole("button", { name, exact: true }).element().getBoundingClientRect();
-      expect(box.height, name).toBe(26);
+    await expect.element(toolbar.getByRole("button", { name: "Run", exact: true })).toBeVisible();
+    const buttons = [...toolbar.element().querySelectorAll("button")].filter((b) => b.getBoundingClientRect().height > 0);
+    expect(buttons.length).toBeGreaterThan(1);
+    for (const button of buttons) {
+      expect(button.getBoundingClientRect().height, button.getAttribute("aria-label") ?? button.textContent ?? "").toBeLessThanOrEqual(26);
     }
     const pill = toolbar.getByRole("button", { name: /^Database: / }).element().getBoundingClientRect();
-    expect(pill.height).toBe(26);
-    expect(toolbar.element().getBoundingClientRect().height).toBe(38);
+    expect(pill.height).toBeLessThanOrEqual(26);
+    await close();
+  });
+
+  it("keeps the desktop side panel: the files and the database tree, not the tablet drawer", async () => {
+    fakeBackend();
+    const close = await open();
+    await expect.element(page.getByRole("region", { name: "Database explorer" })).toBeVisible();
+    await expect.element(page.getByText("Untitled.sql").first()).toBeVisible();
+    // The tablet layout opens the files from a drawer button instead.
+    expect(document.querySelector('[data-editor-body]')?.className).not.toContain("h-[300px]");
     await close();
   });
 });

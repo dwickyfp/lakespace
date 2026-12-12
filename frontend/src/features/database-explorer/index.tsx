@@ -398,12 +398,13 @@ export function DatabaseExplorerPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [selectedId, setSelectedId] = useState('')
-  // Below 1024 px the tree becomes a drill-down list (RULES §5b): on Compact
-  // (P2 to P4) the list and the object are pushed pages; on Medium (T2) the
-  // list sits beside the object. `drillLevel` is the list's node ('' lists
-  // the catalogs).
+  // Below 1024 px on a touch screen the tree becomes a drill-down list
+  // (RULES §5b): on Compact (P2 to P4) the list and the object are pushed
+  // pages; on a touch tablet (T2) the list sits beside the object. With a
+  // mouse a 640–1023 px window keeps the tree, like the controls keep their
+  // desktop size. `drillLevel` is the list's node ('' lists the catalogs).
   const compact = useMediaQuery('(max-width: 639px)')
-  const medium = useMediaQuery('(min-width: 640px) and (max-width: 1023px)')
+  const medium = useMediaQuery('(min-width: 640px) and (max-width: 1023px) and (pointer: coarse)')
   useOwnPhoneHeader(compact)
   const [compactPane, setCompactPane] = useState<'tree' | 'object'>('tree')
   const [drillLevel, setDrillLevel] = useState('')

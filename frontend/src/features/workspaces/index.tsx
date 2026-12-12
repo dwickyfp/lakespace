@@ -494,8 +494,10 @@ export function WorkspacesPage() {
   const workspaceBodySize = useElementSize(workspaceBody);
   const editorGridSize = useElementSize(editorGrid);
   const groupHeights = useElementHeights();
-  // Medium windows (tablet, frame T3) use touch sizes and keep the files in a drawer.
-  const medium = useMediaQuery("(min-width: 640px) and (max-width: 1023px)");
+  // A touch tablet (frame T3) uses touch sizes and keeps the files in a
+  // drawer. With a mouse a 640–1023 px window keeps the desktop layout: the
+  // files and the database tree in the side panel.
+  const medium = useMediaQuery("(min-width: 640px) and (max-width: 1023px) and (pointer: coarse)");
   // Beside the collapsed app sidebar the file panel is the ws_astro frames'
   // 220 px panel: no section collapse controls and no object search.
   const compactPanel = useSidebarState() === "collapsed" && !medium;
