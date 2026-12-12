@@ -471,7 +471,7 @@ export function TabletDrillList({ view, query, onQuery, onLevel, onOpen, selecte
     <nav aria-label='Catalogs' className='flex min-h-0 w-[268px] shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-border px-2.5 py-3.5'>
       <InputGroup size='field' className='shrink-0 tablet-tap:h-11 tablet-tap:rounded-[10px]'>
         <InputGroupAddon>
-          <Search aria-hidden='true' className='tablet-tap:size-4' />
+          <Search aria-hidden='true' className='size-[13px] tablet-tap:size-4' />
         </InputGroupAddon>
         <InputGroupInput
           value={query}

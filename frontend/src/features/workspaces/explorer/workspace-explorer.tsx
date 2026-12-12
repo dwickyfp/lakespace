@@ -756,7 +756,7 @@ export function WorkspaceExplorer({
             )}
           >
             <InputGroupAddon>
-              <Search aria-hidden className={cn(touch && "tablet-tap:size-4")} />
+              <Search aria-hidden className={cn("size-[13px]", touch && "tablet-tap:size-4")} />
             </InputGroupAddon>
             <InputGroupInput
               aria-label="Search files"
