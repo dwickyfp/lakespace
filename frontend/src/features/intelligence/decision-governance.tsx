@@ -96,7 +96,7 @@ export function DecisionShares({
                 </SelectContent>
               </Select>
             </div>
-            <div className="min-w-0 flex-1 space-y-1">
+            <div className="min-w-0 flex-1 flex flex-col gap-1">
               <Label htmlFor="decision-share-name">Name</Label>
               <Input
                 id="decision-share-name"

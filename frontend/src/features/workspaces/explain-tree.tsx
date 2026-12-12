@@ -110,7 +110,7 @@ export function ExplainTreeView({ planText }: { planText: string }) {
   }
 
   return (
-    <div className='space-y-1 font-mono text-xs'>
+    <div className='font-mono text-xs flex flex-col gap-1'>
       {fragments.map((fragment) => {
         const collapsed = collapsedFragments.has(fragment.label)
         return (

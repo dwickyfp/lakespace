@@ -1,12 +1,13 @@
 import { formatDuration } from '@/lib/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, CircleCheck, CircleX, LoaderCircle, Send } from 'lucide-react'
+import { ArrowUp, CircleCheck, CircleX, Send } from 'lucide-react'
 import type { TableBlock } from '@/features/assistant/types'
 import { parseStudioRecord, type StudioEvent } from '@/features/studio/runtime/protocol'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { agentsApi, streamAgentTurn, type AgentMessage } from '../api'
+import { Spinner } from '@/components/ui/spinner'
 
 /** Unsaved instructions a test turn uses (owner only; nothing is stored). */
 export type TrialInstructions = {
@@ -228,7 +229,7 @@ export function PreviewAnswer({ turn }: { turn: TestTurn }) {
         ) : turn.done ? (
           <CircleCheck aria-hidden='true' className='size-3.5 text-status-success' />
         ) : (
-          <LoaderCircle aria-hidden='true' className='size-3.5 animate-spin text-lake' />
+          <Spinner aria-hidden='true' className='size-3.5 text-lake' />
         )}
         {turn.error ? 'The test did not finish' : turn.done ? turnSummary(turn) : 'Working'}
       </div>

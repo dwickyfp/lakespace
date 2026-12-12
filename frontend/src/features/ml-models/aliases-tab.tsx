@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2, MoreHorizontal, Plus, Search, Tags, Trash2 } from 'lucide-react'
+import { MoreHorizontal, Plus, Search, Tags, Trash2 } from 'lucide-react'
 import { ContextChip } from '@/features/intelligence/lake-kit'
 import { trainedAt } from './model-format'
 import { toast } from 'sonner'
@@ -35,6 +35,8 @@ import {
   scopeQuery,
   type ScopedAlias as Alias,
 } from './model-scope'
+import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
 
 type ModelInfo = {
   model_id: string
@@ -151,7 +153,7 @@ export function AliasesTab() {
   if (loading) {
     return (
       <div className='flex items-center justify-center py-12'>
-        <Loader2 aria-label='Loading aliases' className='size-4 animate-spin text-muted-foreground' />
+        <Spinner aria-label='Loading aliases' className='size-4 text-muted-foreground' />
       </div>
     )
   }
@@ -202,7 +204,7 @@ export function AliasesTab() {
                 <th className={th}>Database</th>
                 <th className={th}>Version</th>
                 <th className={th}>Created</th>
-                <th className={`${th} w-10`}><span className='sr-only'>Actions</span></th>
+                <th className={cn(th, 'w-10')}><span className='sr-only'>Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -297,7 +299,7 @@ export function AliasesTab() {
               Cancel
             </Button>
             <Button onClick={handleSubmit} disabled={submitting}>
-              {submitting ? <Loader2 className='animate-spin' /> : null}
+              {submitting ? <Spinner className='size-3.5' /> : null}
               Save alias
             </Button>
           </DialogFooter>
@@ -317,7 +319,7 @@ export function AliasesTab() {
               Cancel
             </Button>
             <Button variant='destructive' onClick={handleDelete} disabled={submitting}>
-              {submitting ? <Loader2 className='animate-spin' /> : null}
+              {submitting ? <Spinner className='size-3.5' /> : null}
               Delete alias
             </Button>
           </DialogFooter>

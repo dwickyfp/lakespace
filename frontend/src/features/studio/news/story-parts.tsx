@@ -5,6 +5,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { ApiError } from "@/lib/api-client";
 import { TONE_TEXT, deltaLine, formatValue, tone, weekdayName } from "./format";
 import type { Story } from "./newspaper-api";
+import { cn } from "@/lib/utils";
 
 export function NewsFailure({ error, retry }: { error: unknown; retry: () => void }) {
   const status = error instanceof ApiError ? error.status : 0;
@@ -54,14 +55,14 @@ export function HeadFigure({ story, large = false }: { story: Story; large?: boo
   return (
     <div data-slot="head-figure">
       <p
-        className={`tabular-nums ${large ? "type-display-large" : "type-display"}`}
+        className={cn("tabular-nums", large ? "type-display-large" : "type-display")}
       >
         {formatValue(story.after, story.unit, true)}
       </p>
       <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 type-body">
         <span
           data-tone={tone(story)}
-          className={`inline-flex items-center gap-1 font-medium tabular-nums ${TONE_TEXT[tone(story)]}`}
+          className={cn("inline-flex items-center gap-1 font-medium tabular-nums", TONE_TEXT[tone(story)])}
         >
           <Icon aria-hidden="true" className="size-4" />
           <span className="sr-only">{story.change > 0 ? "Up" : "Down"}</span>

@@ -16,6 +16,7 @@ import { UiRuntimeContext } from "../../intelligent-ui/runtime-context";
 import type { ComponentBlock } from "./block";
 import { FIGURE_GRID, FigureTile } from "./figure-tile";
 import type { DatavizChartProps, GeoMapProps, KpiTilesProps } from "./schemas";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const GeoMapView = lazy(() => import("../../intelligent-ui/geo-map"));
 
@@ -76,10 +77,10 @@ export function DatavizChart({
           <NativeChart chart={chart} draft draftRef={props.draft_ref} />
         ) : (
           // The chart's query is read from the stored turn; until then hold its box.
-          <div
+          <Skeleton
             role="status"
             aria-label={`Preparing ${props.title}`}
-            className="min-h-0 flex-1 rounded-lg bg-muted motion-safe:animate-pulse"
+            className="min-h-0 flex-1 rounded-lg"
           />
         )}
       </div>

@@ -53,6 +53,7 @@ import { QueryRunsTable, RecentWorkList, RecentWorkTable, type EmptyCopy } from 
 import { useIsMobile, useMediaQuery } from "@/hooks/use-mobile";
 import { TasksTodayCard } from "./home-tasks-today";
 import { agentsApi } from "@/features/agents/api";
+import { cn } from "@/lib/utils";
 
 type RecentTab = "all" | "query" | "notebook" | "dashboard" | "agent";
 const recentTabs: { value: RecentTab; label: string }[] = [
@@ -315,7 +316,7 @@ export function Dashboard() {
           subtitle={phoneGreeting}
           actions={
             <>
-              <Search aria-label="Search" className={`${phoneTapIconClass} h-11 w-11 gap-0 rounded-[10px] border-transparent bg-transparent ps-0 pe-0 [&>kbd]:hidden [&>span]:sr-only [&_svg]:text-ink-secondary`} />
+              <Search aria-label="Search" className={cn(phoneTapIconClass, "h-11 w-11 gap-0 rounded-[10px] border-transparent bg-transparent ps-0 pe-0 [&>kbd]:hidden [&>span]:sr-only [&_svg]:text-ink-secondary")} />
             </>
           }
         />

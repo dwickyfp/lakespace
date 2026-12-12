@@ -13,6 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { cn } from "@/lib/utils";
 import { artifactKeys, studioArtifactsApi, type ArtifactDetail, type Grant, type Sharing } from "./api";
 import { PersonAvatar, ToneTile, editedWhen, toneOf } from "./kit";
+import { Separator } from "@/components/ui/separator";
 
 type Level = "view" | "edit";
 /** A 40 px row; on a phone (M21) a 58 px touch row with a hairline under it. */
@@ -222,7 +223,7 @@ export function ShareDialog({
             </li>
           ))}
         </ul>
-        <div className="h-px bg-border max-sm:hidden" />
+        <Separator className="max-sm:hidden" />
         <div className="type-caption-medium text-ink-secondary">General access</div>
         <div className="flex h-11 items-center gap-2.5 max-sm:h-[58px] max-sm:gap-3">
           <ToneTile tone="lake">

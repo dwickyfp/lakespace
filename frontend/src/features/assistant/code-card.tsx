@@ -1,6 +1,6 @@
 import { formatDuration } from "@/lib/format"
 import { useCallback, useRef, useState } from "react";
-import { Check, Copy, Loader2, Play, Sparkle, TriangleAlert, UserCog } from "lucide-react";
+import { Check, Copy, Play, Sparkle, TriangleAlert, UserCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,6 +27,7 @@ import {
 import type { AstroEventInput } from "./app-context";
 import type { TurnContext } from "./stream-client";
 import { AstroResultGrid } from "./astro-result-grid";
+import { Spinner } from "@/components/ui/spinner";
 
 export type CodeCardStatus = "idle" | "running" | "success" | "error";
 let codeCardSequence = 0;
@@ -274,7 +275,7 @@ export function CodeCard({
             onClick={() => void run()}
           >
             {status === "running" ? (
-              <Loader2 aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+              <Spinner aria-hidden="true" className="size-4" />
             ) : (
               <Play aria-hidden="true" />
             )}

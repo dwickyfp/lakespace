@@ -1188,7 +1188,7 @@ function RecordDetail({
             ))}
             {!!row.next_steps?.length && (
               <Panel title={"Next steps"}>
-                  <ul className="list-disc space-y-1.5 ps-5">
+                  <ul className="list-disc ps-5 flex flex-col gap-1.5">
                     {row.next_steps.map((step) => (
                       <li key={step}>{step}</li>
                     ))}
@@ -1329,7 +1329,7 @@ function RecordDetail({
                         {phase === "before" ? "Before" : "After"}
                       </h4>
                       {row.plans?.[phase]?.operators?.length ? (
-                        <ol className="space-y-1.5 type-caption">
+                        <ol className="type-caption flex flex-col gap-1.5">
                           {row.plans[phase]!.operators!.map((operator) => (
                             <li key={operator.ordinal}>
                               <span className="type-mono text-foreground">{operator.operator}</span>
@@ -1550,7 +1550,7 @@ function EnrollmentForm({ row }: { row: RecordItem }) {
           </Button>
         ) : (
           <form
-            className="space-y-4"
+            className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
               mutation.mutate();
@@ -1568,7 +1568,7 @@ function EnrollmentForm({ row }: { row: RecordItem }) {
                 ["Execution role", role, setRole],
                 ["Control family ID", control, setControl],
               ].map(([label, value, setter]) => (
-                <div key={String(label)} className="space-y-2">
+                <div key={String(label)} className="flex flex-col gap-2">
                   <Label htmlFor={`enroll-${String(label)}`}>
                     {String(label)}
                   </Label>
@@ -1582,7 +1582,7 @@ function EnrollmentForm({ row }: { row: RecordItem }) {
                   />
                 </div>
               ))}
-              <div className="space-y-2">
+              <div className="flex flex-col gap-2">
                 <Label htmlFor="snapshot-date">Snapshot captured at</Label>
                 <Input
                   required
@@ -1593,7 +1593,7 @@ function EnrollmentForm({ row }: { row: RecordItem }) {
                 />
               </div>
             </div>
-            <div className="space-y-2">
+            <div className="flex flex-col gap-2">
               <Label htmlFor="table-mapping">
                 Source table = snapshot table (one pair per line)
               </Label>

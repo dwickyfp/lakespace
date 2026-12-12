@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 // Primary is Lake, Secondary is white with a border/strong edge and a
 // text/secondary icon, Ghost has no border, Danger is red. Focus is a 2 px lake ring with a 2 px offset (RULES 9).
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md transition-colors outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background aria-invalid:ring-2 aria-invalid:ring-destructive",
+  "relative tap-area inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md transition-colors outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background aria-invalid:ring-2 aria-invalid:ring-destructive",
   {
     variants: {
       variant: {

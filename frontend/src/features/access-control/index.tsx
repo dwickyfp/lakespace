@@ -323,7 +323,7 @@ function TextField({
   onChange: (value: string) => void;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       <Input
         id={id}
@@ -824,12 +824,12 @@ function NamedMaskEditor({definition, revision, roles}: {
   return <div className="flex flex-col gap-3.5 overflow-y-auto p-4">
     <SelectField label="Column" value={draft.column} options={columns.data ?? [definition.column]}
       placeholder="Select column" onChange={column => setDraft({...draft, column})} />
-    <div className="space-y-1.5"><Label>For roles</Label><div>
+    <div className="flex flex-col gap-1.5"><Label>For roles</Label><div>
       <FilterPopover label="For roles" mono options={options} value={draft.roles}
         onChange={roles => setDraft({...draft, roles})} /></div></div>
     <ChoiceField id="inspector-mask-type" label="Show values as" options={MASK_OPTIONS}
       value={draft.mask_type} onChange={mask_type => setDraft({...draft, mask_type})} />
-    <div className="space-y-1.5"><Label>Except roles</Label><div>
+    <div className="flex flex-col gap-1.5"><Label>Except roles</Label><div>
       <FilterPopover label="Except roles" mono options={options} value={draft.except_roles}
         onChange={except_roles => setDraft({...draft, except_roles})} /></div>
       <p className="type-caption text-muted-foreground">Exceptions only narrow this rule.</p></div>
@@ -2016,7 +2016,7 @@ export function AccessControlPage() {
                     onChange={setScopeRole}
                   />
                 </div>
-                {!perPerson && <div className="sm:col-span-2 space-y-2">
+                {!perPerson && <div className="sm:col-span-2 flex flex-col gap-2">
                   <div className="flex items-center gap-2 rounded-md bg-subtle p-2">
                     <span className="flex-1 type-caption">{scopePreview.data?.scopeKey === scopeKey && scopePreview.data.preview
                       ? `${scopeRole} would see ${scopePreview.data.preview.matching?.toLocaleString()} of ${scopePreview.data.preview.count?.toLocaleString()} visible rows.`

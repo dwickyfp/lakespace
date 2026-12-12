@@ -68,13 +68,13 @@ export function AgentResourceBindings({
     ]),
   ];
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl flex flex-col gap-6">
       <p className="text-sm text-muted-foreground">
         Choose the resources this agent can use. User permissions still apply.
         An empty selection grants no access through these tools. Bind Semantic
         Views in Tools.
       </p>
-      <section className="space-y-3">
+      <section className="flex flex-col gap-3">
         <h3 className="font-medium">Search indexes</h3>
         <p className="text-sm text-muted-foreground">
           Enable AI Search in Tools to search these indexes. Fixed filters apply

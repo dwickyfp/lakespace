@@ -51,6 +51,7 @@ import { describeTool } from "./studio-transcript";
 import { isSqlPreview } from "./tool-preview";
 import { isFailedStatus, isLiveStatus, isStoppedStatus, REVEAL_STEP_EVENT } from "./rail-model";
 import type { RailStep } from "./thought-turn";
+import { Spinner } from "@/components/ui/spinner";
 
 // ── Words ──────────────────────────────────────────────────────
 
@@ -280,7 +281,7 @@ function Thought({ lines, live, recordedMs }: { lines: string[]; live: boolean; 
       >
         {live ? (
           <>
-            <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-lake motion-reduce:animate-none" />
+            <Spinner aria-hidden="true" className="size-3.5 shrink-0 text-lake" />
             <span className="type-body-medium text-foreground">Thinking</span>
             {time ? <span className="type-caption tabular-nums text-muted-foreground">{time}</span> : null}
           </>

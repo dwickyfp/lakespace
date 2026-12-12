@@ -123,7 +123,7 @@ export function RuleProposalPanel({ agentId, memory }: {
   }
 
   return (
-    <section className="min-w-0 space-y-4 rounded-md border p-3" aria-label="Business rule proposal">
+    <section className="min-w-0 rounded-md border p-3 flex flex-col gap-4" aria-label="Business rule proposal">
       <div>
         <h3 className="text-sm font-medium">Propose a business rule</h3>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -145,7 +145,7 @@ export function RuleProposalPanel({ agentId, memory }: {
         </Select>
       </div>
       {existing ? (
-        <div className="space-y-3 text-sm">
+        <div className="text-sm flex flex-col gap-3">
           <p>Pending change to <strong>{existing.metric_name}</strong></p>
           <div className="grid min-w-0 gap-2 sm:grid-cols-2">
             <div className="min-w-0 rounded-md bg-muted p-2"><p className="text-xs text-muted-foreground">Current expression</p><code className="break-all text-xs">{existing.prior_expression}</code></div>

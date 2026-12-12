@@ -10,6 +10,8 @@ import {
   type QueryHistoryResponse,
   type Window,
 } from "./home-data";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 
 const CHART_H = 170;
 const LABELS = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"];
@@ -78,7 +80,7 @@ export function QueryVolumeCard({ now }: { now: Date }) {
           Your query history is safe. Try again in a moment.
         </LoadErrorCard>
       ) : !series ? (
-        <div className="h-[190px] w-full max-w-[640px] animate-pulse rounded-md bg-subtle" aria-label="Loading" />
+        <Skeleton className="h-[190px] w-full max-w-[640px] bg-subtle" aria-label="Loading" />
       ) : empty ? (
         <ChartMessage text="No queries yet today or on this day last week." />
       ) : (
@@ -91,7 +93,7 @@ export function QueryVolumeCard({ now }: { now: Date }) {
 function LegendItem({ className, label }: { className: string; label: string }) {
   return (
     <span className="flex items-center gap-1.5 type-caption text-ink-secondary">
-      <span aria-hidden="true" className={`size-2 rounded-[2px] ${className}`} />
+      <span aria-hidden="true" className={cn("size-2 rounded-[2px]", className)} />
       {label}
     </span>
   );

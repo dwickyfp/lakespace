@@ -50,7 +50,7 @@ export function DoctorFindings({
   onInspectTrace?: (id: string) => void;
 }) {
   return (
-    <div className="min-w-0 space-y-3 text-sm">
+    <div className="min-w-0 text-sm flex flex-col gap-3">
       <dl className="grid min-w-0 gap-3 sm:grid-cols-3">
         {(
           [
@@ -132,7 +132,7 @@ export function DoctorFindings({
         </p>
       )}
       {report.findings?.map((finding, index) => (
-        <div key={index} className="space-y-1 break-words">
+        <div key={index} className="break-words flex flex-col gap-1">
           <p>
             {finding.hypothesis ? "Hypothesis: " : "Observed: "}
             {finding.detail}

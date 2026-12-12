@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+
 import { toast } from 'sonner'
 import { ApiError, api } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 
 // ASCII letters, digits, _ and $, not starting with a digit. Kept in lockstep
 // with the backend's `is_identifier` allow-list so the dialog refuses an
@@ -74,7 +75,7 @@ export function CreateDatabaseDialog({
             <span className='font-mono'>{catalog}.database.table</span>.
           </DialogDescription>
         </DialogHeader>
-        <div className='space-y-4 py-2'>
+        <div className='py-2 flex flex-col gap-4'>
           <div className='space-y-2'>
             <Label htmlFor='database-name'>Database name</Label>
             <Input
@@ -100,7 +101,7 @@ export function CreateDatabaseDialog({
             Cancel
           </Button>
           <Button onClick={handleCreate} disabled={createDisabled}>
-            {submitting ? <Loader2 className='animate-spin' /> : null}
+            {submitting ? <Spinner className='size-3.5' /> : null}
             Create database
           </Button>
         </DialogFooter>

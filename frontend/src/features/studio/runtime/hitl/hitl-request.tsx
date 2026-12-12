@@ -1,9 +1,10 @@
 import { useId, useState } from "react";
-import { Ban, Check, ChevronDown, Clock, Loader2, X } from "lucide-react";
+import { Ban, Check, ChevronDown, Clock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { HitlPart } from "../turn-reducer";
 import { hitlKind } from "./registry";
 import type { HitlAnswerBody, HitlRequestSpec, HitlStatus } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 const DEFAULT_SUMMARY: Record<Exclude<HitlStatus, "pending">, string> = {
   answered: "You answered",
@@ -109,7 +110,7 @@ export function HitlRequest({
           />
           {busy && !error ? (
             <p className="inline-flex items-center gap-1.5 type-caption text-muted-foreground" role="status">
-              <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+              <Spinner aria-hidden="true" className="size-3" />
               Sending your answer…
             </p>
           ) : null}
@@ -128,7 +129,7 @@ export function HitlRequest({
     // replayed request whose run is gone: nothing can be answered here.
     return answerable ? (
       <p className="lakespace-chat-item inline-flex items-center gap-1.5 type-body text-muted-foreground" role="status">
-        <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+        <Spinner aria-hidden="true" className="size-3.5" />
         Preparing a question for you…
       </p>
     ) : null;

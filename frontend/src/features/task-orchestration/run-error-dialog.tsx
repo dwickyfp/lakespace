@@ -104,13 +104,13 @@ export function RunErrorDialog({
               }
             />
           ) : (
-            <div className="space-y-4">
+            <div className="flex flex-col gap-4">
               <p className="type-caption text-muted-foreground tabular-nums">
                 Started {formatTimestamp(runQuery.data?.run.started_at)}
               </p>
               {failures.length ? (
                 failures.map((node) => (
-                  <section key={node.id} className="space-y-2">
+                  <section key={node.id} className="flex flex-col gap-2">
                     <h3 className="break-all type-body-medium text-foreground">
                       {node.task_id ?? node.id} · Attempt {node.attempt}
                     </h3>

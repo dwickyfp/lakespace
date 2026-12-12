@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, X } from "../icons";
+import { X } from "../icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/auth-store";
 import { roleMembersLabel, shareKey, shareName, workspaceApi, type WorkspaceShare, type WorkspaceSpace } from "./api";
+import { Spinner } from "@/components/ui/spinner";
 
 const PERMISSION_LABEL: Record<WorkspaceShare["permission"], string> = {
   view: "Can view",
@@ -205,7 +206,7 @@ export function ShareDialog({
             Cancel
           </Button>
           <Button onClick={() => void save()} disabled={saving || sharesQuery.isLoading}>
-            {saving ? <Loader2 className="size-4 animate-spin" /> : null}
+            {saving ? <Spinner className="size-4" /> : null}
             Save sharing
           </Button>
         </DialogFooter>

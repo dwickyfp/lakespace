@@ -132,7 +132,7 @@ function ProposalDraftForm({
   });
   return (
     <form
-      className="min-w-0 space-y-4 rounded-md border p-4"
+      className="min-w-0 rounded-md border p-4 flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         save.mutate();
@@ -145,7 +145,7 @@ function ProposalDraftForm({
         steps. Tools, skills, and Semantic View bindings can be edited in
         Configuration.
       </p>
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${id}-response`}>Response instructions</Label>
         <Textarea
           id={`${id}-response`}
@@ -155,7 +155,7 @@ function ProposalDraftForm({
           disabled={save.isPending}
         />
       </div>
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${id}-orchestration`}>
           Orchestration instructions
         </Label>

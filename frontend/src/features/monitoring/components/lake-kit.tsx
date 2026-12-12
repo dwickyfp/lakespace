@@ -296,7 +296,7 @@ export function AppliedFilterChip({
         type='button'
         aria-label={`Clear ${name} filter`}
         onClick={onClear}
-        className='relative inline-flex size-3 items-center justify-center rounded-xs text-muted-foreground outline-none after:absolute after:-inset-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
+        className='relative inline-flex size-3 items-center justify-center rounded-xs text-muted-foreground outline-none after:absolute after:-inset-1 pointer-coarse:after:-inset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
       >
         <X aria-hidden='true' className='size-3' />
       </button>

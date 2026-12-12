@@ -1,8 +1,9 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleX, Clock, LoaderCircle, Rows3 } from "./icons";
+import { ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleX, Clock, Rows3 } from "./icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { QueryResponse } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 /** One statement of a Run all, in file order (frames 02y, 02z). */
 export type RunStep = {
@@ -66,7 +67,7 @@ function StepIcon({ state, className }: { state: RunStep["state"]; className?: s
   const base = cn("size-3.5 shrink-0", className);
   if (state === "success") return <CircleCheck aria-hidden className={cn(base, "text-status-success")} />;
   if (state === "error") return <CircleX aria-hidden className={cn(base, "text-status-danger")} />;
-  if (state === "running") return <LoaderCircle aria-hidden className={cn(base, "animate-spin text-lake")} />;
+  if (state === "running") return <Spinner aria-hidden className={cn(base, "text-lake")} />;
   return <CircleDashed aria-hidden className={cn(base, "text-muted-foreground")} />;
 }
 

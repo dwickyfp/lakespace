@@ -67,7 +67,7 @@ function EditorTabView({ file, active, unsaved, onOpen, onClose }: { file: CodeF
       <FileCode aria-hidden className="size-[13px] shrink-0 text-muted-foreground" />
       <span className={cn("min-w-0 flex-1 truncate", active ? "type-body-medium text-foreground" : "type-body text-ink-secondary")}>{name}</span>
       {unsaved && <span aria-label="Changed" className="size-1.5 shrink-0 rounded-full bg-muted-foreground" />}
-      {onClose && <button type="button" aria-label={`Close ${name}`} onClick={(e) => { e.stopPropagation(); onClose(); }} className="rounded-sm text-muted-foreground hover:text-foreground"><X className="size-3" /></button>}
+      {onClose && <button type="button" aria-label={`Close ${name}`} onClick={(e) => { e.stopPropagation(); onClose(); }} className="relative tap-area rounded-sm text-muted-foreground hover:text-foreground"><X className="size-3" /></button>}
     </div>
   );
 }

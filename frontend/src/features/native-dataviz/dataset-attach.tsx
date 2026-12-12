@@ -110,7 +110,7 @@ function AttachDataset({ dashboardId, workspaceId, revision, references, onSaved
   if (phase === 'saved') return <p role='status' className='type-body'>Dataset added to this dashboard.</p>
 
   return <section aria-label='Use existing dataset' className='min-w-0 space-y-4'>
-    <div className='space-y-1'>
+    <div className='flex flex-col gap-1'>
       <h3 className='type-title-section'>Use existing dataset</h3>
       <p className='type-body text-muted-foreground'>Choose a dataset you can edit in this workspace. The dashboard keeps the selected revision; later edits require an explicit update.</p>
     </div>

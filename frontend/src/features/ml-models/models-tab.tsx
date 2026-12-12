@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Brain, ChartLine, Eye, Loader2, MoreHorizontal, Search, Trash2, Zap } from 'lucide-react'
+import { Brain, ChartLine, Eye, MoreHorizontal, Search, Trash2, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -48,6 +48,7 @@ import {
 } from './model-format'
 import { listScopedAliases, type ScopedAlias } from './model-scope'
 import { TrainModelDialog } from './train-model-dialog'
+import { Spinner } from '@/components/ui/spinner'
 
 type Segment = 'all' | 'serving' | 'training'
 
@@ -400,7 +401,7 @@ export function ModelsTab({
               Cancel
             </Button>
             <Button variant='destructive' onClick={handleDelete} disabled={submitting}>
-              {submitting ? <Loader2 className='animate-spin' /> : null}
+              {submitting ? <Spinner className='size-3.5' /> : null}
               Delete model
             </Button>
           </DialogFooter>

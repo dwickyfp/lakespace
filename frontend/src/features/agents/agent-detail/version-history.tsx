@@ -402,7 +402,7 @@ function VersionHistoryWorkspace({
               )}
             </div>
           </div>
-          <div className="shrink-0 space-y-2 border-t p-4">
+          <div className="shrink-0 border-t p-4 flex flex-col gap-2">
             <p className="text-xs text-muted-foreground">
               {manifested
                 ? "This release pins dependency versions. Current permissions and consent still apply. Evaluate the selected version before publishing."

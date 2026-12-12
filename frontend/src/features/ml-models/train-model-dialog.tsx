@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Brain, ChartLine, Check, CircleCheck, Hash, Loader2 } from 'lucide-react'
+import { Brain, ChartLine, Check, CircleCheck, Hash } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -31,6 +31,7 @@ import {
   primaryMetric,
   type ModelInfo,
 } from './model-format'
+import { Spinner } from '@/components/ui/spinner'
 
 type ModelType = 'classification' | 'regression' | 'forecast'
 
@@ -300,7 +301,7 @@ export function TrainModelDialog({
                   Comma-separated. Leave empty to use every column except the target.
                 </p>
               </div>
-              <div className='space-y-1.5'>
+              <div className='flex flex-col gap-1.5'>
                 <Label htmlFor='group-column'>Group rows by</Label>
                 <Input id='group-column' value={form.group_column} onChange={e => set('group_column',e.target.value)} placeholder='Optional column, such as customer_id' />
               </div>
@@ -481,7 +482,7 @@ export function TrainModelDialog({
               <Button onClick={next}>Next</Button>
             ) : (
               <Button onClick={train} disabled={submitting}>
-                {submitting ? <Loader2 className='animate-spin' /> : null}
+                {submitting ? <Spinner className='size-3.5' /> : null}
                 Train model
               </Button>
             )}

@@ -98,14 +98,14 @@ export function ResetPasswordDialog({
           title={`Reset password for ${user?.username ?? "this user"}`}
           description="The new password is set in the database right away." />
         <form className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); void handleReset() }}>
-          <div className="space-y-1"><Label htmlFor="reset-new-password">New password</Label>
+          <div className="flex flex-col gap-1"><Label htmlFor="reset-new-password">New password</Label>
             <Input type="password" id="reset-new-password" autoComplete="new-password" maxLength={1024}
               value={password} onChange={e => setPassword(e.target.value)} /></div>
-          <div className="space-y-1"><Label htmlFor="reset-confirm-password">Confirm password</Label>
+          <div className="flex flex-col gap-1"><Label htmlFor="reset-confirm-password">Confirm password</Label>
             <Input type="password" id="reset-confirm-password" autoComplete="new-password" maxLength={1024}
               value={confirm} onChange={e => setConfirm(e.target.value)} />
             {confirm && confirm !== password && <p className="type-caption text-status-danger">Passwords do not match.</p>}</div>
-          <div className="space-y-1">{[
+          <div className="flex flex-col gap-1">{[
             {label: "At least 12 characters", met: longEnough}, {label: "Contains a number", met: hasNumber},
           ].map(({label, met}) => <div key={label} className="flex items-center gap-2 type-caption">
             <CircleCheck aria-hidden="true" className={met ? "size-3.5 text-status-success" : "size-3.5 text-muted-foreground"} />

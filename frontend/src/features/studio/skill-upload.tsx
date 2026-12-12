@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, FileSpreadsheet, FileText, Loader2, Play, RefreshCcw, TriangleAlert, Upload, X } from "lucide-react";
+import { CircleCheck, FileSpreadsheet, FileText, Play, RefreshCcw, TriangleAlert, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { agentsApi, skillsApi, streamAgentTurn, type SkillFileUpload } from "@/features/agents/api";
@@ -8,6 +8,7 @@ import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { pickDefaultAgent } from "./default-agent";
 import { MAX_SKILL_BYTES, SKILL_FILE_TYPES } from "./skill-document";
+import { Spinner } from "@/components/ui/spinner";
 
 /**
  * Upload a skill (C2): a page beside a 400 px "Verify your skill" panel. The
@@ -473,7 +474,7 @@ function TryIt({ draft, disabled }: { draft: SkillDraft; disabled: boolean }) {
           className="min-w-0 flex-1 truncate bg-transparent type-body text-foreground outline-none placeholder:text-muted-foreground"
         />
         <Button type="submit" variant="ghost" size="icon-sm" aria-label="Try the skill" disabled={disabled || !question.trim() || run.isPending}>
-          {run.isPending ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Play aria-hidden="true" className="text-lake" />}
+          {run.isPending ? <Spinner aria-hidden="true" className="size-[13px]" /> : <Play aria-hidden="true" className="text-lake" />}
         </Button>
       </form>
       {run.isError ? <p role="alert" className="type-caption text-destructive">{run.error.message}</p> : null}

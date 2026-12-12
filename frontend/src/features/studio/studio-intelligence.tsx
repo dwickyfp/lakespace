@@ -73,7 +73,7 @@ export function EvidenceList({ evidence }: { evidence: Evidence[] }) {
       <summary className="cursor-pointer text-sm font-medium focus-visible:outline focus-visible:outline-ring">
         Evidence ({evidence.length})
       </summary>
-      <ul className="mt-3 space-y-3">
+      <ul className="mt-3 flex flex-col gap-3">
         {Array.from(
           new Map(evidence.map((item) => [item.id, item])).values(),
         ).map((item) => (
@@ -743,7 +743,7 @@ export function DecisionDetail({
         Approval records a recommendation for review.
       </p>
       <h3 className="font-medium">Options and assumptions</h3>
-      <div className="space-y-3">
+      <div className="flex flex-col gap-3">
         {decision.options.map((option) => (
           <section key={option.id} className="space-y-3 rounded-md border p-4">
             <div className="flex flex-wrap justify-between gap-2">
@@ -774,7 +774,7 @@ export function DecisionDetail({
             </dl>
             {(Object.keys(option.effects ?? {}).length > 0 ||
               option.incremental_gross_profit != null) && (
-              <div className="space-y-2">
+              <div className="flex flex-col gap-2">
                 <h5 className="text-sm font-medium">
                   Additional scenario results
                 </h5>
@@ -890,7 +890,7 @@ export function DecisionDetail({
         <Failure error={outcome.error} retry={() => outcome.mutate()} />
       )}
       {outcomeResult && (
-        <section className="space-y-3 rounded-md border p-4">
+        <section className="rounded-md border p-4 flex flex-col gap-3">
           <h3 className="font-medium">
             Outcome: {outcomeResult.status.split("_").join(" ")}
           </h3>

@@ -226,7 +226,7 @@ function MapcnGeoMap({ p }: { p: Record<string, unknown> }) {
             <p className="pr-10 text-sm font-medium">
               {String(popupFeature.properties?.label)}
             </p>
-            <dl className="mt-2 space-y-1 text-xs">
+            <dl className="mt-2 text-xs flex flex-col gap-1">
               {(options.popupFields ?? []).map((field) => (
                 <div key={field}>
                   <dt className="text-muted-foreground">{field}</dt>

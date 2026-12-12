@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { LayoutDashboard, Loader2, Search } from "lucide-react";
+import { LayoutDashboard, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +29,7 @@ import {
 } from "@/features/native-dataviz/dashboard/events";
 import { useDatavizCapability } from "./use-dataviz-capability";
 import { artifactsApi, type DraftPublication } from "../runtime/artifacts/api";
+import { Spinner } from "@/components/ui/spinner";
 
 /**
  * **Add to Dataviz** for one result. Rendered only when LakeSpace's server resolver
@@ -256,7 +257,7 @@ export function AddToDatavizDialog({
             >
               {dashboards.isLoading ? (
                 <p role="status" className="flex items-center gap-2 p-3 type-body text-muted-foreground">
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  <Spinner aria-hidden="true" className="size-4" />
                   Loading dashboards
                 </p>
               ) : dashboards.isError ? (
@@ -337,7 +338,7 @@ export function AddToDatavizDialog({
             Cancel
           </Button>
           <Button type="button" onClick={() => void submit()} disabled={busy}>
-            {busy ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : null}
+            {busy ? <Spinner aria-hidden="true" className="size-4" /> : null}
             {draft
               ? mode === "new" ? "Create and save" : "Save chart"
               : mode === "new" ? "Create and add" : "Add chart"}

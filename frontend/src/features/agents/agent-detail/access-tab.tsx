@@ -37,6 +37,7 @@ import {
 } from "@/features/agents/api";
 import { useAssistant } from "@/features/assistant/assistant-provider";
 import { buildAccessGrantPrompt } from "./access-prompt";
+import { cn } from "@/lib/utils";
 
 const requiredPrivilege: Record<string, string> = {
   table: "SELECT",
@@ -211,11 +212,9 @@ export function AgentAccessTab({
                 </div>
                 {roleResult || roleError ? (
                   <div
-                    className={`border-t px-4 py-4 sm:px-5 ${
-                      roleError || gaps.length > 0
+                    className={cn("border-t px-4 py-4 sm:px-5", roleError || gaps.length > 0
                         ? "bg-destructive/5"
-                        : "bg-success/5"
-                    }`}
+                        : "bg-success/5")}
                     role={roleError || gaps.length > 0 ? "alert" : "status"}
                   >
                     <div className="flex items-start gap-3">
@@ -224,7 +223,7 @@ export function AgentAccessTab({
                       ) : (
                         <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
                       )}
-                      <div className="min-w-0 flex-1 space-y-2">
+                      <div className="min-w-0 flex-1 flex flex-col gap-2">
                         <div>
                           <p className="text-sm font-medium">
                             {roleError
@@ -317,7 +316,7 @@ export function AgentAccessTab({
           <DialogHeader>
             <DialogTitle>Add role</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="flex flex-col gap-4">
             <div className="space-y-2">
               <Label>Role</Label>
               <Select value={roleName || undefined} onValueChange={setRoleName}>

@@ -43,7 +43,7 @@ export function DatasetParameterInputs({ parameters, drafts, disabled, onChange 
     onChange(drafts.map((draft, position) => position === index ? { ...draft, ...changes } : draft))
   }
   if (!parameters.length) return null
-  return <div className='max-h-80 shrink-0 space-y-3 overflow-auto rounded-md border p-3' aria-label='Preview parameters'>
+  return <div className='max-h-80 shrink-0 overflow-auto rounded-md border p-3 flex flex-col gap-3' aria-label='Preview parameters'>
     <h4 className='type-body-medium'>Preview parameters</h4>
     {parameters.map((parameter, index) => {
       const draft = drafts[index]

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Package, Trash2, X } from "./icons";
+import { Package, Trash2, X } from "./icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { notebookApi } from "./api";
 import type { NotebookEvent } from "./stream";
 import type { VariableInfo } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 export type SidePanelTab = "outline" | "variables" | "packages";
 
@@ -221,7 +222,7 @@ function PackagesTab({
           </div>
         ) : null}
         <Button type="submit" size="sm" disabled={!ready || !name || !!operation}>
-          {operation ? <Loader2 className="size-4 animate-spin" /> : <Package className="size-4" />}
+          {operation ? <Spinner className="size-4" /> : <Package className="size-4" />}
           {operation ? "Installing" : "Install"}
         </Button>
         {!ready ? (

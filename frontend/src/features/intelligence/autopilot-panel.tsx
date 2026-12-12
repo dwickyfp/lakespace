@@ -200,7 +200,7 @@ function Review({
       </p>
     );
   return (
-    <section className="min-w-0 space-y-5" aria-label="Semantic Autopilot">
+    <section className="min-w-0 flex flex-col gap-5" aria-label="Semantic Autopilot">
       <p className="text-sm text-muted-foreground">
         Discover authorized schema metadata, review proposed definitions, and
         preview validation and regressions before publication.
@@ -260,7 +260,7 @@ function Review({
               ))}
             </ul>
           </div>
-          <ul className="mt-2 space-y-1 break-all text-xs text-muted-foreground">
+          <ul className="mt-2 break-all text-xs text-muted-foreground flex flex-col gap-1">
             {discovery.evidence.map((e) => (
               <li key={e.source}>
                 {e.source} · {e.method} · {e.digest}
@@ -292,7 +292,7 @@ function Review({
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={`${id}-name`}>Semantic name</Label>
           <Input
             id={`${id}-name`}
@@ -302,7 +302,7 @@ function Review({
           />
         </div>
         {kind === "dimension" && (
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-dataset`}>Dataset</Label>
             <Input
               id={`${id}-dataset`}
@@ -328,7 +328,7 @@ function Review({
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
+            <div className="flex flex-col gap-2">
               <Label htmlFor={`${id}-synonyms`}>
                 Synonyms, separated by commas
               </Label>
@@ -340,7 +340,7 @@ function Review({
             </div>
           </>
         ) : (
-          <div className="min-w-0 space-y-2 sm:col-span-2">
+          <div className="min-w-0 sm:col-span-2 flex flex-col gap-2">
             <Label htmlFor={`${id}-definition`}>
               Complete definition (JSON)
             </Label>
@@ -424,12 +424,12 @@ function Review({
           {error}
         </p>
       )}
-      <div className="space-y-3">
+      <div className="flex flex-col gap-3">
         <h4 className="font-medium">Pending proposals</h4>
         {pending.map((proposal) => (
           <div
             key={proposal.proposal_id}
-            className="space-y-2 rounded-md border p-3"
+            className="rounded-md border p-3 flex flex-col gap-2"
           >
             <ul className="text-sm">
               {proposal.details.changes.map((change, index) => (

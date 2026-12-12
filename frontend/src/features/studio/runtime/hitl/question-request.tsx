@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
-import { Loader2, SendHorizontal } from "lucide-react";
+import { SendHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HitlActions } from "./form-request";
 import type { HitlBodyProps } from "./registry";
 import type { QuestionRequest } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 /** A clarifying question: suggested answers as chips, and/or the user's own words. */
 export function QuestionBody({ request, submit, busy, titleId, onSkip }: HitlBodyProps<QuestionRequest>) {
@@ -37,7 +38,7 @@ export function QuestionBody({ request, submit, busy, titleId, onSkip }: HitlBod
               disabled={busy}
               onClick={() => void answer(choice)}
             >
-              {sending === choice ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : null}
+              {sending === choice ? <Spinner aria-hidden="true" className="size-3.5" /> : null}
               {choice}
             </Button>
           ))}
@@ -65,7 +66,7 @@ export function QuestionBody({ request, submit, busy, titleId, onSkip }: HitlBod
           />
           <Button type="submit" size="sm" disabled={busy || !text.trim()} aria-label="Send answer">
             {sending === text.trim() && sending ? (
-              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              <Spinner aria-hidden="true" className="size-3.5" />
             ) : (
               <SendHorizontal aria-hidden="true" className="size-3.5" />
             )}

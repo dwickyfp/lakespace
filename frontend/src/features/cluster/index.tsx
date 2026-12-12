@@ -164,7 +164,7 @@ export function ClusterMonitorPage() {
       }
       actions={
         <Button variant='outline' disabled={isRefreshing} onClick={refreshAll}>
-          <RefreshCw className={cn(isRefreshing && 'animate-spin')} />
+          <RefreshCw className={cn(isRefreshing && 'animate-spin motion-reduce:animate-none')} />
           Refresh
         </Button>
       }

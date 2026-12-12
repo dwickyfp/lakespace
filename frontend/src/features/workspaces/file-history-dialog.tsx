@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Editor, { type Monaco } from '@monaco-editor/react'
-import { Clock, FileCode, Loader2 } from 'lucide-react'
+import { Clock, FileCode } from 'lucide-react'
 import { api } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/context/theme-provider'
@@ -15,6 +15,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { applyLakeSpaceSqlTheme } from './monaco-theme'
 import { formatBytes, formatTimestamp } from './file-history-format'
 import type { FileVersion, FileVersionResponse, FileVersionsResponse } from './types'
+import { Spinner } from '@/components/ui/spinner'
 
 export type FileHistoryDialogProps = {
   open: boolean
@@ -145,7 +146,7 @@ export function FileHistoryDialog({
           <div className='col-span-3 flex min-h-0 flex-col border-r'>
             {loadingContent ? (
               <div className='flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground'>
-                <Loader2 aria-hidden='true' className='size-4 animate-spin' />
+                <Spinner aria-hidden='true' className='size-4' />
                 Loading version…
               </div>
             ) : selectedVersion === null ? (

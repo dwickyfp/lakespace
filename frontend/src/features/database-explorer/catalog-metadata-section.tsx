@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Loader2, Pencil, Plus, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Pencil, Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,6 +37,7 @@ import {
   type SecurableDetail,
   type SecurableSummary,
 } from './catalog-metadata-api'
+import { Spinner } from '@/components/ui/spinner'
 
 const NO_CLASSIFICATION = 'none'
 
@@ -71,7 +72,7 @@ export function TagList({
                 disabled={busy}
                 onClick={() => onRemove(tag.key)}
               >
-                <X className='h-3 w-3' />
+                <X />
               </button>
             )}
           </Badge>
@@ -91,7 +92,7 @@ function TagInput({ onAdd, busy, id }: { onAdd: (text: string) => void; busy?: b
     setText('')
   }
   return (
-    <div className='space-y-1'>
+    <div className='flex flex-col gap-1'>
       <div className='flex items-center gap-2'>
         <Input
           id={id}
@@ -110,7 +111,7 @@ function TagInput({ onAdd, busy, id }: { onAdd: (text: string) => void; busy?: b
           disabled={busy}
         />
         <Button type='button' variant='outline' size='sm' disabled={!parsed || busy} onClick={submit}>
-          <Plus className='me-1 h-3.5 w-3.5' />
+          <Plus />
           Add tag
         </Button>
       </div>
@@ -176,7 +177,7 @@ function ColumnMetadataDialog({
             Business metadata for this column. Access rules still decide who can read its values.
           </DialogDescription>
         </DialogHeader>
-        <div className='space-y-4 py-1'>
+        <div className='py-1 flex flex-col gap-4'>
           <div className='space-y-2'>
             <Label htmlFor='column-classification'>Classification</Label>
             <Select value={classification} onValueChange={setClassification}>
@@ -193,7 +194,7 @@ function ColumnMetadataDialog({
               </SelectContent>
             </Select>
           </div>
-          <div className='space-y-2'>
+          <div className='flex flex-col gap-2'>
             <Label htmlFor='column-comment'>Description</Label>
             <Textarea
               id='column-comment'
@@ -227,7 +228,7 @@ function ColumnMetadataDialog({
             Cancel
           </Button>
           <Button onClick={save} disabled={saving}>
-            {saving && <Loader2 className='me-2 h-4 w-4 animate-spin' />}
+            {saving && <Spinner className='size-4' />}
             Save
           </Button>
         </DialogFooter>
@@ -316,18 +317,18 @@ export function CatalogMetadataSection({
     <section aria-labelledby={`catalog-metadata-${object}`} className='rounded-xl border border-surface-border bg-surface-2 p-5'>
       {header}
       <div className='grid gap-x-6 gap-y-5 md:grid-cols-2'>
-        <div className='space-y-1.5 md:col-span-2'>
+        <div className='md:col-span-2 flex flex-col gap-1.5'>
           <div className='flex items-center gap-2'>
             <p className='text-sm text-muted-foreground'>Description</p>
             {data.can_edit && commentDraft === null && (
               <Button variant='ghost' size='sm' className='h-7 px-2' onClick={() => setEditingComment(data.comment ?? '')}>
-                <Pencil className='me-1 h-3.5 w-3.5' />
+                <Pencil />
                 Edit
               </Button>
             )}
           </div>
           {commentDraft !== null ? (
-            <div className='space-y-2'>
+            <div className='flex flex-col gap-2'>
               <Textarea
                 aria-label='Description'
                 value={commentDraft}
@@ -340,7 +341,7 @@ export function CatalogMetadataSection({
                   disabled={busy}
                   onClick={() => update.mutate(() => annotateSecurable(data, { comment: commentDraft.trim() || null }))}
                 >
-                  {busy && <Loader2 className='me-1.5 h-3.5 w-3.5 animate-spin' />}
+                  {busy && <Spinner className='size-3.5' />}
                   Save
                 </Button>
                 <Button size='sm' variant='outline' disabled={busy} onClick={() => setEditingComment(null)}>
@@ -382,10 +383,10 @@ export function CatalogMetadataSection({
           {lineage.isLoading ? (
             <LoadingLines rows={2} />
           ) : lineage.data && (lineage.data.upstream.length || lineage.data.downstream.length) ? (
-            <ul className='space-y-1 text-sm'>
+            <ul className='text-sm flex flex-col gap-1'>
               {lineage.data.upstream.map((node) => (
                 <li key={`up-${node.id}`} className='flex items-center gap-1.5'>
-                  <ArrowUp className='h-3.5 w-3.5 shrink-0 text-muted-foreground' aria-label='Reads from' />
+                  <ArrowUp className='size-3.5 shrink-0 text-muted-foreground' aria-label='Reads from' />
                   <span className='truncate font-mono text-xs'>{node.full_name}</span>
                   {node.node_kind === 'external_iceberg' && <span className='text-xs'>External Iceberg</span>}
                   {node.mapping && <span className='text-xs'>Mapped to {node.mapping.name.join('.')}</span>}
@@ -395,7 +396,7 @@ export function CatalogMetadataSection({
               ))}
               {lineage.data.downstream.map((node) => (
                 <li key={`down-${node.id}`} className='flex items-center gap-1.5'>
-                  <ArrowDown className='h-3.5 w-3.5 shrink-0 text-muted-foreground' aria-label='Feeds' />
+                  <ArrowDown className='size-3.5 shrink-0 text-muted-foreground' aria-label='Feeds' />
                   <span className='truncate font-mono text-xs'>{node.full_name}</span>
                   {node.node_kind === 'stage' && <span className='text-xs'>Stage</span>}
                   {node.status === 'dropped' && <Badge variant='outline'>Dropped</Badge>}
@@ -409,10 +410,10 @@ export function CatalogMetadataSection({
           )}
         </div>
 
-        <div className='space-y-2'>
+        <div className='flex flex-col gap-2'>
           <p className='text-sm text-muted-foreground'>Used by</p>
           {data.used_by.length ? (
-            <ul className='space-y-1 text-sm'>
+            <ul className='text-sm flex flex-col gap-1'>
               {data.used_by.map((link) => (
                 <li key={`${link.owner_type}-${link.owner_id}`}>
                   {link.label}
@@ -466,7 +467,7 @@ export function CatalogMetadataSection({
                           aria-label={`Edit metadata of column ${item.column_name}`}
                           onClick={() => setColumn(item)}
                         >
-                          <Pencil className='h-3.5 w-3.5' />
+                          <Pencil />
                         </Button>
                       </td>
                     )}

@@ -145,7 +145,7 @@ export function ObjectHeader({
     <div data-slot='object-header' className='flex flex-col gap-2 px-5 pt-3.5 pb-2.5'>
       <div className='flex min-h-7 flex-wrap items-center gap-2.5'>
         <IconTile icon={icon} tone={tone} />
-        <h1 className='flex min-w-0 flex-1 flex-wrap items-center gap-1 type-title-page'>
+        <h2 className='flex min-w-0 flex-1 flex-wrap items-center gap-1 type-title-page'>
           {parents.map((segment, index) => (
             <Fragment key={`${segment}-${index}`}>
               <span className='truncate text-muted-foreground'>{segment}</span>
@@ -156,7 +156,7 @@ export function ObjectHeader({
           ))}
           <span className='truncate text-foreground'>{name}</span>
           {badge ? <span className='ms-1 flex items-center'>{badge}</span> : null}
-        </h1>
+        </h2>
         <div className='flex shrink-0 items-center gap-2'>
           {hasMenu ? (
             <DropdownMenu>
@@ -234,12 +234,12 @@ export function DetailCard({
       {title ? (
         <div className='flex items-center gap-2'>
           <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
-            <h2 className='flex items-center gap-1.5 type-title-section text-foreground'>
+            <h3 className='flex items-center gap-1.5 type-title-section text-foreground'>
               {title}
               {count !== undefined ? (
                 <span className='rounded-full bg-muted px-1.5 type-caption text-ink-secondary tabular-nums'>{count}</span>
               ) : null}
-            </h2>
+            </h3>
             {description ? <p className='type-caption text-muted-foreground'>{description}</p> : null}
           </div>
           {right}

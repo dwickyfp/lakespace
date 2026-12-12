@@ -4,7 +4,7 @@ import { relativeUpdatedAt } from "./thread-time";
 import { GREETING } from "./greeting";
 import { DatavizGreeting } from "./dataviz/dataviz-greeting";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useMedia } from "./use-studio-size";
+import { useMedia, useStudioSize } from "./use-studio-size";
 import { PhoneSuggestedQuestions, suggestionIcon, suggestionSource, useSuggestedQuestions, type SuggestedQuestion } from "./studio-suggestions";
 import {
   memo,
@@ -1199,9 +1199,9 @@ export function StudioChat({
               </p>
             ) : agent && empty && creatingSkill ? (
               <div className="flex flex-col items-center gap-1 py-12 text-center">
-                <h1 className="type-title-document text-foreground">
+                <PageHeading className="type-title-document text-foreground">
                   Create a skill with Astro
-                </h1>
+                </PageHeading>
                 <p className="max-w-lg type-body text-muted-foreground">
                   Describe a task you repeat, what Astro should ask for, and how
                   the result should look. You can refine the draft here before
@@ -1224,9 +1224,9 @@ export function StudioChat({
             ) : phoneWelcome && (empty || !agent) ? (
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1 pt-4 pb-1">
-                  <h1 className="text-[24px] leading-[29px] font-medium tracking-[-0.5px] text-foreground">
+                  <PageHeading className="text-[24px] leading-[29px] font-medium tracking-[-0.5px] text-foreground">
                     <GreetingText displayName={displayName} />
-                  </h1>
+                  </PageHeading>
                   <p className="type-body text-muted-foreground">What would you like to work on?</p>
                 </div>
                 {!creatingSkill && agent && suggestions.length > 0 ? (
@@ -1626,10 +1626,10 @@ function Greeting({ displayName }: { displayName?: string | null }) {
   const name = greetingName(displayName);
   return (
     <div className="flex flex-col items-center gap-1 pt-6 pb-1 text-center">
-      <h1 className="type-title-document text-balance text-foreground">
+      <PageHeading className="type-title-document text-balance text-foreground">
         {GREETING[daypart]}
         {name ? `, ${name}` : ""}
-      </h1>
+      </PageHeading>
       <p className="type-body text-muted-foreground">What would you like to work on?</p>
     </div>
   );
@@ -1638,9 +1638,9 @@ function Greeting({ displayName }: { displayName?: string | null }) {
 function NoAgentState() {
   return (
     <div className="flex flex-col items-center gap-1 pt-6 text-center" role="status">
-      <h1 className="type-title-document text-foreground">
+      <PageHeading className="type-title-document text-foreground">
         You have no agent yet
-      </h1>
+      </PageHeading>
       <p className="max-w-lg type-body text-muted-foreground">
         LakeStudio chats through an agent. Create one, or ask an admin to share one with your role.
       </p>
@@ -1916,4 +1916,13 @@ function DropOverlay({ count }: { count: number }) {
       </span>
     </div>
   );
+}
+
+/**
+ * The chat's own title. It is the page's h1 on a wide screen; on a tablet or
+ * phone the Studio top bar already carries the page title as the h1.
+ */
+function PageHeading(props: React.ComponentProps<"h1">) {
+  const Tag = useStudioSize() === "wide" ? "h1" : "h2";
+  return <Tag {...props} />;
 }

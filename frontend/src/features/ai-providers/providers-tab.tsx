@@ -12,7 +12,6 @@ import {
   ChevronLeft,
   Cpu,
   KeyRound,
-  Loader2,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -79,6 +78,7 @@ import { api } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { DefaultModelControl } from './default-model-control'
 import { WebSearchKeyControl } from './web-search-key-control'
+import { Spinner } from '@/components/ui/spinner'
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -588,7 +588,7 @@ export function ProvidersTab({
                   onClick={handleTestConnection}
                   disabled={testing || !providerForm.endpoint.trim()}
                 >
-                  {testing ? <Loader2 className='animate-spin' /> : <Plug />}
+                  {testing ? <Spinner className='size-4' /> : <Plug />}
                   {testing ? 'Testing…' : 'Test connection'}
                 </Button>
                 {testResult ? (
@@ -1257,7 +1257,7 @@ export function ProvidersTab({
               </Button>
             ) : (
               <Button onClick={handleSaveProvider} disabled={submitting}>
-                {submitting && <Loader2 className='animate-spin' />}
+                {submitting && <Spinner className='size-3.5' />}
                 {providerEditMode === 'edit' ? 'Save changes' : 'Create provider'}
               </Button>
             )}
@@ -1441,7 +1441,7 @@ export function ProvidersTab({
               Cancel
             </Button>
             <Button onClick={handleSaveModel} disabled={submitting}>
-              {submitting && <Loader2 className='animate-spin' />}
+              {submitting && <Spinner className='size-3.5' />}
               {modelEditMode === 'edit' ? 'Save changes' : 'Create model'}
             </Button>
           </DialogFooter>
@@ -1473,7 +1473,7 @@ export function ProvidersTab({
               onClick={handleDelete}
               disabled={submitting}
             >
-              {submitting && <Loader2 className='animate-spin' />}
+              {submitting && <Spinner className='size-3.5' />}
               Delete
             </Button>
           </DialogFooter>

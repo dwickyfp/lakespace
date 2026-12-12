@@ -9,7 +9,6 @@ import { toast } from 'sonner'
 import {
   Cable,
   ListFilter,
-  Loader2,
   PanelLeftOpen,
   Plus,
   RefreshCw,
@@ -86,6 +85,7 @@ import type {
   TableDetailResponse,
   ViewDetailResponse,
 } from './types'
+import { Spinner } from '@/components/ui/spinner'
 
 /** An error's message for display, without the error class name. */
 function errorText(error: unknown): string | null {
@@ -278,7 +278,7 @@ function ResizableExplorerSidebar({
               disabled={busy}
               aria-label='Refresh'
             >
-              <RefreshCw className={cn('transition-transform', busy && 'animate-spin')} />
+              <RefreshCw className={cn('transition-transform', busy && 'animate-spin motion-reduce:animate-none')} />
             </Button>
           </div>
 
@@ -322,7 +322,7 @@ function ResizableExplorerSidebar({
           <div className='minimal-scrollbar -mx-1 min-h-0 flex-1 overflow-y-auto px-1'>
             {catalogsLoading ? (
               <div className='flex min-h-[240px] items-center justify-center'>
-                <Loader2 className='size-4 animate-spin text-muted-foreground' aria-label='Loading catalogs' />
+                <Spinner aria-label='Loading catalogs' className='size-4 text-muted-foreground' />
               </div>
             ) : catalogsError ? (
               <div role='alert' className='flex min-h-[200px] flex-col items-center justify-center gap-1 px-4 text-center'>
@@ -357,7 +357,7 @@ function ResizableExplorerSidebar({
 
             {dbLoading && activeDb && (
               <div className='flex items-center gap-2 px-2 py-1.5 type-caption text-muted-foreground'>
-                <Loader2 className='size-3 animate-spin' />
+                <Spinner className='size-3' />
                 Loading {activeDb}…
               </div>
             )}
@@ -1137,7 +1137,7 @@ export function DatabaseExplorerPage() {
               Cancel
             </Button>
             <Button onClick={handleCreateStage} disabled={!createStageName.trim() || createStageLoading}>
-              {createStageLoading ? <Loader2 className='animate-spin' /> : null}
+              {createStageLoading ? <Spinner className='size-3.5' /> : null}
               Create stage
             </Button>
           </DialogFooter>

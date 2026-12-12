@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { FilterChip } from './lake-kit'
+import { Separator } from '@/components/ui/separator'
 
 export type PeriodPreset =
   | 'hour'
@@ -235,7 +236,7 @@ export function DateRangeFilter({
             type='button'
             aria-label={`Clear ${label} filter`}
             onClick={() => onChange(null)}
-            className='inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
+            className='relative tap-area inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
           >
             <X aria-hidden='true' className='size-3' />
           </button>
@@ -275,7 +276,7 @@ export function DateRangeFilter({
               )
             })}
             <div className='flex h-[9px] items-center px-1'>
-              <div className='h-px w-full bg-border' />
+              <Separator />
             </div>
             <button
               type='button'

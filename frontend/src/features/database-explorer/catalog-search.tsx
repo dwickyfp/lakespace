@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Columns3, Database, Eye, FolderTree, Layers3, Loader2, Search, Table2 } from 'lucide-react'
+import { Columns3, Database, Eye, FolderTree, Layers3, Search, Table2 } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { parseCatalogQuery, searchCatalog, type SearchHit } from './catalog-metadata-api'
+import { Spinner } from '@/components/ui/spinner'
 
 const ICONS = {
   catalog: FolderTree,
@@ -77,7 +78,7 @@ export function CatalogSearch({ onSelect }: { onSelect: (hit: SearchHit) => void
 
   return (
     <div ref={wrapper} className='relative w-full max-w-md'>
-      <Search className='pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground' />
+      <Search className='pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground' />
       <Input
         role='combobox'
         aria-label='Search the catalog'
@@ -113,7 +114,7 @@ export function CatalogSearch({ onSelect }: { onSelect: (hit: SearchHit) => void
             <p className='px-3 py-2 text-sm text-muted-foreground'>Type at least two characters.</p>
           ) : pending || results.isLoading ? (
             <p className='flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground'>
-              <Loader2 className='h-3.5 w-3.5 animate-spin' />
+              <Spinner className='size-3.5' />
               Searching…
             </p>
           ) : results.error ? (
@@ -144,7 +145,7 @@ export function CatalogSearch({ onSelect }: { onSelect: (hit: SearchHit) => void
                       choose(hit)
                     }}
                   >
-                    <Icon className='mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground' />
+                    <Icon className='mt-0.5 size-3.5 shrink-0 text-muted-foreground' />
                     <div className='min-w-0 flex-1'>
                       <p className='truncate font-medium'>
                         {hit.column_name ?? hit.object_name ?? hit.database_name ?? hit.catalog_name}

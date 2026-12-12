@@ -19,6 +19,7 @@ import {
   type RecentType,
   type RecentWorkItem,
 } from "./home-data";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const typeMeta: Record<RecentType, { label: string; icon: LucideIcon }> = {
   query: { label: "SQL", icon: FileCode },
@@ -233,8 +234,8 @@ function SkeletonRows() {
       <div className="h-[30px] border-b border-border" />
       {Array.from({ length: 3 }).map((_, index) => (
         <div key={index} className="flex h-10 items-center gap-3 px-2.5">
-          <span className="h-2.5 w-48 animate-pulse rounded-xs bg-emphasis" />
-          <span className="ms-auto h-2 w-20 animate-pulse rounded-xs bg-muted" />
+          <Skeleton className="h-2.5 w-48 rounded-xs bg-emphasis" />
+          <Skeleton className="ms-auto h-2 w-20 rounded-xs" />
         </div>
       ))}
     </div>

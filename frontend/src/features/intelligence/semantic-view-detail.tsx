@@ -14,6 +14,7 @@ import { ContextInspector } from './context-inspector'
 import { AutopilotPanel } from './autopilot-panel'
 import { semanticViewsApi, type SemanticExpression,
   type SemanticPreview, type SemanticViewDetail, type SemanticVersion } from './semantic-views-api'
+import { cn } from '@/lib/utils'
 
 function expressionText(value: SemanticExpression | undefined): string {
   if (typeof value === 'string') return value
@@ -61,7 +62,7 @@ function DefinitionSection({ title, children, empty }: {
   children: React.ReactNode
   empty?: boolean
 }) {
-  return <section className='space-y-3 border-t pt-5' aria-label={title}>
+  return <section className='border-t pt-5 flex flex-col gap-3' aria-label={title}>
     <h3 className='text-sm font-medium'>{title}</h3>
     {empty ? <p className='text-sm text-muted-foreground'>None defined in this version.</p> : children}
   </section>
@@ -94,7 +95,7 @@ export function DefinitionDetail({ view, version }: {
 
     {!legacyReview ? <>
     <DefinitionSection title='Datasets and fields' empty={datasets.length === 0}>
-      <div className='space-y-4'>
+      <div className='flex flex-col gap-4'>
         {datasets.map((dataset) => <details key={dataset.name} open={datasets.length === 1} className='group min-w-0 rounded-xl border'>
           <summary className='flex cursor-pointer list-none flex-wrap items-start justify-between gap-2 bg-surface px-4 py-3 group-open:border-b'>
             <div className='min-w-0'>
@@ -219,8 +220,8 @@ function PreviewDetail({ result }: { result: SemanticPreview }) {
     ['Broken down by', planNames(plan.dimensions)],
     ['Filters', planNames(plan.filters ?? plan.named_filters)],
   ] as const
-  return <div className='space-y-4' aria-live='polite'>
-    <section className='space-y-2 rounded-xl border bg-surface-2 p-4 text-sm'>
+  return <div className='flex flex-col gap-4' aria-live='polite'>
+    <section className='rounded-xl border bg-surface-2 p-4 text-sm flex flex-col gap-2'>
       <h4 className='font-medium'>How this view would answer</h4>
       <dl className='grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]'>
         {answer.filter(([, names]) => names.length).map(([label, names]) => <div key={label} className='contents'>
@@ -230,7 +231,7 @@ function PreviewDetail({ result }: { result: SemanticPreview }) {
         {result.relationship_path.length ? <><dt className='text-muted-foreground'>Tables joined</dt><dd>{result.relationship_path.map((name) => name.replace(/_/g, ' ')).join(' → ')}</dd></> : null}
       </dl>
     </section>
-    {result.warnings.length ? <div className='rounded-xl border border-warning bg-warning/10 p-4 text-sm'><p className='font-medium'>Worth checking</p><ul className='mt-2 list-disc space-y-1 ps-5'>{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div> : null}
+    {result.warnings.length ? <div className='rounded-xl border border-warning bg-warning/10 p-4 text-sm'><p className='font-medium'>Worth checking</p><ul className='mt-2 list-disc ps-5 flex flex-col gap-1'>{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div> : null}
     <details className='rounded-xl border p-4 text-sm'>
       <summary className='cursor-pointer text-muted-foreground'>Technical details</summary>
       <section className='mt-3'><h4 className='text-sm font-medium'>Semantic plan</h4><pre className='mt-2 max-h-64 overflow-auto rounded-xl border bg-muted p-4 font-mono text-xs'>{JSON.stringify(result.semantic_plan, null, 2)}</pre></section>
@@ -301,7 +302,7 @@ export function SemanticViewDetailPanel({ view, version, onVersionCreated }: {
         event.preventDefault()
         if (question.trim()) previewMutation.mutate()
       }}>
-        <div className='min-w-0 flex-1 space-y-1.5'><Label htmlFor='semantic-question'>Business question</Label><Input id='semantic-question' value={question} onChange={(event) => setQuestion(event.target.value)} placeholder='Revenue by region last month' /></div>
+        <div className='min-w-0 flex-1 flex flex-col gap-1.5'><Label htmlFor='semantic-question'>Business question</Label><Input id='semantic-question' value={question} onChange={(event) => setQuestion(event.target.value)} placeholder='Revenue by region last month' /></div>
         <Button type='submit' disabled={!question.trim() || previewMutation.isPending}>Try question</Button>
       </form>
       {previewMutation.isPending ? <LoadingOverlay label='Working out the answer' /> : previewMutation.isError ?
@@ -324,7 +325,7 @@ export function SemanticViewDetailPanel({ view, version, onVersionCreated }: {
             <StatusBadge tone={quality.data.valid ? 'success' : 'danger'}>{quality.data.valid ? 'Ready to use' : 'Needs fixes'}</StatusBadge>
             <span className='text-sm text-muted-foreground'>{quality.data.valid ? 'Nothing blocks this version from going live' : 'Fix the problems below before it can go live'}</span>
           </div>
-          {quality.data.errors.length ? <section><h4 className='text-sm font-medium'>Problems</h4><ul className='mt-2 list-disc space-y-1 ps-5 text-sm text-destructive'>{quality.data.errors.map((error) => <li key={error}>{error}</li>)}</ul></section> : null}
+          {quality.data.errors.length ? <section><h4 className='text-sm font-medium'>Problems</h4><ul className='mt-2 list-disc ps-5 text-sm text-destructive flex flex-col gap-1'>{quality.data.errors.map((error) => <li key={error}>{error}</li>)}</ul></section> : null}
           {(() => {
             const ratios = Object.entries(COMPLETENESS).filter(([key]) => typeof quality.data.quality[key] === 'number')
             const examples = quality.data.quality.verified_query_count
@@ -332,9 +333,9 @@ export function SemanticViewDetailPanel({ view, version, onVersionCreated }: {
               <dl className='grid gap-x-8 gap-y-3 sm:grid-cols-2'>
                 {ratios.map(([key, label]) => {
                   const percent = Math.round(Number(quality.data.quality[key]) * 100)
-                  return <div key={key} className='space-y-1.5 text-sm'>
+                  return <div key={key} className='text-sm flex flex-col gap-1.5'>
                     <div className='flex justify-between gap-2'><dt>{label}</dt><dd className='tabular-nums text-muted-foreground'>{percent}%</dd></div>
-                    <div className='h-1 overflow-hidden rounded-full bg-muted' aria-hidden='true'><div className={`h-full rounded-full ${percent === 100 ? 'bg-success' : 'bg-muted-foreground/60'}`} style={{ width: `${percent}%` }} /></div>
+                    <div className='h-1 overflow-hidden rounded-full bg-muted' aria-hidden='true'><div className={cn('h-full rounded-full', percent === 100 ? 'bg-success' : 'bg-muted-foreground/60')} style={{ width: `${percent}%` }} /></div>
                   </div>
                 })}
                 {typeof examples === 'number' ? <div className='flex justify-between gap-2 text-sm'><dt>Approved examples</dt><dd className='tabular-nums text-muted-foreground'>{examples}</dd></div> : null}
@@ -351,7 +352,7 @@ export function SemanticViewDetailPanel({ view, version, onVersionCreated }: {
               groups.set(key, group)
             }
             return <DefinitionSection title='Suggestions to improve' empty={!groups.size}>
-              <ul className='divide-y rounded-xl border'>{[...groups.values()].map((group) => <li key={`${group.severity}-${group.message}`} className='space-y-1 px-4 py-3 text-sm'>
+              <ul className='divide-y rounded-xl border'>{[...groups.values()].map((group) => <li key={`${group.severity}-${group.message}`} className='px-4 py-3 text-sm flex flex-col gap-1'>
                 <div className='flex flex-wrap items-start gap-2'>
                   <StatusBadge tone={group.severity === 'error' ? 'danger' : group.severity === 'warning' ? 'warning' : 'neutral'}>{SEVERITY[group.severity] ?? group.severity}</StatusBadge>
                   <p className='min-w-0 flex-1'>{group.message}</p>
@@ -368,7 +369,7 @@ export function SemanticViewDetailPanel({ view, version, onVersionCreated }: {
         </>}
     </TabsContent>
     <TabsContent value='verified' className='mt-0 min-w-0'>
-      {verified.length ? <div className='divide-y rounded-xl border'>{verified.map((item, index) => <article key={item.verified_query_id ?? `${item.question}-${index}`} className='space-y-2 p-4'>
+      {verified.length ? <div className='divide-y rounded-xl border'>{verified.map((item, index) => <article key={item.verified_query_id ?? `${item.question}-${index}`} className='p-4 flex flex-col gap-2'>
         <h4 className='text-sm font-medium'>{item.question}</h4>
         {item.verified_by || item.tags?.length ? <p className='text-xs text-muted-foreground'>{[item.verified_by ? `Approved by ${item.verified_by}` : '', item.tags?.length ? `Tags: ${item.tags.join(', ')}` : ''].filter(Boolean).join(' · ')}</p> : null}
         <details className='text-xs'><summary className='cursor-pointer text-muted-foreground'>Technical details</summary>

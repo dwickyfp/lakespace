@@ -249,7 +249,7 @@ function KnowledgeReview({
           </Button>
         </div>
       )}
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${id}-note`}>Review evidence and reason</Label>
         <Textarea
           id={`${id}-note`}
@@ -401,7 +401,7 @@ function KnowledgeReview({
         <summary className="cursor-pointer">
           Evidence and revision history
         </summary>
-        <div className="mt-3 max-h-64 space-y-3 overflow-y-auto break-words">
+        <div className="mt-3 max-h-64 overflow-y-auto break-words flex flex-col gap-3">
           {evidence.isFetching ? (
             <p>Checking evidence…</p>
           ) : evidence.isError ? (

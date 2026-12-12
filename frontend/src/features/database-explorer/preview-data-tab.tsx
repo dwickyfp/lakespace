@@ -162,7 +162,7 @@ export function PreviewDataTab({
         onClick={() => setRefetchKey((key) => key + 1)}
         disabled={previewQuery.isFetching}
       >
-        <RefreshCw className={previewQuery.isFetching ? 'animate-spin' : undefined} />
+        <RefreshCw className={previewQuery.isFetching ? 'animate-spin motion-reduce:animate-none' : undefined} />
         Refresh
       </Button>
     </Toolbar>
@@ -282,7 +282,7 @@ function ColumnMenu({
         <button
           type='button'
           aria-label={`Options for ${name}`}
-          className='inline-flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
+          className='relative tap-area inline-flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
         >
           <Ellipsis className='size-3' />
         </button>

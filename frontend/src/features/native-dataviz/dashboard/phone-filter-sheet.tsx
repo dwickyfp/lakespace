@@ -8,6 +8,7 @@ import { cellLabel } from '../charts/chart-query'
 import { defaultValue, optionContext, shownOn, type FilterDefinition, type FilterValue } from './filter-model'
 import { pageVisuals, totalFor } from './filter-pane'
 import { PaneFilterControl, plural } from './filters'
+import { cn } from '@/lib/utils'
 
 type Values = Record<string, FilterValue>
 
@@ -56,9 +57,9 @@ export function PhoneFilterChips({ definition, pageId, values, crossFilters, onO
     {filters.length > 0 && <button type='button' className={chip} onClick={onOpen}><Funnel aria-hidden className='size-3.5 text-muted-foreground' />Filters ({filters.length})</button>}
     {filters.map(filter => <button key={filter.filter_id} type='button' className={chip} onClick={onOpen}
       aria-label={`${filter.title}: ${summary(filter, values[filter.filter_id])}`}>{summary(filter, values[filter.filter_id])}</button>)}
-    {crossFilters.map((cross, index) => <span key={`${cross.label}:${index}`} className={`${chip} border-transparent bg-selected pe-1 text-lake`}>
+    {crossFilters.map((cross, index) => <span key={`${cross.label}:${index}`} className={cn(chip, 'border-transparent bg-selected pe-1 text-lake')}>
       <MousePointerClick aria-hidden className='size-3.5' /><span className='max-w-48 truncate'>Selected · {cross.label}</span>
-      <button type='button' className='inline-flex size-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
+      <button type='button' className='relative tap-area inline-flex size-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
         aria-label={`Clear selection ${cross.label}`} onClick={() => onClearCross(index)}><X aria-hidden className='size-3.5' /></button>
     </span>)}
   </div>
@@ -124,7 +125,7 @@ export function PhoneFilterSheet({ definition, page, values, onValue, draft, can
               const parent = filter.depends_on?.[0]
               return <li key={filter.filter_id} className={index < filters.length - 1 ? 'h-14 border-b border-divider' : 'h-14'}>
                 <button type='button' onClick={() => setOpen(filter.filter_id)}
-                  className='flex h-full w-full items-center gap-3 rounded-sm px-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring'>
+                  className='flex size-full items-center gap-3 rounded-sm px-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring'>
                   <span className='flex min-w-0 flex-1 flex-col gap-px'>
                     <span className='truncate text-[14px] leading-5 font-medium text-foreground'>{filter.title}</span>
                     {parent && <span className='truncate text-xs leading-4 text-muted-foreground'>Narrows to the {titleOf(parent)}</span>}

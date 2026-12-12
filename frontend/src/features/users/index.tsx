@@ -1516,7 +1516,7 @@ export function Users() {
           </SheetHeader>
           <ScrollArea className="flex-1 px-4">
             {editingUser ? (
-              <div className="space-y-5 pb-6">
+              <div className="pb-6 flex flex-col gap-5">
                 <div className="rounded-xl border bg-muted/30 p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">
@@ -1543,7 +1543,7 @@ export function Users() {
                         Loading authentication...
                       </div>
                     ) : (
-                      <div className="mt-2 space-y-2 text-sm text-muted-foreground">
+                      <div className="mt-2 text-sm text-muted-foreground flex flex-col gap-2">
                         <div>
                           Mode:{" "}
                           {userDetail?.authentication.auth_mode ??
@@ -1568,7 +1568,7 @@ export function Users() {
                     <div className="text-sm font-medium">Granted SQL</div>
                     <div className="mt-2 max-h-32 overflow-auto text-xs text-muted-foreground">
                       {userDetail?.grants?.length ? (
-                        <div className="space-y-2">
+                        <div className="flex flex-col gap-2">
                           {userDetail.grants.map((grant) => (
                             <div
                               key={grant}
@@ -1585,8 +1585,8 @@ export function Users() {
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  <div className="space-y-2">
+                <div className="flex flex-col gap-4">
+                  <div className="flex flex-col gap-2">
                     <Label>Reset Password</Label>
                     <Input
                       type="password"
@@ -1666,7 +1666,7 @@ export function Users() {
                   </div>
 
                   <div className="grid gap-4 sm:grid-cols-3">
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2">
                       <Label>Max User Connections</Label>
                       <Input
                         type="number"
@@ -1684,7 +1684,7 @@ export function Users() {
                         disabled={editingUser.is_protected}
                       />
                     </div>
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2">
                       <Label>Catalog</Label>
                       <Input
                         value={userForm.catalog}
@@ -1701,7 +1701,7 @@ export function Users() {
                         disabled={editingUser.is_protected}
                       />
                     </div>
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2">
                       <Label>Database</Label>
                       <Input
                         value={userForm.database}
@@ -1720,7 +1720,7 @@ export function Users() {
                     </div>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="flex flex-col gap-2">
                     <Label>Session Properties</Label>
                     <Textarea
                       value={userForm.sessionProperties}
@@ -1765,7 +1765,7 @@ export function Users() {
               privileges and memberships.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label>Role Name</Label>
             <Input
               value={roleFormName}
@@ -1806,7 +1806,7 @@ export function Users() {
           </SheetHeader>
           <ScrollArea className="flex-1 px-4">
             {editingRole ? (
-              <div className="space-y-5 pb-6">
+              <div className="pb-6 flex flex-col gap-5">
                 <div className="rounded-xl border bg-muted/30 p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{editingRole.name}</span>
@@ -1837,7 +1837,7 @@ export function Users() {
                 ) : roleDetail ? (
                   <>
                     <div className="grid gap-4 xl:grid-cols-[1.1fr_0.9fr]">
-                      <div className="space-y-4">
+                      <div className="flex flex-col gap-4">
                         <div className="rounded-xl border p-4">
                           <div className="flex items-center gap-2 text-sm font-medium">
                             <UsersIcon className="size-4" />
@@ -1973,7 +1973,7 @@ export function Users() {
                           {roleDetail.members.parent_roles.length ? (
                             <>
                               <Separator className="my-4" />
-                              <div className="space-y-2">
+                              <div className="flex flex-col gap-2">
                                 <div className="text-sm font-medium">
                                   Granted Into Roles
                                 </div>
@@ -2106,7 +2106,7 @@ export function Users() {
                           ) : null}
 
                           {privilegeForm.scope === "CATALOG" ? (
-                            <div className="space-y-2">
+                            <div className="flex flex-col gap-2">
                               <Label>Catalog</Label>
                               <Input
                                 value={privilegeForm.catalog}
@@ -2291,7 +2291,7 @@ export function Users() {
 
                     <div className="rounded-xl border p-4">
                       <div className="text-sm font-medium">Raw Grants</div>
-                      <div className="mt-3 max-h-48 overflow-auto space-y-2 text-xs text-muted-foreground">
+                      <div className="mt-3 max-h-48 overflow-auto text-xs text-muted-foreground flex flex-col gap-2">
                         {roleDetail.grants.length ? (
                           roleDetail.grants.map((grant) => (
                             <div

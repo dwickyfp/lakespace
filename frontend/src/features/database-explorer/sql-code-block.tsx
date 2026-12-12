@@ -1,4 +1,5 @@
 import { highlightExplorerSql } from "./sql-highlighter";
+import { cn } from "@/lib/utils";
 
 export function SqlCodeBlock({
   source,
@@ -20,7 +21,7 @@ export function SqlCodeBlock({
   // Kit `code`: 18 px rows of Mono, a 36 px number column and a 16 px gutter.
   return (
     <div
-      className={`flex overflow-hidden rounded-xl border border-border bg-subtle type-mono leading-[18px] ${inset ? "px-3 py-2.5" : "py-3"}`}
+      className={cn("flex overflow-hidden rounded-xl border border-border bg-subtle type-mono leading-[18px]", inset ? "px-3 py-2.5" : "py-3")}
     >
       {numbers ? (
         <div aria-hidden className="w-9 shrink-0 text-right text-disabled select-none">
@@ -31,7 +32,7 @@ export function SqlCodeBlock({
       ) : null}
       <pre
         aria-label={`${label} syntax highlighted code`}
-        className={`sql-code-block hljs min-w-0 flex-1 overflow-x-auto ${numbers ? "ps-4 pe-4" : ""}`}
+        className={cn("sql-code-block hljs min-w-0 flex-1 overflow-x-auto", numbers ? "ps-4 pe-4" : "")}
       >
         {highlighted ? (
           <code dangerouslySetInnerHTML={{ __html: highlighted }} />

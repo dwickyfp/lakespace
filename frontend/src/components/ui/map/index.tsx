@@ -20,7 +20,8 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { X, Minus, Plus, Locate, Maximize, Loader2 } from "lucide-react";
+import { X, Minus, Plus, Locate, Maximize } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
 
 import { cn } from "@/lib/utils";
 import {
@@ -674,7 +675,7 @@ function MarkerContent({ children, className }: MarkerContentProps) {
 
 function DefaultMarkerIcon() {
   return (
-    <div className="relative h-4 w-4 rounded-full border-2 border-background bg-brand shadow-sm" />
+    <div className="relative size-4 rounded-full border-2 border-background bg-brand shadow-sm" />
   );
 }
 
@@ -1131,7 +1132,7 @@ function MapControls({
             disabled={waitingForLocation}
           >
             {waitingForLocation ? (
-              <Loader2 className="size-4 animate-spin" />
+              <Spinner className="size-4" />
             ) : (
               <Locate className="size-4" />
             )}

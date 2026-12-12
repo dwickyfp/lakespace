@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, CirclePause, Loader2, Power, RotateCcw } from "./icons";
+import { ChevronDown, CirclePause, Power, RotateCcw } from "./icons";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,8 @@ import { DOT, isLive, RUNTIME_STATE } from "./helpers";
 import type { RuntimeMetrics } from "./runtime-metrics";
 import type { NotebookEvent } from "./stream";
 import type { RuntimeInfo, RuntimeLimits } from "./types";
+import { Spinner } from "@/components/ui/spinner";
+import { Separator } from "@/components/ui/separator";
 
 const BADGE_TONE: Record<string, StatusTone> = {
   ready: "success",
@@ -185,7 +187,7 @@ function PackageList({
           variant="secondary"
           disabled={!ready || !!operation}
         >
-          {operation ? <Loader2 className="animate-spin" /> : null}
+          {operation ? <Spinner className="size-4" /> : null}
           {operation ? "Installing" : "Install"}
         </Button>
       </form>
@@ -377,7 +379,7 @@ export function RuntimeControl({
               </Button>
             </div>
             {/* Frame 03c: the divider sits inside the body padding. */}
-            <div className="h-px bg-border" />
+            <Separator />
             <PackageList notebookId={notebookId} ready={ready} packageEvents={packageEvents} />
           </div>
         </PopoverContent>

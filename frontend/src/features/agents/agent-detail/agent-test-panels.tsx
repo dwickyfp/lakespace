@@ -1,7 +1,7 @@
 import { formatDuration } from '@/lib/format'
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { CircleCheck, CircleX, LoaderCircle, Play, Plus, RotateCcw, X } from 'lucide-react'
+import { CircleCheck, CircleX, Play, Plus, RotateCcw, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -19,6 +19,7 @@ import {
   type TestTurn,
   type TrialInstructions,
 } from './agent-test-chat'
+import { Spinner } from '@/components/ui/spinner'
 
 function PanelHeader({
   eyebrow,
@@ -123,7 +124,7 @@ function StepRows({ turn }: { turn: TestTurn }) {
             ) : done ? (
               <CircleCheck aria-hidden='true' className='size-3.5 shrink-0 text-status-success' />
             ) : (
-              <LoaderCircle aria-hidden='true' className='size-3.5 shrink-0 animate-spin text-lake' />
+              <Spinner aria-hidden='true' className='size-3.5 shrink-0 text-lake' />
             )}
             <span className='min-w-0 flex-1 truncate type-body'>
               {tool.label}
@@ -135,7 +136,7 @@ function StepRows({ turn }: { turn: TestTurn }) {
       })}
       {writing ? (
         <li className='flex h-[34px] items-center gap-2 px-2.5'>
-          <LoaderCircle aria-hidden='true' className='size-3.5 shrink-0 animate-spin text-lake' />
+          <Spinner aria-hidden='true' className='size-3.5 shrink-0 text-lake' />
           <span className='type-body'>Writing the answer</span>
         </li>
       ) : null}

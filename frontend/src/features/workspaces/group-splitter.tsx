@@ -28,6 +28,8 @@ export function GroupSplitter({
   const [drag, setDrag] = useState<number | null>(null);
   // 02s: the hint sits beside the pointer along the splitter, not at its centre.
   const [pointerAt, setPointerAt] = useState<number | null>(null);
+  // Controlled for its whole life: the hint is hidden while a drag is on.
+  const [hintOpen, setHintOpen] = useState(false);
   const startRef = useRef<{ pointer: number; ratio: number } | null>(null);
   const space = Math.max(0, total - SPLITTER_SIZE);
   const at = drag ?? ratio;
@@ -59,7 +61,7 @@ export function GroupSplitter({
 
   return (
     <>
-      <Tooltip open={drag !== null ? false : undefined}>
+      <Tooltip open={hintOpen && drag === null} onOpenChange={setHintOpen}>
         <TooltipTrigger asChild>
           <div
             role="separator"

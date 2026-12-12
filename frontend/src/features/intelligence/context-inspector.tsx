@@ -119,7 +119,7 @@ function Inspector({
           setAfter("");
         }}
       >
-        <div className="min-w-0 flex-1 space-y-2">
+        <div className="min-w-0 flex-1 flex flex-col gap-2">
           <Label htmlFor={id}>Find a business concept</Label>
           <Input
             id={id}
@@ -202,7 +202,7 @@ function Inspector({
               ))}
             </ul>
             <h4 className="font-medium">Relationships</h4>
-            <ul className="space-y-2 text-sm">
+            <ul className="text-sm flex flex-col gap-2">
               {selectedGraph.edges.map((edge) => (
                 <li className="break-words" key={edge.id}>
                   {names.get(edge.source)} →{" "}

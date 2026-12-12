@@ -21,7 +21,7 @@ export function StageEmbeddingRoles({ providerId }: { providerId: string }) {
     },
   })
 
-  return <section className='space-y-2'>
+  return <section className='flex flex-col gap-2'>
     <Label htmlFor='stage-embedding-role'>Stage file embedding access</Label>
     <p className='type-caption text-muted-foreground'>These roles may send stage file text to this provider for indexing.</p>
     {grants.isLoading && <p role='status'>Loading roles…</p>}

@@ -125,7 +125,7 @@ export function SemanticBuilderPage() {
                   <p className='type-caption text-muted-foreground'>Choose a short name and explain what questions it should answer.</p>
                 </div>
                 <div className='grid gap-4 sm:grid-cols-2'>
-                  <div className='space-y-2'>
+                  <div className='flex flex-col gap-2'>
                     <Label htmlFor='m-name'>View name</Label>
                     <Input
                       id='m-name'
@@ -135,7 +135,7 @@ export function SemanticBuilderPage() {
                     />
                     <p className='text-xs text-muted-foreground'>Use letters, numbers, and underscores; start with a letter or underscore.</p>
                   </div>
-                  <div className='space-y-2'>
+                  <div className='flex flex-col gap-2'>
                     <Label htmlFor='m-desc'>Description</Label>
                     <Input
                       id='m-desc'
@@ -351,16 +351,16 @@ function DatasetCard({
       </div>
 
       {expanded ? (
-        <div className='space-y-3 p-3'>
+        <div className='p-3 flex flex-col gap-3'>
           <div className='grid gap-3 sm:grid-cols-2'>
-            <div className='space-y-1.5'>
+            <div className='flex flex-col gap-1.5'>
               <Label className='text-xs'>Dataset name</Label>
               <Input
                 value={dataset.name}
                 onChange={(e) => onUpdate({ name: e.target.value })}
               />
             </div>
-            <div className='space-y-1.5'>
+            <div className='flex flex-col gap-1.5'>
               <Label className='text-xs'>Primary key</Label>
               <Input
                 value={dataset.primaryKey}
@@ -370,7 +370,7 @@ function DatasetCard({
             </div>
           </div>
 
-          <div className='space-y-1.5'>
+          <div className='flex flex-col gap-1.5'>
             <Label className='text-xs'>Description</Label>
             <Input
               value={dataset.description}
@@ -384,7 +384,7 @@ function DatasetCard({
             <KeyRound className='size-3' />
             Fields ({dataset.fields.length})
           </div>
-          <div className='space-y-2'>
+          <div className='flex flex-col gap-2'>
             {dataset.fields.map((field) => (
               <div key={field.id} className='grid gap-2 sm:grid-cols-[1fr_1.4fr_auto]'>
                 <Input
@@ -469,7 +469,7 @@ function MetricsSection({
         </Button>
       </div>
       {metrics.length === 0 ? null : (
-        <div className='space-y-2'>
+        <div className='flex flex-col gap-2'>
           {metrics.map((metric) => (
             <div key={metric.id} className='grid gap-2 sm:grid-cols-[1fr_1.6fr_auto]'>
               <Input
@@ -545,7 +545,7 @@ function RelationshipsSection({
           For example, orders.customer_id = customers.customer_id.
         </p>
       ) : (
-        <div className='space-y-3'>
+        <div className='flex flex-col gap-3'>
           {relationships.map((rel) => (
             <div key={rel.id} className='grid gap-2 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]'>
               <Select value={rel.from} onValueChange={(v) => update(rel.id, { from: v })}>

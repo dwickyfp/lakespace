@@ -155,8 +155,8 @@ export function CustomToolEditorDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className='min-h-0 flex-1 space-y-8 overflow-y-auto px-6 py-6'>
-          <section aria-labelledby='ct-about' className='space-y-4'>
+        <div className='min-h-0 flex-1 overflow-y-auto px-6 py-6 flex flex-col gap-8'>
+          <section aria-labelledby='ct-about' className='flex flex-col gap-4'>
             <h3 id='ct-about' className='text-sm font-medium'>
               About
             </h3>
@@ -244,7 +244,7 @@ export function CustomToolEditorDialog({
             </fieldset>
           </section>
 
-          <section aria-labelledby='ct-params' className='space-y-3'>
+          <section aria-labelledby='ct-params' className='flex flex-col gap-3'>
             <div className='flex items-center justify-between gap-3'>
               <h3 id='ct-params' className='text-sm font-medium'>
                 Parameters
@@ -266,7 +266,7 @@ export function CustomToolEditorDialog({
                 {draft.parameters.map((param, i) => {
                   const label = param.name || `parameter ${i + 1}`
                   return (
-                    <li key={i} className='space-y-2 p-3'>
+                    <li key={i} className='p-3 flex flex-col gap-2'>
                       <div className='flex flex-wrap items-center gap-2'>
                         <Input
                           aria-label={`Parameter ${i + 1} name`}
@@ -327,7 +327,7 @@ export function CustomToolEditorDialog({
             )}
           </section>
 
-          <section aria-labelledby='ct-sql' className='space-y-3'>
+          <section aria-labelledby='ct-sql' className='flex flex-col gap-3'>
             <div className='flex items-center justify-between gap-3'>
               <h3 id='ct-sql' className='text-sm font-medium'>
                 SQL
@@ -343,7 +343,7 @@ export function CustomToolEditorDialog({
                 {'{{name}}'}
               </code>
             </p>
-            <ol className='space-y-2'>
+            <ol className='flex flex-col gap-2'>
               {draft.statements.map((statement, i) => (
                 <li key={i} className='flex items-start gap-2'>
                   <span

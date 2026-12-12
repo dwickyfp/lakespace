@@ -34,7 +34,7 @@ function AssistantRow({ children }: { children: React.ReactNode }) {
   return (
     <div
       data-assistant-open={open ? "true" : "false"}
-      className="flex h-full min-h-0 w-full"
+      className="flex size-full min-h-0"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto has-data-[layout=fixed]:overflow-hidden">
         {children}

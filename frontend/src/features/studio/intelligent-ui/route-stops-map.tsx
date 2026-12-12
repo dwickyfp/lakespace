@@ -159,7 +159,7 @@ export default function RouteStopsMap({
       aria-label="Routes"
       className="min-w-0 max-h-80 overflow-y-auto rounded-lg border border-border p-1 sm:h-80 sm:max-h-none"
     >
-      <ol className="space-y-1">
+      <ol className="flex flex-col gap-1">
         {routes.map((route, index) => {
           const open = activeKey === route.key;
           const first = rows[route.stops[0]?.row ?? -1] ?? {};
@@ -195,7 +195,7 @@ export default function RouteStopsMap({
                   </span>
                 </span>
                 {figures.length > 0 && (
-                  <dl className="mt-2 space-y-1 pl-6 text-xs">
+                  <dl className="mt-2 pl-6 text-xs flex flex-col gap-1">
                     {figures.map(([label, value]) => (
                       <div key={label} className="flex items-baseline gap-3">
                         <dt className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -210,7 +210,7 @@ export default function RouteStopsMap({
                 )}
               </button>
               {open && (
-                <ol className="mt-1 space-y-0.5 pb-1 pl-3 text-xs">
+                <ol className="mt-1 pb-1 pl-3 text-xs flex flex-col gap-0.5">
                   {route.stops.slice(0, LISTED_STOPS).map((stop, position) => (
                     <li key={stop.row}>
                       <button
@@ -307,7 +307,7 @@ export default function RouteStopsMap({
             onClose={() => setPopup(null)}
           >
             <p className="pr-10 text-sm font-medium">{popupStop.label}</p>
-            <dl className="mt-2 space-y-1 text-xs">
+            <dl className="mt-2 text-xs flex flex-col gap-1">
               {(options.popupFields ?? []).map((field) => (
                 <div key={field}>
                   <dt className="text-muted-foreground">{caption(field)}</dt>

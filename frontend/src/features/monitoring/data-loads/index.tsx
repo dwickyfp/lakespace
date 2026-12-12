@@ -294,7 +294,7 @@ export function MonitoringDataLoads() {
           disabled={loadsQuery.isFetching}
           onClick={() => void loadsQuery.refetch()}
         >
-          <RefreshCw className={cn(loadsQuery.isFetching && "animate-spin")} />
+          <RefreshCw className={cn(loadsQuery.isFetching && "animate-spin motion-reduce:animate-none")} />
           Refresh
         </Button>
       }
@@ -725,7 +725,7 @@ function LoadSheet({
                 </section>
               ) : null}
               {load.load_log && load.load_log.length > 0 ? (
-                <section className="space-y-2 border-t pt-3">
+                <section className="border-t pt-3 flex flex-col gap-2">
                   <h3 className="type-title-section text-foreground">Load log</h3>
                   <ul className="divide-y divide-border">
                     {load.load_log.map((entry) => (
@@ -759,7 +759,7 @@ function LoadSheet({
                 </section>
               ) : null}
               {load.error_msg && (
-                <section className="space-y-2 border-t pt-3">
+                <section className="border-t pt-3 flex flex-col gap-2">
                   <h3 className="type-title-section text-foreground">Recover</h3>
                   <p className="text-sm text-muted-foreground">
                     The cell value is unavailable in load history. Read the

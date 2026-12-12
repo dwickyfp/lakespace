@@ -2,8 +2,40 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeft, BarChart3, ChevronLeft, Ellipsis, Star, LayoutDashboard, CalendarClock, Check, Download, FileSpreadsheet, Filter, Hash, History, ImagePlus, Layers, Loader2, Magnet, MousePointerClick, Pencil, Plus, SquareFunction,
-  MessageSquare, Printer, Redo2, Funnel, Variable, RefreshCw, Share2, Sparkles, Table2, Trash2, Type, Undo2, Upload, Bookmark as BookmarkIcon,
+  ArrowLeft,
+  BarChart3,
+  ChevronLeft,
+  Ellipsis,
+  Star,
+  LayoutDashboard,
+  CalendarClock,
+  Check,
+  Download,
+  FileSpreadsheet,
+  Filter,
+  Hash,
+  History,
+  ImagePlus,
+  Layers,
+  Magnet,
+  MousePointerClick,
+  Pencil,
+  Plus,
+  SquareFunction,
+  MessageSquare,
+  Printer,
+  Redo2,
+  Funnel,
+  Variable,
+  RefreshCw,
+  Share2,
+  Sparkles,
+  Table2,
+  Trash2,
+  Type,
+  Undo2,
+  Upload,
+  Bookmark as BookmarkIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { StatusBadge } from '@/components/ui/status-badge'
@@ -83,6 +115,7 @@ import { ButtonPanel } from './button-panel'
 
 /** The id of the host top bar's action slot (LakeStudio on a tablet, M15). */
 import { HOST_ACTIONS_SLOT } from './host-slot'
+import { Spinner } from '@/components/ui/spinner'
 export { HOST_ACTIONS_SLOT }
 
 export type NativeDashboardContext = {
@@ -772,7 +805,7 @@ function Editor({ dashboardId, workspaceId, onBack, refreshToken, onContextChang
     </div>
   }
   if (!definition || !page) return <div role='status' aria-label='Loading dashboard' className='flex flex-1 items-center justify-center'>
-    <Loader2 className='size-5 motion-safe:animate-spin text-muted-foreground' />
+    <Spinner className='size-5 text-muted-foreground' />
   </div>
 
   const sources = datasets.data?.datasets ?? []

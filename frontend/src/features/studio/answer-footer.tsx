@@ -197,7 +197,7 @@ export function AnswerFooter({
                   aria-hidden="true"
                   className={cn(
                     "size-[13px]",
-                    reconsidering && Icon === RefreshCcw && "animate-spin",
+                    reconsidering && Icon === RefreshCcw && "animate-spin motion-reduce:animate-none",
                   )}
                 />
               </Button>
@@ -226,7 +226,7 @@ export function AnswerFooter({
             className="max-w-[calc(100vw-2rem)] space-y-3 text-sm"
           >
             <p className="font-medium">Answer details</p>
-            <dl className="space-y-2">
+            <dl className="flex flex-col gap-2">
               {model ? (
                 <div className="space-y-1">
                   <dt className="text-xs text-muted-foreground">Model</dt>

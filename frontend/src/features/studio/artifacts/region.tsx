@@ -29,6 +29,7 @@ import { AreaChip } from "./kit";
 import { menuIcon } from "./menu-icons";
 import { useMentionItems } from "../composer-menus";
 import { PhoneSheet } from "../phone-sheet";
+import { Separator } from "@/components/ui/separator";
 
 export const QUICK_ACTIONS: { label: string; icon: LucideIcon; prompt: string }[] = [
   { label: "Rewrite", icon: Pencil, prompt: "Rewrite this area." },
@@ -384,7 +385,7 @@ export function RegionContextMenu({
       </button>
       {items.map((item, index) =>
         item === null ? (
-          <div key={`d${index}`} role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <Separator key={`d${index}`} decorative={false} className="-mx-1 my-1 w-auto" />
         ) : (
           <button
             key={item.label}

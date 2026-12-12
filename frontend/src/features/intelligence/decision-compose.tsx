@@ -160,7 +160,7 @@ function DecisionWorkspace({ epoch, ...props }: Props & { epoch: number }) {
           {compatibility?.some((item) => !item.compatible) && (
             <ul
               aria-label="Unavailable scenarios"
-              className="space-y-2 text-sm text-muted-foreground"
+              className="text-sm text-muted-foreground flex flex-col gap-2"
             >
               {compatibility
                 .filter((item) => !item.compatible)
@@ -310,7 +310,7 @@ function DecisionForm({
   });
   return (
     <form
-      className="min-w-0 space-y-5"
+      className="min-w-0 flex flex-col gap-5"
       onSubmit={(event) => {
         event.preventDefault();
         create.mutate();
@@ -326,7 +326,7 @@ function DecisionForm({
         {resolved.unit ?? "Unspecified"}.
         {resolved.currency ? ` Currency: ${resolved.currency}.` : ""}
       </p>
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${id}-title`}>Decision title</Label>
         <Input
           id={`${id}-title`}
@@ -339,7 +339,7 @@ function DecisionForm({
         />
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={`${id}-start`}>Outcome period starts</Label>
           <Input
             id={`${id}-start`}
@@ -352,7 +352,7 @@ function DecisionForm({
           />
         </div>
         {definition.currency_required !== false && (
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-currency`}>Published metric currency</Label>
             <Input
               id={`${id}-currency`}
@@ -396,7 +396,7 @@ function DecisionForm({
           <legend className="px-1 text-sm font-medium">
             Option {index + 1}
           </legend>
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-description-${option.id}`}>
               Description
             </Label>

@@ -32,10 +32,13 @@ async function preview() {
     </QueryClientProvider>,
   );
   const roles = page.getByRole("combobox", { name: "Runs as" });
+  await expect.element(roles).toHaveTextContent("ANALYST");
+  await roles.click();
+  await expect.element(page.getByRole("listbox")).toBeVisible();
   expect(
-    Array.from((roles.element() as HTMLSelectElement).options, (o) => o.value),
+    page.getByRole("option").elements().map((option) => option.textContent),
   ).toEqual(actor.roles);
-  await roles.selectOptions("FINANCE_ETL");
+  await page.getByRole("option", { name: "FINANCE_ETL" }).click();
   await page.getByRole("button", { name: "Next" }).click();
   await page.getByRole("button", { name: "Next" }).click();
   await expect
@@ -108,4 +111,26 @@ it("submits the task with the confirmed session version and shows a governed ref
     sql: expect.stringContaining("CREATE TASK"),
   });
   expect(useAuthStore.getState().auth.user?.activeRole).toBe("FINANCE_ETL");
+});
+
+it("switches the schedule to a custom cron pattern from the Repeat menu", async () => {
+  await render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NewTask
+        close={() => {}}
+        seed={{ name: "daily_margin_refresh", sql: ["SELECT 1"] }}
+      />
+    </QueryClientProvider>,
+  );
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByRole("button", { name: "Next" }).click();
+  const repeat = page.getByRole("combobox", { name: "Repeat" });
+  await expect.element(repeat).toHaveTextContent("Every day");
+  await expect.element(page.getByRole("textbox", { name: "Cron pattern" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Mon" })).toBeVisible();
+  await repeat.click();
+  await page.getByRole("option", { name: "Custom pattern" }).click();
+  await expect.element(repeat).toHaveTextContent("Custom pattern");
+  await expect.element(page.getByRole("textbox", { name: "Cron pattern" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Mon" })).not.toBeInTheDocument();
 });

@@ -188,7 +188,7 @@ export function TaskTemplates({
               </button>
             ))}
           </nav>
-          <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="min-w-0 flex-1 flex flex-col gap-2.5">
             <Input
               aria-label="Search templates"
               placeholder="Search templates"

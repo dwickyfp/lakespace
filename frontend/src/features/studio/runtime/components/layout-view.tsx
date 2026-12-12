@@ -31,6 +31,7 @@ import { cellOf } from "./spec-chart";
 import type { LayoutBlock } from "./block";
 import { chartPosition } from "./chart-position";
 import { FIGURE_GRID, FigureTile, type Figure } from "./figure-tile";
+import { Skeleton } from "@/components/ui/skeleton";
 
 type PageContext = {
   /** The turn is stored, so draft charts can read their governed rows. */
@@ -80,10 +81,10 @@ function Page({ props, renderNode }: { props: Props; renderNode: (value: unknown
       </div>
       {renderNode(title ? children.slice(1) : props.children)}
       {streaming ? (
-        <div
+        <Skeleton
           role="status"
           aria-label="Composing the page"
-          className="h-20 rounded-lg bg-muted motion-safe:animate-pulse"
+          className="h-20 rounded-lg"
         />
       ) : null}
     </article>

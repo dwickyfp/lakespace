@@ -289,7 +289,7 @@ export function UserDetailPage({ username }: { username: string }) {
             </p>
           </section>
 
-          <section className="space-y-2 rounded-xl border border-border bg-surface px-4 py-3.5">
+          <section className="rounded-xl border border-border bg-surface px-4 py-3.5 flex flex-col gap-2">
             <h2 className="type-title-section">Danger zone</h2>
             <p className="type-caption text-muted-foreground">{detail.lock_revision == null ? LOCK_CUTOVER_NOTE : "Locking stops new sign-ins."}</p>
             <div className="flex gap-2"><Button size="sm" variant="outline"
@@ -408,7 +408,7 @@ export function UserDetailPage({ username }: { username: string }) {
               )}
             </TableCard>
             <SectionHeading title="Recent activity" />
-            {detail.recent_activity?.length ? <ul className="space-y-2">
+            {detail.recent_activity?.length ? <ul className="flex flex-col gap-2">
               {detail.recent_activity.map(item => <li key={item.event_time + item.label}
                 className="flex items-center gap-2.5 type-body">
                 <span aria-hidden="true" className="size-1.5 rounded-full bg-border" />

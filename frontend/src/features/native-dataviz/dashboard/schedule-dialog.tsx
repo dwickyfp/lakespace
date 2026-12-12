@@ -82,7 +82,7 @@ export function ScheduleDialog({ open, onOpenChange, dashboardId, pages, pageId 
         </DialogDescription>
       </DialogHeader>
 
-      <section aria-label='Current schedules' className='space-y-2'>
+      <section aria-label='Current schedules' className='flex flex-col gap-2'>
         {listing.isPending ? <p className='type-body text-muted-foreground'>Loading schedules…</p>
           : listing.isError ? <p className='type-body text-muted-foreground'>Schedules could not be loaded.</p>
             : !listing.data.length ? <p className='type-body text-muted-foreground'>Nothing is scheduled yet.</p>
@@ -133,7 +133,7 @@ export function ScheduleDialog({ open, onOpenChange, dashboardId, pages, pageId 
               <SelectItem key={value} value={String(value)}>{ordinal(value)}</SelectItem>)}</SelectContent>
           </Select>
         </div>}
-        <div className='space-y-1.5'>
+        <div className='flex flex-col gap-1.5'>
           <Label htmlFor='schedule-time' className='type-caption text-muted-foreground'>Time</Label>
           <Input id='schedule-time' type='time' step={60} value={time} onChange={event => setTime(event.target.value.slice(0, 5))} />
         </div>

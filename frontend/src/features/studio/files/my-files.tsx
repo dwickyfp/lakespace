@@ -618,7 +618,7 @@ function PreviewDrawer({
   const uploadedIn = file?.uploaded_in ?? null;
   return (
     <Drawer open={Boolean(fileId)} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <SheetContent showCloseButton={false} className="gap-0 rounded-[14px] sm:max-w-[560px] max-sm:inset-0 max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:border-0">
+      <SheetContent showCloseButton={false} className="gap-0 rounded-[14px] sm:max-w-[560px] max-sm:inset-0 max-sm:size-full max-sm:rounded-none max-sm:border-0">
         {/* M23: on a phone the file opens as its own page. */}
         <div className="flex h-[52px] shrink-0 items-center gap-1 border-b border-divider ps-1 pe-2 sm:hidden">
           <TapIcon label="Back to My files" onClick={onClose}>

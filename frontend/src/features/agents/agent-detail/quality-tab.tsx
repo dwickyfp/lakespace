@@ -475,7 +475,7 @@ function QualityWorkspace({
                 </p>
               )}
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="min-w-0 space-y-2">
+                <div className="min-w-0 flex flex-col gap-2">
                   <Label htmlFor={`${prefix}-latency`}>
                     Maximum latency (ms)
                   </Label>
@@ -501,7 +501,7 @@ function QualityWorkspace({
                   />
                 </div>
                 {qualityCountBudgets.map(([count, name]) => (
-                  <div key={count} className="min-w-0 space-y-2">
+                  <div key={count} className="min-w-0 flex flex-col gap-2">
                     <Label htmlFor={`${prefix}-limit-${count}`}>
                       Maximum {name.toLowerCase()}
                     </Label>
@@ -853,7 +853,7 @@ function MonitoringForm({
         Enable production scoring
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={`${id}-rate`}>Sampling fraction (0 to 1)</Label>
           <Input
             id={`${id}-rate`}
@@ -866,7 +866,7 @@ function MonitoringForm({
             onChange={(event) => setRate(event.target.value)}
           />
         </div>
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={`${id}-max`}>Maximum traces per run</Label>
           <Input
             id={`${id}-max`}
@@ -933,7 +933,7 @@ function ProposalList({ agentId, epoch }: { agentId: string; epoch: number }) {
     },
   });
   return (
-    <section className="space-y-3">
+    <section className="flex flex-col gap-3">
       <h2 className="type-title-section">Suggested fixes</h2>
       <p className="text-sm text-muted-foreground">
         Fixes LakeSpace worked out from failed tests. Accept one and it becomes a

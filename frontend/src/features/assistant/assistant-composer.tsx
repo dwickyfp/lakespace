@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, AtSign, FileCode, FileSpreadsheet, FileText, ImageIcon, LoaderCircle, Paperclip, X } from "lucide-react";
+import { ArrowUp, AtSign, FileCode, FileSpreadsheet, FileText, ImageIcon, Paperclip, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import hljs from "highlight.js/lib/core";
 import sqlLanguage from "highlight.js/lib/languages/sql";
@@ -17,6 +17,7 @@ import {
 import { uploadAttachment } from "./upload-client";
 import type { SentFile } from "./stream-client";
 import { showAttachmentInEditor, type AttachedQuery } from "./query-attach";
+import { Spinner } from "@/components/ui/spinner";
 
 /** A picked file: uploading, uploaded (it has an id to send) or failed (A7). */
 type ComposerFile = {
@@ -489,10 +490,7 @@ export function AssistantComposer({
                     {file.error ? (
                       <FileText aria-hidden="true" className="size-3 shrink-0 text-status-danger" />
                     ) : !file.uploadId ? (
-                      <LoaderCircle
-                        aria-hidden="true"
-                        className="size-3 shrink-0 animate-spin text-lake motion-reduce:animate-none"
-                      />
+                      <Spinner aria-hidden="true" className="size-3 shrink-0 text-lake" />
                     ) : file.mediaType.startsWith("image/") ? (
                       <ImageIcon aria-hidden="true" className="size-3 shrink-0 text-lake" />
                     ) : /\.(xlsx|csv|tsv)$/i.test(file.name) ? (

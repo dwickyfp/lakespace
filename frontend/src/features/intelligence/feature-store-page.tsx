@@ -133,7 +133,7 @@ function EntityChip({ value, onChange, entities }: {
         </PopoverContent>
       </Popover>
       <button type='button' aria-label='Clear the entity filter' onClick={() => onChange('')}
-        className='relative inline-flex size-3 items-center justify-center rounded-xs text-muted-foreground outline-none after:absolute after:-inset-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
+        className='relative inline-flex size-3 items-center justify-center rounded-xs text-muted-foreground outline-none after:absolute after:-inset-1 pointer-coarse:after:-inset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
         <X aria-hidden='true' className='size-3' />
       </button>
     </span>

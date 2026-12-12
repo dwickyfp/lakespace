@@ -47,6 +47,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { columnKind, type ColumnKind } from "./result-format";
 import type { QueryResponse } from "./types";
+import { Separator } from "@/components/ui/separator";
 
 const CHART_TYPES = [
   { value: "column", label: "Column chart", icon: ChartColumn },
@@ -626,7 +627,7 @@ export const ChartVisualization = memo(function ChartVisualization({
                 })}
               </div>
             </Group>
-            <hr className="border-divider" />
+            <Separator className="bg-divider" />
             <Group label="X axis" right={grain ?? undefined}>
               <ColumnSelect label="X axis" value={xCol} columns={columns} kindOf={kindOf} onChange={setXCol} />
             </Group>
@@ -732,7 +733,7 @@ export const ChartVisualization = memo(function ChartVisualization({
                 </Select>
               </div>
             </Group>
-            <hr className="border-divider" />
+            <Separator className="bg-divider" />
             <Toggle label="Stack bars" checked={stacked} onChange={setStacked} disabled={!["column", "bar", "area"].includes(chartType) || model.series.length < 2} />
             <Toggle label="Value labels" checked={valueLabels} onChange={setValueLabels} disabled={chartType === "pie" || chartType === "scatter"} />
           </div>
