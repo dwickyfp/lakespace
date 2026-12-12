@@ -11,7 +11,6 @@ import {
   Database,
   Ellipsis,
   GripVertical,
-  LoaderCircle,
   MessageSquare,
   Minus,
   Play,
@@ -36,6 +35,7 @@ import { formatDuration } from "./helpers";
 import { CellOutputs } from "./outputs";
 import type { CellOutput, CellKind, NotebookCell, SqlEngine } from "./types";
 import type { CellRun } from "./use-notebook";
+import { Spinner } from "@/components/ui/spinner";
 
 const KIND_LABEL: Record<CellKind, string> = {
   python: "Python",
@@ -78,7 +78,7 @@ function statusLine(cell: NotebookCell, run: CellRun | undefined, stale: boolean
     case "running":
       return (
         <span className="inline-flex items-center gap-1">
-          <LoaderCircle aria-hidden className="size-3 animate-spin" />
+          <Spinner aria-hidden className="size-3" />
           Running
           {run.startedAt ? (
             <>

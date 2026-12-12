@@ -19,7 +19,7 @@ export function DatasetParameterDeclarations({ drafts, disabled, onChange }: {
     onChange(drafts.map(draft => draft.key === key ? { ...draft, ...changes } : draft))
   }
   return <section aria-labelledby={headingId} className='min-w-0 space-y-3 rounded-md border p-3'>
-    <div className='space-y-1'>
+    <div className='flex flex-col gap-1'>
       <h4 id={headingId} className='type-body-medium'>Parameters</h4>
       <p className='type-caption text-muted-foreground'>
         Declare each named value the query uses, such as <code className='font-mono'>:region</code>. You supply the values when you preview the dataset.
@@ -45,7 +45,7 @@ function DeclarationRow({ draft, position, disabled, onChange, onRemove }: {
   return <fieldset disabled={disabled} className='min-w-0 space-y-3 border-t pt-3'>
     <legend className='sr-only'>{label}</legend>
     <div className='grid min-w-0 gap-3 sm:grid-cols-2'>
-      <div className='min-w-0 space-y-1'>
+      <div className='min-w-0 flex flex-col gap-1'>
         <Label htmlFor={ids.name}>Parameter name</Label>
         <Input id={ids.name} value={draft.name} maxLength={64} autoComplete='off' spellCheck={false}
           className='h-11 font-mono sm:h-9' onChange={event => onChange({ name: event.target.value })} />
@@ -60,12 +60,12 @@ function DeclarationRow({ draft, position, disabled, onChange, onRemove }: {
         </Select>
       </div>
       {draft.type === 'decimal' && <div className='grid min-w-0 grid-cols-2 gap-3 sm:col-span-2'>
-        <div className='min-w-0 space-y-1'>
+        <div className='min-w-0 flex flex-col gap-1'>
           <Label htmlFor={ids.precision}>Precision</Label>
           <Input id={ids.precision} value={draft.precision} inputMode='numeric' maxLength={2}
             className='h-11 sm:h-7' onChange={event => onChange({ precision: event.target.value })} />
         </div>
-        <div className='min-w-0 space-y-1'>
+        <div className='min-w-0 flex flex-col gap-1'>
           <Label htmlFor={ids.scale}>Scale</Label>
           <Input id={ids.scale} value={draft.scale} inputMode='numeric' maxLength={2}
             className='h-11 sm:h-7' onChange={event => onChange({ scale: event.target.value })} />

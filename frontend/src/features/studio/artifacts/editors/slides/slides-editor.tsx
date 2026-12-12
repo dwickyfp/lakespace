@@ -130,7 +130,7 @@ function ElementView({ el, scale, theme, editing, onText, ghost }: {
   if (el.type === "shape") return <div className={cn("h-full w-full border border-border bg-subtle", el.shape === "ellipse" ? "rounded-full" : "rounded-[4px]")} />;
   if (el.type === "table") {
     return (
-      <table className="h-full w-full border-collapse type-caption">
+      <table className="size-full border-collapse type-caption">
         <tbody>{el.rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c} className={cn("border border-border px-1.5", r === 0 && "type-caption-medium bg-subtle")}>{cell}</td>)}</tr>)}</tbody>
       </table>
     );

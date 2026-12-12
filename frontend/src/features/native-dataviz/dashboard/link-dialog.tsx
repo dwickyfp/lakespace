@@ -86,7 +86,7 @@ export function LinkDialog({ open, onOpenChange, dashboardId, widgetId, chart, e
           People only see it if they can open that dashboard.
         </DialogDescription>
       </DialogHeader>
-      {!source ? <p className='type-body text-muted-foreground'>This chart has no single grouping to link from.</p> : <div className='space-y-4'>
+      {!source ? <p className='type-body text-muted-foreground'>This chart has no single grouping to link from.</p> : <div className='flex flex-col gap-4'>
         <div className='space-y-1.5'>
           <Label htmlFor='link-target' className='type-caption text-muted-foreground'>Dashboard to open</Label>
           <Select value={target} onValueChange={value => { setTarget(value); setField('') }}>
@@ -106,7 +106,7 @@ export function LinkDialog({ open, onOpenChange, dashboardId, widgetId, chart, e
             {sourceName ? `Its values should match this chart's ${humanize(sourceName).toLowerCase()} values.` : 'Its values should match the values this chart groups by.'}
           </p>
         </div>
-        <div className='space-y-1.5'>
+        <div className='flex flex-col gap-1.5'>
           <Label htmlFor='link-label' className='type-caption text-muted-foreground'>Menu label</Label>
           <Input id='link-label' value={label} maxLength={120} placeholder={chosen ? `Open ${chosen.title}` : 'Open the linked dashboard'}
             onChange={event => setLabel(event.target.value)} />

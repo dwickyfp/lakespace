@@ -45,7 +45,7 @@ export function QualityProposalReview({
       </div>
     );
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 flex flex-col gap-3">
       {!!proposal.patches?.length && (
         <div className="space-y-2">
           <Label htmlFor={`${id}-patch`}>Suggested change</Label>
@@ -62,7 +62,7 @@ export function QualityProposalReview({
             </SelectContent>
           </Select>
           {patch && (
-            <div className="space-y-2 text-sm">
+            <div className="text-sm flex flex-col gap-2">
               <p className="text-muted-foreground">
                 Applying it creates a draft from version{" "}
                 <span className="font-mono">{patch.base_revision.slice(0, 8)}</span>.

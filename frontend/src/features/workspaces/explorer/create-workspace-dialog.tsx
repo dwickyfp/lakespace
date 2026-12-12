@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Info, KeyRound, Loader2, Lock, Search, Users, X } from "../icons";
+import { Info, KeyRound, Lock, Search, Users, X } from "../icons";
 import { toast } from "sonner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import { studioApi } from "@/features/agents/api";
 import { roleMembersLabel, shareKey, shareName, workspaceApi, type WorkspaceShare, type WorkspaceSpace } from "./api";
+import { Spinner } from "@/components/ui/spinner";
 
 const ACCESS: Record<WorkspaceShare["permission"], string> = { view: "Can view", edit: "Can edit" };
 
@@ -340,7 +341,7 @@ export function CreateWorkspaceDialog({
             Cancel
           </Button>
           <Button type="submit" form="create-workspace" disabled={!name.trim() || saving}>
-            {saving ? <Loader2 className="animate-spin" /> : null}
+            {saving ? <Spinner className="size-3.5" /> : null}
             Create workspace
           </Button>
         </DialogFooter>

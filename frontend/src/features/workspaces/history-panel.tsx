@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { FileCode2, Loader2, RotateCcw, X } from "./icons";
+import { FileCode2, RotateCcw, X } from "./icons";
 import { ListFilter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { diffLines } from "@/features/assistant/query-attach";
 import type { WorkspaceSpace } from "./explorer/api";
 import type { FileVersion, FileVersionResponse, FileVersionsResponse, WorkspaceEntry, WorkspaceEvent } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 /** A saved version picked in the History panel, shown read-only in the editor. */
 export type PastVersion = {
@@ -382,7 +383,7 @@ export function HistoryPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {loading && !items.length ? (
           <div className="flex h-24 items-center justify-center text-muted-foreground">
-            <Loader2 aria-label="Loading history" className="size-4 animate-spin" />
+            <Spinner aria-label="Loading history" className="size-4" />
           </div>
         ) : !items.length ? (
           <p className="px-2 py-6 text-center type-body text-muted-foreground">
@@ -529,7 +530,7 @@ export function VersionBar({
       </Button>
       {canRestore ? (
         <Button size="sm" variant="secondary" disabled={restoring} onClick={onRestore}>
-          {restoring ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+          {restoring ? <Spinner className="size-4" /> : <RotateCcw />}
           Restore
         </Button>
       ) : null}

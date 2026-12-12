@@ -162,7 +162,7 @@ export function PreviewDataTab({
         onClick={() => setRefetchKey((key) => key + 1)}
         disabled={previewQuery.isFetching}
       >
-        <RefreshCw className={previewQuery.isFetching ? 'animate-spin' : undefined} />
+        <RefreshCw className={previewQuery.isFetching ? 'animate-spin motion-reduce:animate-none' : undefined} />
         Refresh
       </Button>
     </Toolbar>

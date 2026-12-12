@@ -171,12 +171,12 @@ function CreateDataset({ dashboardId, dashboardRevision, securityEpoch, onSaved,
   </div>
 
   return <section aria-label='Add dataset' className='min-w-0 space-y-4'>
-    <div className='space-y-1'>
+    <div className='flex flex-col gap-1'>
       <h3 className='type-title-section'>Add dataset</h3>
       <p className='type-body text-muted-foreground'>Choose a source and inspect its columns. Saving adds the dataset to this dashboard.</p>
       {activeRole && <p className='break-words type-caption text-muted-foreground'>Current role: {activeRole}</p>}
     </div>
-    <div className='space-y-1'>
+    <div className='flex flex-col gap-1'>
       <Label htmlFor={titleId}>Dataset name</Label>
       <Input id={titleId} value={title} maxLength={256} disabled={locked}
         onChange={event => setTitle(event.target.value)} className='h-11 sm:h-7' />

@@ -36,7 +36,7 @@ function ObjectPicker({ disabled, onSelect, securityEpoch }: PickerProps & { sec
   ]
   const names = [...new Set(relations.map(item => item.name))].sort((a, b) => a.localeCompare(b))
 
-  return <div className='min-w-0 space-y-3'>
+  return <div className='min-w-0 flex flex-col gap-3'>
     <div className='grid gap-3 sm:grid-cols-2'>
       <div className='min-w-0 space-y-1'>
         <p className='type-body'>Database</p>

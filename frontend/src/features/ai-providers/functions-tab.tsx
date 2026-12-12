@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -58,6 +57,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
+import { Spinner } from '@/components/ui/spinner'
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -500,7 +500,7 @@ export function FunctionsTab() {
         action={
           failedCount > 0 ? (
             <Button variant='outline' size='sm' onClick={handleRegisterUDFs} disabled={registering}>
-              {registering ? <Loader2 className='animate-spin' /> : <RefreshCw />}
+              {registering ? <Spinner className='size-4' /> : <RefreshCw />}
               Register all
             </Button>
           ) : undefined
@@ -623,7 +623,7 @@ export function FunctionsTab() {
           // The warning callout above already offers Register all after a failure.
           failedCount > 0 ? undefined : (
             <Button variant='ghost' onClick={handleRegisterUDFs} disabled={registering}>
-              {registering ? <Loader2 className='animate-spin' /> : <RefreshCw />}
+              {registering ? <Spinner className='size-3.5' /> : <RefreshCw />}
               Register all
             </Button>
           )
@@ -775,9 +775,9 @@ export function FunctionsTab() {
                 : 'Map an LLM function type (e.g. Complete, Sentiment) to a specific provider and model. This registers a SQL UDF.'}
             </DialogDescription>
           </DialogHeader>
-          <div className='space-y-4 py-2'>
+          <div className='py-2 flex flex-col gap-4'>
             <div className='grid grid-cols-2 gap-4'>
-              <div className='space-y-2'>
+              <div className='flex flex-col gap-2'>
                 <Label htmlFor='alias-name'>Alias name</Label>
                 <Input
                   id='alias-name'
@@ -872,7 +872,7 @@ export function FunctionsTab() {
               </div>
             </div>
 
-            <div className='space-y-2'>
+            <div className='flex flex-col gap-2'>
               <Label htmlFor='alias-prompt'>System prompt (optional)</Label>
               <Textarea
                 id='alias-prompt'
@@ -889,7 +889,7 @@ export function FunctionsTab() {
               />
             </div>
 
-            <div className='space-y-2'>
+            <div className='flex flex-col gap-2'>
               <Label htmlFor='alias-params'>
                 Default params (JSON, optional)
               </Label>
@@ -930,7 +930,7 @@ export function FunctionsTab() {
             </Button>
             <Button onClick={handleSaveAlias} disabled={submitting}>
               {submitting && (
-                <Loader2 className='mr-2 size-3.5 animate-spin' />
+                <Spinner className='size-3.5' />
               )}
               {aliasEditMode === 'edit' ? 'Save changes' : 'Create alias'}
             </Button>
@@ -965,7 +965,7 @@ export function FunctionsTab() {
               disabled={submitting}
             >
               {submitting && (
-                <Loader2 className='mr-2 size-3.5 animate-spin' />
+                <Spinner className='size-3.5' />
               )}
               Delete
             </Button>

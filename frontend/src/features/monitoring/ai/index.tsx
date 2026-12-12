@@ -1058,7 +1058,7 @@ export function MonitoringAI() {
             >
               <RefreshCw
                 aria-hidden="true"
-                className={cn(query.isFetching && "animate-spin")}
+                className={cn(query.isFetching && "animate-spin motion-reduce:animate-none")}
               />
               {query.isFetching ? "Refreshing" : "Refresh"}
             </Button>

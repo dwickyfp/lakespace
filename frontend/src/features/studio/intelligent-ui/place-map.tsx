@@ -96,7 +96,7 @@ export default function PlaceMap({ title, places, routes, unavailable, optimized
           </span>
         </button>
       ))}
-      <ol className="mt-auto space-y-0.5 px-3 pb-1 text-xs text-muted-foreground" aria-label="Stops in order">
+      <ol className="mt-auto px-3 pb-1 text-xs text-muted-foreground flex flex-col gap-0.5" aria-label="Stops in order">
         {places.map((place, index) => (
           <li key={`${place.label}-${index}`} className="flex gap-2">
             <span className="w-4 shrink-0 text-right tabular-nums">{index + 1}</span>

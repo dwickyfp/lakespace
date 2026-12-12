@@ -1868,7 +1868,7 @@ function StepPanels({
         ) : null}
         <Panel title="Validation warnings" defaultOpen={warnings.length > 0} right={warnings.length ? String(warnings.length) : "None"}>
           {warnings.length ? (
-            <ul className="list-disc space-y-1 ps-4 type-body">
+            <ul className="list-disc ps-4 type-body flex flex-col gap-1">
               {warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}

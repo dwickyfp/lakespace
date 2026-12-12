@@ -19,7 +19,6 @@ import {
   Eye,
   EyeOff,
   History,
-  LoaderCircle,
   Maximize2,
   Pencil,
   RotateCcw,
@@ -60,6 +59,7 @@ import { ConfinedArea, MarkedArea, PhoneRegionSheet, RegionContextMenu, RegionPo
 import { ReviewDrawer, when, type DrawerTab } from "./review-drawer";
 import { ShareDialog } from "./share-dialog";
 import { handOffToChat } from "../studio-handoff";
+import { Spinner } from "@/components/ui/spinner";
 
 export type ArtifactLayout = "panel" | "page" | "phone";
 
@@ -178,7 +178,7 @@ function ActivityBar({
   const paused = activity.state === "paused";
   return (
     <Bar tone={paused ? "warning" : "lake"}>
-      {paused ? <CirclePause aria-hidden="true" className="text-status-warning" /> : <LoaderCircle aria-hidden="true" className="animate-spin text-lake" />}
+      {paused ? <CirclePause aria-hidden="true" className="text-status-warning" /> : <Spinner aria-hidden="true" className="size-3.5 text-lake" />}
       <span className={cn("type-body-medium", paused ? "text-status-warning" : "text-lake-strong")}>
         {paused ? "Astro paused" : "Astro is editing"}
       </span>

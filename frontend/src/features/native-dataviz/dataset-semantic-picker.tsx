@@ -102,7 +102,7 @@ function SemanticFields({ viewId, version, disabled, onSelect }: Props & {
     } : null)
   }
 
-  return <div className='space-y-3'>
+  return <div className='flex flex-col gap-3'>
     <p className='type-body text-muted-foreground'>Published version {version.version}. Choose at least one metric; dimensions define the breakdown.</p>
     <Input aria-label='Search semantic fields' value={search} disabled={disabled}
       placeholder='Search metrics, dimensions and filters' onChange={event => setSearch(event.target.value)} />

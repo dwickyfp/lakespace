@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Lightbulb, LoaderCircle } from "lucide-react";
+import { ChevronDown, ChevronRight, Lightbulb } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { TranscriptMessage } from "./use-assistant-transcript";
+import { Spinner } from "@/components/ui/spinner";
 
 /** Elapsed milliseconds in the shared format: "6 s", "1m 04s". */
 export function formatSeconds(ms: number): string {
@@ -85,7 +86,7 @@ export function ThinkingBlock({
         )}
       >
         {live ? (
-          <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-lake motion-reduce:animate-none max-sm:size-4" />
+          <Spinner aria-hidden="true" className="size-3.5 shrink-0 text-lake max-sm:size-4" />
         ) : (
           <>
             <Lightbulb aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground max-sm:hidden" />

@@ -45,6 +45,7 @@ import { ROW_PX, type CanvasPoint, type Collaborator } from './presence'
 import { PresenceCursors } from './presence-ui'
 import { AstroPointer, type AstroActivity } from './astro-pointer'
 import { ParameterCard } from './parameter-card'
+import { Skeleton } from '@/components/ui/skeleton'
 
 type CanvasProps = {
   /** Other people on this dashboard, and where this viewer's pointer is. */
@@ -241,7 +242,7 @@ function ChartBody({ element, widget, props }: { element: PageElement; widget: C
     subtitle={showTitle && !kpi ? definition?.style?.subtitle : undefined} props={props} chart={definition}
     name={title} download={download} canImage={shown ? hasImage(shown) : false} menu={menu}
     drill={active.length ? { back: () => setSteps(active.slice(0, -1)), reset: () => setSteps([]), depth: active.length } : undefined}>
-    {chart.isPending ? <div aria-busy='true' className='min-h-0 flex-1 motion-safe:animate-pulse rounded bg-muted/60' />
+    {chart.isPending ? <Skeleton aria-busy='true' className='min-h-0 flex-1 rounded bg-muted/60' />
       : chart.isError || !shown ? <p role='alert' className='m-auto type-body text-muted-foreground'>This chart is unavailable with your current role.</p>
         : <div ref={place} className='relative flex min-h-0 flex-1 flex-col'>
           {parameter && chosenField && <div className='flex shrink-0 justify-end pb-1'>

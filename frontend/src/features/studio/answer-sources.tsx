@@ -11,6 +11,7 @@ import { REVEAL_STEP_EVENT } from "./rail-model";
 import { isSqlPreview } from "./tool-preview";
 import type { RailStep } from "./thought-turn";
 import { webCitationHref } from "./result-cards";
+import { cn } from "@/lib/utils";
 
 type Chip = { key: string; label: string; stepId?: string; href?: string; web?: boolean };
 
@@ -98,13 +99,13 @@ export const AnswerSources = memo(function AnswerSources({
                   <button
                     type="button"
                     title="Show this call in the steps"
-                    className={`${className} hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none`}
+                    className={cn(className, "hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none")}
                     onClick={() => window.dispatchEvent(new CustomEvent(REVEAL_STEP_EVENT, { detail: { stepId: chip.stepId } }))}
                   >
                     {body}
                   </button>
                 ) : chip.href ? (
-                  <a href={chip.href} target="_blank" rel="noopener noreferrer nofollow" className={`${className} hover:text-foreground`}>
+                  <a href={chip.href} target="_blank" rel="noopener noreferrer nofollow" className={cn(className, "hover:text-foreground")}>
                     {body}
                   </a>
                 ) : (

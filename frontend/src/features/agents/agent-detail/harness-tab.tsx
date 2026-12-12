@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck, CircleDashed, LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -36,6 +36,7 @@ import {
 } from "../harness-api";
 import { qualityApi } from "../quality-api";
 import { toAgentDraft } from "./agent-draft";
+import { Spinner } from "@/components/ui/spinner";
 
 const COMPONENT_LABEL: Record<HarnessComponent["key"], string> = {
   instructions: "Instructions",
@@ -152,7 +153,7 @@ export function AgentHarnessTab({ agentId }: { agentId: string }) {
   return (
     <div className="min-w-0 space-y-10">
       <section aria-labelledby="harness-surface-heading" className="space-y-3">
-        <div className="space-y-1">
+        <div className="flex flex-col gap-1">
           <h2 id="harness-surface-heading" className="type-title-section">
             What shapes this agent
           </h2>
@@ -192,7 +193,7 @@ function SurfaceSummary({ surface }: { surface: HarnessSurface }) {
   const { harness_chars, harness_cap } = surface.always_on;
   const share = Math.min(100, Math.round((harness_chars / harness_cap) * 100));
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="overflow-x-auto rounded-xl border">
         <table className="w-full min-w-[34rem] text-sm">
           <caption className="sr-only">Harness components</caption>
@@ -224,7 +225,7 @@ function SurfaceSummary({ surface }: { surface: HarnessSurface }) {
           </tbody>
         </table>
       </div>
-      <div className="space-y-1.5">
+      <div className="flex flex-col gap-1.5">
         <div className="flex items-baseline justify-between gap-3 text-sm">
           <span>Instructions read on every question</span>
           <span className="tabular-nums text-muted-foreground">
@@ -332,7 +333,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
     }));
 
   return (
-    <section aria-labelledby={`${prefix}-policy`} className="space-y-6">
+    <section aria-labelledby={`${prefix}-policy`} className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h2 id={`${prefix}-policy`} className="type-title-section">
@@ -363,7 +364,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
       {dirty && problems.length > 0 ? (
         <ul
           aria-label="Fix before saving"
-          className="space-y-1 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3"
+          className="rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 flex flex-col gap-1"
         >
           {problems.map((problem) => (
             <li key={problem} className="flex gap-2 text-sm">
@@ -379,7 +380,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
         {policy.standing_rules.length === 0 ? (
           <p className="text-sm text-muted-foreground">No standing rules.</p>
         ) : (
-          <ul className="space-y-2">
+          <ul className="flex flex-col gap-2">
             {policy.standing_rules.map((rule, index) => (
               <li key={index} className="flex items-start gap-2">
                 <Label htmlFor={`${prefix}-rule-${index}`} className="sr-only">
@@ -422,10 +423,10 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
         </Button>
       </div>
 
-      <div className="space-y-3">
+      <div className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">Tips for each tool</h3>
         {Object.entries(policy.tool_guidance).map(([tool, text]) => (
-          <div key={tool} className="space-y-1.5">
+          <div key={tool} className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor={`${prefix}-guidance-${tool}`}>{tool}</Label>
               <Button
@@ -510,7 +511,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
               Guard {guard.rule_id || index + 1}
             </legend>
             <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${prefix}-guard-id-${index}`}>Rule id</Label>
                 <Input
                   id={`${prefix}-guard-id-${index}`}
@@ -558,7 +559,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
                 </Select>
               </div>
             </div>
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${prefix}-guard-match-${index}`}>
                 Matches any of these phrases (comma separated, case does not matter)
               </Label>
@@ -572,7 +573,7 @@ function PolicyEditor({ agent, surface }: { agent: Agent; surface: HarnessSurfac
                 }
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${prefix}-guard-message-${index}`}>
                 Message the agent reads
               </Label>
@@ -685,7 +686,7 @@ function Experiments({ agentId }: { agentId: string }) {
   });
 
   return (
-    <section aria-labelledby={`${prefix}-experiments`} className="space-y-4">
+    <section aria-labelledby={`${prefix}-experiments`} className="flex flex-col gap-4">
       <div className="space-y-1">
         <h2 id={`${prefix}-experiments`} className="type-title-section">
           Let LakeSpace try an improvement
@@ -715,7 +716,7 @@ function Experiments({ agentId }: { agentId: string }) {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1.5">
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${prefix}-budget`}>Token budget</Label>
             <Input
               id={`${prefix}-budget`}
@@ -849,7 +850,7 @@ function ExperimentDetail({ item }: { item: HarnessExperiment }) {
   );
   return (
     <div className="space-y-5 border-t px-4 py-4">
-      <ol className="space-y-1.5" aria-label="Experiment stages">
+      <ol className="flex flex-col gap-1.5" aria-label="Experiment stages">
         {EXPERIMENT_STAGES.map(([stage, label]) => {
           const done = stage in item.stages;
           const runningNow = item.active && item.inflight === stage;
@@ -860,7 +861,7 @@ function ExperimentDetail({ item }: { item: HarnessExperiment }) {
               {done ? (
                 <CircleCheck className="size-4 text-success-strong" aria-hidden />
               ) : runningNow ? (
-                <LoaderCircle className="size-4 animate-spin text-info-strong" aria-hidden />
+                <Spinner aria-hidden className="size-4 text-info-strong" />
               ) : (
                 <CircleDashed className="size-4 text-muted-foreground" aria-hidden />
               )}
@@ -892,7 +893,7 @@ function ExperimentDetail({ item }: { item: HarnessExperiment }) {
         </p>
       ) : null}
       {item.edit_rows?.length ? (
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <h3 className="text-sm font-medium">What each candidate changed</h3>
           <div className="overflow-x-auto rounded-xl border">
             <table className="w-full min-w-[40rem] text-sm">
@@ -932,7 +933,7 @@ function ExperimentDetail({ item }: { item: HarnessExperiment }) {
             </table>
           </div>
           {item.edit_rows.some((row) => row.notes) ? (
-            <dl className="space-y-2 text-sm">
+            <dl className="text-sm flex flex-col gap-2">
               {item.edit_rows
                 .filter((row) => row.notes)
                 .map((row) => (
@@ -956,7 +957,7 @@ function ExperimentDetail({ item }: { item: HarnessExperiment }) {
         </p>
       ) : null}
       {item.lesson ? (
-        <div className="space-y-1 rounded-xl border p-3 text-sm">
+        <div className="rounded-xl border p-3 text-sm flex flex-col gap-1">
           <p className="font-medium">Lesson recorded</p>
           <p>
             <span className="text-muted-foreground">When </span>
@@ -988,7 +989,7 @@ function Lessons({ agentId }: { agentId: string }) {
   });
   const items = lessons.data?.lessons ?? [];
   return (
-    <section aria-labelledby={`${prefix}-lessons`} className="space-y-3">
+    <section aria-labelledby={`${prefix}-lessons`} className="flex flex-col gap-3">
       <div className="space-y-1">
         <h2 id={`${prefix}-lessons`} className="type-title-section">
           What these tries taught
@@ -1012,7 +1013,7 @@ function Lessons({ agentId }: { agentId: string }) {
       ) : (
         <ul className="divide-y rounded-xl border">
           {items.map((lesson) => (
-            <li key={lesson.id} className="space-y-1.5 px-4 py-3">
+            <li key={lesson.id} className="px-4 py-3 flex flex-col gap-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge
                   tone={lesson.confidence === "high" ? "success" : lesson.confidence === "medium" ? "info" : "neutral"}

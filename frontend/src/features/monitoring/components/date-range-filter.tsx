@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { FilterChip } from './lake-kit'
+import { Separator } from '@/components/ui/separator'
 
 export type PeriodPreset =
   | 'hour'
@@ -275,7 +276,7 @@ export function DateRangeFilter({
               )
             })}
             <div className='flex h-[9px] items-center px-1'>
-              <div className='h-px w-full bg-border' />
+              <Separator />
             </div>
             <button
               type='button'

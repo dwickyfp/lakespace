@@ -109,7 +109,7 @@ export function ConnectionsPage() {
                 disabled={isFetching}
                 aria-label='Reload connections'
               >
-                <RefreshCw className={isFetching ? 'animate-spin' : undefined} />
+                <RefreshCw className={isFetching ? 'animate-spin motion-reduce:animate-none' : undefined} />
               </Button>
               <Button onClick={() => openAdd()} disabled={forbidden} aria-label='New connection'>
                 <Plus />

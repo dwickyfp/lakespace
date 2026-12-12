@@ -23,6 +23,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
 const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -57,8 +64,6 @@ const quoteName = (value: string) =>
     .split(".")
     .map((part) => "`" + part + "`")
     .join(".");
-const choiceStyle =
-  "border-input bg-background h-8 rounded-md border px-2 text-sm";
 
 export function NewTask({
   close,
@@ -274,18 +279,21 @@ export function NewTask({
                     onChange={(e) => setName(e.target.value)}
                   />
                 </label>
-                <label className="grid">
-                  Runs as
-                  <select
-                    className={choiceStyle}
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                  >
-                    {roles.map((value) => (
-                      <option key={value}>{value}</option>
-                    ))}
-                  </select>
-                </label>
+                <div className="grid">
+                  <label htmlFor="new-task-role">Runs as</label>
+                  <Select value={role} onValueChange={setRole}>
+                    <SelectTrigger id="new-task-role" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {roles.map((value) => (
+                        <SelectItem key={value} value={value}>
+                          {value}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
             )}
             {step === 1 && (
@@ -362,18 +370,19 @@ export function NewTask({
                     {mode === key && key === "clock" && (
                       <div className="space-y-2.5 rounded-[10px] bg-muted/60 p-3 text-xs">
                         <div className="flex flex-wrap gap-2">
-                          <label className="grid gap-1">
-                            Repeat
-                            <select
-                              className={choiceStyle}
-                              value={repeat}
-                              onChange={(e) => setRepeat(e.target.value)}
-                            >
-                              <option value="daily">Every day</option>
-                              <option value="hourly">Every hour</option>
-                              <option value="custom">Custom pattern</option>
-                            </select>
-                          </label>
+                          <div className="grid gap-1">
+                            <label htmlFor="new-task-repeat">Repeat</label>
+                            <Select value={repeat} onValueChange={setRepeat}>
+                              <SelectTrigger id="new-task-repeat">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="daily">Every day</SelectItem>
+                                <SelectItem value="hourly">Every hour</SelectItem>
+                                <SelectItem value="custom">Custom pattern</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
                           {repeat === "custom" ? (
                             <label>
                               Cron pattern

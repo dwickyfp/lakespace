@@ -92,8 +92,8 @@ function ChooseAction(
             </Label>
           </RadioGroup>
           {adapter === "automation-v1" && (
-            <div className="min-w-0 space-y-3">
-              <div className="space-y-2">
+            <div className="min-w-0 flex flex-col gap-3">
+              <div className="flex flex-col gap-2">
                 <Label htmlFor={`${id}-title`}>Report title</Label>
                 <Input
                   id={`${id}-title`}
@@ -102,7 +102,7 @@ function ChooseAction(
                   maxLength={256}
                 />
               </div>
-              <div className="space-y-2">
+              <div className="flex flex-col gap-2">
                 <Label htmlFor={`${id}-prompt`}>Question for each report</Label>
                 <Textarea
                   id={`${id}-prompt`}
@@ -112,7 +112,7 @@ function ChooseAction(
                 />
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-2">
+                <div className="flex flex-col gap-2">
                   <Label htmlFor={`${id}-schedule`}>Cron schedule</Label>
                   <Input
                     id={`${id}-schedule`}
@@ -128,7 +128,7 @@ function ChooseAction(
                     0 8 * * 1 runs every Monday at 08:00.
                   </p>
                 </div>
-                <div className="space-y-2">
+                <div className="flex flex-col gap-2">
                   <Label htmlFor={`${id}-timezone`}>Timezone</Label>
                   <Input
                     id={`${id}-timezone`}

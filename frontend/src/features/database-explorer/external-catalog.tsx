@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { Cloud, Database, Folder, FolderPlus, Loader2, Pencil, Plus, RefreshCw, Table, Terminal, Trash2, UserCog } from 'lucide-react'
+import { Cloud, Database, Folder, FolderPlus, Pencil, Plus, RefreshCw, Table, Terminal, Trash2, UserCog } from 'lucide-react'
 import { api } from '@/lib/api-client'
 import { formatDuration } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
@@ -19,6 +19,7 @@ import { ObjectBody, ObjectHeader, type Fact } from './object-header'
 import { Figures, InsightsHeading, ItemRow } from './object-insights'
 import { AccessTab, Figure, InsightCard, Quiet, RankedBars, shortDate } from './table-insights'
 import type { CatalogInfo, ExplorerNode, TableAccessResponse } from './types'
+import { Spinner } from '@/components/ui/spinner'
 
 type StoredObject = { object_name: string; object_type: string; data_size?: number | null; last_seen_at?: string | null }
 type CatalogTab = 'overview' | 'schemas' | 'access' | 'history'
@@ -263,7 +264,7 @@ export function ExternalCatalog({
             {/* RULES 10a: the menu, then at most two actions (Create database, Query). */}
             {onRefreshMetadata && (canRefresh || insights.data?.can_refresh) ? (
               <DropdownMenuItem disabled={refreshing} onSelect={() => onRefreshMetadata(name)}>
-                {refreshing ? <Loader2 className='animate-spin' /> : <RefreshCw />}
+                {refreshing ? <Spinner className='size-3.5' /> : <RefreshCw />}
                 Refresh metadata
               </DropdownMenuItem>
             ) : null}

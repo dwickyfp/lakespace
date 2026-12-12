@@ -153,7 +153,7 @@ export function NativeMap({ chart, result, onSelectGroup, selectedLabel = null, 
           onMapError={() => setFailed(true)}>
           <Points model={model} chart={chart} selected={model.groups.length && selectedLabel !== null && selectedLabel.length ? (typeof selectedLabel === 'string' ? [selectedLabel] : [...selectedLabel]) : null} onPick={row => { setPopup(row); onSelectGroup?.(row) }} />
           {point && <MapPopup longitude={point.longitude} latitude={point.latitude} onClose={() => setPopup(null)} closeButton>
-            <div className='space-y-0.5 type-caption'>
+            <div className='type-caption flex flex-col gap-0.5'>
               {point.group !== null && <p className='font-medium'>{point.group}</p>}
               <p className='text-muted-foreground'>{model.valueLabel}
                 <span className='viz-numerals ml-1.5 text-foreground'>{point.value === null ? '–' : formatNumber(point.value)}</span>

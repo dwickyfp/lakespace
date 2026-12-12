@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api-client'
 import { toolPoliciesApi, type ToolPolicy } from '../api'
@@ -190,18 +191,33 @@ function RolePicker({
     queryFn: () => api.get<{ roles: string[] }>('/agents/roles'),
   })
   const options = (roles.data?.roles ?? []).filter((role) => !exclude.includes(role))
+  // Focus moves into the open list, so a blur while it is open is not leaving
+  // the picker; a click outside the open list is.
+  const open = useRef(false)
   return (
-    <select
-      autoFocus
-      aria-label='Add a role that may approve'
-      className='h-[22px] rounded-sm border border-border bg-surface px-1 type-caption'
-      defaultValue=''
-      onChange={(event) => event.target.value && onPick(event.target.value)}
-      onBlur={onCancel}
-      onKeyDown={(event) => event.key === 'Escape' && onCancel()}
+    <Select
+      onValueChange={onPick}
+      onOpenChange={(next) => {
+        open.current = next
+      }}
     >
-      <option value='' disabled>{roles.isPending ? 'Loading roles…' : 'Choose a role'}</option>
-      {options.map((role) => <option key={role} value={role}>{role}</option>)}
-    </select>
+      <SelectTrigger
+        autoFocus
+        size='sm'
+        aria-label='Add a role that may approve'
+        className='rounded-sm type-caption'
+        onBlur={() => {
+          if (!open.current) onCancel()
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !open.current) onCancel()
+        }}
+      >
+        <SelectValue placeholder={roles.isPending ? 'Loading roles…' : 'Choose a role'} />
+      </SelectTrigger>
+      <SelectContent onPointerDownOutside={onCancel}>
+        {options.map((role) => <SelectItem key={role} value={role}>{role}</SelectItem>)}
+      </SelectContent>
+    </Select>
   )
 }

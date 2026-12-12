@@ -130,7 +130,7 @@ export default function GeoMap({ p }: { p: Record<string, unknown> }) {
     const bounds = feature && geoBounds([feature]);
     if (bounds && loaded) mapRef.current?.fitBounds(bounds, { padding: 48, maxZoom: 12, animate: false });
   };
-  return <section className="min-w-0 space-y-2" aria-label={String(p.title ?? "Business map")}>
+  return <section className="min-w-0 flex flex-col gap-2" aria-label={String(p.title ?? "Business map")}>
     <p className="text-sm font-medium">{String(p.title ?? "Business map")}</p>
     <div ref={container} className="h-80 w-full rounded-lg border border-border" aria-label="Map viewport" aria-busy={!loaded && !error} />
     <p role="status" className="text-xs text-muted-foreground">

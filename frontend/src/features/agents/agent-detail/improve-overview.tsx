@@ -167,8 +167,8 @@ export function ImproveOverview({
   const next = steps.findIndex((step) => !step.loading && !step.done);
 
   return (
-    <section aria-labelledby="improve-overview-heading" className="max-w-3xl space-y-6">
-      <div className="space-y-1">
+    <section aria-labelledby="improve-overview-heading" className="max-w-3xl flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
         <h2 id="improve-overview-heading" className="type-title-section">
           Make this agent better
         </h2>
@@ -203,7 +203,7 @@ export function ImproveOverview({
               >
                 {step.done ? <Check className="size-4" /> : index + 1}
               </span>
-              <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="min-w-0 flex-1 flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <h3 className="text-sm font-medium">{step.title}</h3>
                   {isNext ? (

@@ -26,7 +26,7 @@ function ExecutionCost({ result }: { result: QualityResult }) {
   const duration = (value: number) =>
     `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ms`;
   return (
-    <section className="min-w-0 space-y-2" aria-label="Business execution cost">
+    <section className="min-w-0 flex flex-col gap-2" aria-label="Business execution cost">
       <h5 className="text-sm font-medium">Business execution cost</h5>
       <p className="text-xs text-muted-foreground">
         Recorded execution. Replay does not execute these operations again.
@@ -39,7 +39,7 @@ function ExecutionCost({ result }: { result: QualityResult }) {
         </p>
       )}
       {operations.map((operation, index) => (
-        <div key={index} className="min-w-0 space-y-1 text-sm">
+        <div key={index} className="min-w-0 text-sm flex flex-col gap-1">
           <p>
             Canonicalization {index + 1}:{" "}
             {operation.business_canonicalization_status}
@@ -88,7 +88,7 @@ function PromotionGateResults({ run }: { run: QualityRun }) {
     not_configured: "Not configured",
   };
   return (
-    <section className="min-w-0 space-y-2" aria-label="Promotion gate results">
+    <section className="min-w-0 flex flex-col gap-2" aria-label="Promotion gate results">
       <h4 className="text-sm font-medium">Promotion gate results</h4>
       {!run.gate_results && (
         <p className="text-sm text-muted-foreground">
@@ -175,7 +175,7 @@ function ScoreResults({
   performanceRequired?: boolean;
 }) {
   return (
-    <ul className="space-y-3">
+    <ul className="flex flex-col gap-3">
       {scores.map((score, index) => {
         const performance = ["latency", "efficiency"].includes(score.scorer);
         return (
@@ -204,7 +204,7 @@ function ScoreResults({
                 <span className="text-muted-foreground"> · required</span>
               ) : null}
             </p>
-            <div className="min-w-0 space-y-1">
+            <div className="min-w-0 flex flex-col gap-1">
               <p className="break-words text-sm">
                 {score.detail || "No explanation recorded."}
               </p>
@@ -409,7 +409,7 @@ export function QualityRunComparison({
       ),
     );
   return (
-    <section className="min-w-0 space-y-3" aria-label="Release comparison">
+    <section className="min-w-0 flex flex-col gap-3" aria-label="Release comparison">
       <h3 className="type-title-section">Scorer comparison</h3>
       <p className="break-all text-sm text-muted-foreground">
         Baseline {left.version_id} compared with {right.version_id}
@@ -598,7 +598,7 @@ export function ReleaseDependencies({
       ),
   );
   return (
-    <section className="min-w-0 space-y-3" aria-label="Release dependencies">
+    <section className="min-w-0 flex flex-col gap-3" aria-label="Release dependencies">
       <h3 className="text-sm font-medium">Pinned dependencies</h3>
       <p className="break-all text-xs text-muted-foreground">
         Manifest{" "}
@@ -621,7 +621,7 @@ export function ReleaseDependencies({
             return (
               <li
                 key={`${item.kind}:${item.name}:${index}`}
-                className="space-y-1 py-2 text-sm"
+                className="py-2 text-sm flex flex-col gap-1"
               >
                 <p className="break-words">
                   {item.kind}: {item.name}

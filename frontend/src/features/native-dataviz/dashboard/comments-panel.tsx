@@ -89,8 +89,8 @@ export function CommentsPanel({ open, onOpenChange, dashboardId, definition, pag
         {comments.isPending ? <p className='type-body text-muted-foreground'>Loading comments…</p>
           : comments.isError ? <p className='type-body text-muted-foreground'>Comments could not be loaded.</p>
             : !shown.length ? <p className='type-body text-muted-foreground'>{all.length ? 'Every comment is resolved.' : 'No comments yet.'}</p>
-              : <ul className='space-y-3'>{shown.map(comment => <li key={comment.comment_id}
-                className='space-y-1.5 rounded-md border p-3' data-resolved={comment.resolved_at ? 'true' : undefined}>
+              : <ul className='flex flex-col gap-3'>{shown.map(comment => <li key={comment.comment_id}
+                className='rounded-md border p-3 flex flex-col gap-1.5' data-resolved={comment.resolved_at ? 'true' : undefined}>
                 <div className='flex items-baseline gap-2'>
                   <span className='type-body-medium'>{comment.author}</span>
                   <span className='truncate type-caption text-muted-foreground'>{when(comment.created_at)}</span>
@@ -112,7 +112,7 @@ export function CommentsPanel({ open, onOpenChange, dashboardId, definition, pag
           {showResolved ? 'Hide resolved' : `Show resolved (${resolvedCount})`}
         </Button>}
       </div>
-      {canComment ? <form className='space-y-2 border-t p-4' onSubmit={event => { event.preventDefault(); if (body.trim()) post.mutate() }}>
+      {canComment ? <form className='border-t p-4 flex flex-col gap-2' onSubmit={event => { event.preventDefault(); if (body.trim()) post.mutate() }}>
         <div className='flex items-center gap-2'>
           <Label htmlFor='comment-about' className='shrink-0 type-caption text-muted-foreground'>About</Label>
           <Select value={about} onValueChange={value => setAbout(value as typeof about)}>

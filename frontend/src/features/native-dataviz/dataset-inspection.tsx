@@ -18,7 +18,7 @@ export function DatasetInspectionPanel({ inspection }: {
       <TabsTrigger value='fields'>Fields ({inspection.fields.length})</TabsTrigger>
       <TabsTrigger value='lineage'>Lineage</TabsTrigger>
     </TabsList>
-    <TabsContent value='fields' className='min-w-0 space-y-2'>
+    <TabsContent value='fields' className='min-w-0 flex flex-col gap-2'>
       <Input aria-label='Search inspected fields' placeholder='Search fields' value={search}
         onChange={event => setSearch(event.target.value)} />
       <div className='max-h-80 overflow-auto rounded-md border'>
@@ -41,7 +41,7 @@ export function DatasetInspectionPanel({ inspection }: {
       {'model_revision' in source && <p>Semantic View version {source.model_revision}</p>}
       {'dataset_revision' in source && <p>Dashboard metric view · Source revision {source.dataset_revision}</p>}
       <p className='text-muted-foreground'>The source inspection resolved these tables and views using your current access.</p>
-      <ul className='space-y-2'>{dependencies.map(item => <li
+      <ul className='flex flex-col gap-2'>{dependencies.map(item => <li
         key={`${item.catalog}:${item.database}:${item.object_name}`} className='break-words rounded-md border p-2'>
         <span className='font-mono'>{item.database}.{item.object_name}</span>
         <span className='ml-2 text-muted-foreground'>{item.kind === 'view' ? 'View' : 'Table'}</span>

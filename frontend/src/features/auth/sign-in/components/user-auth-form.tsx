@@ -4,7 +4,7 @@ import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useNavigate } from "@tanstack/react-router";
-import { Loader2 } from "lucide-react";
+
 import { toast } from "sonner";
 import { type AuthUser, useAuthStore } from "@/stores/auth-store";
 import { cn } from "@/lib/utils";
@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/password-input";
 import { SignInSplash } from "./sign-in-splash";
+import { Spinner } from "@/components/ui/spinner";
 
 // ── Login form schema ────────────────────────────────────────
 const loginSchema = z.object({
@@ -338,7 +339,7 @@ export function UserAuthForm({
             )}
           />
           <Button size="lg" className="h-8 w-full" disabled={isLoading}>
-            {isLoading ? <Loader2 className="animate-spin" /> : null}
+            {isLoading ? <Spinner className="size-3.5" /> : null}
             Change password
           </Button>
         </form>
@@ -396,7 +397,7 @@ export function UserAuthForm({
             )}
           />
           <Button size="lg" className="h-8 w-full" disabled={isLoading}>
-            {isLoading ? <Loader2 className="animate-spin" /> : null}
+            {isLoading ? <Spinner className="size-3.5" /> : null}
             Set password
           </Button>
         </form>
@@ -449,7 +450,7 @@ export function UserAuthForm({
           )}
         />
         <Button size="lg" className="h-8 w-full" disabled={isLoading}>
-          {isLoading ? <Loader2 className="animate-spin" /> : null}
+          {isLoading ? <Spinner className="size-3.5" /> : null}
           Sign in
         </Button>
       </form>

@@ -146,7 +146,7 @@ export function DatavizWorkspace({
 
   const panelOpen = panel.open;
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col">
+    <div className="relative flex size-full min-h-0 flex-col">
       {/* This row only brings Astro back on the dashboard list; an open dashboard asks
           Astro from its own header, top bar or "…" menu (D2, D3, M11, M15). A phone
           list starts at its own app bar (M10); Astro is the Chat tab there. */}

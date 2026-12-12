@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Loader2 } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -43,6 +43,7 @@ import {
   type SourceDescriptor,
   type SourceType,
 } from './sources'
+import { Spinner } from '@/components/ui/spinner'
 
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const NAME_HINT = 'Use letters, digits, and underscores, starting with a letter.'
@@ -176,7 +177,7 @@ function AddressFields({
           )
         }
         return (
-          <div key={field.key} className='space-y-1.5'>
+          <div key={field.key} className='flex flex-col gap-1.5'>
             <Label htmlFor={id}>
               {field.label}
               {field.required ? null : (
@@ -216,9 +217,9 @@ function CredentialFields({
   idPrefix: string
 }) {
   return (
-    <div className='space-y-1.5'>
+    <div className='flex flex-col gap-1.5'>
       <div className='grid gap-3 sm:grid-cols-2'>
-        <div className='space-y-1.5'>
+        <div className='flex flex-col gap-1.5'>
           <Label htmlFor={`${idPrefix}-username`}>{source.usernameLabel}</Label>
           <Input
             id={`${idPrefix}-username`}
@@ -228,7 +229,7 @@ function CredentialFields({
             spellCheck={false}
           />
         </div>
-        <div className='space-y-1.5'>
+        <div className='flex flex-col gap-1.5'>
           <Label htmlFor={`${idPrefix}-password`}>{source.passwordLabel}</Label>
           <Input
             id={`${idPrefix}-password`}
@@ -414,7 +415,7 @@ export function AddConnectionDialog({
               idPrefix='connection'
             />
           ) : (
-            <div className='space-y-1.5'>
+            <div className='flex flex-col gap-1.5'>
               <Label htmlFor='connection-secret-ref'>Secret reference</Label>
               <Input
                 id='connection-secret-ref'
@@ -431,7 +432,7 @@ export function AddConnectionDialog({
           )}
           </>
           ) : null}
-          <div className='space-y-1.5'>
+          <div className='flex flex-col gap-1.5'>
             <Label htmlFor='connection-comment'>
               Description <span className='text-muted-foreground'>(optional)</span>
             </Label>
@@ -474,7 +475,7 @@ export function AddConnectionDialog({
                 Back
               </Button>
               <Button onClick={handleCreate} disabled={!ready || submitting}>
-                {submitting ? <Loader2 className='animate-spin' /> : null}
+                {submitting ? <Spinner className='size-3.5' /> : null}
                 Add connection
               </Button>
             </>
@@ -582,7 +583,7 @@ export function CredentialsDialog({
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={!username.trim() || !password || submitting}>
-            {submitting ? <Loader2 className='animate-spin' /> : null}
+            {submitting ? <Spinner className='size-3.5' /> : null}
             {writing ? 'Save write account' : 'Save credentials'}
           </Button>
         </DialogFooter>
@@ -846,7 +847,7 @@ export function AddCatalogDialog({
             </div>
           ) : null}
           {internal ? null : (
-          <div className='space-y-1.5'>
+          <div className='flex flex-col gap-1.5'>
             <Label htmlFor='catalog-comment'>
               Description <span className='text-muted-foreground'>(optional)</span>
             </Label>
@@ -863,7 +864,7 @@ export function AddCatalogDialog({
             Cancel
           </Button>
           <Button onClick={handleCreate} disabled={!ready || submitting}>
-            {submitting ? <Loader2 className='animate-spin' /> : null}
+            {submitting ? <Spinner className='size-3.5' /> : null}
             Add catalog
           </Button>
         </DialogFooter>

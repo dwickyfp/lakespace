@@ -5,7 +5,6 @@ import {
   Cloud,
   Database,
   Folder,
-  Loader2,
   Plus,
   RefreshCw,
   Trash2,
@@ -50,6 +49,7 @@ import type {
   TableDetailResponse,
   ViewDetailResponse,
 } from './types'
+import { Spinner } from '@/components/ui/spinner'
 
 // ── Detail Panel ──────────────────────────────────────────────
 
@@ -129,8 +129,8 @@ export function ExplorerDetail({
     return (
       <div className='flex h-full min-h-[420px] items-center justify-center rounded-xl border border-dashed border-border'>
         <div className='space-y-2 text-center'>
-          <div className='mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted'>
-            <Blocks className='h-5 w-5 text-muted-foreground' />
+          <div className='mx-auto flex size-12 items-center justify-center rounded-xl bg-muted'>
+            <Blocks className='size-5 text-muted-foreground' />
           </div>
           <p className='type-body-medium'>No object selected</p>
           <p className='type-caption text-muted-foreground'>
@@ -173,7 +173,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center'>
           <div className='flex items-center gap-2 type-body text-muted-foreground'>
-            <Loader2 className='h-5 w-5 animate-spin' />
+            <Spinner className='size-5' />
             Loading table details
           </div>
         </div>
@@ -182,7 +182,7 @@ export function ExplorerDetail({
     if (tableError) {
       return (
         <div className='flex items-center gap-2 rounded-lg border border-border bg-surface p-3 type-body text-status-danger'>
-          <AlertCircle className='h-4 w-4' />
+          <AlertCircle className='size-4' />
           {tableError}
         </div>
       )
@@ -267,7 +267,7 @@ export function ExplorerDetail({
                   disabled={refreshingCatalog === catalogName}
                   onClick={() => onRefreshMetadata(catalogName)}
                 >
-                  {refreshingCatalog === catalogName ? <Loader2 className='animate-spin' /> : <RefreshCw />}
+                  {refreshingCatalog === catalogName ? <Spinner className='size-4' /> : <RefreshCw />}
                   Refresh metadata
                 </Button>
               )}
@@ -499,7 +499,7 @@ export function ExplorerDetail({
         ) : (
           <section className='flex h-full min-h-[240px] items-center justify-center rounded-xl border border-dashed border-border'>
             <div className='flex items-center gap-2 type-body text-muted-foreground'>
-              <Loader2 className='h-4 w-4 animate-spin' />
+              <Spinner className='size-4' />
               Loading database objects
             </div>
           </section>
@@ -530,7 +530,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center'>
           <div className='flex items-center gap-2 type-body text-muted-foreground'>
-            <Loader2 className='h-5 w-5 animate-spin' />
+            <Spinner className='size-5' />
             Loading pipe details
           </div>
         </div>
@@ -539,7 +539,7 @@ export function ExplorerDetail({
     if (pipeError) {
       return (
         <div className='flex items-center gap-2 rounded-lg border border-border bg-surface p-3 type-body text-status-danger'>
-          <AlertCircle className='h-4 w-4' />
+          <AlertCircle className='size-4' />
           {pipeError}
         </div>
       )
@@ -553,7 +553,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center'>
           <div className='flex items-center gap-2 type-body text-muted-foreground'>
-            <Loader2 className='h-5 w-5 animate-spin' />
+            <Spinner className='size-5' />
             Loading view details
           </div>
         </div>
@@ -563,7 +563,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5'>
           <div className='flex items-center gap-2 type-body text-status-danger'>
-            <AlertCircle className='h-4 w-4' />
+            <AlertCircle className='size-4' />
             {viewError}
           </div>
         </div>
@@ -580,7 +580,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center'>
           <div className='flex items-center gap-2 type-body text-muted-foreground'>
-            <Loader2 className='h-5 w-5 animate-spin' />
+            <Spinner className='size-5' />
             Loading function details
           </div>
         </div>
@@ -590,7 +590,7 @@ export function ExplorerDetail({
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5'>
           <div className='flex items-center gap-2 type-body text-status-danger'>
-            <AlertCircle className='h-4 w-4' />
+            <AlertCircle className='size-4' />
             {fnError}
           </div>
         </div>
@@ -643,13 +643,13 @@ export function ExplorerDetail({
         <h2 className='type-title-section text-foreground'>Overview</h2>
         <div className='grid gap-x-6 gap-y-4 md:grid-cols-2'>
           {node.metadata.map((item) => (
-            <div key={item.label} className='space-y-1'>
+            <div key={item.label} className='flex flex-col gap-1'>
               <p className='type-caption text-muted-foreground'>{item.label}</p>
               <div className='type-body text-foreground'>{item.value}</div>
             </div>
           ))}
           {childCount > 0 && (
-            <div className='space-y-1'>
+            <div className='flex flex-col gap-1'>
               <p className='type-caption text-muted-foreground'>Direct children</p>
               <div className='type-body text-foreground'>{childCount}</div>
             </div>

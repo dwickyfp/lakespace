@@ -26,6 +26,7 @@ import { AccessTab, InsightsTab, LineageTab, useSecurable, useTableAccess } from
 import type { TableTab } from './table-detail'
 import type { ColumnInfo, TableDetailResponse } from './types'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /** P4: the preview reads 20 rows. */
 const PHONE_PREVIEW_ROWS = 20
@@ -315,7 +316,7 @@ function PhonePreview({ catalog, detail, governed }: { catalog: string; detail: 
           {error}
         </p>
       ) : preview.isLoading ? (
-        <div className='h-[292px] animate-pulse rounded-[10px] bg-muted' aria-label='Loading rows' />
+        <Skeleton className='h-[292px] rounded-[10px]' aria-label='Loading rows' />
       ) : rows.length === 0 ? (
         <p className='py-6 text-center text-[14px] leading-5 text-muted-foreground'>No rows to show for {role ?? 'your role'}.</p>
       ) : mode === 'table' ? (

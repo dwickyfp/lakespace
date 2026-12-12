@@ -4,6 +4,13 @@ import { Gauge, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -71,8 +78,6 @@ export function RuleDialog({
     event.preventDefault();
     if (!update.isPending) update.mutate();
   }
-  const select =
-    "border-input bg-background h-8 w-full rounded-md border px-2 text-sm";
   return (
     <Dialog
       open
@@ -114,43 +119,52 @@ export function RuleDialog({
                   }
                 />
               </label>
-              <label className="grid gap-1">
-                Signal
-                <select
-                  className={select}
+              <div className="grid gap-1">
+                <label htmlFor="alert-rule-signal">Signal</label>
+                <Select
                   value={definition.signal}
-                  onChange={(e) =>
+                  onValueChange={(value) =>
                     setDefinition({
                       ...definition,
-                      signal: e.target.value as RuleDefinition["signal"],
+                      signal: value as RuleDefinition["signal"],
                     })
                   }
                 >
-                  {Object.entries(signals).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {value} · {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <SelectTrigger id="alert-rule-signal" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(signals).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {value} · {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <fieldset>
                 <legend>Warn when</legend>
                 <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Threshold direction"
-                    className={select}
+                  <Select
                     value={definition.direction}
-                    onChange={(e) =>
+                    onValueChange={(value) =>
                       setDefinition({
                         ...definition,
-                        direction: e.target
-                          .value as RuleDefinition["direction"],
+                        direction: value as RuleDefinition["direction"],
                       })
                     }
                   >
-                    <option value="above">Above</option>
-                    <option value="below">Below</option>
-                  </select>
+                    <SelectTrigger
+                      aria-label="Threshold direction"
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="above">Above</SelectItem>
+                      <SelectItem value="below">Below</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <Input
                     aria-label="Threshold"
                     type="number"
@@ -171,23 +185,29 @@ export function RuleDialog({
                     }
                   />
                   <span className="shrink-0 text-sm">for at least</span>
-                  <select
-                    className={select}
-                    aria-label="Minimum duration"
-                    value={definition.duration_minutes ?? 0}
-                    onChange={(e) =>
+                  <Select
+                    value={String(definition.duration_minutes ?? 0)}
+                    onValueChange={(value) =>
                       setDefinition({
                         ...definition,
-                        duration_minutes: Number(e.target.value),
+                        duration_minutes: Number(value),
                       })
                     }
                   >
-                    {[0, 5, 10, 15, 30, 60].map((n) => (
-                      <option key={n} value={n}>
-                        {n ? `${n} minutes` : "Immediately"}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      aria-label="Minimum duration"
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[0, 5, 10, 15, 30, 60].map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n ? `${n} minutes` : "Immediately"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </fieldset>
               <div className="grid grid-cols-[auto_1fr] items-start gap-3">
@@ -213,17 +233,23 @@ export function RuleDialog({
                   </div>
                 </fieldset>
                 <div>
-                  <label className="grid gap-1">
-                    Notify
-                    <select
-                      disabled
-                      className={select}
-                      aria-describedby="alert-channel-note"
-                      defaultValue="email"
-                    >
-                      <option value="email">OPS_ADMIN role · email</option>
-                    </select>
-                  </label>
+                  <div className="grid gap-1">
+                    <label htmlFor="alert-rule-channel">Notify</label>
+                    <Select disabled defaultValue="email">
+                      <SelectTrigger
+                        id="alert-rule-channel"
+                        aria-describedby="alert-channel-note"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="email">
+                          OPS_ADMIN role · email
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                   <p
                     id="alert-channel-note"
                     className="type-caption text-muted-foreground"

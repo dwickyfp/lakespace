@@ -13,6 +13,7 @@ import { NativeMap } from './native-map'
 import { LegendSlot, legendItems, type LegendItem } from './legend-slot'
 import { formatChange, formatMeasure, formatSigned, measureFormat, numberFormatter } from './number-format'
 import { ICONS } from '../dashboard/icons'
+import { Skeleton } from '@/components/ui/skeleton'
 
 export type ValueSelection = {
   field_id: string
@@ -539,7 +540,7 @@ export function NativeChart({ chart, draft, context, parameters, onSelectValue, 
   const label = `${chart.title}: ${chart.visual} chart`
   if (shapeError) return <State tone='muted' text={shapeError} />
   if (query.isPending) return <div aria-busy='true' className='flex flex-1 flex-col gap-2 p-1' role='status' aria-label={`Loading ${chart.title}`}>
-    <div className='h-4 w-1/3 motion-safe:animate-pulse rounded bg-muted' /><div className='min-h-0 flex-1 motion-safe:animate-pulse rounded bg-muted/60' />
+    <Skeleton className='h-4 w-1/3 rounded' /><Skeleton className='min-h-0 flex-1 rounded bg-muted/60' />
   </div>
   if (query.isError) return <State tone='error' text={queryError(query.error, draftRef ? 'draft' : 'dataset')} retry={() => void query.refetch()} />
   if (!result) return null

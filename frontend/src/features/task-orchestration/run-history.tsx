@@ -271,7 +271,7 @@ function RunNodes({ graphId, runId }: { graphId: string; runId: string }) {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {runQuery.data?.run.execution_user ? (
         <p className="break-words type-caption text-ink-secondary">
           Executed as {runQuery.data.run.execution_user}
@@ -280,7 +280,7 @@ function RunNodes({ graphId, runId }: { graphId: string; runId: string }) {
             : ""}
         </p>
       ) : null}
-      <ul className="space-y-2">
+      <ul className="flex flex-col gap-2">
         {nodes.map((node) => (
           <li
             key={node.id}

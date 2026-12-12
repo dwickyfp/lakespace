@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import { CalendarIcon, ChevronDown, Loader2 } from "lucide-react";
+import { CalendarIcon, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { answerValues, formErrors, initialValues } from "./form-values";
 import type { HitlBodyProps } from "./registry";
 import type { FormField, FormRequest, FormValues } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 type FieldProps = {
   field: FormField;
@@ -325,7 +326,7 @@ export function FormBody({ request, submit, busy, titleId, onSkip }: HitlBodyPro
       ) : null}
       <HitlActions onSkip={onSkip} busy={busy}>
         <Button type="submit" size="sm" disabled={busy}>
-          {sending ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : null}
+          {sending ? <Spinner aria-hidden="true" className="size-3.5" /> : null}
           {request.submitLabel ?? "Continue"}
         </Button>
       </HitlActions>

@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, MessageSquareText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StateBadge } from "@/components/ui/status-badge";
 import type { SemanticVersion, SemanticViewDetail } from "./semantic-views-api";
+import { cn } from "@/lib/utils";
 
 /**
  * A version's status in words: a draft, checked, live for agents, replaced by
@@ -179,7 +180,7 @@ export function SemanticViewGlance({
         </GlanceRow>
         <GlanceRow label="Try asking">
           {suggested.length ? (
-            <ul className="space-y-2">
+            <ul className="flex flex-col gap-2">
               {suggested.map((question) => (
                 <li key={question} className="flex items-start gap-2 text-sm">
                   <MessageSquareText className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -233,10 +234,10 @@ export function ValidationSummary({
   const changed = regression?.cases.filter((item) => item.status !== "matched") ?? [];
   const Icon = validation.valid ? CircleCheck : CircleAlert;
   return (
-    <div className="space-y-2 text-sm">
+    <div className="text-sm flex flex-col gap-2">
       <p className="flex items-center gap-2">
         <Icon
-          className={`size-4 shrink-0 ${validation.valid ? "text-success-strong" : "text-destructive"}`}
+          className={cn("size-4 shrink-0", validation.valid ? "text-success-strong" : "text-destructive")}
           aria-hidden="true"
         />
         {validation.valid
@@ -244,7 +245,7 @@ export function ValidationSummary({
           : "Needs fixes before it can go live"}
       </p>
       {errors.length ? (
-        <ul className="space-y-1 ps-6 text-destructive">
+        <ul className="ps-6 text-destructive flex flex-col gap-1">
           {errors.map((item) => (
             <li key={item.text}>
               {item.text}
@@ -260,7 +261,7 @@ export function ValidationSummary({
             {(regression?.changed ?? changed.length) === 1 ? "example gives" : "examples give"} a
             different answer
           </p>
-          <ul className="space-y-1 text-muted-foreground">
+          <ul className="text-muted-foreground flex flex-col gap-1">
             {changed.map((item) => (
               <li key={item.verified_query_id}>
                 {item.question}: {item.status === "result_changed" ? "answer changed" : item.status.replace(/_/g, " ")}
@@ -284,7 +285,7 @@ export function ValidationSummary({
           <summary className="cursor-pointer text-muted-foreground">
             {warnings.length} suggestion{warnings.length === 1 ? "" : "s"} to improve
           </summary>
-          <ul className="mt-2 space-y-1 text-muted-foreground">
+          <ul className="mt-2 text-muted-foreground flex flex-col gap-1">
             {warnings.map((item) => (
               <li key={item.text} className="flex gap-2">
                 <span className="min-w-0">{item.text}</span>
@@ -329,7 +330,7 @@ export function SemanticResultTable({ result }: { result: unknown }) {
   };
   const heading = (column: string) => (column.split(".").pop() ?? column).replace(/_/g, " ");
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">
         {rows.length} row{rows.length === 1 ? "" : "s"}
       </p>
@@ -338,7 +339,7 @@ export function SemanticResultTable({ result }: { result: unknown }) {
           <thead className="sticky top-0 bg-muted text-left text-muted-foreground">
             <tr>
               {columns.map((column, index) => (
-                <th key={column} scope="col" className={`px-3 py-2 font-medium ${numeric[index] ? "text-right" : ""}`}>
+                <th key={column} scope="col" className={cn("px-3 py-2 font-medium", numeric[index] ? "text-right" : "")}>
                   {heading(column)}
                 </th>
               ))}
@@ -348,7 +349,7 @@ export function SemanticResultTable({ result }: { result: unknown }) {
             {rows.slice(0, 200).map((row, rowIndex) => (
               <tr key={rowIndex}>
                 {columns.map((column, index) => (
-                  <td key={column} className={`px-3 py-2 tabular-nums ${numeric[index] ? "text-right" : ""}`}>
+                  <td key={column} className={cn("px-3 py-2 tabular-nums", numeric[index] ? "text-right" : "")}>
                     {cell(row, index)}
                   </td>
                 ))}

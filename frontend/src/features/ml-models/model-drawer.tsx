@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAuthStore } from '@/stores/auth-store'
-import { ArrowDownRight, ArrowUpRight, Brain, ChevronRight, GitCompare, Loader2 } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, Brain, ChevronRight, GitCompare } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -30,6 +30,7 @@ import {
   type ModelVersion,
 } from './model-format'
 import { scopeQuery, type ScopedAlias } from './model-scope'
+import { Spinner } from '@/components/ui/spinner'
 
 /**
  * 20b: a model's versions, metrics, the aliases that serve it and what it
@@ -178,7 +179,7 @@ export function ModelDrawer({
                     <EmptyState variant='error' title='Versions did not load' description={error} />
                   ) : versions === null ? (
                     <div className='flex justify-center py-8'>
-                      <Loader2 className='size-4 animate-spin text-muted-foreground' aria-label='Loading versions' />
+                      <Spinner aria-label='Loading versions' className='size-4 text-muted-foreground' />
                     </div>
                   ) : versions.length === 0 ? (
                     <EmptyState title='No versions yet' description='A version appears when training finishes.' />
@@ -241,7 +242,7 @@ export function ModelDrawer({
                       ) : null}
 
                       {features.length > 0 && (
-                        <section aria-label='Top features' className='space-y-2.5'>
+                        <section aria-label='Top features' className='flex flex-col gap-2.5'>
                           <h3 className='type-body font-medium'>Top features</h3>
                           {features.map(([name, value]) => (
                             <div key={name} className='flex items-center gap-2.5'>
@@ -376,7 +377,7 @@ export function ModelDrawer({
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button onClick={deploy} disabled={!canDeploy || deploying}>
-                {deploying ? <Loader2 className='animate-spin' /> : null}
+                {deploying ? <Spinner className='size-3.5' /> : null}
                 Deploy {current ? `v${current.version}` : ''}
               </Button>
             </SheetFooter>

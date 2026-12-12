@@ -174,7 +174,7 @@ export function QualityCaseEditor({
     );
   return (
     <form
-      className="min-w-0 space-y-4 rounded-md border p-4"
+      className="min-w-0 rounded-md border p-4 flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         save.mutate();
@@ -193,7 +193,7 @@ export function QualityCaseEditor({
           keeps its own copy of this test.
         </p>
       )}
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${prefix}-name`}>Name</Label>
         <Input
           id={`${prefix}-name`}
@@ -204,7 +204,7 @@ export function QualityCaseEditor({
           onChange={(event) => setName(event.target.value)}
         />
       </div>
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <Label htmlFor={`${prefix}-prompt`}>Question</Label>
         <Textarea
           id={`${prefix}-prompt`}
@@ -268,7 +268,7 @@ export function QualityCaseEditor({
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${prefix}-expected-${index}`}>
               Expected result (JSON)
             </Label>

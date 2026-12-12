@@ -83,6 +83,7 @@ import { NotebookSidePanel, type SidePanelTab } from "./side-panel";
 import type { CellKind, CellOutput, NotebookCell, RunMode, RuntimeLimits, SqlEngine } from "./types";
 import { insertPoint } from "./insert-point";
 import { useNotebook, type CellRun, type NotebookModel } from "./use-notebook";
+import { Separator } from "@/components/ui/separator";
 
 const SAVE_LABEL: Record<NotebookModel["saveState"], string> = {
   saved: "Saved",
@@ -1210,7 +1211,7 @@ function InsertBar({
           inFlow || open ? "opacity-100" : "opacity-0 focus-within:opacity-100 hover:opacity-100",
         )}
       >
-        <div className="h-px flex-1 bg-border" />
+        <Separator className="flex-1" />
         <DropdownMenu open={open} onOpenChange={setOpen}>
           <DropdownMenuTrigger asChild>
             <button
@@ -1273,7 +1274,7 @@ function InsertBar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <div className="h-px flex-1 bg-border" />
+        <Separator className="flex-1" />
       </div>
     </div>
   );

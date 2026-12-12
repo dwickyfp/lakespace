@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import type { FilterTree, Page, TextElement, VisualElement } from '../contracts'
 import { NativeChart } from '../charts/native-chart'
 import { useChartDocument } from './hooks'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /** The tooltip page's own type roles, as a text item draws them on the canvas. */
 const ROLE: Record<NonNullable<TextElement['role']>, string> = {
@@ -17,7 +18,7 @@ function Visual({ element, draft, context, base, dataset }: {
   element: VisualElement; draft: boolean; context?: FilterTree; base?: FilterTree; dataset: string
 }) {
   const chart = useChartDocument(element.chart_ref.chart_id, element.chart_ref.revision, draft).data
-  if (!chart) return <div aria-busy='true' className='size-full rounded bg-muted/60 motion-safe:animate-pulse' />
+  if (!chart) return <Skeleton aria-busy='true' className='size-full rounded bg-muted/60' />
   // Only a chart on the hovered chart's dataset can be narrowed to the hovered value.
   return <NativeChart chart={chart} draft={draft} context={chart.dataset_id === dataset ? context : base}
     kpiLabel={chart.visual === 'kpi' ? element.title || chart.title : undefined} />

@@ -549,7 +549,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
           // Compact (RULES §5b, P8): Astro is full screen; Medium: 360 px panel.
           // T4: on a tablet the 360 px card sits over the editor below the
           // page header, 8 px from the edges, without dimming the page.
-          className="flex flex-col gap-0 overflow-hidden p-0 sm:top-20 sm:h-[calc(100%-88px)] sm:max-w-[360px] max-sm:inset-0 max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:border-0 max-sm:type-compact"
+          className="flex flex-col gap-0 overflow-hidden p-0 sm:top-20 sm:h-[calc(100%-88px)] sm:max-w-[360px] max-sm:inset-0 max-sm:size-full max-sm:rounded-none max-sm:border-0 max-sm:type-compact"
           overlayClassName="sm:bg-transparent"
           // Opening lands in the composer, not on the header's first control
           // (which would raise the data-protection tooltip).

@@ -58,7 +58,13 @@ it("switches News on with the coverage a manager reviews", async () => {
   await expect.element(screen.getByRole("checkbox", { name: "revenue" })).toBeChecked();
   await screen.getByRole("checkbox", { name: "category" }).click();
   await screen.getByRole("textbox", { name: /Paper name/ }).fill("  Toko Nusantara Daily ");
-  await screen.getByRole("combobox", { name: /Mark business events from/ }).selectOptions("courier");
+  await screen.getByRole("combobox", { name: "Mark business events from" }).click();
+  await screen.getByRole("option", { name: "courier" }).click();
+  await expect
+    .element(screen.getByRole("combobox", { name: "Mark business events from" }))
+    .toHaveTextContent("courier");
+  await screen.getByRole("combobox", { name: "Press a new edition" }).click();
+  await screen.getByRole("option", { name: "Every 6 hours" }).click();
   await screen.getByRole("button", { name: "Save and switch on" }).click();
 
   await expect.poll(() => onChanged.mock.calls.length).toBe(1);
@@ -71,10 +77,49 @@ it("switches News on with the coverage a manager reviews", async () => {
       slice_dimensions: ["city", "channel", "category"],
       time_dimension: "sale_date",
       relative_threshold: 0.1,
-      cadence_minutes: 60,
+      cadence_minutes: 360,
       narrative: "model",
       paper_name: "Toko Nusantara Daily",
       event_dimension: "courier",
+    },
+  });
+});
+
+it("clears the count metric and the event marks through their placeholder choices", async () => {
+  vi.spyOn(semanticViewsApi, "newsDefaults").mockResolvedValue({
+    ...defaults,
+    event_dimension: "courier",
+  });
+  const save = vi.spyOn(semanticViewsApi, "setNews").mockResolvedValue({} as never);
+  const screen = await mount(view);
+
+  await screen.getByRole("switch", { name: "Publish News from this view" }).click();
+  const countMetric = screen.getByRole("combobox", { name: "Record count metric" });
+  await expect.element(countMetric).toHaveTextContent("order count");
+  await countMetric.click();
+  await screen.getByRole("option", { name: "Choose a metric" }).click();
+  await expect.element(countMetric).toHaveTextContent("Choose a metric");
+  await expect
+    .element(screen.getByRole("button", { name: "Save and switch on" }))
+    .toBeDisabled();
+  // Choosing a watched metric as the count removes it from the watched ones.
+  await countMetric.click();
+  await screen.getByRole("option", { name: "revenue" }).click();
+  await expect
+    .element(screen.getByRole("checkbox", { name: "revenue" }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("combobox", { name: "Mark business events from" }).click();
+  await screen.getByRole("option", { name: "No event marks" }).click();
+  await screen.getByRole("checkbox", { name: "order count" }).click();
+  await screen.getByRole("button", { name: "Save and switch on" }).click();
+
+  await expect.poll(() => save.mock.calls.length).toBe(1);
+  expect(save.mock.calls[0][1]).toMatchObject({
+    enabled: true,
+    config: {
+      metrics: ["order_count"],
+      count_metric: "revenue",
+      event_dimension: null,
     },
   });
 });

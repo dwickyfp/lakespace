@@ -226,7 +226,7 @@ function ActionWorkspace({
         )}
       </div>
       {executionCurrent && action.status === "awaiting_approval" && (
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           {canReview ? (
             <div className="flex flex-wrap gap-2">
               <Button
@@ -256,7 +256,7 @@ function ActionWorkspace({
       {executionCurrent &&
         action.status === "awaiting_consent" &&
         action.consent_call_id && (
-          <div className="space-y-3 border-t pt-4">
+          <div className="border-t pt-4 flex flex-col gap-3">
             <p className="text-sm">
               Allow this specific operation on the reviewed monitor? Consent
               covers this call only.
@@ -318,7 +318,7 @@ function ActionWorkspace({
         </p>
       )}
       {action.verification && (
-        <div className="space-y-1 text-sm">
+        <div className="text-sm flex flex-col gap-1">
           <h4 className="font-medium">
             Verification:{" "}
             {action.verification.complete ? "complete" : "incomplete"}
@@ -335,7 +335,7 @@ function ActionWorkspace({
         </p>
       )}
       {action.compensation_receipt && (
-        <div className="space-y-1 text-sm">
+        <div className="text-sm flex flex-col gap-1">
           <h4 className="font-medium">Compensation readback</h4>
           <p className="break-all text-muted-foreground">
             {receiptDescription(action.compensation_receipt)}

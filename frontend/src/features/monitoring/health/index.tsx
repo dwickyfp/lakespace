@@ -202,7 +202,7 @@ function PhoneHealth({
           >
             <RefreshCw
               aria-hidden="true"
-              className={cn(refreshing && "animate-spin")}
+              className={cn(refreshing && "animate-spin motion-reduce:animate-none")}
             />
           </button>
         }
@@ -360,7 +360,7 @@ export function MonitoringHealth() {
       }
       actions={
         <Button variant="outline" onClick={refetchAll} disabled={isFetching}>
-          <RefreshCw className={cn(isFetching && "animate-spin")} />
+          <RefreshCw className={cn(isFetching && "animate-spin motion-reduce:animate-none")} />
           Refresh
         </Button>
       }

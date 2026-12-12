@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleX, Download, LoaderCircle, RefreshCw } from "./icons";
+import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleX, Download, RefreshCw } from "./icons";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,6 +13,7 @@ import { failureSentence, statementLabel } from "./run-all-text";
 import { displayValue as display } from "./result-format";
 import type { OnFail, RunStep } from "./run-all";
 import type { QueryResponse } from "./types";
+import { Spinner } from "@/components/ui/spinner";
 
 const PAGE = 50;
 const tap =
@@ -26,7 +27,7 @@ function StepIcon({ state, size = 16 }: { state: RunStep["state"]; size?: 16 | 1
   const base = size === 18 ? "size-[18px] shrink-0" : "size-4 shrink-0";
   if (state === "success") return <CircleCheck aria-hidden className={cn(base, "text-status-success")} />;
   if (state === "error") return <CircleX aria-hidden className={cn(base, "text-status-danger")} />;
-  if (state === "running") return <LoaderCircle aria-hidden className={cn(base, "animate-spin text-lake")} />;
+  if (state === "running") return <Spinner aria-hidden className={cn(base, "text-lake")} />;
   return <CircleDashed aria-hidden className={cn(base, "text-muted-foreground")} />;
 }
 

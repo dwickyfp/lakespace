@@ -5,7 +5,6 @@ import {
   CircleX,
   Code,
   Flag,
-  LoaderCircle,
   Terminal,
   type LucideIcon,
 } from "lucide-react";
@@ -16,6 +15,7 @@ import type {
   TaskNodeData,
   TriggerFlowNode,
 } from "./task-flow-layout";
+import { Spinner } from "@/components/ui/spinner";
 
 const HANDLE_CLASS = "!size-1 !min-h-0 !min-w-0 !border-0 !bg-transparent";
 
@@ -120,10 +120,7 @@ function StateIcon({
 }) {
   if (state === "running")
     return (
-      <LoaderCircle
-        aria-hidden="true"
-        className="size-3.5 shrink-0 animate-spin text-status-info"
-      />
+      <Spinner aria-hidden="true" className="size-3.5 shrink-0 text-status-info" />
     );
   if (tone === "success")
     return (

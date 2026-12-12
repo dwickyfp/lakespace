@@ -9,6 +9,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   semanticViewsApi,
@@ -23,7 +30,8 @@ const CADENCE = [
   { minutes: 360, label: "Every 6 hours" },
   { minutes: 1440, label: "Once a day" },
 ];
-const select = "flex h-10 w-full rounded-md border bg-surface px-3 text-sm";
+// Radix items cannot hold an empty value; this stands for "none chosen".
+const NONE = "__none__";
 const humanize = (name: string) => name.split("_").join(" ");
 
 function Choices({
@@ -156,61 +164,84 @@ function Coverage({
           }
         />
       </div>
-      <label className="space-y-1 text-sm md:col-span-2">
-        Mark business events from
-        <select
-          className={select}
-          value={config.event_dimension ?? ""}
-          onChange={(event) => set({ event_dimension: event.target.value || null })}
+      <div className="space-y-1 text-sm md:col-span-2">
+        <label htmlFor="news-event-dimension" className="block">
+          Mark business events from
+        </label>
+        <Select
+          value={config.event_dimension || NONE}
+          onValueChange={(value) =>
+            set({ event_dimension: value === NONE ? null : value })
+          }
         >
-          <option value="">No event marks</option>
-          {defaults.available.dimensions
-            .filter((name) => !config.slice_dimensions.includes(name))
-            .map((name) => (
-              <option key={name} value={name}>
-                {humanize(name)}
-              </option>
-            ))}
-        </select>
+          <SelectTrigger id="news-event-dimension" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>No event marks</SelectItem>
+            {defaults.available.dimensions
+              .filter((name) => !config.slice_dimensions.includes(name))
+              .map((name) => (
+                <SelectItem key={name} value={name}>
+                  {humanize(name)}
+                </SelectItem>
+              ))}
+          </SelectContent>
+        </Select>
         <span className="block text-xs text-muted-foreground">
           A day when the leading value changes within a breakdown value, such as a new courier in one city, is marked on that story's chart.
         </span>
-      </label>
-      <label className="space-y-1 text-sm">
-        Record count metric
-        <select
-          className={select}
-          value={config.count_metric}
-          onChange={(event) =>
+      </div>
+      <div className="space-y-1 text-sm">
+        <label htmlFor="news-count-metric" className="block">
+          Record count metric
+        </label>
+        <Select
+          value={config.count_metric || NONE}
+          onValueChange={(picked) => {
+            const value = picked === NONE ? "" : picked;
             set({
-              count_metric: event.target.value,
-              metrics: config.metrics.filter((name) => name !== event.target.value),
-            })
+              count_metric: value,
+              metrics: config.metrics.filter((name) => name !== value),
+            });
+          }}
+        >
+          <SelectTrigger id="news-count-metric" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>Choose a metric</SelectItem>
+            {defaults.available.metrics.map((name) => (
+              <SelectItem key={name} value={name}>
+                {humanize(name)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1 text-sm">
+        <label htmlFor="news-time-dimension" className="block">
+          Date
+        </label>
+        <Select
+          value={config.time_dimension || NONE}
+          onValueChange={(value) =>
+            set({ time_dimension: value === NONE ? "" : value })
           }
         >
-          <option value="">Choose a metric</option>
-          {defaults.available.metrics.map((name) => (
-            <option key={name} value={name}>
-              {humanize(name)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="space-y-1 text-sm">
-        Date
-        <select
-          className={select}
-          value={config.time_dimension}
-          onChange={(event) => set({ time_dimension: event.target.value })}
-        >
-          <option value="">Choose a date</option>
-          {defaults.available.time_dimensions.map((name) => (
-            <option key={name} value={name}>
-              {humanize(name)}
-            </option>
-          ))}
-        </select>
-      </label>
+          <SelectTrigger id="news-time-dimension" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>Choose a date</SelectItem>
+            {defaults.available.time_dimensions.map((name) => (
+              <SelectItem key={name} value={name}>
+                {humanize(name)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <label className="space-y-1 text-sm">
         Report a change larger than (%)
         <Input
@@ -223,20 +254,26 @@ function Coverage({
           }
         />
       </label>
-      <label className="space-y-1 text-sm">
-        Press a new edition
-        <select
-          className={select}
-          value={config.cadence_minutes}
-          onChange={(event) => set({ cadence_minutes: Number(event.target.value) })}
+      <div className="space-y-1 text-sm">
+        <label htmlFor="news-cadence" className="block">
+          Press a new edition
+        </label>
+        <Select
+          value={String(config.cadence_minutes)}
+          onValueChange={(value) => set({ cadence_minutes: Number(value) })}
         >
-          {CADENCE.map((item) => (
-            <option key={item.minutes} value={item.minutes}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
+          <SelectTrigger id="news-cadence" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CADENCE.map((item) => (
+              <SelectItem key={item.minutes} value={String(item.minutes)}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <label className="space-y-1 text-sm md:col-span-2">
         Role that reads the data for News
         <Input
@@ -362,7 +399,7 @@ export function NewsSettings({
             </p>
           )}
           {showCoverage && !editing && stored ? (
-            <div className="space-y-4 text-sm">
+            <div className="text-sm flex flex-col gap-4">
               <dl className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <dt className="text-muted-foreground">Numbers watched</dt>

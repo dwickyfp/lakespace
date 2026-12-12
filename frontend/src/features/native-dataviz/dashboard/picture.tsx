@@ -1,6 +1,7 @@
 import { ImageOff } from 'lucide-react'
 import type { ImageFill } from '../contracts'
 import { useDashboardImage } from './images'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /**
  * A dashboard picture in its box. While it loads the box shows a quiet
@@ -22,7 +23,7 @@ export function DashboardPicture({ dashboardId, assetId, alt, fit }: {
       <span>Image unavailable</span>
     </div>
   }
-  return <div role='img' aria-label={alt || 'Image'} aria-busy='true' className='size-full animate-pulse bg-muted/60 motion-reduce:animate-none' />
+  return <Skeleton role='img' aria-label={alt || 'Image'} aria-busy='true' className='size-full rounded-none bg-muted/60' />
 }
 
 /**

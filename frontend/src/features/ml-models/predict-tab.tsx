@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Loader2, Play } from 'lucide-react'
+import { Play } from 'lucide-react'
 import { EmptyState } from '@/components/ui/empty-state'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -27,6 +27,7 @@ import {
   parseFeatureValue,
   type ScopedAlias as Alias,
 } from './model-scope'
+import { Spinner } from '@/components/ui/spinner'
 
 type ModelInfo = {
   model_id: string
@@ -176,7 +177,7 @@ export function PredictTab() {
   if (loading) {
     return (
       <div className='flex items-center justify-center py-12'>
-        <Loader2 aria-label='Loading aliases' className='size-4 animate-spin text-muted-foreground' />
+        <Spinner aria-label='Loading aliases' className='size-4 text-muted-foreground' />
       </div>
     )
   }
@@ -241,7 +242,7 @@ export function PredictTab() {
 
         <div className='flex justify-end border-t border-divider pt-3'>
           <Button variant='outline' onClick={handlePredict} disabled={predicting}>
-            {predicting ? <Loader2 className='animate-spin' /> : <Play />}
+            {predicting ? <Spinner className='size-3.5' /> : <Play />}
             Run prediction
           </Button>
         </div>
@@ -296,7 +297,7 @@ export function PredictTab() {
 
         <div className='flex justify-end border-t border-divider pt-3'>
           <Button variant='outline' onClick={handleBatchPredict} disabled={batchPredicting}>
-            {batchPredicting ? <Loader2 className='animate-spin' /> : <Play />}
+            {batchPredicting ? <Spinner className='size-3.5' /> : <Play />}
             Run batch prediction
           </Button>
         </div>

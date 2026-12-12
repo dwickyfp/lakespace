@@ -231,7 +231,7 @@ function Monitors({
             void run(create);
           }}
         >
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-name`}>Monitor name</Label>
             <Input
               id={`${id}-name`}
@@ -283,7 +283,7 @@ function Monitors({
           {choice("Monitored metric", "metric", metric, setMetric, metricNames)}
           {choice("Sample count metric", "count", count, setCount, metricNames)}
           {choice("Observation time", "time", time, setTime, dimensions)}
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-drivers`}>
               Driver dimensions, separated by commas
             </Label>
@@ -294,7 +294,7 @@ function Monitors({
               placeholder="orders.city, orders.category"
             />
           </div>
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-complete`}>
               Completeness metric (optional)
             </Label>
@@ -335,7 +335,7 @@ function Monitors({
               max: 1440,
             },
           ].map((field, index) => (
-            <div key={field.label} className="space-y-2">
+            <div key={field.label} className="flex flex-col gap-2">
               <Label htmlFor={`${id}-number-${index}`}>{field.label}</Label>
               <Input
                 id={`${id}-number-${index}`}
@@ -349,7 +349,7 @@ function Monitors({
               />
             </div>
           ))}
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-timezone`}>Business timezone</Label>
             <Input
               id={`${id}-timezone`}
@@ -408,7 +408,7 @@ function Monitors({
             {monitors.data?.pages
               .flatMap((p) => p.items)
               .map((monitor) => (
-                <li key={monitor.id} className="space-y-2 py-3">
+                <li key={monitor.id} className="py-3 flex flex-col gap-2">
                   <h3 className="break-words text-sm font-medium">
                     {monitor.name}
                   </h3>

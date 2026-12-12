@@ -418,7 +418,7 @@ export function AddPrivilegeDialog({
           </div>
         </div>
         <div className='flex items-center justify-between gap-4'>
-          <div className='space-y-0.5'>
+          <div className='flex flex-col gap-0.5'>
             <Label htmlFor='members-can-grant'>Members can grant this to others</Label>
             <p id='members-can-grant-help' className='type-caption text-muted-foreground'>
               Only security administrators can grant privileges today.

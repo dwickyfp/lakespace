@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, CircleDashed, CircleX, Loader2, X } from "lucide-react";
+import { CircleCheck, CircleDashed, CircleX, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   deepResearchApi,
   type DeepResearchRun,
 } from "@/features/agents/studio-intelligence-api";
+import { Spinner } from "@/components/ui/spinner";
 
 const TERMINAL = new Set(["done", "failed", "cancelled", "interrupted"]);
 
@@ -64,18 +65,18 @@ export function DeepResearchCard({
         </div>
       </div>
       <p className="mt-2 flex items-center gap-2 text-sm">
-        {!finished && <Loader2 aria-hidden className="size-3.5 animate-spin" />}
+        {!finished && <Spinner aria-hidden className="size-3.5" />}
         {run ? STATUS_TEXT[run.status] : "Starting"}
       </p>
       {run?.progress?.length ? (
-        <ol className="mt-2 space-y-1">
+        <ol className="mt-2 flex flex-col gap-1">
           {run.progress.map((item, index) => (
             <li key={index} className="flex items-start gap-2 text-sm">
               <span className="mt-0.5 shrink-0">
                 {item.status === "done" ? (
                   <CircleCheck aria-label="Done" className="size-3.5 text-success-strong" />
                 ) : item.status === "running" ? (
-                  <Loader2 aria-label="Running" className="size-3.5 animate-spin" />
+                  <Spinner aria-label="Running" className="size-3.5" />
                 ) : ["failed", "timeout", "cancelled"].includes(item.status) ? (
                   <CircleX aria-label={item.status} className="size-3.5 text-destructive" />
                 ) : (

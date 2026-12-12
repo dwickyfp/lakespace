@@ -434,7 +434,7 @@ export function ChartInspector(props: InspectorProps) {
       : definition.isError ? <p role='alert' className='p-3.5 type-body text-muted-foreground'>This dataset is unavailable with your current role.</p>
         : null
   const own = definition.data?.fields as DatasetField[] | undefined
-  if (note || !dataset || !definition.data || !own) return <aside aria-label='Chart inspector' className='flex h-full min-h-0 w-full min-w-0 flex-col bg-surface'>
+  if (note || !dataset || !definition.data || !own) return <aside aria-label='Chart inspector' className='flex size-full min-h-0 min-w-0 flex-col bg-surface'>
     <PaneHead title={dataset ? title : 'Chart'} onClose={props.onClose} />
     {note}
   </aside>
@@ -590,7 +590,7 @@ function Builder({ datasets, chart, initialVisual, saving, error, onSave, onComm
       <SelectItem key={item.dataset_id} value={`${item.dataset_id}:${item.revision}`}>{item.title}</SelectItem>)}</SelectContent>
   </Select>
 
-  return <aside aria-label='Chart inspector' className='flex h-full min-h-0 w-full min-w-0 bg-surface'
+  return <aside aria-label='Chart inspector' className='flex size-full min-h-0 min-w-0 bg-surface'
     onKeyDown={event => {
       // A menu or list opened from the pane is portaled outside it and closes on its own.
       if (event.key !== 'Escape' || draft || !event.currentTarget.contains(event.target as Node)) return

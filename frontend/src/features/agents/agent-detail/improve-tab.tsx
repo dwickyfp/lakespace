@@ -123,7 +123,7 @@ function ImproveWorkspace({
           What the agent has learned from your conversations, and answers people
           liked that you can approve so the same question gets the same answer.
         </Intro>
-        <section className="space-y-3">
+        <section className="flex flex-col gap-3">
           <h2 className="type-title-section">What it remembers</h2>
           <p className="text-sm text-muted-foreground">
             Facts and business rules picked up from conversations. Review them,
@@ -205,7 +205,7 @@ function Readiness({ agentId }: { agentId: string }) {
   const issues = checks.filter((check) => check.status !== "ok");
   const passing = checks.filter((check) => check.status === "ok");
   return (
-    <section aria-labelledby="readiness-heading" className="space-y-3">
+    <section aria-labelledby="readiness-heading" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <h2 id="readiness-heading" className="type-title-section">
           Data checks
@@ -272,7 +272,7 @@ function ReadinessRow({ check }: { check: ReadinessCheck }) {
   return (
     <li className="flex gap-3 px-4 py-3">
       <span className="mt-0.5 shrink-0">{STATUS_ICON[check.status]}</span>
-      <div className="min-w-0 space-y-0.5">
+      <div className="min-w-0 flex flex-col gap-0.5">
         <p className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
           {title}
           {view ? (
@@ -321,7 +321,7 @@ function Candidates({ agentId }: { agentId: string }) {
   });
   const candidates = query.data?.candidates ?? [];
   return (
-    <section aria-labelledby="candidates-heading" className="space-y-3">
+    <section aria-labelledby="candidates-heading" className="flex flex-col gap-3">
       <div>
         <h2 id="candidates-heading" className="type-title-section">
           Liked answers to approve
@@ -377,7 +377,7 @@ function CandidateRow({
   };
   return (
     <li className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 space-y-1">
+      <div className="min-w-0 flex flex-col gap-1">
         <p className="text-sm break-words">{candidate.question}</p>
         <p className="text-xs text-muted-foreground break-words">
           {(plan.metrics ?? []).join(", ")}
@@ -411,7 +411,7 @@ function Suggestions({ agentId }: { agentId: string }) {
   const feedback = query.data?.feedback ?? [];
   const views = query.data?.materialized_views ?? [];
   return (
-    <section aria-labelledby="suggestions-heading" className="space-y-3">
+    <section aria-labelledby="suggestions-heading" className="flex flex-col gap-3">
       <h2 id="suggestions-heading" className="type-title-section">
         Signals from real use
       </h2>
@@ -433,7 +433,7 @@ function Suggestions({ agentId }: { agentId: string }) {
           {feedback.map((item) => (
             <li
               key={`${item.semantic_model_id}-${item.kind}`}
-              className="space-y-1 px-4 py-3"
+              className="px-4 py-3 flex flex-col gap-1"
             >
               <p className="text-sm font-medium">
                 {item.count} disliked answer{item.count === 1 ? "" : "s"}

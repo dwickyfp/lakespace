@@ -150,12 +150,12 @@ function RangeControl({ filter, value, onChange, field }: ControlProps) {
     </ChipShell>
     <PopoverContent align='start' className='flex w-72 flex-col gap-2.5 p-3'>
       <div className='grid grid-cols-2 gap-2'>
-        <div className='space-y-1'>
+        <div className='flex flex-col gap-1'>
           <Label className='type-caption text-muted-foreground'>From</Label>
           <Input type={date ? 'date' : 'number'} aria-label={`${filter.title} from`} value={raw(range.from)}
             onChange={event => update('from', event.target.value)} />
         </div>
-        <div className='space-y-1'>
+        <div className='flex flex-col gap-1'>
           <Label className='type-caption text-muted-foreground'>To</Label>
           <Input type={date ? 'date' : 'number'} aria-label={`${filter.title} to`} value={raw(range.to)}
             onChange={event => update('to', event.target.value)} />

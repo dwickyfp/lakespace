@@ -6,10 +6,11 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { AnalyticsChart } from './analytics-chart'
+import { cn } from '@/lib/utils'
 
 export function Analytics() {
   return (
-    <div className='space-y-4'>
+    <div className='flex flex-col gap-4'>
       <Card>
         <CardHeader>
           <CardTitle>Traffic Overview</CardTitle>
@@ -31,7 +32,7 @@ export function Analytics() {
               strokeLinecap='round'
               strokeLinejoin='round'
               strokeWidth='2'
-              className='h-4 w-4 text-muted-foreground'
+              className='size-4 text-muted-foreground'
             >
               <path d='M3 3v18h18' />
               <path d='M7 15l4-4 4 4 4-6' />
@@ -55,7 +56,7 @@ export function Analytics() {
               strokeLinecap='round'
               strokeLinejoin='round'
               strokeWidth='2'
-              className='h-4 w-4 text-muted-foreground'
+              className='size-4 text-muted-foreground'
             >
               <circle cx='12' cy='7' r='4' />
               <path d='M6 21v-2a6 6 0 0 1 12 0v2' />
@@ -77,7 +78,7 @@ export function Analytics() {
               strokeLinecap='round'
               strokeLinejoin='round'
               strokeWidth='2'
-              className='h-4 w-4 text-muted-foreground'
+              className='size-4 text-muted-foreground'
             >
               <path d='M3 12h6l3 6 3-6h6' />
             </svg>
@@ -98,7 +99,7 @@ export function Analytics() {
               strokeLinecap='round'
               strokeLinejoin='round'
               strokeWidth='2'
-              className='h-4 w-4 text-muted-foreground'
+              className='size-4 text-muted-foreground'
             >
               <circle cx='12' cy='12' r='10' />
               <path d='M12 6v6l4 2' />
@@ -162,7 +163,7 @@ function SimpleBarList({
 }) {
   const max = Math.max(...items.map((i) => i.value), 1)
   return (
-    <ul className='space-y-3'>
+    <ul className='flex flex-col gap-3'>
       {items.map((i) => {
         const width = `${Math.round((i.value / max) * 100)}%`
         return (
@@ -173,7 +174,7 @@ function SimpleBarList({
               </div>
               <div className='h-2.5 w-full rounded-full bg-muted'>
                 <div
-                  className={`h-2.5 rounded-full ${barClass}`}
+                  className={cn('h-2.5 rounded-full', barClass)}
                   style={{ width }}
                 />
               </div>

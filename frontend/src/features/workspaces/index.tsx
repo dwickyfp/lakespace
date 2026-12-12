@@ -38,7 +38,6 @@ import {
   Ellipsis,
   FolderClosed,
   ListChecks,
-  LoaderCircle,
   Download,
   ImageDown,
   Info,
@@ -228,6 +227,14 @@ import {
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 type MonacoEditorInstance = Parameters<
   NonNullable<ComponentProps<typeof Editor>["onMount"]>
@@ -3705,7 +3712,7 @@ export function WorkspacesPage() {
                         // Run all (02y): which query of how many, and a Cancel that
                         // counts the running statement's seconds.
                         <span role="status" className="flex items-center gap-1.5 self-center type-caption text-foreground tabular-nums">
-                          <LoaderCircle aria-hidden className="size-3.5 animate-spin text-lake motion-reduce:animate-none" />
+                          <Spinner aria-hidden className="size-3.5 text-lake" />
                           {resultsWhen}
                           <Button
                             size="sm"
@@ -4373,7 +4380,7 @@ export function WorkspacesPage() {
                     });
                   }}
                 >
-                  <RefreshCw className={cn(refreshing && "animate-spin")} />
+                  <RefreshCw className={cn(refreshing && "animate-spin motion-reduce:animate-none")} />
                 </Button>
                 {compactPanel ? null : (
                 <Button
@@ -5043,7 +5050,7 @@ function RunningResults({
   const line = progress ? progressLine(progress) : null;
   return (
     <div role="status" className="flex h-full flex-col items-center justify-center gap-2.5 p-4">
-      <LoaderCircle aria-hidden className="size-5 animate-spin text-lake" />
+      <Spinner aria-hidden className="size-5 text-lake" />
       <span className="type-body-medium text-foreground">
         Running statement {current} of {total}
       </span>
@@ -5051,7 +5058,7 @@ function RunningResults({
         {line?.share != null ? (
           <div className="h-full rounded-[3px] bg-lake transition-[width]" style={{ width: `${line.share * 100}%` }} />
         ) : (
-          <div className="h-full w-full rounded-[3px] bg-lake/60 motion-safe:animate-pulse" />
+          <div className="size-full rounded-[3px] bg-lake/60 motion-safe:animate-pulse" />
         )}
       </div>
       {line ? <span className="type-caption text-muted-foreground tabular-nums">{line.text}</span> : null}
@@ -5262,20 +5269,27 @@ const QueryResults = memo(function QueryResults({
             {sortedRows.length.toLocaleString()} rows
           </span>
           <div className="flex items-center gap-1.5">
-            <select
-              aria-label="Rows per page"
-              className="h-[22px] rounded-sm border border-input bg-surface px-1.5 type-caption text-foreground"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                setPageSize(Number(value));
                 setPage(1);
               }}
             >
-              <option value={25}>25 per page</option>
-              <option value={50}>50 per page</option>
-              <option value={100}>100 per page</option>
-              <option value={250}>250 per page</option>
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label="Rows per page"
+                className="rounded-sm type-caption"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="25">25 per page</SelectItem>
+                <SelectItem value="50">50 per page</SelectItem>
+                <SelectItem value="100">100 per page</SelectItem>
+                <SelectItem value="250">250 per page</SelectItem>
+              </SelectContent>
+            </Select>
             <span className="tabular-nums">
               Page {page} of {totalPages}
             </span>
