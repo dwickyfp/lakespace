@@ -38,7 +38,7 @@ async def affected_users(identity: SecurityContext, stmt: AnalyzedStatement) -> 
     are gone afterwards). ``CREATE ROLE``: nobody holds the new role yet.
     """
     from app.core.metadata_runtime import metadata_db
-    from app.modules.auth.session_roles import users_reaching
+    from app.modules.auth.user_store import LakeSpaceUserRepository
 
     role = stmt.role
     if role is None or role.action == "create":
@@ -49,8 +49,10 @@ async def affected_users(identity: SecurityContext, stmt: AnalyzedStatement) -> 
     if not reached:
         return set()
     try:
+        # The query process serves the worksheet and may not read the user
+        # store's tables; users_reaching_role (0140) answers an administrator.
         async with metadata_db().transaction(identity, read_only=True) as connection:
-            return set(await users_reaching(connection, identity, reached))
+            return await LakeSpaceUserRepository(connection, identity).users_reaching_role(reached)
     except Exception:  # noqa: BLE001 - the gateway still decides every role use
         # A caller who may change a role need not read who holds it. Those
         # sessions take the change at their next sign-in; a revoked role stays

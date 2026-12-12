@@ -408,6 +408,25 @@ worker is down) the web session keeps its cached roles; the gateway refuses
 the revoked role once it has read the store
 ([POLICY_STORE.md](POLICY_STORE.md#roles-granted-in-sql-0136)).
 
+Role statements in the worksheet (`GRANT ROLE`, `REVOKE ROLE`, `DROP ROLE`;
+`app/modules/query/worksheet_roles.py`) are fenced and published from the
+query process with the same `role_change`. Every process that serves requests
+(web and query) re-reads and publishes roles, but only the web login reads
+the user store's tables. Since 0140 both run through two definer functions
+that the web and query logins may execute, and no login gains a table
+privilege:
+
+- `session_user_roles(u)` returns user `u`'s default role and role names,
+  nothing else, to `u` themself or an administrator. Step 3's re-read and the
+  publication use it.
+- `users_reaching_role(r)` returns, to an administrator, the users who hold
+  `r` or a role inheriting it at any depth. The worksheet fences them before a
+  role statement.
+
+Before 0140 a session refreshed in the query process was refused (42501) on
+every worksheet request, and a worksheet role statement fenced a role's
+holders not at all (prod-local QA, 12 December 2026).
+
 ## Sessions and password changes
 
 A session's roles are the user's granted roles, named as the session names

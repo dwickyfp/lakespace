@@ -167,7 +167,8 @@ async def test_refresh_session_reads_the_users_own_row(store, monkeypatch):
         def __init__(self, connection, actor):
             bound.append(actor)
 
-        async def user(self, name):
+        async def session_roles(self, name):
+            # The narrow read every request-serving process may make (0140).
             assert name == "ana"
             return {"roles": ["accountadmin", "reader"], "default_role": "reader"}
 
@@ -185,7 +186,7 @@ async def test_refresh_session_reads_the_users_own_row(store, monkeypatch):
         ["ACCOUNTADMIN", "reader"], None, True)
 
     class Gone(Repository):
-        async def user(self, name):
+        async def session_roles(self, name):
             return None
 
     monkeypatch.setattr(session_roles, "LakeSpaceUserRepository", Gone)

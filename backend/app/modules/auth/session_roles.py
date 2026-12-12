@@ -69,7 +69,8 @@ class RoleChange:
         for username in sorted(self._users):
             epoch = await session_store.role_epoch(username)
             async with metadata_db().transaction(self._actor, read_only=True) as connection:
-                row = await LakeSpaceUserRepository(connection, self._actor).user(username)
+                row = await LakeSpaceUserRepository(connection, self._actor).session_roles(
+                    username)
             await _apply_everywhere(username, row, epoch)
 
 
@@ -137,7 +138,7 @@ async def refresh_session(session_id: str, session: dict[str, Any]) -> dict[str,
         await session_store.delete(session_id)
         return None
     async with metadata_db().transaction(actor, read_only=True) as connection:
-        row = await LakeSpaceUserRepository(connection, actor).user(username)
+        row = await LakeSpaceUserRepository(connection, actor).session_roles(username)
     if row is None:
         await session_store.delete(session_id)
         return None

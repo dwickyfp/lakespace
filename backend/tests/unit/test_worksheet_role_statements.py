@@ -53,16 +53,27 @@ class _Store:
 
         return _Db()
 
-    async def users_reaching(self, connection, actor, role):
-        self.read.append(role)
-        return set(self.holders.get(role, set()))
+    def repository(self):
+        store = self
+
+        class _Repository:
+            def __init__(self, connection, actor):
+                pass
+
+            async def users_reaching_role(self, role):
+                # users_reaching_role (0140): the query process may not read
+                # the user store's tables.
+                store.read.append(role)
+                return set(store.holders.get(role, set()))
+
+        return _Repository
 
 
 @pytest.fixture
 def store(monkeypatch):
     s = _Store({"analyst": {"bo"}, "lead": {"cy", "di"}})
     monkeypatch.setattr("app.core.metadata_runtime.metadata_db", s.metadata_db)
-    monkeypatch.setattr("app.modules.auth.session_roles.users_reaching", s.users_reaching)
+    monkeypatch.setattr("app.modules.auth.user_store.LakeSpaceUserRepository", s.repository())
     return s
 
 

@@ -473,6 +473,24 @@ findings. In particular:
   Access Control `role_change`). Dropping a role a user holds through Access
   Control now names the holders instead of a raw constraint error. Unit
   tests pass; live proof is the next QA round.
+- Sessions refreshed in the query process (12 December 2026, metadata 0140,
+  found by prod-local QA round 2 at b8f22a5e5): after `GRANT ROLE r TO USER
+  u` in the worksheet, every later worksheet request of u's sessions was
+  refused with 403 (`MetadataPermissionDenied`, PostgreSQL 42501 "permission
+  denied for table lakespace_users"). The query process serves the
+  worksheet, but only the web login reads the user store's tables, so the
+  publication and every later re-read of an unconfirmed session failed. The
+  0137 SQL revoke fence led to the same state; the worksheet fence made it
+  happen on every grant. The worksheet's read of a role's holders failed
+  there too, so a `... TO ROLE` or `DROP ROLE` fenced nobody. 0140 adds two
+  definer functions for the web and query logins, with no table privilege:
+  `session_user_roles` (a user's default role and role names, for the user or
+  an administrator) and `users_reaching_role` (for an administrator).
+  `refresh_session`, `RoleChange.publish` and `worksheet_roles` use them.
+  PG17 evidence on the disposable fixture: `test_metadata_session_role_reads.py`
+  (5), the new query-process case in `test_metadata_session_role_changes.py`
+  (fails with 42501 on the previous code), the role, session, grant-audit and
+  bootstrap suites; live proof is the next QA round.
 - Flight sockets without TCP_NODELAY (12 December 2026, measured on
   prod-local at 2373f980b): every worksheet statement cost about 230 ms, also
   `SELECT 1`, while the gateway spent 0–4 ms per call; the gateway's audit

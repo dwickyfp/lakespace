@@ -238,6 +238,36 @@ class LakeSpaceUserRepository:
         )
         return [{**row, "roles": list(row["roles"])} for row in await cursor.fetchall()]
 
+    async def session_roles(self, name: str) -> dict[str, Any] | None:
+        """The user's default role and role names, as an open session takes them.
+
+        Through ``session_user_roles`` (0140), so every process that serves
+        requests may read them: for the user themself or an administrator.
+        ``None`` when the user does not exist.
+        """
+        await self._bound()
+        row = await self._one(
+            "SELECT user_name, default_role, roles FROM lakespace_meta.session_user_roles(%s)",
+            (name,),
+        )
+        if row is None:
+            return None
+        return {"user_name": row["user_name"], "default_role": row["default_role"],
+                "roles": list(row["roles"] or [])}
+
+    async def users_reaching_role(self, role: str) -> set[str]:
+        """Users who hold ``role`` or a role inheriting it at any depth.
+
+        Through ``users_reaching_role`` (0140), for an administrator in any
+        process that serves requests.
+        """
+        await self._bound()
+        cursor = await self.connection.execute(
+            "SELECT user_name FROM lakespace_meta.users_reaching_role(%s)",
+            (fold_role(role.strip()),),
+        )
+        return {row["user_name"] for row in await cursor.fetchall()}
+
     async def role_holders(self, role: str) -> list[str]:
         """The users granted ``role`` directly, by name. Administrators only."""
         await self._bound()

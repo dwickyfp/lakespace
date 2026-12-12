@@ -182,3 +182,34 @@ async def test_a_sign_in_during_the_change_rereads_its_roles(admins, store):  # 
     assert state["roles_confirmed"] is False and state["active_role"] is None
     refreshed = await session_roles.refresh_session(late, state)
     assert (refreshed["roles"], refreshed["active_role"]) == (["reader"], None)
+
+
+async def test_the_query_process_refreshes_and_publishes_too(admins, store, monkeypatch):  # noqa: F811
+    """The worksheet runs in the query process, whose login reads no user store
+    table: a session there re-reads its roles, and a role change made there
+    reaches the user's sessions (session_user_roles, 0140)."""
+    users, roles = admins
+    await _ana(users)
+    session = await _signed_in("analyst")
+    query = await store.database("query")
+    monkeypatch.setattr(session_roles, "metadata_db", lambda: query)
+
+    # A change that missed its publication: the next request re-reads, on query.
+    async def lost(*_args, **_kwargs):
+        raise ConnectionError("Redis went away after the commit")
+
+    session_store.apply_roles = lost  # type: ignore[method-assign]
+    try:
+        await roles.remove_member(ADMIN, "analyst", member_type="user", member="ana")
+    finally:
+        del session_store.apply_roles
+    refreshed = await session_roles.refresh_session(session, await session_store.get(session))
+    assert (refreshed["roles"], refreshed["active_role"], refreshed["roles_confirmed"]) == (
+        ["reader"], None, True)
+
+    # A change published from the query process, as the worksheet's role fence does.
+    async with session_roles.role_change(ADMIN) as change:
+        await change.affect({"ana"})
+    confirmed = await session_store.get(session)
+    assert confirmed["roles_confirmed"] is True
+    assert confirmed["roles"] == ["reader"]
