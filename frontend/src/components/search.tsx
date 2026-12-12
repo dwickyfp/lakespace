@@ -1,6 +1,7 @@
 import { SearchIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
+import { Kbd } from '@/components/ui/kbd'
 
 /** SPEC "Search field": 220 x 26, opens the command menu (⌘K). */
 export function Search({
@@ -22,9 +23,7 @@ export function Search({
     >
       <SearchIcon aria-hidden='true' className='size-[13px] shrink-0 text-muted-foreground' />
       <span className='min-w-0 flex-1 truncate type-body text-muted-foreground'>{placeholder}</span>
-      <kbd className='pointer-events-none hidden h-4 shrink-0 items-center rounded-xs bg-muted px-[5px] font-sans type-caption text-muted-foreground select-none sm:inline-flex'>
-        ⌘K
-      </kbd>
+      <Kbd className='hidden sm:inline-flex'>⌘K</Kbd>
     </button>
   )
 }

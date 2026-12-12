@@ -26,8 +26,9 @@ period** (**Today**, **7 days** or **30 days**). **Reset to default** restores
 the first layout; **Save** keeps your changes.
 
 **New query** at the top of the page opens a menu: **SQL file**, **Notebook**,
-**Dashboard**, **Task**, **Upload to a stage** and **Ask Astro**. **Dashboard**
-opens the dashboards in Studio.
+**Dashboard**, **Task**, **Upload to a stage** and **Ask Astro**. **SQL file**
+and **Notebook** each create a new, empty file in **My workspace** and open it.
+**Dashboard** opens the dashboards in Studio.
 
 On a phone, Home shows a large **Home** title with your greeting and active
 role. When you scroll, the title shrinks into a bar at the top of the screen.
@@ -81,6 +82,10 @@ others open a menu of their pages. **Explorer** holds **Database Explorer**,
 **Semantics** also holds the machine learning pages. **Govern** and **Admin**
 appear only for an administration role, and an item whose pages you all hid
 is left out. **Docs** is in your account menu.
+
+On a tablet's touch screen, buttons, fields and list rows are larger so they
+are easy to tap. In a tablet-width window on a computer, used with a mouse,
+they keep their usual size.
 
 On a phone, tabs along the bottom of the screen take you to **Home**,
 **Data**, **Monitor**, **Astro** and **Menu**. **Menu** opens a page with your

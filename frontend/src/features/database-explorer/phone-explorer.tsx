@@ -32,6 +32,7 @@ import { EMPTY_LABEL, LOADING_LABEL, compactCount, findNodeById, getNodeIcon, ge
 import type { Tone } from './object-header'
 import type { ObjectAction } from './tree-node-row'
 import type { DatabaseObjectsResponse, ExplorerNode } from './types'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 
 /**
  * The drill-down list that replaces the explorer tree below 1024 px (RULES
@@ -468,16 +469,17 @@ export function PhoneDrillList({ view, query, onQuery, onLevel, onOpen, onRefres
 export function TabletDrillList({ view, query, onQuery, onLevel, onOpen, selectedId }: DrillListProps) {
   return (
     <nav aria-label='Catalogs' className='flex min-h-0 w-[268px] shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-border px-2.5 py-3.5'>
-      <label className='flex h-11 shrink-0 items-center gap-2 rounded-[10px] border border-input px-2.5 focus-within:ring-2 focus-within:ring-ring'>
-        <Search aria-hidden='true' className='size-4 shrink-0 text-muted-foreground' />
-        <input
+      <InputGroup size='field' className='shrink-0 tablet-tap:h-11 tablet-tap:rounded-[10px]'>
+        <InputGroupAddon>
+          <Search aria-hidden='true' className='tablet-tap:size-4' />
+        </InputGroupAddon>
+        <InputGroupInput
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           placeholder={`Search ${view.node ? view.title : 'catalogs'}`}
           aria-label={`Search ${view.node ? view.title : 'catalogs'}`}
-          className='min-w-0 flex-1 bg-transparent type-body text-foreground outline-none placeholder:text-muted-foreground'
         />
-      </label>
+      </InputGroup>
       {view.trail.length > 1 ? (
         <p className='flex min-w-0 shrink-0 items-center type-caption text-muted-foreground'>
           {view.trail.slice(1).map(([label, id], index, all) => (
@@ -500,7 +502,7 @@ export function TabletDrillList({ view, query, onQuery, onLevel, onOpen, selecte
             {section.label}
             {section.count !== undefined ? ` · ${section.count}` : ''}
           </h2>
-          <ul className='flex shrink-0 flex-col gap-1.5'>
+          <ul className='flex shrink-0 flex-col gap-0.5 tablet-tap:gap-1.5'>
             {section.rows.map((row) => {
               const selected = !!row.node && row.node.id === selectedId
               return (
@@ -510,11 +512,11 @@ export function TabletDrillList({ view, query, onQuery, onLevel, onOpen, selecte
                     aria-current={selected ? 'true' : undefined}
                     onClick={() => (row.level ? onLevel(row.id) : row.node && onOpen(row.node))}
                     className={cn(
-                      'flex h-12 w-full items-center gap-2.5 rounded-lg px-1.5 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      'flex min-h-[30px] w-full items-center gap-2 rounded-md px-1.5 py-1 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none tablet-tap:h-12 tablet-tap:gap-2.5 tablet-tap:rounded-lg tablet-tap:py-0',
                       selected ? 'bg-selected' : 'hover:bg-subtle',
                     )}
                   >
-                    <row.icon aria-hidden='true' className={cn('size-4 shrink-0', selected ? 'text-lake' : 'text-ink-secondary')} />
+                    <row.icon aria-hidden='true' className={cn('size-3.5 shrink-0 tablet-tap:size-4', selected ? 'text-lake' : 'text-ink-secondary')} />
                     <span className='flex min-w-0 flex-1 flex-col gap-px'>
                       <span className='truncate type-body-medium text-foreground'>{row.title}</span>
                       {row.sub && !row.level ? <span className='truncate type-caption text-muted-foreground'>{row.sub}</span> : null}

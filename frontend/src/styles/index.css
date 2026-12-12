@@ -4,6 +4,13 @@
 @import "./theme.css";
 
 @custom-variant dark (&:is(.dark *));
+/* Touch sizes (RULES.md 5b): the 44 px targets of the phone and tablet frames
+   are for touch. `tap:` is a phone, or a touch screen under 1024 px;
+   `tablet-tap:` is a touch screen at Medium (640-1023 px). A Medium window with
+   a mouse keeps the tablet layout but the desktop control sizes (RULES.md 6).
+   Layout (rail, hidden or stacked parts) stays on the width variants. */
+@custom-variant tap (@media (width < 40rem), (width < 64rem) and (pointer: coarse));
+@custom-variant tablet-tap (@media (40rem <= width < 64rem) and (pointer: coarse));
 /* LakeSpace shell (RULES.md 5): the sidebar sits directly on the grey canvas
    with no panel, border, blur or gradient. The active item is a solid white
    pill with a 1px soft shadow; hover is the emphasis grey. */

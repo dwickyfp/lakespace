@@ -20,7 +20,7 @@ import { DocsSearch } from './docs-search'
 export const DOCS_SCROLL_ID = 'docs-content'
 
 const navItem =
-  'flex min-h-7 items-center rounded-md px-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-lg:min-h-11'
+  'flex min-h-7 items-center rounded-md px-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none tap:min-h-11'
 
 function navItemClass(active: boolean) {
   return cn(
@@ -85,7 +85,7 @@ function DocsLogo() {
   return (
     <Link
       to='/docs'
-      className='flex shrink-0 items-center gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-lg:min-h-11'
+      className='flex shrink-0 items-center gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none tap:min-h-11'
     >
       <Wordmark />
       <Badge variant='secondary'>Docs</Badge>
@@ -146,10 +146,10 @@ export function DocsLayout({ children }: { children: ReactNode }) {
               <Button
                 variant='ghost'
                 size='icon'
-                className='size-11 lg:hidden'
+                className='tap:size-11 lg:hidden'
                 aria-label='Open documentation menu'
               >
-                <Menu className='size-5 text-ink-secondary' />
+                <Menu className='size-3.5 text-ink-secondary tap:size-5' />
               </Button>
             </SheetTrigger>
             <SheetContent side='left' className='w-[280px] overflow-y-auto p-0'>

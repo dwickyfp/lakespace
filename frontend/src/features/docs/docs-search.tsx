@@ -24,6 +24,7 @@ import {
   searchDocs,
   type DocsPage,
 } from './content'
+import { Kbd } from '@/components/ui/kbd'
 
 const groupClass =
   'p-0 **:[[cmdk-group-heading]]:flex **:[[cmdk-group-heading]]:h-7 **:[[cmdk-group-heading]]:items-center **:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:py-0 **:[[cmdk-group-heading]]:type-caption **:[[cmdk-group-heading]]:font-normal **:[[cmdk-group-heading]]:text-muted-foreground'
@@ -77,9 +78,7 @@ export function DocsSearch({ className }: { className?: string }) {
       >
         <Search className='size-[13px] shrink-0 text-muted-foreground' aria-hidden />
         <span className='min-w-0 flex-1 truncate type-body text-muted-foreground max-sm:sr-only'>Search docs</span>
-        <kbd className='hidden h-4 shrink-0 items-center rounded-xs bg-muted px-[5px] font-sans type-caption text-muted-foreground sm:inline-flex'>
-          ⌘K
-        </kbd>
+        <Kbd className='hidden sm:inline-flex'>⌘K</Kbd>
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         {/* Same overlay as 80 Command menu: 600 wide, 120 from the top. */}
@@ -102,9 +101,7 @@ export function DocsSearch({ className }: { className?: string }) {
                 onValueChange={setQuery}
                 className='h-full min-w-0 flex-1 bg-transparent type-body text-foreground outline-hidden placeholder:text-muted-foreground'
               />
-              <kbd className='inline-flex h-4 shrink-0 items-center rounded-xs bg-muted px-[5px] font-sans type-caption text-muted-foreground'>
-                esc
-              </kbd>
+              <Kbd>esc</Kbd>
             </div>
             <CommandList className='max-h-none min-h-0 flex-1 scroll-py-1.5 p-1.5'>
               {query.trim() === '' ? (

@@ -28,7 +28,7 @@ export type DatabaseSchemaSelectorProps = {
   onSelectSchema: (schema: string) => void
   /** The active role: only what it can read is listed. */
   role?: string
-  /** The tablet toolbar's 44 px context pill, "ANALYST · sales_db" (frame T3). */
+  /** The tablet toolbar's context pill, "ANALYST · sales_db" (frame T3): 44 px on a touch screen, 26 with a mouse. */
   touch?: boolean
   /** Only the schema, "sales_db" (ws_astro group context). */
   short?: boolean
@@ -85,7 +85,7 @@ export const DatabaseSchemaSelector = memo(function DatabaseSchemaSelector({
             type='button'
             aria-label={`Database: ${label}`}
             title='Role and database the query runs in'
-            className='flex h-11 min-w-0 items-center gap-1.5 rounded-[10px] border border-border px-3 outline-none hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring'
+            className='flex h-[26px] min-w-0 items-center gap-1.5 rounded-md border border-border px-2 outline-none hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:px-3'
           >
             <span aria-hidden className='size-1.5 shrink-0 rounded-full bg-status-success' />
             <span className='truncate type-body text-foreground'>

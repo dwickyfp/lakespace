@@ -550,24 +550,24 @@ function ToolGroup({
   }, [tools]);
 
   return (
-    <div className="lakespace-chat-item overflow-hidden rounded-[10px] border border-border bg-surface max-lg:rounded-xl">
+    <div className="lakespace-chat-item overflow-hidden rounded-[10px] border border-border bg-surface tap:rounded-xl">
       <button
         type="button"
         data-testid="process-rail-toggle"
         data-state={open ? "open" : "closed"}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex h-[34px] w-full items-center gap-2 px-2.5 text-start transition-colors hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset max-lg:h-11 max-lg:px-3"
+        className="flex h-[34px] w-full items-center gap-2 px-2.5 text-start transition-colors hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset tap:h-11 tap:px-3"
       >
-        {/* mob_studio `folded` card on phones and tablets: a 44 px row, a
+        {/* mob_studio `folded` card on phones and touch tablets: a 44 px row, a
             16 px database icon in the success tone, the time beside the label. */}
-        <Layers aria-hidden="true" className="size-[13px] shrink-0 text-muted-foreground max-lg:hidden" />
-        <Database aria-hidden="true" className="hidden size-4 shrink-0 text-status-success max-lg:block" />
-        <span className="min-w-0 flex-1 truncate type-body-medium text-foreground max-lg:flex-none max-lg:text-ink-secondary">{groupSummary(tools, summary)}</span>
-        <CircleCheck aria-hidden="true" className="size-[13px] shrink-0 text-status-success max-lg:hidden" />
+        <Layers aria-hidden="true" className="size-[13px] shrink-0 text-muted-foreground tap:hidden" />
+        <Database aria-hidden="true" className="hidden size-4 shrink-0 text-status-success tap:block" />
+        <span className="min-w-0 flex-1 truncate type-body-medium text-foreground tap:flex-none tap:text-ink-secondary">{groupSummary(tools, summary)}</span>
+        <CircleCheck aria-hidden="true" className="size-[13px] shrink-0 text-status-success tap:hidden" />
         {time ? <span className="shrink-0 type-caption tabular-nums text-muted-foreground">{time}</span> : null}
-        <span aria-hidden="true" className="hidden flex-1 max-lg:block" />
-        <Chevron aria-hidden="true" className="size-3 shrink-0 text-muted-foreground max-lg:size-4" />
+        <span aria-hidden="true" className="hidden flex-1 tap:block" />
+        <Chevron aria-hidden="true" className="size-3 shrink-0 text-muted-foreground tap:size-4" />
       </button>
       {open ? (
         <ul aria-label="Run steps">

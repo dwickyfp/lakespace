@@ -76,6 +76,7 @@ import { ManageWorkspacesDialog } from "./manage-workspaces-dialog";
 import { ShareDialog } from "./share-dialog";
 import { childrenOf, filterEntries, moveTargets, subtree } from "./tree-data";
 import { moveAmong, stepAmong, useTreeOrder } from "./tree-order";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 
 type MenuItem =
   | { kind: "separator" }
@@ -676,14 +677,14 @@ export function WorkspaceExplorer({
       className={cn(
         "flex min-h-0 shrink-0 flex-col",
         touch
-          ? "flex-1 gap-1 [&_[data-file-tree-row]]:text-foreground [--tree-file-shift:0px] [--tree-indent:18px] [--tree-pad:8px] [--tree-row-h:44px] [&_[data-file-tree-row]]:my-[1.5px] [&_[data-file-tree-row]]:gap-2 [&_[data-file-tree-row]]:rounded-lg [&_[data-file-tree-row]_svg]:size-4 [&_[data-file-tree-row]>svg:first-child]:size-3.5"
+          ? "flex-1 gap-1 [&_[data-file-tree-row]]:text-foreground tablet-tap:[--tree-file-shift:0px] tablet-tap:[--tree-indent:18px] tablet-tap:[--tree-pad:8px] tablet-tap:[--tree-row-h:44px] tablet-tap:[&_[data-file-tree-row]]:my-[1.5px] tablet-tap:[&_[data-file-tree-row]]:gap-2 tablet-tap:[&_[data-file-tree-row]]:rounded-lg tablet-tap:[&_[data-file-tree-row]_svg]:size-4 tablet-tap:[&_[data-file-tree-row]>svg:first-child]:size-3.5"
           : "gap-1.5 border-b border-border px-2 pt-2 pb-2.5",
         !touch && !collapsed && "max-h-[58%]",
         className,
       )}
     >
       {touch ? (
-        <div className="flex h-11 shrink-0 items-center gap-1.5 pl-1.5">
+        <div className="flex h-8 shrink-0 items-center gap-1.5 pl-1.5 tablet-tap:h-11">
           <WorkspaceSwitcher
             current={current}
             spaces={[personal, ...shared]}
@@ -697,7 +698,7 @@ export function WorkspaceExplorer({
             type="button"
             aria-label="Close files"
             onClick={onClose}
-            className="flex size-11 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex size-[26px] shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:size-11 tablet-tap:rounded-[10px] tablet-tap:[&_svg]:size-5"
           >
             <X size={20} />
           </button>
@@ -747,21 +748,23 @@ export function WorkspaceExplorer({
       )}
       {collapsed && !touch && !compact ? null : (
         <>
-          <div
+          {/* SPEC "Search field": 26 high, radius 7, a border/shell edge. */}
+          <InputGroup
             className={cn(
-              "flex shrink-0 items-center border bg-surface focus-within:border-lake focus-within:ring-[3px] focus-within:ring-lake/20",
-              touch ? "h-11 gap-2 rounded-[10px] border-input px-2.5" : "h-[26px] gap-1.5 rounded-(--radius-nav) border-shell ps-2 pe-[5px]",
+              "shrink-0 rounded-(--radius-nav) border-shell",
+              touch && "tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:border-input",
             )}
           >
-            <Search aria-hidden className={cn("shrink-0 text-muted-foreground", touch ? "size-4" : "size-[13px]")} />
-            <input
+            <InputGroupAddon>
+              <Search aria-hidden className={cn(touch && "tablet-tap:size-4")} />
+            </InputGroupAddon>
+            <InputGroupInput
               aria-label="Search files"
               placeholder="Search files"
               value={search}
               onChange={(event) => onSearchChange?.(event.target.value)}
-              className="min-w-0 flex-1 bg-transparent type-body text-foreground outline-none placeholder:text-muted-foreground"
             />
-          </div>
+          </InputGroup>
           <MembersStrip space={current} />
           {touch ? null : addNew}
           <RowMenu items={createItems({ space: current, parentPath: "" })}>

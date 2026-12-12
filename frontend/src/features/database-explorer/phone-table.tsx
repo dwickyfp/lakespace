@@ -25,6 +25,7 @@ import { SqlCodeBlock } from './sql-code-block'
 import { AccessTab, InsightsTab, LineageTab, useSecurable, useTableAccess } from './table-insights'
 import type { TableTab } from './table-detail'
 import type { ColumnInfo, TableDetailResponse } from './types'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 /** P4: the preview reads 20 rows. */
 const PHONE_PREVIEW_ROWS = 20
@@ -289,23 +290,24 @@ function PhonePreview({ catalog, detail, governed }: { catalog: string; detail: 
               ? 'Loading rows…'
               : ''}
         </span>
-        <div role='radiogroup' aria-label='Show rows as' className='flex h-11 w-[150px] shrink-0 gap-0.5 rounded-[10px] bg-muted p-[3px]'>
+        {/* The phone's segmented control: a shadcn ToggleGroup at the mob_space size, 44 high. */}
+        <ToggleGroup
+          type='single'
+          aria-label='Show rows as'
+          value={mode}
+          onValueChange={(value) => value && setMode(value as 'table' | 'cards')}
+          className='h-11 w-[150px] shrink-0 gap-0.5 rounded-[10px] p-[3px]'
+        >
           {(['table', 'cards'] as const).map((value) => (
-            <button
+            <ToggleGroupItem
               key={value}
-              type='button'
-              role='radio'
-              aria-checked={mode === value}
-              onClick={() => setMode(value)}
-              className={cn(
-                'flex h-[38px] flex-1 items-center justify-center rounded-lg text-[14px] leading-5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                mode === value ? 'border border-border bg-surface font-medium text-foreground' : 'text-ink-secondary',
-              )}
+              value={value}
+              className='h-[38px] flex-1 rounded-lg border border-transparent text-[14px] leading-5 data-[state=on]:border-border data-[state=on]:text-[14px] data-[state=on]:font-medium data-[state=on]:shadow-none'
             >
               {value === 'table' ? 'Table' : 'Cards'}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       </div>
 
       {error ? (

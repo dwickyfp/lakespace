@@ -6,6 +6,7 @@ import { DesignIcon, type DesignIconName } from "@/components/ui/design-icon";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import type { CompletionKind, LakeSpaceCompletionFields } from "./sql-completion-fields";
+import { Kbd } from "@/components/ui/kbd";
 
 /** Monaco has this on every code editor; its public typings leave it out. */
 type AriaEditor = { setAriaOptions(options: { activeDescendant?: string }): void };
@@ -276,12 +277,9 @@ export function SqlCompletionPopover({
 
 function Key({ children }: { children: ReactNode }) {
   return (
-    <kbd
-      aria-hidden
-      className="flex h-4 min-w-5 items-center justify-center rounded-[5px] bg-muted px-[5px] font-sans type-caption text-muted-foreground"
-    >
+    <Kbd aria-hidden className="min-w-5">
       {children}
-    </kbd>
+    </Kbd>
   );
 }
 

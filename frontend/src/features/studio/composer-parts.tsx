@@ -44,7 +44,7 @@ import { TILE, type TileTone } from "./capability-parts";
 /** Kit `pill`: 26 high, radius 7, padding 0 6 0 7, gap 5, a 13 px icon, Caption and an 11 px chevron. */
 /** mob_studio `pill` on a phone: 36 high in a 44 px target, radius 18, no outline, Body/Medium. */
 export const PHONE_PILL =
-  "max-lg:h-9 max-lg:gap-1.5 max-lg:rounded-[18px] max-lg:border-0 max-lg:bg-transparent max-lg:px-2.5 max-lg:type-body-medium max-lg:text-foreground max-lg:[&>svg:first-child]:size-4 max-lg:[&>svg:last-child]:size-3.5";
+  "tap:h-9 tap:gap-1.5 tap:rounded-[18px] tap:border-0 tap:bg-transparent tap:px-2.5 tap:type-body-medium tap:text-foreground tap:[&>svg:first-child]:size-4 tap:[&>svg:last-child]:size-3.5";
 
 export const PILL =
   "flex h-[26px] min-w-0 items-center gap-[5px] rounded-(--radius-nav) border border-border bg-surface ps-[7px] pe-1.5 type-caption text-ink-secondary transition-colors hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60 data-[state=open]:bg-subtle";
@@ -72,11 +72,11 @@ export function ModelPicker({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" disabled={disabled} aria-label={`Model: ${label}`}
-          className={cn(PILL, "max-lg:size-11 max-lg:justify-center max-lg:border-0 max-lg:bg-transparent max-lg:p-0 max-lg:text-ink-secondary")}>
+          className={cn(PILL, "tap:size-11 tap:justify-center tap:border-0 tap:bg-transparent tap:p-0 tap:text-ink-secondary")}>
           {/* mob_studio composer: a 44 px model icon on a phone. */}
-          <Cpu aria-hidden="true" className="size-[13px] shrink-0 max-lg:size-5" />
-          <span className="truncate max-lg:sr-only">{label}</span>
-          <ChevronDown aria-hidden="true" className="size-[11px] shrink-0 text-muted-foreground max-lg:hidden" />
+          <Cpu aria-hidden="true" className="size-[13px] shrink-0 tap:size-5" />
+          <span className="truncate tap:sr-only">{label}</span>
+          <ChevronDown aria-hidden="true" className="size-[11px] shrink-0 text-muted-foreground tap:hidden" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-[236px]">
@@ -177,11 +177,11 @@ export function AttachMenu({
         <Button
           variant="ghost"
           size="icon"
-          className="size-7 rounded-(--radius-nav) text-ink-secondary data-[state=open]:ring-2 data-[state=open]:ring-ring max-lg:size-11"
+          className="size-7 rounded-(--radius-nav) text-ink-secondary data-[state=open]:ring-2 data-[state=open]:ring-ring tap:size-11"
           disabled={disabled}
           aria-label="Attach"
         >
-          <Paperclip aria-hidden="true" className="size-3.5 max-lg:size-5" />
+          <Paperclip aria-hidden="true" className="size-3.5 tap:size-5" />
         </Button>
       </DropdownMenuTrigger>
       {/* Kit popMenu at x 486, y 648, 236 wide: 8 px above the composer, 5 px left of Attach. */}
