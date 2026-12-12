@@ -87,7 +87,7 @@ function RoleSwitcher() {
       <DropdownMenuTrigger
         aria-label={`Active role ${role}. Switch role`}
         className={cn(
-          'flex h-[26px] min-w-0 shrink-0 items-center gap-[5px] rounded-(--radius-nav) border border-shell bg-surface ps-2 pe-1.5 transition-colors hover:bg-subtle max-sm:h-11 max-sm:rounded-lg max-sm:ps-3 max-sm:pe-2.5',
+          'flex h-[26px] min-w-0 shrink-0 items-center gap-[5px] rounded-(--radius-nav) border border-shell bg-surface ps-2 pe-1.5 transition-colors hover:bg-subtle tap:h-11 tap:rounded-lg tap:ps-3 tap:pe-2.5',
           focusRing
         )}
       >
@@ -117,16 +117,16 @@ function AskAstro() {
       aria-controls='assistant-panel'
       onClick={toggle}
       className={cn(
-        'flex h-[26px] shrink-0 items-center gap-[5px] rounded-(--radius-nav) border ps-[5px] pe-[7px] transition-colors sm:max-lg:size-11 sm:max-lg:justify-center sm:max-lg:rounded-[10px] sm:max-lg:p-0 sm:max-lg:[&>span]:sr-only sm:max-lg:[&>svg]:size-5',
+        'flex h-[26px] shrink-0 items-center gap-[5px] rounded-(--radius-nav) border ps-[5px] pe-[7px] transition-colors tablet-tap:size-11 tablet-tap:justify-center tablet-tap:rounded-[10px] tablet-tap:p-0 tablet-tap:[&>span]:sr-only tablet-tap:[&>svg]:size-5',
         open
           ? 'border-shell bg-surface text-foreground [&>svg]:text-lake'
           : 'border-transparent text-ink-secondary hover:bg-emphasis [&>svg]:text-ink-secondary',
         focusRing
       )}
     >
-      <Sparkle aria-hidden='true' className='size-[13px] sm:max-lg:hidden' />
-      {/* Medium (mkit `tablet`): a 44 px target with the 20 px sparkles icon. */}
-      <Sparkles aria-hidden='true' className='hidden size-[13px] sm:max-lg:block' />
+      <Sparkle aria-hidden='true' className='size-[13px] tablet-tap:hidden' />
+      {/* A touch tablet (mkit `tablet`): a 44 px target with the 20 px sparkles icon. */}
+      <Sparkles aria-hidden='true' className='hidden size-[13px] tablet-tap:block' />
       <span className='type-caption'>Astro</span>
     </button>
   )
@@ -136,7 +136,8 @@ function AskAstro() {
  * SPEC "Top bar": 44 high on the canvas, padding 0 2 0 6, gap 6. On Compact
  * (RULES §5b) Menu and Astro live in the bottom tab bar, and Search and the
  * role pill take 44 px targets. On Medium (frame T3) it is 52 high: the trail
- * over the page title, the page's own actions, then 44 px Search and Astro.
+ * over the page title, the page's own actions, then Search and Astro, 44 px
+ * targets on a touch screen and the desktop controls with a mouse.
  * A page that draws its own phone header (P1 large title, P2 app bar) hides it
  * on Compact.
  */
@@ -147,7 +148,7 @@ export function TopBar() {
       <Breadcrumb />
       <span className='flex-1' />
       <div ref={setTopBarActionsTarget} className='contents' />
-      <Search className='max-lg:size-11 max-lg:justify-center max-lg:rounded-[10px] max-lg:border-transparent max-lg:bg-transparent max-lg:px-0 max-lg:[&>kbd]:hidden max-lg:[&>span]:sr-only max-lg:[&_svg]:size-5' />
+      <Search className='tap:size-11 tap:justify-center tap:rounded-[10px] tap:border-transparent tap:bg-transparent tap:px-0 tap:[&>kbd]:hidden tap:[&>span]:sr-only tap:[&_svg]:size-5' />
       <div className='contents sm:max-lg:hidden'>
         <RoleSwitcher />
       </div>

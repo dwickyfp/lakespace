@@ -227,6 +227,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
+import { Kbd } from "@/components/ui/kbd";
 
 type MonacoEditorInstance = Parameters<
   NonNullable<ComponentProps<typeof Editor>["onMount"]>
@@ -240,11 +241,15 @@ let activeSqlSelection: import("monaco-editor").Selection | null = null;
 // Below this width the file panel and the editor no longer fit side by side,
 // so the panel opens over the editor instead of pushing it to zero width.
 const FILE_PANEL_OVERLAY_BELOW = 672;
-/** Touch sizes for a tablet (mkit tapIcon and tapBtn: 44 px, radius 10). */
+/**
+ * The Medium toolbar's controls: the desktop sizes with a mouse (SPEC Button and
+ * Icon button, 26 px, 14 px icons) and the tablet's touch sizes on a touch
+ * screen (mkit tapIcon and tapBtn: 44 px, radius 10, RULES 5b).
+ */
 const TAP_ICON =
-  "flex size-11 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
+  "flex size-[26px] shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:size-11 tablet-tap:rounded-[10px] tablet-tap:[&_svg]:size-5";
 const TAP_BUTTON =
-  "flex h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 type-body-medium outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex h-[26px] shrink-0 items-center justify-center gap-[5px] rounded-md pr-2.5 pl-2 type-body-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:h-11 tablet-tap:gap-2 tablet-tap:rounded-[10px] tablet-tap:px-4 tablet-tap:[&_svg]:size-[18px]";
 // Wider bodies get the roomier file panel.
 
 // The editor keeps at least this much height when the results panel is tall.
@@ -1314,6 +1319,25 @@ export function WorkspacesPage() {
       pendingRevealRef.current = { tabId: fileId, sql: search.q };
     }
   }, [search.file, search.q, workspaceTreeQuery.data, queryContextQuery.data]);
+
+  // Home's Create menu (`?new=sql`, `?new=notebook`): a new, empty file in
+  // My workspace, as the explorer's New SQL file and New notebook make it.
+  // Without it Create reopened the last file. Once per link; the parameter is
+  // then dropped so Back and a reload do not make another file.
+  const handledNewRef = useRef<string | null>(null);
+  useEffect(() => {
+    const kind = search.new;
+    if (!kind) {
+      handledNewRef.current = null;
+      return;
+    }
+    if (!(workspaceTreeQuery.data && queryContextQuery.data)) return;
+    if (handledNewRef.current === kind) return;
+    handledNewRef.current = kind;
+    void (kind === "notebook" ? createNewNotebook() : createNewFile()).finally(() => {
+      void navigate({ to: "/workspaces", search: {}, replace: true });
+    });
+  }, [search.new, workspaceTreeQuery.data, queryContextQuery.data]);
 
   // 02xb "Show in editor": Astro's chip preview selects the attached SQL again.
   const [revealTick, setRevealTick] = useState(0);
@@ -3240,7 +3264,9 @@ export function WorkspacesPage() {
                   aria-label="Editor toolbar"
                   className={cn(
                     "flex shrink-0 items-center",
-                    medium ? "h-14 gap-2 border-b border-border-subtle px-3" : "h-[38px] gap-1.5 pr-2 pl-2.5",
+                    medium
+                      ? "h-[38px] gap-1.5 border-b border-border-subtle px-2.5 tablet-tap:h-14 tablet-tap:gap-2 tablet-tap:px-3"
+                      : "h-[38px] gap-1.5 pr-2 pl-2.5",
                   )}
                 >
                   {/* Medium (frame T3): Files sits in the top bar beside Search and Astro. */}
@@ -5116,7 +5142,7 @@ const QueryResults = memo(function QueryResults({
       <div className="flex h-full flex-col items-center justify-center gap-1.5 p-4">
         <Play aria-hidden className="size-[18px] text-muted-foreground" />
         <span className="type-body text-muted-foreground">Run the query to see results</span>
-        <kbd className="rounded-[5px] bg-muted px-1.5 type-caption text-muted-foreground">⌘↵</kbd>
+        <Kbd>⌘↵</Kbd>
       </div>
     );
   }

@@ -43,7 +43,7 @@ export function StudioTopBar({
   /**
    * Medium (640–1023 px, mkit `tablet`): 52 high, padding 0 4 0 8, gap 8. The
    * trail is a muted caption over the page title in Title/Section; the page's
-   * actions, then a 44 px Search. The role lives in the account menu on the rail.
+   * actions, then Search (26 px, 44 px on a touch screen). The role lives in the account menu on the rail.
    */
   medium?: boolean;
   /** A page's own two-line heading for Medium, in place of the trail. */
@@ -180,11 +180,20 @@ function StudioRoleSwitcher({
   );
 }
 
-/** mkit `tapIcon` Search: opens the LakeSpace command menu. */
+/**
+ * Search: opens the LakeSpace command menu. A 26 px top-bar control with a
+ * 14 px icon (RULES §6); on a touch screen it is the mkit `tapIcon` 44 px target.
+ */
+const searchButtonClass = cn(
+  tapIconClass,
+  "size-[26px] rounded-(--radius-nav) [&_svg]:size-3.5",
+  "tap:size-11 tap:rounded-[10px] tap:[&_svg]:size-5",
+);
+
 function StudioSearchButton() {
   const { setOpen } = useSearch();
   return (
-    <button type="button" aria-label="Search" onClick={() => setOpen(true)} className={tapIconClass}>
+    <button type="button" aria-label="Search" onClick={() => setOpen(true)} className={searchButtonClass}>
       <Search aria-hidden="true" />
     </button>
   );

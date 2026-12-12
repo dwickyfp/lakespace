@@ -16,9 +16,13 @@ import {
 } from './table-insights'
 import type { TableDetailResponse } from './types'
 
-/** mkit `tapBtn`: 44 high, padding 0 16, radius 10, gap 8, an 18 px icon and 14/20 Medium; hugs its label. */
+/**
+ * The SPEC Button with a mouse (26 high, padding 0 10 0 8, gap 5, 14 px icon);
+ * on a touch screen mkit `tapBtn`: 44 high, padding 0 16, radius 10, gap 8, an
+ * 18 px icon and 14/20 Medium (RULES 5b). Hugs its label.
+ */
 const tapButton =
-  'flex h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] leading-5 font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none [&>svg]:size-[18px] [&>svg]:shrink-0'
+  'flex h-[26px] shrink-0 items-center justify-center gap-[5px] rounded-md pr-2.5 pl-2 type-body-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none [&>svg]:size-3.5 [&>svg]:shrink-0 tablet-tap:h-11 tablet-tap:gap-2 tablet-tap:rounded-[10px] tablet-tap:px-4 tablet-tap:text-[14px] tablet-tap:leading-5 tablet-tap:[&>svg]:size-[18px]'
 
 /** mob_space `tcard`: r12, 1 px border, padding 12 14 14 14, gap 8; Title/Section with an optional Caption. */
 function TabletCard({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
@@ -33,7 +37,7 @@ function TabletCard({ title, description, children }: { title: string; descripti
   )
 }
 
-/** mob_space `trow`: a 48 (or 40) px row, padding 0 6, gap 10; an optional 16 px icon, the title and a muted value. */
+/** mob_space `trow` on a touch screen: a 48 (or 40) px row, padding 0 6, gap 10; with a mouse a table row (34, or 30). An optional icon, the title and a muted value. */
 function TabletRow({
   icon,
   title,
@@ -48,7 +52,7 @@ function TabletRow({
   height?: 40 | 48
 }) {
   return (
-    <div className={cn('flex items-center gap-2.5 px-1.5', height === 40 ? 'h-10' : 'h-12')}>
+    <div className={cn('flex items-center gap-2.5 px-1.5', height === 40 ? 'h-[30px] tablet-tap:h-10' : 'h-[34px] tablet-tap:h-12')}>
       {icon}
       <span className={cn('min-w-0 flex-1 truncate text-foreground', mono ? 'type-mono' : 'type-body-medium')}>{title}</span>
       {value ? <span className='shrink-0 type-caption text-muted-foreground tabular-nums'>{value}</span> : null}
@@ -228,7 +232,7 @@ export function TabletTablePage({
           Ask Astro
         </button>
       </div>
-      <div role='tablist' aria-label='Table views' className='no-scrollbar flex h-11 shrink-0 overflow-x-auto shadow-[inset_0_-1px_0_var(--border-subtle)]'>
+      <div role='tablist' aria-label='Table views' className='no-scrollbar flex h-8 shrink-0 overflow-x-auto tablet-tap:h-11 shadow-[inset_0_-1px_0_var(--border-subtle)]'>
         {tabs.map(([value, label, count]) => {
           const on = value === tab
           return (
@@ -239,7 +243,7 @@ export function TabletTablePage({
               aria-selected={on}
               onClick={() => onTabChange(value)}
               className={cn(
-                'flex h-11 shrink-0 items-center gap-1 border-b-2 px-3 type-body whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+                'flex h-8 shrink-0 items-center gap-1 border-b-2 px-3 type-body whitespace-nowrap tablet-tap:h-11 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                 on ? 'border-lake type-body-medium text-foreground' : 'border-transparent text-ink-secondary',
               )}
             >

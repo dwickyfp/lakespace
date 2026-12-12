@@ -14,6 +14,7 @@ import {
 import { starterTemplates } from "../starter-templates";
 import { canEditSpace } from "./api";
 import type { ExplorerController, Place } from "./controller";
+import { Kbd } from "@/components/ui/kbd";
 
 /** SPEC "Menu item / described": a 26 px outlined tile, a title, a caption and an optional key. */
 export function DescribedItem({
@@ -44,12 +45,9 @@ export function DescribedItem({
         <span className="truncate type-caption text-muted-foreground">{description}</span>
       </span>
       {shortcut ? (
-        <kbd
-          aria-hidden
-          className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] bg-muted font-sans type-caption text-muted-foreground"
-        >
+        <Kbd aria-hidden className="size-[18px] px-0">
           {shortcut}
-        </kbd>
+        </Kbd>
       ) : null}
     </DropdownMenuItem>
   );
@@ -98,7 +96,7 @@ export function NewItemButton({
               type="button"
               aria-label="Add new"
               title={`Add a file or folder in ${where}`}
-              className="flex size-11 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex size-[26px] shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:size-11 tablet-tap:rounded-[10px] tablet-tap:[&_svg]:size-5"
             >
               <Plus size={20} />
             </button>

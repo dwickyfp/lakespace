@@ -363,7 +363,7 @@ function NewMenu() {
       if (target?.closest("input, textarea, select, [contenteditable=true]")) return;
       if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") {
         event.preventDefault();
-        void navigate({ to: "/workspaces" });
+        void navigate({ to: "/workspaces", search: { new: "sql" } });
       } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.code === "KeyJ") {
         event.preventDefault();
         if (!open) toggle();
@@ -376,7 +376,7 @@ function NewMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         {/* T1: 44 px touch buttons on a tablet. */}
-        <Button className="sm:max-lg:h-11 sm:max-lg:rounded-[10px] sm:max-lg:px-4 sm:max-lg:text-[14px] sm:max-lg:[&_svg]:size-[18px]">
+        <Button className="tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:px-4 tablet-tap:text-[14px] tablet-tap:[&_svg]:size-[18px]">
           <Plus />
           New query
         </Button>
@@ -384,14 +384,14 @@ function NewMenu() {
       <DropdownMenuContent align="end" className="w-[236px]">
         <DropdownMenuLabel>Create</DropdownMenuLabel>
         <DropdownMenuItem asChild>
-          <Link to="/workspaces">
+          <Link to="/workspaces" search={{ new: "sql" }}>
             <FileCode />
             SQL file
             <DropdownMenuShortcut>⌥N</DropdownMenuShortcut>
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link to="/workspaces">
+          <Link to="/workspaces" search={{ new: "notebook" }}>
             <NotebookPen />
             Notebook
           </Link>

@@ -158,7 +158,7 @@ export function StudioSidebar({
         className="studio-sidebar sidebar-navigation-material flex h-full w-11 shrink-0 flex-col items-center gap-0.5 pt-2.5 pb-1 text-foreground max-lg:w-[76px] max-lg:gap-1 max-lg:pt-2 max-lg:pb-3"
       >
         <RailTip label="Expand sidebar">
-          <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex h-7 w-8 items-center justify-center rounded-md max-lg:size-11", focusRing)}>
+          <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex h-7 w-8 items-center justify-center rounded-md tap:size-11", focusRing)}>
             <Logo />
           </button>
         </RailTip>

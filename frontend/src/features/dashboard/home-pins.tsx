@@ -8,6 +8,7 @@ import { LoadErrorCard } from "@/components/ui/load-error-card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { Pinnable, PinTone } from "./home-pinnables";
 import { MAX_PINS, samePin, usePins, useSavePins, type Pin as PinRef, type PinKind } from "./home-api";
+import { Kbd } from "@/components/ui/kbd";
 
 const tileClass: Record<PinTone, string> = {
   lake: "bg-tile-lake-bg text-tile-lake",
@@ -130,7 +131,7 @@ function PinPicker({ pinnables }: { pinnables: Pinnable[] }) {
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="Pin an item" className="text-muted-foreground max-lg:-my-[11px] max-lg:-me-2.5 max-lg:size-11">
+        <Button variant="ghost" size="icon-sm" aria-label="Pin an item" className="text-muted-foreground tap:-my-[11px] tap:-me-2.5 tap:size-11">
           <Plus className="size-4" />
         </Button>
       </PopoverTrigger>
@@ -176,9 +177,7 @@ function PinPicker({ pinnables }: { pinnables: Pinnable[] }) {
         </div>
         <div className="flex h-10 items-center gap-2 border-t border-border bg-subtle pr-2 pl-3 type-caption text-muted-foreground">
           <span className="me-auto">Only you see your pins</span>
-          <kbd className="flex h-4 items-center rounded-[5px] bg-muted px-[5px] font-sans type-caption text-muted-foreground">
-            ↵
-          </kbd>
+          <Kbd>↵</Kbd>
           Pin
         </div>
       </PopoverContent>

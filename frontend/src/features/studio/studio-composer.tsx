@@ -258,12 +258,12 @@ export const Composer = ({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-1.5 max-lg:gap-3">
+    <div className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-1.5 tap:gap-3">
       <Popover open={menuOpen} onOpenChange={(open) => !open && setDismissedAt(value)}>
       <PopoverAnchor asChild>
       {/* SPEC composer: radius 14, padding 12 10 10 14, a text area at least
           three rows high over the toolbar. */}
-      <div ref={boxRef} className="flex w-full flex-col gap-2 overflow-hidden rounded-3xl border border-input bg-surface pt-3 pe-2.5 pb-2.5 ps-3.5 shadow-(--shadow-surface) transition-colors focus-within:border-lake max-lg:gap-0.5 max-lg:rounded-[20px] max-lg:pt-2 max-lg:pe-1.5 max-lg:pb-1.5 max-lg:ps-3 max-lg:shadow-none">
+      <div ref={boxRef} className="flex w-full flex-col gap-2 overflow-hidden rounded-3xl border border-input bg-surface pt-3 pe-2.5 pb-2.5 ps-3.5 shadow-(--shadow-surface) transition-colors focus-within:border-lake tap:gap-0.5 tap:rounded-[20px] tap:pt-2 tap:pe-1.5 tap:pb-1.5 tap:ps-3 tap:shadow-none">
         <input
           ref={fileInputRef}
           type="file"
@@ -371,9 +371,9 @@ export const Composer = ({
           placeholder={placeholder}
           rows={1}
           disabled={disabled}
-          className="min-h-12 max-h-36 w-full shrink-0 resize-none bg-transparent pt-0.5 pe-1 type-body text-foreground max-lg:min-h-[34px] max-lg:py-1.5 max-lg:pe-1.5 max-lg:text-[16px] max-lg:leading-[22px] outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="min-h-12 max-h-36 w-full shrink-0 resize-none bg-transparent pt-0.5 pe-1 type-body text-foreground tap:min-h-[34px] tap:py-1.5 tap:pe-1.5 tap:text-[16px] tap:leading-[22px] outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
-        <div className="flex h-7 min-w-0 items-center gap-1.5 max-lg:h-11 max-lg:gap-0.5">
+        <div className="flex h-7 min-w-0 items-center gap-1.5 tap:h-11 tap:gap-0.5">
           <AttachMenu
             disabled={preparing || room <= 0}
             myFilesCount={onAttachMyFiles ? (myFiles.data?.files?.length ?? null) : null}
@@ -400,7 +400,7 @@ export const Composer = ({
             disabled={disabled || sendDisabled || readingFiles || awaitingAnswer || (!stoppable && !value.trim() && !attachments.length)}
             aria-label={stoppable ? "Stop" : "Send"}
             className={cn(
-              "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors max-lg:size-11 max-lg:rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none",
+              "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors tap:size-11 tap:rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none",
               stoppable
                 ? "bg-ink text-background"
                 : "bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground",

@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/dialog'
 import { sidebarData } from './layout/data/sidebar-data'
 import { openShellDialog, ShellDialogs } from './layout/shell-dialogs'
+import { Kbd } from '@/components/ui/kbd'
 
 type TableResult = { catalog: string; database: string; name: string; kind: string; label: string }
 type FileResult = { id: string; name: string; path: string }
@@ -44,17 +45,6 @@ export type SearchResults = { query: string; tables: TableResult[]; files: FileR
 export const globalSearchApi = {
   search: (q: string, signal?: AbortSignal) =>
     api.get<SearchResults>(`/search?q=${encodeURIComponent(q)}`, signal),
-}
-
-/** SPEC Kbd: 16 high, padding 0 5, radius 5, Caption muted on bg/muted. */
-function Kbd({ children, className }: { children: React.ReactNode; className?: string }) {
-  return (
-    <kbd
-      className={`inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[5px] bg-muted px-[5px] font-sans type-caption text-muted-foreground ${className ?? ''}`}
-    >
-      {children}
-    </kbd>
-  )
 }
 
 // 80 Command menu: group labels are Caption muted in a 28 px row (padding

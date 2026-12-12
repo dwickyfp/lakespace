@@ -8,6 +8,8 @@ const searchSchema = z.object({
   template: z.string().optional(),
   /** File name for a worksheet opened from `q` without `file`. */
   title: z.string().optional(),
+  /** Home's Create menu: start a new, empty SQL file or notebook in My workspace. */
+  new: z.enum(['sql', 'notebook']).optional(),
 })
 
 export const Route = createFileRoute('/_authenticated/workspaces/')({

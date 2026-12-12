@@ -86,17 +86,17 @@ export function RecentWorkTable({
                 onKeyDown={(event) => activate(event, () => onSelect(item))}
               >
                 {/* T1: 44 px rows without the type icon on a tablet. */}
-                <TableCell className="h-10 max-w-0 sm:max-lg:h-11">
+                <TableCell className="h-10 max-w-0 tablet-tap:h-11">
                   <div className="flex min-w-0 items-center gap-2">
                     <meta.icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground sm:max-lg:hidden" />
                     <span className="truncate type-body-medium">{item.title}</span>
                   </div>
                 </TableCell>
-                <TableCell className="h-10 sm:max-lg:h-11">{meta.label}</TableCell>
+                <TableCell className="h-10 tablet-tap:h-11">{meta.label}</TableCell>
                 <TableCell className="hidden h-10 max-w-[200px] truncate type-mono text-ink-secondary lg:table-cell">
                   {item.location}
                 </TableCell>
-                <TableCell className="h-10 sm:max-lg:h-11">{item.edited}</TableCell>
+                <TableCell className="h-10 tablet-tap:h-11">{item.edited}</TableCell>
               </TableRow>
             );
           })}
