@@ -194,10 +194,11 @@ pub(super) async fn guarded_frame(
 
 impl LakeSpaceSession {
     /// The digest of the policies `source` is read under by the refresh's
-    /// role. A plain source is resolved as a scan of it is
-    /// ([`read_policy`](super::policy::read_policy)): the provider's answer,
-    /// or the table's policies for its owner or a role granted `SELECT` in
-    /// the policy store.
+    /// role, resolved as a scan of it is
+    /// ([`read_policy`](super::policy::read_policy), or
+    /// [`dynamic_read_policy`](super::policy::dynamic_read_policy) for a
+    /// dynamic source): the provider's answer, or the table's policies for
+    /// its owner or a role granted `SELECT` in the policy store.
     pub async fn source_policy_digest(
         &self,
         source: &TableReference,
@@ -210,7 +211,7 @@ impl LakeSpaceSession {
         let (_, role, _) = self.refresh_context()?;
         let provider = self.policy.as_ref().ok_or_else(denied)?;
         let policy = if dynamic {
-            provider.dynamic_table_policy(&name, &role)?
+            super::policy::dynamic_read_policy(provider.as_ref(), &name, &role).await?
         } else {
             super::policy::read_policy(provider.as_ref(), &name, &role).await?
         };

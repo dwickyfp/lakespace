@@ -668,6 +668,9 @@ pub(crate) struct OwnedReads<'a> {
     inner: &'a dyn PolicyProvider,
     owned: BTreeSet<TableReference>,
     granted: BTreeSet<TableReference>,
+    /// Dynamic tables the role owns or is granted `SELECT` on in the store.
+    owned_dynamic: BTreeSet<TableReference>,
+    granted_dynamic: BTreeSet<TableReference>,
 }
 
 impl PolicyProvider for OwnedReads<'_> {
@@ -688,7 +691,20 @@ impl PolicyProvider for OwnedReads<'_> {
     }
 
     fn dynamic_table_policy(&self, table: &TableReference, role: &str) -> Result<TablePolicy> {
-        self.inner.dynamic_table_policy(table, role)
+        match self.inner.dynamic_table_policy(table, role) {
+            Err(e)
+                if e.code == ErrorCode::PermissionDenied && self.owned_dynamic.contains(table) =>
+            {
+                self.inner.owner_table_policy(table, role)
+            }
+            Err(e)
+                if e.code == ErrorCode::PermissionDenied
+                    && self.granted_dynamic.contains(table) =>
+            {
+                self.inner.granted_table_policy(table, role)
+            }
+            answer => answer,
+        }
     }
 
     fn may_activate(&self, user: &str, role: &str) -> Result<bool> {
@@ -733,26 +749,36 @@ pub(crate) async fn owned_reads<'a>(
 ) -> Result<OwnedReads<'a>> {
     let mut owned = BTreeSet::new();
     let mut granted = BTreeSet::new();
+    let mut owned_dynamic = BTreeSet::new();
+    let mut granted_dynamic = BTreeSet::new();
     let owners = provider.owners();
     let grants = provider.grants();
     if owners.is_some() || grants.is_some() {
         let mut scanned = BTreeSet::new();
+        let mut dynamic = BTreeSet::new();
         plan.apply_with_subqueries(|node| {
             if let LogicalPlan::TableScan(scan) = node {
                 let source = datafusion::datasource::source_as_provider(&scan.source).ok();
-                // A published dynamic table is checked against its plain
-                // sources' policies, so the store answers for those too.
+                // A published dynamic table is read under its own policy and
+                // checked against its sources' policies, so the store answers
+                // for the dynamic table and for those too.
                 if let Some(published) = source
                     .as_ref()
                     .and_then(|p| p.downcast_ref::<super::materialized::PublishedTable>())
                 {
-                    scanned.extend(
-                        published
-                            .sources()
-                            .iter()
-                            .filter(|s| !s.dynamic)
-                            .map(|s| s.name.clone()),
-                    );
+                    let resolved = scan.table_name.clone().resolve(current.0, current.1);
+                    dynamic.insert(TableReference::full(
+                        resolved.catalog,
+                        resolved.schema,
+                        resolved.table,
+                    ));
+                    for s in published.sources() {
+                        if s.dynamic {
+                            dynamic.insert(s.name.clone());
+                        } else {
+                            scanned.insert(s.name.clone());
+                        }
+                    }
                     return Ok(TreeNodeRecursion::Continue);
                 }
                 let plain = source.is_some_and(|p| {
@@ -779,7 +805,8 @@ pub(crate) async fn owned_reads<'a>(
             if !refused {
                 continue;
             }
-            match store_read(owners.as_ref(), grants.as_ref(), &table, role).await? {
+            let securable = Securable::Table(table.clone());
+            match store_read(owners.as_ref(), grants.as_ref(), &securable, &table, role).await? {
                 Some(true) => {
                     owned.insert(table);
                 }
@@ -789,11 +816,32 @@ pub(crate) async fn owned_reads<'a>(
                 None => {}
             }
         }
+        for table in dynamic {
+            let refused = matches!(
+                provider.dynamic_table_policy(&table, role),
+                Err(e) if e.code == ErrorCode::PermissionDenied
+            );
+            if !refused {
+                continue;
+            }
+            let securable = Securable::DynamicTable(table.clone());
+            match store_read(owners.as_ref(), grants.as_ref(), &securable, &table, role).await? {
+                Some(true) => {
+                    owned_dynamic.insert(table);
+                }
+                Some(false) => {
+                    granted_dynamic.insert(table);
+                }
+                None => {}
+            }
+        }
     }
     Ok(OwnedReads {
         inner: provider,
         owned,
         granted,
+        owned_dynamic,
+        granted_dynamic,
     })
 }
 
@@ -807,12 +855,12 @@ pub(crate) async fn owned_reads<'a>(
 async fn store_read(
     owners: Option<&Arc<dyn OwnerLookup>>,
     grants: Option<&Arc<dyn GrantLookup>>,
+    securable: &Securable,
     table: &TableReference,
     role: &str,
 ) -> Result<Option<bool>> {
-    let securable = Securable::Table(table.clone());
     if let Some(owners) = owners
-        && owners.owner(&securable).await?.as_deref() == Some(role)
+        && owners.owner(securable).await?.as_deref() == Some(role)
     {
         let mut usage = match grants {
             Some(grants) => grants.owner_may_read(role, table).await?,
@@ -842,7 +890,7 @@ async fn store_read(
         return Ok((usage != Some(false)).then_some(true));
     }
     if let Some(grants) = grants
-        && grants.may(role, Privilege::Select, &securable).await?
+        && grants.may(role, Privilege::Select, securable).await?
     {
         return Ok(Some(false));
     }
@@ -875,7 +923,9 @@ pub(crate) async fn read_access(
         Err(e) => return Err(e),
     }
     let (owners, grants) = (provider.owners(), provider.grants());
-    let answer = match store_read(owners.as_ref(), grants.as_ref(), table, role).await? {
+    let securable = Securable::Table(table.clone());
+    let answer = match store_read(owners.as_ref(), grants.as_ref(), &securable, table, role).await?
+    {
         Some(true) => provider
             .owner_table_policy(table, role)
             .map(ReadAccess::Owner),
@@ -907,7 +957,30 @@ pub(crate) async fn read_policy(
         Err(e) => return Err(e),
     };
     let (owners, grants) = (provider.owners(), provider.grants());
-    match store_read(owners.as_ref(), grants.as_ref(), table, role).await? {
+    let securable = Securable::Table(table.clone());
+    match store_read(owners.as_ref(), grants.as_ref(), &securable, table, role).await? {
+        Some(true) => provider.owner_table_policy(table, role),
+        Some(false) => provider.granted_table_policy(table, role),
+        None => Err(refusal),
+    }
+}
+
+/// The policy `role` reads the dynamic table `table` under: the provider's
+/// answer, or, for its owner or a role granted `SELECT` on it in the policy
+/// store, its policies there, as [`read_policy`] decides for a table.
+pub(crate) async fn dynamic_read_policy(
+    provider: &dyn PolicyProvider,
+    table: &TableReference,
+    role: &str,
+) -> Result<TablePolicy> {
+    let refusal = match provider.dynamic_table_policy(table, role) {
+        Ok(policy) => return Ok(policy),
+        Err(e) if e.code == ErrorCode::PermissionDenied => e,
+        Err(e) => return Err(e),
+    };
+    let (owners, grants) = (provider.owners(), provider.grants());
+    let securable = Securable::DynamicTable(table.clone());
+    match store_read(owners.as_ref(), grants.as_ref(), &securable, table, role).await? {
         Some(true) => provider.owner_table_policy(table, role),
         Some(false) => provider.granted_table_policy(table, role),
         None => Err(refusal),

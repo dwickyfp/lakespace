@@ -626,7 +626,23 @@ findings. In particular:
   `DEFAULT`, `ALTER TABLE ... RENAME TO` and `SECURE VIEW` stay refused, as
   the docs say. Engine unit tests cover the dynamic-table and MERGE fixes.
   The catalog-stack test covers `VARCHAR` widening, and the PG17 suite covers
-  0141. The live rerun on the release with these fixes is still open.
+  0141.
+
+  Two rounds on v0.1.4 passed 203 of 205 checks each. The only failures were
+  dynamic tables. Their sources now resolved, but reading the dynamic table
+  itself, or using it as a source of another one, still asked only the
+  provider. The provider refuses a dynamic table that the role owns or is
+  granted only in the store. Both cases now go to the store, as a table
+  does, and the store-only unit test refuses dynamic tables the way the
+  gateway does.
+
+  Engine time per statement in the v0.1.4 rounds: median 12.7 and 12.2 ms,
+  p95 79 and 65 ms, max 209 and 211 ms. Container memory is sampled, not
+  profiled. The gateway went from 16.6 MiB fresh to 155 MiB after round 1
+  and 162 MiB after round 2. Over the same rounds the catalog database went
+  80 to 108 to 128 MiB, and Polaris went 386 to 403 to 418 MiB. Two rounds
+  cannot tell a plateau from slow growth. These are peaks and differences,
+  not a leak finding. The live rerun after this fix is still open.
 
 ## Existing validation to reuse only when applicable
 
