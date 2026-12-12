@@ -45,6 +45,10 @@ impl PublishedTable {
     pub fn new(inner: Arc<dyn TableProvider>, sources: Vec<SourceAccess>) -> Self {
         Self { inner, sources }
     }
+    /// The sources whose policies a reader is checked against.
+    pub(crate) fn sources(&self) -> &[SourceAccess] {
+        &self.sources
+    }
     pub fn physical_provider(&self) -> &dyn TableProvider {
         self.inner.as_ref()
     }
@@ -189,7 +193,12 @@ pub(super) async fn guarded_frame(
 }
 
 impl LakeSpaceSession {
-    pub fn source_policy_digest(
+    /// The digest of the policies `source` is read under by the refresh's
+    /// role. A plain source is resolved as a scan of it is
+    /// ([`read_policy`](super::policy::read_policy)): the provider's answer,
+    /// or the table's policies for its owner or a role granted `SELECT` in
+    /// the policy store.
+    pub async fn source_policy_digest(
         &self,
         source: &TableReference,
         schema: &Schema,
@@ -201,10 +210,10 @@ impl LakeSpaceSession {
         let (_, role, _) = self.refresh_context()?;
         let provider = self.policy.as_ref().ok_or_else(denied)?;
         let policy = if dynamic {
-            provider.dynamic_table_policy(&name, &role)
+            provider.dynamic_table_policy(&name, &role)?
         } else {
-            provider.table_policy(&name, &role)
-        }?;
+            super::policy::read_policy(provider.as_ref(), &name, &role).await?
+        };
         effective_digest(
             &policy,
             schema,

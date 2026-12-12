@@ -55,6 +55,7 @@ pub async fn prepare(
     let plan = session.plan(&parsed).await?;
     let partitions = session.context().state().config().target_partitions();
     let mut sources = BTreeMap::new();
+    let mut pins = Vec::new();
     let plan = plan
         .transform_up_with_subqueries(|node| {
             for expr in node.expressions() {
@@ -102,24 +103,20 @@ pub async fn prepare(
                 .ok_or_else(|| {
                     DataFusionError::Plan("a bound source was dropped or replaced".into())
                 })?;
-            let digest = session
-                .source_policy_digest(&name, &pinned.schema(), source.dynamic)
-                .map_err(|e| DataFusionError::External(Box::new(e)))?;
-            let stamp = SourceSnapshot {
-                object_id: source.object_id.clone(),
-                policy_digest: digest,
-                table_uuid: binding.table_uuid.clone(),
-                snapshot_id: (binding.snapshot_id != 0).then_some(binding.snapshot_id),
-                schema_id: binding.schema_id,
-            };
-            if sources
-                .insert(source.object_id.clone(), stamp.clone())
-                .is_some_and(|previous| previous != stamp)
-            {
-                return Err(DataFusionError::Plan(
-                    "a source changed while the snapshot vector was being captured".into(),
-                ));
-            }
+            // The policy digest needs the policy store; it is taken once the
+            // plan is walked.
+            pins.push((
+                name,
+                pinned.schema(),
+                source.dynamic,
+                SourceSnapshot {
+                    object_id: source.object_id.clone(),
+                    policy_digest: String::new(),
+                    table_uuid: binding.table_uuid.clone(),
+                    snapshot_id: (binding.snapshot_id != 0).then_some(binding.snapshot_id),
+                    schema_id: binding.schema_id,
+                },
+            ));
             scan.source = provider_as_source(Arc::new(pinned));
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
         })
@@ -127,12 +124,30 @@ pub async fn prepare(
             DataFusionError::Plan(reason) => {
                 LakeSpaceError::new(ErrorCode::InvalidProperty, reason)
             }
+            // A refusal or an unreachable store keeps its own code.
+            DataFusionError::External(e) if e.downcast_ref::<LakeSpaceError>().is_some() => {
+                lakespace_sql::plan::engine_error(DataFusionError::External(e))
+            }
             _ => LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
                 "the refresh query could not bind its source snapshots",
             ),
         })?
         .data;
+    for (name, schema, dynamic, mut stamp) in pins {
+        stamp.policy_digest = session
+            .source_policy_digest(&name, &schema, dynamic)
+            .await?;
+        if sources
+            .insert(stamp.object_id.clone(), stamp.clone())
+            .is_some_and(|previous| previous != stamp)
+        {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                "a source changed while the snapshot vector was being captured",
+            ));
+        }
+    }
     if expected
         .values()
         .any(|s| !sources.contains_key(&s.object_id))

@@ -747,5 +747,43 @@ async fn declared_types_refuse_values_beyond_them() {
             .unwrap(),
         ["40000"]
     );
+    // A longer VARCHAR replaces the declared length in place; the writer
+    // enforces the new one. A shorter one is refused and changes nothing.
+    query(
+        &mut alice,
+        &format!("ALTER TABLE {t} ALTER COLUMN s SET DATA TYPE VARCHAR(5)"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        declared(catalog.as_ref(), &ident).await.as_deref(),
+        Some(r#"{"3":"VARCHAR(5)","4":"VARCHAR(2)"}"#)
+    );
+    query(
+        &mut alice,
+        &format!("INSERT INTO {t} VALUES (5, 1, 'abcde', NULL)"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        query(
+            &mut alice,
+            &format!("INSERT INTO {t} VALUES (6, 1, 'abcdef', NULL)")
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        query(
+            &mut alice,
+            &format!("ALTER TABLE {t} ALTER COLUMN s SET DATA TYPE VARCHAR(4)")
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        declared(catalog.as_ref(), &ident).await.as_deref(),
+        Some(r#"{"3":"VARCHAR(5)","4":"VARCHAR(2)"}"#)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

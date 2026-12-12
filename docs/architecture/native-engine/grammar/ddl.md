@@ -174,7 +174,9 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   `ADD COLUMN` record the declared type by field ID in the table property
   `lakespace.declared-types`, and every write checks it ([dml.md §1](dml.md)).
   `SET DATA TYPE INT` (or `VARCHAR`) widens such a column by removing its
-  declaration; narrowing a column is `LAKESPACE_TYPE_MISMATCH`. Reads still
+  declaration, and `SET DATA TYPE VARCHAR(m)` with `m` at least the declared
+  length replaces the declaration in the same commit (every stored value
+  fits); narrowing a column is `LAKESPACE_TYPE_MISMATCH`. Reads still
   return these columns as `INT` and `VARCHAR`.
 - `CLONE` is parsed and rejected with `LAKESPACE_FEATURE_UNSUPPORTED` and the hint
   `use CREATE TABLE ... AS SELECT` until the object lifecycle gate OBJ-004

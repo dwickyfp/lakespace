@@ -189,6 +189,14 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
   the update. Source columns the values read are materialized with the
   source. Subqueries are not served, and volatile functions are refused
   inside `BEGIN`, where each read evaluates the change again.
+- `INSERT VALUES` values are source columns or scalar expressions over the
+  source row (literals, functions). The session plans each expression as a
+  computed column of the source query and casts it to its target column; the
+  writer receives the same source shape as for plain columns. A column left
+  out of the `INSERT` list gets its `write-default`, or `NULL`, and a
+  `NOT NULL` one without either is `LAKESPACE_CONSTRAINT_VIOLATION`. The list
+  names every `ON` key column, whose value must be its key
+  (`LAKESPACE_FEATURE_UNSUPPORTED` otherwise): the writer inserts by the key.
 - Inside `BEGIN` (§5) the served equality-key form matches the transaction's
   view of the target, including rows it inserted or changed earlier. The
   source is read once when the statement runs; its matched rows become one

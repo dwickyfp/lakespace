@@ -295,7 +295,8 @@ pub fn evolve_spec(table: &Table, changes: &[SpecChange]) -> Result<UnboundParti
 
 /// The declared types after `changes`: an added column keeps the type it
 /// declares; a dropped or retyped column loses its declaration, so a
-/// change to `INT` or `VARCHAR` widens it. Field IDs follow
+/// change to `INT` or `VARCHAR` widens it, and a longer `VARCHAR(n)`
+/// replaces a shorter one. Field IDs follow
 /// [`evolve_schema`].
 pub fn evolve_declared(table: &Table, changes: &[SchemaChange]) -> Result<DeclaredTypes> {
     let md = table.metadata();
@@ -330,14 +331,23 @@ pub fn evolve_declared(table: &Table, changes: &[SchemaChange]) -> Result<Declar
                 ..
             } => {
                 if let Some(id) = ids.get(name) {
-                    if let Some(requested) = requested {
-                        if declared.get(id) != Some(requested) {
+                    match (declared.get(id), requested) {
+                        (_, None) => {
+                            declared.remove(id);
+                        }
+                        (Some(current), Some(requested)) if current == requested => {}
+                        // Every stored value fits a longer VARCHAR, which the
+                        // writer enforces from now on.
+                        (Some(Declared::Varchar(from)), Some(Declared::Varchar(to)))
+                            if to >= from =>
+                        {
+                            declared.insert(*id, Declared::Varchar(*to));
+                        }
+                        _ => {
                             return Err(invalid(format!(
                                 "cannot narrow the declared type of column {name}"
                             )));
                         }
-                    } else {
-                        declared.remove(id);
                     }
                 }
             }

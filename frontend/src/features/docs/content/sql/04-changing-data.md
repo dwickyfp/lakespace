@@ -183,6 +183,10 @@ order_id  customer_id  order_date  amount  status
 - An update value can be any expression over the target row and its source
   row, such as `SET amount = t.amount + s.amount`. Every value reads the
   target row as it was before the update.
+- An insert value can be any expression over the source row, such as
+  `VALUES (s.order_id, 'imported', s.amount * 2)`. A column you leave out of
+  the `INSERT` list gets `NULL`. The list must name the column of the `ON`
+  condition.
 - Each target row may match at most one source row; otherwise the statement
   fails and changes nothing. Remove duplicates from the source first.
 

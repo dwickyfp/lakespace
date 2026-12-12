@@ -739,14 +739,26 @@ pub(crate) async fn owned_reads<'a>(
         let mut scanned = BTreeSet::new();
         plan.apply_with_subqueries(|node| {
             if let LogicalPlan::TableScan(scan) = node {
-                let plain = datafusion::datasource::source_as_provider(&scan.source)
-                    .ok()
-                    .is_some_and(|p| {
-                        !super::discovery::Information::is(p.as_ref())
-                            && !super::stage_reads::StagedFiles::is(p.as_ref())
-                            && p.downcast_ref::<super::materialized::PublishedTable>()
-                                .is_none()
-                    });
+                let source = datafusion::datasource::source_as_provider(&scan.source).ok();
+                // A published dynamic table is checked against its plain
+                // sources' policies, so the store answers for those too.
+                if let Some(published) = source
+                    .as_ref()
+                    .and_then(|p| p.downcast_ref::<super::materialized::PublishedTable>())
+                {
+                    scanned.extend(
+                        published
+                            .sources()
+                            .iter()
+                            .filter(|s| !s.dynamic)
+                            .map(|s| s.name.clone()),
+                    );
+                    return Ok(TreeNodeRecursion::Continue);
+                }
+                let plain = source.is_some_and(|p| {
+                    !super::discovery::Information::is(p.as_ref())
+                        && !super::stage_reads::StagedFiles::is(p.as_ref())
+                });
                 if plain {
                     let resolved = scan.table_name.clone().resolve(current.0, current.1);
                     scanned.insert(TableReference::full(
