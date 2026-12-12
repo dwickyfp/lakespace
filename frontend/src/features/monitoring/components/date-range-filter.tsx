@@ -236,7 +236,7 @@ export function DateRangeFilter({
             type='button'
             aria-label={`Clear ${label} filter`}
             onClick={() => onChange(null)}
-            className='inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
+            className='relative tap-area inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'
           >
             <X aria-hidden='true' className='size-3' />
           </button>

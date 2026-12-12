@@ -59,7 +59,7 @@ export function PhoneFilterChips({ definition, pageId, values, crossFilters, onO
       aria-label={`${filter.title}: ${summary(filter, values[filter.filter_id])}`}>{summary(filter, values[filter.filter_id])}</button>)}
     {crossFilters.map((cross, index) => <span key={`${cross.label}:${index}`} className={cn(chip, 'border-transparent bg-selected pe-1 text-lake')}>
       <MousePointerClick aria-hidden className='size-3.5' /><span className='max-w-48 truncate'>Selected · {cross.label}</span>
-      <button type='button' className='inline-flex size-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
+      <button type='button' className='relative tap-area inline-flex size-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
         aria-label={`Clear selection ${cross.label}`} onClick={() => onClearCross(index)}><X aria-hidden className='size-3.5' /></button>
     </span>)}
   </div>

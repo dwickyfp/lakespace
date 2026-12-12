@@ -212,7 +212,7 @@ export function TabletTablePage({
           <Table />
         </span>
         <div className='flex min-w-0 flex-col gap-0.5'>
-          <h1 className='truncate type-title-page text-foreground'>{detail.name}</h1>
+          <h2 className='truncate type-title-page text-foreground'>{detail.name}</h2>
           <p className='truncate type-caption text-muted-foreground'>{facts.join(' · ')}</p>
         </div>
       </div>

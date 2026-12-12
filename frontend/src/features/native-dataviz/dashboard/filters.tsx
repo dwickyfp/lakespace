@@ -224,7 +224,7 @@ function ChipShell({ title, set, onClear, children }: { title: string; set: bool
   return <span className={cn('inline-flex h-[22px] max-w-72 shrink-0 items-center gap-1 rounded-sm border border-border bg-surface ps-2', set ? 'pe-1' : 'pe-1.5')}>
     {children}
     {set && <button type='button' aria-label={`Clear ${title}`} onClick={onClear}
-      className='inline-flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
+      className='relative tap-area inline-flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
       <X aria-hidden className='size-3' />
     </button>}
   </span>
@@ -350,7 +350,7 @@ export function FilterBar({ definition, values, onChange, crossFilters, onClearC
       className='inline-flex h-[22px] max-w-72 items-center gap-[5px] rounded-sm bg-selected ps-2 pe-1 type-caption text-lake'>
       <MousePointerClick aria-hidden className='size-3 shrink-0' />
       <span className='truncate'>Selected · {cross.label}</span>
-      <button type='button' className='inline-flex size-4 shrink-0 items-center justify-center rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring'
+      <button type='button' className='relative tap-area inline-flex size-4 shrink-0 items-center justify-center rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring'
         aria-label={`Clear selection ${cross.label}`} onClick={() => onClearCross(index)}><X aria-hidden className='size-3' /></button>
     </span>)}
     {(editing || canAuthor) && <button type='button' onClick={onEdit}

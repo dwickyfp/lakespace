@@ -489,7 +489,7 @@ export function WorkspaceTabStrip({
                       type="button"
                       aria-label={`Close ${tab.title}`}
                       className={cn(
-                        "size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                        "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         unsaved ? "hidden group-hover:flex" : "flex",
                       )}
                       onClick={() => onClose(id)}
@@ -708,7 +708,7 @@ function EditorMenuItems({
 }
 
 const triggerButtonClass =
-  "size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * The tab's ⋮ (frame 02e): a small rename popover. The field edits the name

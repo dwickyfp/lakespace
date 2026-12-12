@@ -158,7 +158,7 @@ function ChoiceChip({ label, value, chosen, options, onChange }: {
         <span className='text-muted-foreground'>{label}</span><span className='text-foreground'>{chosen}</span>
       </DropdownMenuTrigger>
       <button type='button' aria-label={`Clear the ${label.toLowerCase()} filter`} onClick={() => onChange(null)}
-        className='inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
+        className='relative tap-area inline-flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring'>
         <X aria-hidden className='size-3' />
       </button>
     </span> : <DropdownMenuTrigger asChild><FilterChip label={label} disabled={!options.length} /></DropdownMenuTrigger>}

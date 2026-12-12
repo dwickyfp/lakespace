@@ -376,7 +376,7 @@ function HeaderCell({
               type="button"
               aria-label={`Options for ${column}`}
               // The kit draws a 12 px ⋯ (header chrome 47 px): the 16 px hit box overhangs by 2 px a side.
-              className="-mx-0.5 flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="relative tap-area -mx-0.5 flex size-4 shrink-0 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Ellipsis className="size-3" />
             </button>

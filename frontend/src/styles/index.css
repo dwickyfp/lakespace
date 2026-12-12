@@ -11,6 +11,23 @@
    Layout (rail, hidden or stacked parts) stays on the width variants. */
 @custom-variant tap (@media (width < 40rem), (width < 64rem) and (pointer: coarse));
 @custom-variant tablet-tap (@media (40rem <= width < 64rem) and (pointer: coarse));
+
+/*
+ * RULES 5b: a touch target is at least 44×44. On a touch screen, a control
+ * smaller than that gets an invisible tap area around it, so a 22 px row
+ * action or a 16 px checkbox is easy to hit without changing how it looks.
+ * The control must be positioned (Button and Checkbox are `relative`).
+ */
+@utility tap-area {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block: min(0px, calc((100% - 44px) / 2));
+      inset-inline: min(0px, calc((100% - 44px) / 2));
+    }
+  }
+}
 /* LakeSpace shell (RULES.md 5): the sidebar sits directly on the grey canvas
    with no panel, border, blur or gradient. The active item is a solid white
    pill with a 1px soft shadow; hover is the emphasis grey. */

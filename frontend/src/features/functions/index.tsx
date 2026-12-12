@@ -219,7 +219,7 @@ export default function FunctionsPage() {
               <button
                 type='button'
                 aria-label={`Clear ${filterKey.toLowerCase()} filter`}
-                className='flex size-4 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+                className='relative tap-area flex size-4 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
                 onClick={() => setFilter(null)}
               >
                 <X className='size-3' />
