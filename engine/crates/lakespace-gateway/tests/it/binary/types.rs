@@ -751,7 +751,7 @@ async fn declared_types_refuse_values_beyond_them() {
     // enforces the new one. A shorter one is refused and changes nothing.
     query(
         &mut alice,
-        &format!("ALTER TABLE {t} ALTER COLUMN s SET DATA TYPE VARCHAR(5)"),
+        &format!("ALTER TABLE {t} ALTER COLUMN label SET DATA TYPE VARCHAR(5)"),
     )
     .await
     .unwrap();
@@ -765,22 +765,18 @@ async fn declared_types_refuse_values_beyond_them() {
     )
     .await
     .unwrap();
-    assert!(
-        query(
-            &mut alice,
-            &format!("INSERT INTO {t} VALUES (6, 1, 'abcdef', NULL)")
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        query(
-            &mut alice,
-            &format!("ALTER TABLE {t} ALTER COLUMN s SET DATA TYPE VARCHAR(4)")
-        )
-        .await
-        .is_err()
-    );
+    let (code, message) = refused(
+        &mut alice,
+        &format!("INSERT INTO {t} VALUES (6, 1, 'abcdef', NULL)"),
+    )
+    .await;
+    assert_eq!(code, ErrorCode::ValueTooLong, "{message}");
+    let (code, message) = refused(
+        &mut alice,
+        &format!("ALTER TABLE {t} ALTER COLUMN label SET DATA TYPE VARCHAR(4)"),
+    )
+    .await;
+    assert_eq!(code, ErrorCode::TypeMismatch, "{message}");
     assert_eq!(
         declared(catalog.as_ref(), &ident).await.as_deref(),
         Some(r#"{"3":"VARCHAR(5)","4":"VARCHAR(2)"}"#)
