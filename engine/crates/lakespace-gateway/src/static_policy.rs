@@ -720,7 +720,7 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
             let _ = schema.register_table(parts[2].to_owned(), table.clone());
         }
         for (name, source) in sources.iter() {
-            ctx.register_catalog(name, Arc::new(IcebergDatabase(Arc::clone(source))));
+            ctx.register_catalog(name, Arc::new(IcebergDatabase(source)));
         }
         if !sources.is_empty() {
             // Iceberg scans find their storage profile in the session config.

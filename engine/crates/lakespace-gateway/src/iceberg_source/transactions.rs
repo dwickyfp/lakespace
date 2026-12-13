@@ -79,6 +79,7 @@ impl TransactionalAppend for IcebergDdl {
             return self.commit_rewrite(table, base, batches, changes).await;
         }
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let c = &writer.coordinator;
         let receipt = crate::merge_receipt::Receipt::for_operation(
             table.catalog().unwrap_or_default(),
@@ -220,6 +221,7 @@ impl IcebergDdl {
             NO_ROWS_MATCHED, PinnedRewrite, RowPredicate, RowRewrite, rewrite_rows_at,
         };
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         let updates = changes.iter().any(|c| c.assign.is_some());
         let base = WriteBase {

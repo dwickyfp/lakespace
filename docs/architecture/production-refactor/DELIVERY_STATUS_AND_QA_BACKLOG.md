@@ -642,7 +642,27 @@ findings. In particular:
   and 162 MiB after round 2. Over the same rounds the catalog database went
   80 to 108 to 128 MiB, and Polaris went 386 to 403 to 418 MiB. Two rounds
   cannot tell a plateau from slow growth. These are peaks and differences,
-  not a leak finding. The live rerun after this fix is still open.
+  not a leak finding.
+
+  v0.1.5 (13 December 2026) passed 205 of 205 checks in four rounds. Two
+  rounds ran right after the upgrade and two on the warm stack. The same
+  checks took 1.03 and 1.02 times as long as on v0.1.4 when warm, which is
+  inside the spread between runs; right after the upgrade they took 1.14
+  times. Over the four rounds the gateway's own memory stayed at 49.5 MiB:
+  its growth in `docker stats` is file cache. Polaris grew toward its
+  1 GiB heap limit.
+
+  The catalog database grew by 20 MiB a round because of a connection leak.
+  Each `CREATE DATABASE` opened five gateway connections to the engine
+  database, and `DROP DATABASE` kept them: they were 65 before a round,
+  75 after it, and still 75 when idle. One create and drop went from 75 to
+  80. The served database map leaked every source on purpose (`Box::leak`)
+  so that a lookup could return a `'static` reference, so a dropped
+  database's source and its connections stayed for the life of the process.
+  The map now holds `Arc`s and hands each statement its own, so a dropped
+  database is freed when its last statement ends. The suite reports the
+  connection count before and after every round. The live check after this
+  fix is still open.
 
 ## Existing validation to reuse only when applicable
 

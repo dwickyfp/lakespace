@@ -565,8 +565,7 @@ impl InternalDatabases for InternalCatalog {
             .into_iter()
             .filter_map(|name| {
                 let source = self.served.get(&name)?;
-                let catalog: Arc<dyn CatalogProvider> =
-                    Arc::new(IcebergDatabase(Arc::clone(source)));
+                let catalog: Arc<dyn CatalogProvider> = Arc::new(IcebergDatabase(source));
                 Some((name, catalog))
             })
             .collect()
