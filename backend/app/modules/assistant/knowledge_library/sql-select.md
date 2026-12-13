@@ -2,11 +2,12 @@
 
 Keywords: sql-select, select, join, cte, with, window, ranking, row_number, tanggal, date, agregasi, json, array, subquery, union, pivot.
 
-LakeSpace uses StarRocks SQL. SELECT clauses follow FROM, WHERE, GROUP BY, HAVING,
-ORDER BY, LIMIT. Use single quotes for strings and backticks for identifiers.
-Two-part names are database.table; LakeSpace normalizes database.default.table to
-database.table. Three-part native names are catalog.database.table. Confirm
-names and types with DESCRIBE and SHOW CREATE TABLE when executing real queries.
+LakeSpace SQL: SELECT clauses follow FROM, WHERE, GROUP BY, HAVING, ORDER BY,
+LIMIT. Use single quotes for strings and double quotes for identifiers that need
+quoting. Names are database.schema.table; a two-part name is schema.table in the
+current database, and an unqualified name resolves in the current database's
+`public` schema. Confirm names and types with DESCRIBE TABLE when executing real
+queries.
 
 ```sql
 WITH totals AS (

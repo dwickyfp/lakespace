@@ -202,6 +202,45 @@ async def refuse_ml_syntax(
     return _failure(sql, ML_SYNTAX_REFUSED, "feature_unsupported")
 
 
+async def apply_user(
+    sql: str, item: AnalyzedStatement, security: SecurityContext, *,
+    username: str, role: str | None, session_id: str | None,
+) -> tuple[QueryResult, str | None]:
+    """Applies a user statement (``CREATE``/``ALTER``/``DROP USER``) to the user store.
+
+    The gateway analyses user DDL but never runs it: the app's user store
+    holds accounts (W5 R11). Returns the result and, when the store refused,
+    the refusal for the caller's audit; a success is audited here as a
+    ``USER`` event.
+    """
+    from app.core.metadata_db import MetadataConflict, MetadataPermissionDenied
+    from app.modules.auth.user_ddl import UserStatementRefused, apply_user_statement
+
+    assert item.user is not None
+    started = time.monotonic()
+    try:
+        summary = await apply_user_statement(item.user, security)
+    except UserStatementRefused as exc:
+        return _failure(sql, str(exc), exc.code, item), str(exc)
+    except MetadataPermissionDenied:
+        message = "The user does not exist or the active role may not administer it"
+        return _failure(sql, message, "permission_denied", item), message
+    except MetadataConflict:
+        message = "The user changed meanwhile; run the statement again"
+        return _failure(sql, message, "conflict", item), message
+    result = QueryResult(
+        columns=["status"], rows=[[summary]], row_count=1,
+        elapsed_ms=(time.monotonic() - started) * 1000,
+        original_sql=redact_for_output(sql), executed_sql=redact_for_output(sql),
+    )
+    await write_audit_log(
+        event_type="USER", user_name=username, action=item.user.action.upper(),
+        object_type="USER", object_name=item.user.name, status="SUCCESS",
+        session_id=session_id, active_role=role,
+    )
+    return result, None
+
+
 async def run_statement(
     sql: str,
     *,
@@ -269,33 +308,12 @@ async def run_statement(
         )
         raise
     if item.user is not None:
-        from app.core.metadata_db import MetadataConflict, MetadataPermissionDenied
-        from app.modules.auth.user_ddl import UserStatementRefused, apply_user_statement
-
-        started = time.monotonic()
-        try:
-            summary = await apply_user_statement(item.user, security)
-        except UserStatementRefused as exc:
-            await audit("ERROR", text=text, error=str(exc))
-            return _failure(sql, str(exc), exc.code, item)
-        except MetadataPermissionDenied:
-            message = "The user does not exist or the active role may not administer it"
-            await audit("ERROR", text=text, error=message)
-            return _failure(sql, message, "permission_denied", item)
-        except MetadataConflict:
-            message = "The user changed meanwhile; run the statement again"
-            await audit("ERROR", text=text, error=message)
-            return _failure(sql, message, "conflict", item)
-        result = QueryResult(
-            columns=["status"], rows=[[summary]], row_count=1,
-            elapsed_ms=(time.monotonic() - started) * 1000,
-            original_sql=redact_for_output(sql), executed_sql=redact_for_output(sql),
+        result, refusal = await apply_user(
+            sql, item, security, username=username, role=role, session_id=session_id,
         )
-        await write_audit_log(
-            event_type="USER", user_name=username, action=item.user.action.upper(),
-            object_type="USER", object_name=item.user.name, status="SUCCESS",
-            session_id=session_id, active_role=role,
-        )
+        if refusal is not None:
+            await audit("ERROR", text=text, error=refusal)
+            return result
     elif item.model is not None:
         from app.modules.ml_engine.gateway_models import (
             ModelStatementRefused,

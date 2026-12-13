@@ -1349,3 +1349,36 @@ async def test_routine_load_is_refused_as_retired_on_lakespace(lakespace, audite
     )
     assert len(results) == 1 and results[0].error == RETIRED
     assert set(lakespace.opened) == {("alice", "analyst", 3)}
+
+
+async def test_worksheet_user_statements_reach_the_user_store(
+    lakespace, audited, monkeypatch
+) -> None:
+    """``CREATE USER`` and ``ALTER USER ... SET`` in a worksheet are applied by the
+    app's user store, not sent to the engine (which refuses them as not served)."""
+    from app.modules.auth import user_ddl
+    from app.modules.query.worksheet import run_worksheet
+
+    applied: list = []
+
+    async def store(statement, actor):
+        applied.append((statement.action, statement.name, statement.properties, actor.principal))
+        return f"User {statement.name} {statement.action}"
+
+    monkeypatch.setattr(user_ddl, "apply_user_statement", store)
+    identity = SecurityContext.from_session(_studio_user())
+    results = await run_worksheet(
+        "CREATE USER bob DEFAULT_ROLE = analyst; "
+        "ALTER USER bob SET MUST_CHANGE_PASSWORD = TRUE",
+        identity, database=None, schema=None, max_rows=10, confirm=True,
+        allow_stage_export=False,
+    )
+    assert isinstance(results, list)
+    assert [r.result.error for r in results] == [None, None]
+    assert [r.result.rows for r in results] == [[["User bob create"]], [["User bob set"]]]
+    assert applied == [
+        ("create", "bob", {"DEFAULT_ROLE": "analyst"}, "alice"),
+        ("set", "bob", {"MUST_CHANGE_PASSWORD": True}, "alice"),
+    ]
+    # The boolean setting is echoed as written, not refused as a credential.
+    assert results[1].result.original_sql.endswith("MUST_CHANGE_PASSWORD = TRUE")

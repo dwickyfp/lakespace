@@ -99,13 +99,6 @@ class TestSplitting:
     def test_other_statements_split_as_before(self, sql, count):
         assert len(split_sql_statements(sql)) == count
 
-    def test_default_schema_rewrite_leaves_dollar_bodies(self):
-        from app.modules.query.service import QueryService
-
-        normalize = QueryService._normalize_default_schema_qualification
-        assert normalize(PYTHON) == PYTHON
-        assert normalize("SELECT * FROM a.default.b") == "SELECT * FROM a.b"
-
 
 # ── EXECUTE TASK resolution and enqueue ────────────────────────────────
 

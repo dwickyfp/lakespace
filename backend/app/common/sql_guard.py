@@ -496,7 +496,15 @@ _CREDENTIAL_SUFFIX_PATTERN = "|".join(
 #: (``gcp.gcs.service_account_private_key``, ``hive.metastore.password``) match
 #: with one pattern. ``[._]`` between segments is what keeps ``..._key`` from
 #: needing a literal dot the catalog keys do not have.
-_CREDENTIAL_KEY = rf"(?:[A-Za-z_][\w$]*[._])*(?:{_CREDENTIAL_SUFFIX_PATTERN})"
+#: Keys that end like a credential but name a setting, not a secret:
+#: ``ALTER USER u SET MUST_CHANGE_PASSWORD = TRUE`` takes a boolean. Matched
+#: case-insensitively as the whole key, in either spelling.
+_NOT_CREDENTIAL_KEYS = r"must[._]change[._]password"
+
+_CREDENTIAL_KEY = (
+    rf"(?!(?:{_NOT_CREDENTIAL_KEYS})(?![\w$.]))"
+    rf"(?:[A-Za-z_][\w$]*[._])*(?:{_CREDENTIAL_SUFFIX_PATTERN})"
+)
 
 #: One whole property name is a credential when it *is* a credential key — the
 #: full key, anchored, not just its final segment. ``is_credential_property``

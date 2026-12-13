@@ -170,3 +170,26 @@ class TestProviderResponseNeverCarriesPlaintextKey:
         has_key, hint = _key_projection(encrypt("abc"))
         masked = ai_service._provider({"id": "p1", "has_api_key": has_key, "api_key_masked": hint})
         assert "abc" not in str(masked)
+
+
+def test_must_change_password_is_a_setting_not_a_credential():
+    """`ALTER USER ... SET MUST_CHANGE_PASSWORD = TRUE` is echoed as written.
+
+    The key ends like a credential but takes a boolean; treating it as one made
+    the redactor refuse the statement and the API answer 500.
+    """
+    from app.common.sql_guard import is_credential_property, redact_sql_credentials
+
+    for sql in (
+        "ALTER USER qa_u SET MUST_CHANGE_PASSWORD = TRUE",
+        "alter user qa_u set must_change_password = false, DISABLED = TRUE",
+    ):
+        assert redact_sql_credentials(sql) == sql
+    assert not is_credential_property("MUST_CHANGE_PASSWORD")
+    assert not is_credential_property("must.change.password")
+    # A longer key that only contains the name is still a credential.
+    assert is_credential_property("user_must_change_password")
+    assert (
+        redact_sql_credentials("f(user_must_change_password='s3cret', password='hunter2')")
+        == "f(user_must_change_password='***', password='***')"
+    )
