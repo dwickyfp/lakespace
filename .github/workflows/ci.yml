@@ -986,7 +986,8 @@ jobs:
 
   backend-performance:
     # BR0 proxy-overhead gate (docs/roadmap/BACKEND_RUST.md): lakespace-server
-    # in front of one Uvicorn worker against the same worker direct, each
+    # in front of one Uvicorn worker serving the LakeSpace application
+    # (create_app() without startup) against the same worker direct, each
     # pinned to its own CPUs. Fails on added p99 > 1 ms at the same offered
     # load, throughput < 0.95x or an SSE frame later than 20 ms p99.
     name: Backend performance (BR0 proxy gate)

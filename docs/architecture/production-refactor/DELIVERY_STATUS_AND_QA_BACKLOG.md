@@ -407,8 +407,14 @@ findings. In particular:
     `x-forwarded-for` and `x-forwarded-proto`, and those two headers sent
     directly cost the app about 3% (uvicorn's proxy-header handling). The
     fixture is the cheapest possible endpoint, so the relative cost is at
-    its largest there. Unchanged and open: meeting 0.95 reliably needs the
-    overhead reduced or an owner decision on the limit or fixture.
+    its largest there. Owner decision: measure on a realistic endpoint. The
+    fixture is now the LakeSpace application (`create_app()` with its
+    middleware and routers, startup skipped), where `/health` spends about
+    0.85 ms of app CPU (prod-local, against 1.3 ms for `/auth/me`); the 0.95
+    limit is unchanged. Locally, unpinned (the proxy also takes the app's
+    CPU), the ratio is 0.979 at 1,610 requests/s; `--requests` defaults to
+    8,000 so a round still takes seconds. CI evidence for the new fixture
+    is still to be recorded.
 
 - The earlier two-login approval probe failed and remains in the
   [baseline](../../reports/production-refactor/proposal-identity/pending-context-baseline.json).
