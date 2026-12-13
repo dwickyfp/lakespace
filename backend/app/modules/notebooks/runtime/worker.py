@@ -69,7 +69,7 @@ class ProxyTrustUnavailable(Exception):
     """The certificate sandboxes verify the proxy against cannot be read."""
 
 
-def proxy_trust() -> str | None:
+def proxy_trust() -> str:
     """The PEM a sandbox verifies the proxy's TLS certificate against.
 
     The proxy signs clients in over TLS only, so the sandbox gets

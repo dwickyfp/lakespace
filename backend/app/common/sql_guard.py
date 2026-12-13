@@ -46,20 +46,6 @@ from functools import partial
 
 from app.core.exceptions import ForbiddenSQLError
 
-# LakeSpace built-in UDFs — these cannot be dropped by users
-BUILTIN_UDFS = [
-    "AI_COMPLETE",
-    "AI_SENTIMENT",
-    "AI_CLASSIFY",
-    "AI_SUMMARIZE",
-    "AI_EXTRACT",
-    "AI_TRANSLATE",
-    "AI_FILTER",
-    "ML_PREDICT",
-]
-
-_BUILTIN_UDF_ALTERNATION = "|".join(BUILTIN_UDFS)
-
 #: Presentation noise that may survive normalisation between two tokens of a
 #: single statement. An unbalanced block-comment region leaves its leftover
 #: marker behind (``DROP ROLE /* a /* b */ ACCOUNTADMIN`` → ``DROP ROLE */ …``)
@@ -67,8 +53,8 @@ _BUILTIN_UDF_ALTERNATION = "|".join(BUILTIN_UDFS)
 #: Also used for the whitespace-separated joins inside the patterns themselves.
 _GAP = r"(?:\s|/\*|\*/)+"
 
-#: Zero-or-more variant, for a gap that may legitimately be empty (``FUNCTION
-#: AI_COMPLETE(`` has none before the paren).
+#: Zero-or-more variant, for a gap that may legitimately be empty (``INTO@stage``
+#: has none before the ``@``).
 _GAP_OPT = r"(?:\s|/\*|\*/)*"
 
 BLOCKED_PATTERNS: list[tuple[str, str]] = [
@@ -101,20 +87,6 @@ BLOCKED_PATTERNS: list[tuple[str, str]] = [
     (
         rf"\bDROP{_GAP}USER\b[^;]*?\broot\b",
         "root user cannot be dropped",
-    ),
-    # Guard: prevent dropping LakeSpace built-in UDFs (any signature)
-    (
-        rf"\bDROP{_GAP}GLOBAL{_GAP}FUNCTION{_GAP}(?:IF{_GAP}EXISTS{_GAP})?"
-        rf"({_BUILTIN_UDF_ALTERNATION}){_GAP_OPT}\(",
-        "Cannot drop LakeSpace built-in function. These are managed by the system and "
-        "auto-registered on startup.",
-    ),
-    # Also guard DROP without signature
-    (
-        rf"\bDROP{_GAP}GLOBAL{_GAP}FUNCTION{_GAP}(?:IF{_GAP}EXISTS{_GAP})?"
-        rf"({_BUILTIN_UDF_ALTERNATION}){_GAP_OPT};",
-        "Cannot drop LakeSpace built-in function. These are managed by the system and "
-        "auto-registered on startup.",
     ),
 ]
 

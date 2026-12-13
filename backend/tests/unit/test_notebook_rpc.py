@@ -95,7 +95,9 @@ async def test_a_lakespace_append_runs_as_the_user_with_escaped_values(caller, s
     assert call["security_context_version"] == 3 and call["source"] == "notebook"
     sql = call["sql"]
     assert sql.startswith("INSERT INTO `default_catalog`.`sales`.`t` (`id`, `note`) VALUES")
-    assert "'it''s'" in sql and "\\\\" in sql  # quote doubled, backslash escaped
+    # The quote is doubled; the backslash is an ordinary character in LakeSpace SQL.
+    assert "'it''s'" in sql and "'a\\''); DROP TABLE x; --'" in sql
+    assert "\\\\" not in sql
 
 
 async def test_a_lakespace_merge_refuses_duplicate_keys_before_running(caller, statements):

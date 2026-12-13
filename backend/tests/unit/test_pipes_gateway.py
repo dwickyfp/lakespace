@@ -348,14 +348,9 @@ def test_the_scheduler_skips_pipe_loads_on_the_gateway(engine) -> None:
 
 
 async def test_the_worker_refuses_a_pipe_load_on_the_gateway(engine, monkeypatch) -> None:
-    from app.modules.pipes import runner
     from app.modules.task_orchestration.dag import NodeState
     from app.modules.task_orchestration.worker import GraphRunWorker
 
-    async def never(*_args, **_kwargs):
-        raise AssertionError("the StarRocks pipe runner must not run on LakeSpace")
-
-    monkeypatch.setattr(runner, "run_pipe_task", never, raising=False)
     finalized: list[tuple] = []
     worker = object.__new__(GraphRunWorker)
 

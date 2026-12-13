@@ -109,13 +109,13 @@ def quote_ident(name: str) -> str:
 def quote_literal(value: str) -> str:
     """Single-quote a string literal.
 
-    Backslashes are doubled before quotes are, a rule from the retired
-    engine, where backslash was an escape inside literals: ``a\\' OR 1=1``
-    stays one literal.
+    A doubled quote is the only escape in a LakeSpace string literal; a
+    backslash is an ordinary character (NSQL-LEX-003), so ``a\\b`` reaches the
+    engine as ``a\\b`` and ``a\\' OR 1=1`` stays one literal.
     """
     if "\x00" in value:
         raise CompileError("Filter values cannot contain null bytes.")
-    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _literal(value: float | str) -> str:
@@ -787,7 +787,8 @@ class _Planner:
             joined = f"lakespace_rows_{plan.index}"
             if keys:
                 condition = " AND ".join(
-                    f"{key} <=> {table}.`__lakespace_k{i}`" for i, key in enumerate(keys)
+                    f"{key} IS NOT DISTINCT FROM {table}.`__lakespace_k{i}`"
+                    for i, key in enumerate(keys)
                 )
                 join = f"LEFT JOIN {table} ON {condition}"
             else:
@@ -888,7 +889,8 @@ class _Planner:
                 ctes.append((table, query))
                 if dims:
                     condition = " AND ".join(
-                        f"{current}.{quote_ident(d.alias)} <=> {table}.{quote_ident(d.alias)}"
+                        f"{current}.{quote_ident(d.alias)} IS NOT DISTINCT FROM "
+                        f"{table}.{quote_ident(d.alias)}"
                         for d in dims
                     )
                     joins.append(f"LEFT JOIN {table} ON {condition}")
@@ -1029,14 +1031,14 @@ class _Planner:
 def _relative_date_clause(item: RelativeDateFilter, column: str) -> str:
     window = item.range
     if window == "last_n_days":
-        return f"{column} >= DATE_SUB(CURRENT_DATE, INTERVAL {int(item.n)} DAY)"
+        return f"{column} >= DATE_ADD(DAY, -{int(item.n)}, CURRENT_DATE)"
     if window == "last_n_months":
-        return f"{column} >= DATE_SUB(CURRENT_DATE, INTERVAL {int(item.n)} MONTH)"
+        return f"{column} >= DATE_ADD(MONTH, -{int(item.n)}, CURRENT_DATE)"
     if window == "last_n_years":
-        return f"{column} >= DATE_SUB(CURRENT_DATE, INTERVAL {int(item.n)} YEAR)"
+        return f"{column} >= DATE_ADD(YEAR, -{int(item.n)}, CURRENT_DATE)"
     if window == "month_to_date":
-        return f"{column} >= DATE_TRUNC(CURRENT_DATE, 'month')"
-    return f"{column} >= DATE_TRUNC(CURRENT_DATE, 'year')"
+        return f"{column} >= DATE_TRUNC(MONTH, CURRENT_DATE)"
+    return f"{column} >= DATE_TRUNC(YEAR, CURRENT_DATE)"
 
 
 def to_vega_lite(spec: WorksheetSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:

@@ -159,7 +159,7 @@ def test_compile_filters_cover_quantitative_categorical_and_relative_dates() -> 
     sql = compile_worksheet(spec, known_columns=COLUMNS).sql
     assert "`revenue` >= 10.0 AND `revenue` <= 900.0" in sql
     assert "(`region` IN ('West'))" in sql
-    assert "`month` >= DATE_SUB(CURRENT_DATE, INTERVAL 7 DAY)" in sql
+    assert "`month` >= DATE_ADD(DAY, -7, CURRENT_DATE)" in sql
 
 
 def test_compile_escapes_filter_literals_and_quotes_identifiers() -> None:

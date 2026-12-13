@@ -49,7 +49,7 @@ on the gateway, as the rest of the backend does.
 
 | Statement | Behaviour |
 |---|---|
-| `SELECT * FROM @stage.file.csv` | Rewritten to `FILES()` with injected credentials, then executed |
+| `SELECT * FROM @stage/file.csv` | Sent to the gateway as written; the gateway authorizes the stage and reads its files |
 | `SELECT ...` / DDL / DML | Executed through `QueryService`, unmodified |
 | `UPDATE` / `DELETE` / `TRUNCATE` / `DROP` | Executed directly: a MySQL client has no confirmation exchange, so the statement it sends is the explicit request. The guard, engine authorization and audit still apply |
 | `SHOW DATABASES` | Executed, then the legacy system database, `information_schema`, `sys`, `_statistics_` are filtered out |
@@ -68,8 +68,9 @@ on the gateway, as the rest of the backend does.
 | `DROP ROLE ACCOUNTADMIN` / `REVOKE ... ACCOUNTADMIN` | Refused by the guard in `QueryService` |
 
 Every statement goes through `QueryService.execute_statements`, so the
-`@stage` → `FILES()` translation, credential injection, the ACCOUNTADMIN guard
-and the audit write are the *same code* the HTTP API uses. The proxy adds
+ACCOUNTADMIN and egress guard, the gateway's analysis and execution on the
+caller's session (`native.run_statement`) and the audit write are the *same
+code* the HTTP API uses. The proxy adds
 transport, session tracking and nothing else.
 
 ### Transactions
@@ -150,30 +151,21 @@ into the middle of a live token (`SELECT @x$abc` → `SELECT 'V'$abc`) and make
 the stored variable unreadable. `$` is common in client-side names such as
 `@col$sum`, so this is a real shape rather than a curiosity.
 
-The last rule is decided by the *same* classifier the dialect engine uses
-(`parser._classify_at_token`), not by the presence of a dot. A name that is both
-a session variable and a stage is ambiguous, and the stage wins: substituting
-the variable would rewrite `SELECT * FROM @stage1` into `SELECT * FROM 'CSV_FILE'`
-and lose the stage, while leaving it lets the client's stage resolve. An earlier
-revision read the stored value first and only checked for a dot afterwards, so
-`SET @stage1 = 1; SELECT * FROM @stage1` substituted — the defect fixed here.
+A name that is both a session variable and a stage the statement reads is
+ambiguous, and the stage wins: substituting the variable would rewrite
+`SELECT * FROM @stage1` into `SELECT * FROM 'CSV_FILE'` and lose the stage.
 
-### Stage or variable: context decides
+### Stage or variable: the gateway decides
 
-`@x` and `@stage1` are spelled the same way, so the dialect engine classifies
-each `@name` by **position**, not by the presence of a dot:
-
-* a stage is introduced by `FROM`, `JOIN`, `INTO` or `LIST`, or is written with
-  a dotted path or a trailing `/` — `SELECT * FROM @stage1`,
-  `LIST FILES @stage1`, `@stage1/`, `@stage1.data.csv`;
-* a variable is an expression operand — after an operator, comma or opening
-  paren — so `SELECT @x`, `1 + @n` and `SET @my_stage = 1` are all variables,
-  including when the name happens to match a stage.
-
-Getting this wrong in either direction is a silent failure: reading `@x` as a
-stage breaks `SET @x; SELECT @x`, and reading `@stage1` as a variable sends
-`SELECT * FROM @stage1` to the engine untouched. Comments are skipped when the
-classification happens, because the engine skips them too.
+`@x` and `@stage1` are spelled the same way. When a statement names a stored
+variable after an `@`, the proxy asks the client's gateway session to analyse
+it without binding (`gateway_stage_names` in `session.py`); a name the gateway
+reads as a stage stays a stage, and every other stored variable is substituted.
+A statement the gateway cannot analyse names no stage. LakeSpace SQL has no
+`@name` in an expression, so a statement that uses a variable and reads a
+stage of the same name fails at execution rather than reading the wrong data.
+Literals and comments are skipped when variables are substituted, because the
+engine skips them too.
 
 ## Authentication
 
@@ -192,10 +184,11 @@ in.
 * **TLS.** Every connection is TLS; the certificate and key come from
   `PROXY_TLS_CERT_FILE` and `PROXY_TLS_KEY_FILE`, and the proxy does not start
   without them.
-* **Credentials never leave the process.** Storage credentials are injected into
-  `FILES()` for the engine and redacted everywhere else: the audit row, the
-  result set, and engine error messages are all run through
-  `redact_sql_credentials` before they reach the client.
+* **Credentials never leave the process.** The gateway issues a stage's storage
+  key itself and never puts it in SQL, plans or results. A secret the client
+  typed is redacted everywhere it could leave: the audit row, the result set,
+  and engine error messages are all run through `redact_sql_credentials`
+  before they reach the client.
 * **No password is stored, logged or transmitted by LakeSpace.** See the
   authentication section above.
 

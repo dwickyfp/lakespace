@@ -122,7 +122,7 @@ class TestNewlineBypass:
 class TestIfExistsBypass:
     """Root cause 3 — three patterns lacked the ``(?:IF\\s+EXISTS\\s+)?`` group.
 
-    ``DROP GLOBAL FUNCTION`` in the same list already carried it, so this was an
+    Other patterns in the same list already carried it, so this was an
     oversight rather than a design decision. The engine accepts ``IF EXISTS`` on
     ``DROP ROLE`` (verified live), which makes the gap reachable.
     """
@@ -143,17 +143,6 @@ class TestIfExistsBypass:
     )
     def test_if_exists_accountadmin_blocked(self, sql):
         with pytest.raises(ForbiddenSQLError, match="ACCOUNTADMIN"):
-            guard_sql(sql)
-
-    @pytest.mark.parametrize(
-        "sql",
-        [
-            "DROP GLOBAL FUNCTION IF EXISTS AI_COMPLETE(STRING)",
-            "DROP GLOBAL FUNCTION IF EXISTS ML_PREDICT(VARCHAR)",
-        ],
-    )
-    def test_builtin_udf_if_exists_still_blocked(self, sql):
-        with pytest.raises(ForbiddenSQLError, match="built-in function"):
             guard_sql(sql)
 
     def test_if_exists_on_ordinary_role_allowed(self):
@@ -282,7 +271,6 @@ class TestGuaranteesPreserved:
             'REVOKE ALL ON *.* FROM ROLE "ACCOUNTADMIN"',
             "REVOKE ALL ON *.* FROM ROLE `ACCOUNTADMIN`",
             "DROP USER root",
-            "DROP GLOBAL FUNCTION AI_COMPLETE(STRING)",
         ],
     )
     def test_still_blocked(self, sql):

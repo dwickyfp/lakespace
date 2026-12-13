@@ -41,6 +41,7 @@ from app.modules.ontology.evidence.profiling import (
     columns_sql,
     inclusion_sql,
     parse_table_profile,
+    sketch_hash,
     sketch_sql,
     supported,
     table_profile_sql,
@@ -194,7 +195,8 @@ async def _sketches(
                 sketch_sql(profile), {"database_name": profile.database}, user)
         if not error:
             sketches[profile.key] = Sketch(
-                hashes=frozenset(int(row[0]) for row in rows if row and row[0] is not None),
+                hashes=frozenset(
+                    sketch_hash(row[0]) for row in rows if row and row[0] is not None),
                 ndv=profile.ndv, size=SKETCH_SIZE)
 
     await asyncio.gather(*(one(item) for item in profiles))

@@ -12,6 +12,11 @@ on the query layer, so the compiler supplies callbacks:
 
 Literals are validated or escaped and identifiers are quoted by the
 compiler's callbacks, never interpolated raw.
+
+The SQL is LakeSpace SQL: every function is the canonical name of the engine's
+function registry (``engine/crates/lakespace-sql/src/functions.rs``), date
+parts are unit keywords (``DATE_PART(MONTH, d)``), and a string literal
+doubles its quote, its only escape (a backslash is an ordinary character).
 """
 
 from __future__ import annotations
@@ -36,18 +41,21 @@ from app.modules.viz.calc.syntax import (
 
 _NUMBER = re.compile(r"^(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
 
-_DATEPART_SQL = {
+#: Date parts that are LakeSpace date units (``DATE_PART(unit, t)``).
+_DATE_UNITS = {
     "year": "YEAR",
     "quarter": "QUARTER",
     "month": "MONTH",
     "week": "WEEK",
-    "weekday": "DAYOFWEEK",
     "day": "DAY",
-    "dayofyear": "DAYOFYEAR",
     "hour": "HOUR",
     "minute": "MINUTE",
     "second": "SECOND",
 }
+
+#: Functions named for the part they read: ``YEAR(d)`` is ``DATE_PART(YEAR, d)``.
+_PART_FUNCTIONS = {"YEAR": "year", "QUARTER": "quarter", "MONTH": "month", "WEEK": "week",
+                   "DAY": "day"}
 
 _SIMPLE_ROW = {
     "ABS": "ABS",
@@ -58,10 +66,10 @@ _SIMPLE_ROW = {
     "EXP": "EXP",
     "LN": "LN",
     "SIGN": "SIGN",
-    "LEN": "CHAR_LENGTH",
+    "LEN": "LENGTH",
     "LEFT": "LEFT",
     "RIGHT": "RIGHT",
-    "MID": "SUBSTR",
+    "MID": "SUBSTRING",
     "UPPER": "UPPER",
     "LOWER": "LOWER",
     "TRIM": "TRIM",
@@ -70,14 +78,9 @@ _SIMPLE_ROW = {
     "STARTSWITH": "STARTS_WITH",
     "ENDSWITH": "ENDS_WITH",
     "REPLACE": "REPLACE",
-    "REGEXP_MATCH": "REGEXP",
-    "REGEXP_REPLACE": "REGEXP_REPLACE",
-    "IFNULL": "IFNULL",
-    "YEAR": "YEAR",
-    "QUARTER": "QUARTER",
-    "MONTH": "MONTH",
-    "WEEK": "WEEK",
-    "DAY": "DAY",
+    "REGEXP_MATCH": "REGEXP_LIKE",
+    "CONTAINS": "CONTAINS",
+    "IFNULL": "COALESCE",
 }
 
 _SIMPLE_AGGREGATE = {
@@ -123,7 +126,21 @@ TABLE_FUNCTIONS = frozenset(
 def quote_literal(value: str) -> str:
     if "\x00" in value:
         raise CalcError("Text cannot contain null bytes.")
-    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+    # A doubled quote is the only escape in a LakeSpace string literal; a
+    # backslash is an ordinary character (NSQL-LEX-003) and is kept as it is.
+    return "'" + value.replace("'", "''") + "'"
+
+
+def date_part_sql(part: str, value: str) -> str:
+    """One date part of ``value`` as a number (``DATEPART``)."""
+    if part in _DATE_UNITS:
+        return f"DATE_PART({_DATE_UNITS[part]}, {value})"
+    if part == "weekday":
+        # 1 = Sunday … 7 = Saturday, as DATEPART counts weekdays.
+        return f"(CAST(TO_VARCHAR({value}, '%w') AS BIGINT) + 1)"
+    if part == "dayofyear":
+        return f"CAST(TO_VARCHAR({value}, '%j') AS BIGINT)"
+    raise CalcError(f"The date part {part} cannot be translated to SQL.")
 
 
 def infer_types(node: Node, columns: Mapping[str, str]) -> dict[Node, Typed]:
@@ -195,7 +212,7 @@ class Lowerer:
         if node.kind == "date":
             return f"CAST({quote_literal(node.value)} AS DATE)"
         if node.kind == "datetime":
-            return f"CAST({quote_literal(node.value)} AS DATETIME)"
+            return f"CAST({quote_literal(node.value)} AS TIMESTAMP)"
         if node.kind == "boolean":
             return "TRUE" if node.value == "TRUE" else "FALSE"
         return "NULL"
@@ -211,14 +228,15 @@ class Lowerer:
             if lt == "string" or rt == "string":
                 return f"CONCAT({left}, {right})"
             if lt in temporal:
-                return f"TIMESTAMPADD(DAY, {right}, {left})"
+                return f"DATE_ADD(DAY, {right}, {left})"
             if rt in temporal:
-                return f"TIMESTAMPADD(DAY, {left}, {right})"
+                return f"DATE_ADD(DAY, {left}, {right})"
         if node.op == "-":
             if lt in temporal and rt in temporal:
-                return f"DATEDIFF({left}, {right})"
+                # Days from the right operand to the left one.
+                return f"DATE_DIFF(DAY, {right}, {left})"
             if lt in temporal:
-                return f"TIMESTAMPADD(DAY, -({right}), {left})"
+                return f"DATE_ADD(DAY, -({right}), {left})"
         if node.op == "^":
             return f"POWER({left}, {right})"
         return f"({left} {node.op} {right})"
@@ -281,6 +299,11 @@ class Lowerer:
         args = [self.sql(arg) for arg in node.args]
         if name in _SIMPLE_ROW:
             return f"{_SIMPLE_ROW[name]}({', '.join(args)})"
+        if name in _PART_FUNCTIONS:
+            return date_part_sql(_PART_FUNCTIONS[name], args[0])
+        if name == "REGEXP_REPLACE":
+            # Every match is replaced, as the calculation language defines it.
+            return f"REGEXP_REPLACE({args[0]}, {args[1]}, {args[2]}, 'g')"
         if name == "IIF":
             otherwise = args[3] if len(args) > 3 else "NULL"
             return (
@@ -297,33 +320,42 @@ class Lowerer:
             return f"POWER({args[0]}, 2)"
         if name == "LOG":
             if len(args) == 1:
-                return f"LOG10({args[0]})"
+                return f"LOG(10, {args[0]})"
             return f"(LN({args[0]}) / LN({args[1]}))"
         if name == "DIV":
-            return f"({args[0]} DIV {args[1]})"
+            # Integer division truncates toward zero; a zero divisor gives NULL.
+            return f"CAST(TRUNC({args[0]} / NULLIF({args[1]}, 0)) AS BIGINT)"
         if name == "PI":
-            return "PI()"
-        if name == "CONTAINS":
-            return f"(LOCATE({args[1]}, {args[0]}) > 0)"
+            return "CAST(3.141592653589793 AS DOUBLE)"
         if name == "FIND":
-            start = f", {args[2]}" if len(args) > 2 else ""
-            return f"LOCATE({args[1]}, {args[0]}{start})"
+            if len(args) == 2:
+                return f"POSITION({args[1]} IN {args[0]})"
+            # From a start position: search the rest, then count from the start.
+            found = f"POSITION({args[1]} IN SUBSTRING({args[0]}, {args[2]}))"
+            return f"(CASE WHEN {found} = 0 THEN 0 ELSE {found} + {args[2]} - 1 END)"
         if name == "SPLIT":
             index = constant_int(node.args[2])
             if index is None or index < 1:
                 raise CalcError("SPLIT counts pieces from 1.", node.args[2].start, node.args[2].end)
             return f"SPLIT_PART({args[0]}, {args[1]}, {index})"
         if name == "REGEXP_EXTRACT":
-            return f"REGEXP_EXTRACT({args[0]}, {args[1]}, 1)"
+            # The first capturing group of the leftmost match, or NULL when the
+            # pattern does not match: the whole text is matched around the
+            # pattern and replaced by that group.
+            around = f"CONCAT('(?s)^.*?(?:', {args[1]}, ').*$')"
+            return (
+                f"(CASE WHEN REGEXP_LIKE({args[0]}, {args[1]}) "
+                f"THEN REGEXP_REPLACE({args[0]}, {around}, '${{1}}') END)"
+            )
         if name in {"DATEPART", "DATENAME", "DATETRUNC", "DATEADD", "DATEDIFF"}:
             return self._date_call(node, args)
         if name == "TODAY":
-            return "CURRENT_DATE()"
+            return "CURRENT_DATE"
         if name == "NOW":
-            return "NOW()"
+            return "CURRENT_TIMESTAMP"
         if name == "MAKEDATE":
-            pieces = ", '-', ".join(f"CAST({arg} AS BIGINT)" for arg in args)
-            return f"STR_TO_DATE(CONCAT({pieces}), '%Y-%m-%d')"
+            pieces = ", ".join(f"CAST({arg} AS BIGINT)" for arg in args)
+            return f"DATE_FROM_PARTS({pieces})"
         if name == "INT":
             if self.type_of(node.args[0]) == "string":
                 return f"CAST(CAST({args[0]} AS DOUBLE) AS BIGINT)"
@@ -335,7 +367,7 @@ class Lowerer:
         if name == "DATE":
             return f"CAST({args[0]} AS DATE)"
         if name == "DATETIME":
-            return f"CAST({args[0]} AS DATETIME)"
+            return f"CAST({args[0]} AS TIMESTAMP)"
         raise CalcError(f"{name} cannot be translated to SQL.", node.start, node.end)
 
     @staticmethod
@@ -348,23 +380,24 @@ class Lowerer:
         part = self._part(node)
         name = node.name
         if name == "DATEPART":
-            return f"{_DATEPART_SQL[part]}({args[1]})"
+            return date_part_sql(part, args[1])
         if name == "DATENAME":
             if part == "month":
-                return f"MONTHNAME({args[1]})"
+                return f"TO_VARCHAR({args[1]}, '%B')"
             if part == "weekday":
-                return f"DAYNAME({args[1]})"
-            return f"CAST({_DATEPART_SQL[part]}({args[1]}) AS VARCHAR)"
+                return f"TO_VARCHAR({args[1]}, '%A')"
+            return f"CAST({date_part_sql(part, args[1])} AS VARCHAR)"
+        unit = _DATE_UNITS.get(part)
+        if unit is None:
+            raise CalcError(f"{name} cannot use the date part {part}.", node.start, node.end)
         if name == "DATETRUNC":
-            return f"DATE_TRUNC('{part}', {args[1]})"
+            return f"DATE_TRUNC({unit}, {args[1]})"
         if name == "DATEADD":
-            return f"TIMESTAMPADD({part.upper()}, {args[1]}, {args[2]})"
+            return f"DATE_ADD({unit}, {args[1]}, {args[2]})"
         # DATEDIFF counts boundaries crossed: compare the truncated dates.
-        start = f"DATE_TRUNC('{part}', {args[1]})"
-        end = f"DATE_TRUNC('{part}', {args[2]})"
-        if part == "quarter":
-            return f"(TIMESTAMPDIFF(MONTH, {start}, {end}) DIV 3)"
-        return f"TIMESTAMPDIFF({part.upper()}, {start}, {end})"
+        start = f"DATE_TRUNC({unit}, {args[1]})"
+        end = f"DATE_TRUNC({unit}, {args[2]})"
+        return f"DATE_DIFF({unit}, {start}, {end})"
 
 
 def window_sql(

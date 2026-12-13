@@ -427,23 +427,29 @@ findings. In particular:
   on the locally built gateway with a recording user store, unit suites and
   evals. Open: a live run on prod-local after the next release, and a
   real-PostgreSQL test of `user_ddl` against the user store.
-- Code written for the earlier engine, found while cleaning
-  `backend/app` (14 December 2026); not yet fixed:
-  - `viz/calc/lower.py` emits `LOCATE`, `TIMESTAMPADD`, `TIMESTAMPDIFF`,
-    `REGEXP_EXTRACT` and `DAYNAME`, which LakeSpace SQL rejects or lacks.
-  - A backslash is an ordinary character in LakeSpace string literals, but
-    `viz/compiler.py` `quote_literal` and `proxy/session.py` `sql_literal`
-    still double it, and the proxy does not report
-    `SERVER_STATUS_NO_BACKSLASH_ESCAPES` to MySQL clients.
-  - `ontology/evidence/profiling.py` calls `murmur_hash3_32`, which is not a
-    LakeSpace function.
-  - `engine_code` checks (`core/exceptions.py`, `assistant/tools/query_execute.py`,
-    `query_autopilot/runtime.py`) test MySQL error numbers nothing sets;
-    `proxy/engine_errors.py` has no caller; most of `pipes/runner.py` is dead.
-  - Assistant prompts and skills still teach `CREATE ML_MODEL`, `@stage` to
-    `FILES()` translation, materialized views and resource groups
-    (`skills.py`, `create-ml-model.md`, `debug-sql.md`,
-    `sql-views-catalog.md`, `operations-monitoring.md`).
+- Code written for the earlier engine (14 December 2026). Fixed: chart
+  calculations lower to engine function names (gateway e2e proves 25
+  formulas and a compiled worksheet); viz and proxy literals no longer double
+  backslashes; ontology sketches use `MD5` instead of `murmur_hash3_32`; the
+  guard's `DROP GLOBAL FUNCTION` rules, dead `engine_code` checks,
+  `proxy/engine_errors.py` and `pipes/runner.py` are removed; assistant
+  knowledge, skills and `docs/sql_docs` teach only LakeSpace SQL. Open:
+  - The gateway dataset-query allowlist (`dataset_query.rs`) still lists
+    earlier-engine names (`ifnull`, `datediff`, `str_to_date`, `monthname`,
+    `char_length`, …) and lacks canonical ones (`date_part`, `date_diff`,
+    `regexp_like`, `to_varchar`, `iff`, ranking functions).
+  - `sql_guard.split_sql_statements` and `strip_sql_comments` still treat a
+    backslash as an escape, so statement boundaries can differ from the
+    engine's; the proxy does not report `SERVER_STATUS_NO_BACKSLASH_ESCAPES`
+    (needs a real MySQL driver test).
+  - Notebook writes send `TRUNCATE TABLE`, which LakeSpace SQL lacks;
+    `functions/service.py` lists `CHAR_LENGTH` and `SUBSTR`.
+  - `CURRENT_DATE` and `CURRENT_TIMESTAMP` use different time zones on the
+    engine (`DATE_DIFF` of the two gave -1).
+  - Seven app bugs found while porting tests stay as strict xfails with
+    their reasons (Dataviz task-session check, `EXPLAIN EXPLAIN`, 500 for a
+    missing role, double security-context bump, `CREATE STAGE` 400 vs 403,
+    `validate_sql` timeout, Autopilot local log fixtures).
 - The earlier two-login approval probe failed and remains in the
   [baseline](../../reports/production-refactor/proposal-identity/pending-context-baseline.json).
   The integrated broker now binds principal/login/role/version; controlled

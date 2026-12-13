@@ -12,8 +12,8 @@ Design rules enforced here, not merely documented:
 
 * **Only redacted SQL may leave the process.** The tool layer receives a
   ``QueryResult`` whose ``executed_sql`` is already redacted at construction
-  (``app/modules/query/repository.py``). The assistant never holds an engine
-  statement that carries injected ``FILES()`` credentials.
+  (``app/modules/query/repository.py``). Storage keys never appear in SQL:
+  the gateway issues them for a stage and keeps them out of statements.
 * **No credential ever enters a thread, event, or provider request.**
   ``encrypted_password`` stays on the request-side user dict; provider API keys
   live only for the duration of one outbound call.

@@ -158,7 +158,7 @@ Rincian: [06 — LakeSpace Metadata](06-lakespace-system-tables.md).
 
 - `FILES(...)` dan URL storage di SQL user — pakai `@stage`.
 - `CREATE ML_MODEL`, `ML_PREDICT(...)`, `ML_FORECAST(...)` — pakai `CREATE MODEL` dan `TABLE(PREDICT/FORECAST(...))`.
-- `ai_query()` dan `DROP/CREATE GLOBAL FUNCTION` untuk fungsi AI — fungsi AI dilayani gateway.
+- `ai_query()` dan `CREATE/DROP GLOBAL FUNCTION` — LakeSpace SQL tidak punya fungsi `GLOBAL`; fungsi `AI_*` bawaan gateway dan bukan objek yang bisa di-drop.
 - Routine Load — ditolak (`ROUTINE_LOAD_RETIRED`); pakai `COPY INTO` atau pipe.
 - `TRUNCATE` — parser menyarankan `DELETE FROM` atau `INSERT OVERWRITE`.
 

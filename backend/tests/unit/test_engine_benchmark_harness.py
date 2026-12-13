@@ -339,10 +339,11 @@ async def test_engine_port_executor_records_refusals_as_outcomes():
     from tests.benchmark.engine.runner import EnginePortExecutor
 
     refused = EnginePortExecutor(
-        _FakeEngine(_FakeSession(error=EngineQueryError("denied", engine_code=1045))),
+        _FakeEngine(_FakeSession(error=EngineQueryError(
+            "denied", engine_error={"code": "LAKESPACE_PERMISSION_DENIED"}))),
         username="u", password="p", role="r",
     )
-    assert (await refused.run("SELECT 1")).error_code == "ENGINE_1045"
+    assert (await refused.run("SELECT 1")).error_code == "LAKESPACE_PERMISSION_DENIED"
     failed = EnginePortExecutor(
         _FakeEngine(_FakeSession(QueryResult(error="bad", error_code="syntax_error"))),
         username="u", password="p", role="r",

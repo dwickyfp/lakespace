@@ -177,10 +177,10 @@ reply is written.
 
 ## Drop protection
 
-The functions are not engine objects, so there is nothing to drop. The app's regex
-guard on the `QueryService` path (the MySQL proxy and other app callers) still
-refuses `DROP GLOBAL FUNCTION` for the seven names and `ML_PREDICT`
-(`common/sql_guard.py`, `BUILTIN_UDFS`). See `09-guardrails-invariants.md`.
+The functions are built into the gateway, not objects in a schema, so there is
+nothing to drop: `DROP FUNCTION` names only a user function made with
+`CREATE FUNCTION`, and LakeSpace SQL has no `GLOBAL` function. See
+`09-guardrails-invariants.md`.
 
 ---
 

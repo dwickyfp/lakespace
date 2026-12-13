@@ -412,6 +412,108 @@ async def test_dataviz_holds_a_session_without_a_stored_password(lakespace, audi
     assert result.error is None and result.rows == [["ana"], ["bo"]]
 
 
+#: Dataviz calculations and the values their lowered SQL must give on the
+#: gateway, over alice's eng rows of ``emp`` (``ana``, ``bo``).
+_LOWERED_CALCULATIONS = [
+    ("DATEPART('weekday', #2024-01-14#)", [1, 1]),
+    ("DATEPART('dayofyear', #2024-02-01#)", [32, 32]),
+    ("YEAR(#2024-01-15#) + DATEPART('hour', #2024-01-15 10:11:12#)", [2034, 2034]),
+    ("DATENAME('month', #2024-01-15#) + ' ' + DATENAME('weekday', #2024-01-15#)",
+     ["January Monday", "January Monday"]),
+    ("DATENAME('year', #2024-01-15#)", ["2024", "2024"]),
+    ("STR(DATEADD('quarter', 1, #2024-05-15#))", ["2024-08-15", "2024-08-15"]),
+    ("STR(DATETRUNC('month', #2024-05-15#) = #2024-05-01#)", ["true", "true"]),
+    ("DATEDIFF('year', #2023-12-31#, #2024-01-01#)", [1, 1]),
+    ("DATEDIFF('quarter', #2024-01-15#, #2024-12-15#)", [3, 3]),
+    ("STR(#2024-01-30# + 3)", ["2024-02-02", "2024-02-02"]),
+    ("#2024-03-01# - #2024-01-01#", [60, 60]),
+    ("STR(MAKEDATE(2024, 2, 29))", ["2024-02-29", "2024-02-29"]),
+    ("FIND([name], 'n')", [2, 0]),
+    ("FIND('banana', 'a', 3)", [4, 4]),
+    ("CONTAINS([name], 'n')", [True, False]),
+    ("REGEXP_MATCH([name], 'n')", [True, False]),
+    ("REGEXP_EXTRACT('xx abc-123', '([a-z]+)-')", ["abc", "abc"]),
+    ("REGEXP_EXTRACT([name], '(q)')", [None, None]),
+    ("REGEXP_REPLACE([name], 'a', 'X')", ["XnX", "bo"]),
+    ("LEN(MID([name], 2, 2)) + LEN(IFNULL([dept], 'x'))", [5, 4]),
+    ("DIV(-7, 2)", [-3, -3]),
+    ("LOG(100) + ROUND(PI(), 2)", [5.14, 5.14]),
+    ("LEN('a\\b')", [3, 3]),
+    ("[name] + '\\'", ["ana\\", "bo\\"]),
+    ("DATEDIFF('day', TODAY(), TODAY()) + DATEDIFF('day', NOW(), NOW())", [0, 0]),
+]
+
+
+async def test_dataviz_calculations_lower_to_sql_the_gateway_runs(lakespace, audited) -> None:
+    """Every calculation function lowers to LakeSpace SQL that runs on the gateway."""
+    from app.modules.viz.calc import analyze_calculations
+    from app.modules.viz.calc.lower import Lowerer, infer_types
+
+    columns = {"dept": "string", "name": "string", "salary": "number"}
+    user = _studio_user()
+    for formula, expected in _LOWERED_CALCULATIONS:
+        node = analyze_calculations(columns, {"f": formula})["f"].expanded
+        lowered = Lowerer(
+            types=infer_types(node, columns), column=lambda name: f'"{name}"'
+        ).sql(node)
+        result = await _run(
+            user, f"SELECT {lowered} AS v FROM lakespace.public.emp ORDER BY name"
+        )
+        assert result.error is None, (formula, lowered, result.error)
+        values = [row[0] for row in result.rows]
+        if expected and isinstance(expected[0], float):
+            values = [round(float(value), 2) for value in values]
+        elif expected and isinstance(expected[0], int) and not isinstance(expected[0], bool):
+            values = [int(value) for value in values]
+        assert values == expected, (formula, lowered)
+
+
+async def test_a_compiled_dataviz_worksheet_runs_on_the_gateway(lakespace, audited) -> None:
+    """A level-of-detail join and literal filters compile to SQL the gateway runs."""
+    from app.modules.viz.compiler import compile_worksheet
+    from app.modules.viz.spec import WorksheetSpec
+
+    spec = WorksheetSpec.model_validate({
+        "source": {"kind": "sql", "sql": "SELECT * FROM lakespace.public.emp"},
+        "marks": {"type": "bar"},
+        "columns": [{"field": "dept", "aggregation": None, "discrete": True}],
+        "rows": [{"field": "People", "aggregation": "max", "discrete": False}],
+        "calculations": [{"name": "People", "formula": "{FIXED [dept] : COUNTD([name])}"}],
+        "filters": [{"kind": "categorical", "field": "name", "values": ["ana", "bo", "a\\b"]}],
+    })
+    columns = {"dept": "string", "name": "string", "salary": "number"}
+    compiled = compile_worksheet(spec, known_columns=list(columns), column_types=columns)
+    assert "IS NOT DISTINCT FROM" in compiled.sql and "'a\\b'" in compiled.sql
+    result = await _run(_studio_user(), compiled.sql)
+    assert result.error is None, (compiled.sql, result.error)
+    assert [list(row) for row in result.rows] == [["eng", 2]]
+
+
+async def test_join_discovery_profiles_and_sketches_run_on_the_gateway(lakespace, audited) -> None:
+    """The ontology's profile and sketch SQL use LakeSpace functions only."""
+    import hashlib
+
+    from app.modules.ontology.evidence.profiling import (
+        ColumnProfile,
+        sketch_hash,
+        sketch_sql,
+        table_profile_sql,
+    )
+
+    user = _studio_user()
+    profile = await _run(user, table_profile_sql("public", "emp", ["name"]),
+                         database="lakespace")
+    assert profile.error is None, profile.error
+    assert [int(v) for v in profile.rows[0]] == [2, 2, 2, 2, 3]
+    sketch = await _run(
+        user, sketch_sql(ColumnProfile("public", "emp", "name", "varchar", 2, 2, 2)),
+        database="lakespace",
+    )
+    assert sketch.error is None, sketch.error
+    expected = sorted(int(hashlib.md5(v.encode()).hexdigest()[:8], 16) for v in ("ana", "bo"))
+    assert [sketch_hash(row[0]) for row in sketch.rows] == expected
+
+
 async def test_a_role_without_a_grant_is_refused_and_audited(lakespace, audited) -> None:
     # The gateway's bound analysis refuses before anything runs (W5 R11), with
     # the wording of a missing table so the refusal does not reveal the table

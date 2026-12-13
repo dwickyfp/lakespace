@@ -43,9 +43,10 @@ REVOKE … FROM [IF EXISTS] ACCOUNTADMIN
 ALTER ROLE [IF EXISTS] ACCOUNTADMIN
 ALTER ROLE <src> RENAME TO ACCOUNTADMIN
 DROP USER … root
-DROP GLOBAL FUNCTION [IF EXISTS] <AI_*|ML_PREDICT> (   — with signature
-DROP GLOBAL FUNCTION [IF EXISTS] <AI_*|ML_PREDICT> ;   — without signature
 ```
+
+The `AI_*` functions are built into the gateway, not schema objects, so no
+statement can drop them and the guard has no rule for them.
 
 Egress patterns, checked on the statement with its string literals blanked and skipped when the caller allows stage export:
 
@@ -129,7 +130,7 @@ Session passwords stay encrypted in Redis; supported provider keys are encrypted
 
 ### 3.2 No storage credential in SQL, plans or results
 
-The app no longer injects storage credentials into SQL: the `FILES()` translation was removed in W5 R11. The gateway authorizes a stage first, then issues a short-lived key for that one stage and access, and keeps it in the process; plans, results and audit rows never carry it ([02 — Stage Queries](02-stage-queries.md)).
+The app never puts storage credentials into SQL. The gateway authorizes a stage first, then issues a short-lived key for that one stage and access, and keeps it in the process; plans, results and audit rows never carry it ([02 — Stage Queries](02-stage-queries.md)).
 
 ### 3.3 `@stage` is a first-class abstraction
 

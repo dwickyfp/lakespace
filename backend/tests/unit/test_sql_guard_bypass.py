@@ -82,7 +82,6 @@ class TestCommentBypass:
             "REVOKE ALL ON *.* /* a /* b */ FROM ROLE ACCOUNTADMIN",
             "ALTER ROLE /* a /* b */ ACCOUNTADMIN RENAME TO evil",
             "DROP USER root /* a /* b */",
-            "DROP GLOBAL FUNCTION /* a /* b */ AI_COMPLETE(string)",
             # Leading marker, before any keyword.
             "/* /* */ DROP ROLE ACCOUNTADMIN",
         ],
@@ -266,10 +265,6 @@ class TestExistingGuaranteesPreserved:
 
     def test_drop_other_user_allowed(self):
         guard_sql("DROP USER testuser")
-
-    def test_drop_builtin_udf_blocked(self):
-        with pytest.raises(ForbiddenSQLError):
-            guard_sql("DROP GLOBAL FUNCTION AI_COMPLETE(string)")
 
     def test_empty_sql_passes(self):
         guard_sql("")

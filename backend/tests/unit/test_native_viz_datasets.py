@@ -247,8 +247,7 @@ async def test_preview_engine_failure_is_redacted(preview_setup):
 
 @pytest.mark.parametrize("failure", [
     EngineQueryError("Connection error: (2003, \"Can't connect\")"),
-    EngineQueryError("SQL error: (1203) too many connections", engine_code=1203),
-    EngineQueryError("SQL error: (1040) too many connections", engine_code=1040),
+    EngineQueryError("SQL error: busy (LAKESPACE_RESOURCE_EXHAUSTED)", overloaded=True),
 ])
 async def test_an_unreachable_engine_is_unavailable_not_a_refusal(preview_setup, failure):
     """An engine that is down or full answers 503, so nobody is told they lack access."""
@@ -263,7 +262,8 @@ async def test_an_unreachable_engine_is_unavailable_not_a_refusal(preview_setup,
 
 async def test_an_engine_refusal_stays_a_refusal(preview_setup):
     case = preview_setup
-    case.execute.side_effect = EngineQueryError("SQL error: (1142) denied", engine_code=1142)
+    case.execute.side_effect = EngineQueryError(
+        "SQL error: denied", engine_error={"code": "LAKESPACE_PERMISSION_DENIED"})
     with pytest.raises(LakeSpaceException) as error:
         await case.service.preview(case.user, case.document.dataset_id, case.request)
     assert error.value.status_code == 403

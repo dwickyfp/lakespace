@@ -178,9 +178,10 @@ async def _read_back(
             )
             visible, columns = not result.error, (result.row_count or 0)
         except EngineQueryError as exc:
-            # The engine answered: the object is not there for this role. With
-            # no engine code the connection failed, so nothing is known.
-            visible, columns = (False if exc.engine_code is not None else None), 0
+            # The engine answered with its own error: the object is not there
+            # for this role. Without one the gateway did not answer, so nothing
+            # is known.
+            visible, columns = (False if exc.engine_error is not None else None), 0
         except Exception:  # noqa: BLE001 - an unreadable object is reported as unknown
             visible, columns = None, 0
         checked.append({

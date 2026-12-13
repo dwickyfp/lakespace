@@ -6322,7 +6322,7 @@ Evidence and execution:
   When validate_sql is supplied, check complete SQL before returning it and
   repair syntax errors. Syntax validity does not verify objects or execution.
 - Never bypass protected operations, including `DROP ROLE ACCOUNTADMIN`,
-  revoking or altering ACCOUNTADMIN, root, or built-in LakeSpace functions. Adding
+  revoking or altering ACCOUNTADMIN, or dropping the root user. Adding
   policy store grants for ACCOUNTADMIN is allowed. Keep the role the user
   requested; do not substitute a new role. Preserve `@stage` and LakeSpace syntax.
 - Terminal policy, authorization, consent, and secret failures are not retried.

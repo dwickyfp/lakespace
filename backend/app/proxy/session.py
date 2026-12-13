@@ -7,12 +7,11 @@ without a socket.
 Two things live here, and both exist because LakeSpace's dialect engine would get
 them wrong if they were passed through:
 
-* **User variables set with ``SET``.** ``QueryService.execute`` runs every
-  statement through ``parse_sql``, which treats ``@name`` as a *stage*
-  reference. ``SET @x = 1`` would therefore fail with ``Stage 'x' not found``,
-  and ``SET @my_stage = 1`` would be rewritten into a ``FILES()`` call — a
-  silent mutation of the user's statement, not an error. ``SET`` is a session
-  concern, so the proxy tracks the assignments itself and never forwards them.
+* **User variables set with ``SET``.** LakeSpace SQL reads ``@name`` as a
+  *stage* reference, so ``SET @x = 1`` and a later ``SELECT @x`` would reach
+  the gateway as stage syntax. ``SET`` is a session concern, so the proxy
+  tracks the assignments itself, substitutes their values and never forwards
+  the ``SET``.
 * **The current database.** The executor validates ``USE <db>`` on the user's
   engine connection before recording it as the context for subsequent queries.
 """
@@ -257,7 +256,7 @@ def handle_set_statement(statement: str, session: SessionState) -> SetStatementR
 
 _LITERAL_VALUE = re.compile(
     r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?|NULL|TRUE|FALSE|"
-    r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\")",
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -462,16 +461,14 @@ async def gateway_stage_names(
 def _skip_single_quoted(statement: str, start: int) -> int:
     """Index just past a single-quoted literal that starts at ``start``.
 
-    Handles the doubled-quote escape (``'it''s'``) and a backslash escape, as
-    MySQL clients write both.
+    Only the doubled quote (``'it''s'``) escapes: a backslash is an ordinary
+    character in a LakeSpace string literal (NSQL-LEX-003), so ``'a\\'`` ends
+    at its second quote exactly as the gateway reads it.
     """
     index = start + 1
     length = len(statement)
     while index < length:
         char = statement[index]
-        if char == "\\" and index + 1 < length:
-            index += 2
-            continue
         if char == "'":
             if index + 1 < length and statement[index + 1] == "'":
                 index += 2
@@ -482,13 +479,11 @@ def _skip_single_quoted(statement: str, start: int) -> int:
 
 
 def _skip_double_quoted(statement: str, start: int) -> int:
+    """Index just past a double-quoted name; ``""`` escapes, ``\\`` does not."""
     index = start + 1
     length = len(statement)
     while index < length:
         char = statement[index]
-        if char == "\\" and index + 1 < length:
-            index += 2
-            continue
         if char == '"':
             if index + 1 < length and statement[index + 1] == '"':
                 index += 2
@@ -687,21 +682,19 @@ def parse_prepared_statement(statement: str) -> PreparedSQL | None:
 
 
 def unquote_literal(text: str) -> str | None:
-    """The value of one complete single- or double-quoted SQL string literal."""
+    """The value of one complete single- or double-quoted SQL string literal.
+
+    A doubled quote is the only escape; a backslash is an ordinary character,
+    as in every LakeSpace string literal (NSQL-LEX-003).
+    """
     text = text.strip()
     if len(text) < 2 or text[0] not in "'\"" or text[-1] != text[0]:
         return None
     quote = text[0]
     out: list[str] = []
     index = 1
-    escapes = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "b": "\b", "Z": "\x1a"}
     while index < len(text) - 1:
         char = text[index]
-        if char == "\\" and index + 1 < len(text) - 1:
-            following = text[index + 1]
-            out.append(escapes.get(following, following))
-            index += 2
-            continue
         if char == quote:
             if index + 1 < len(text) - 1 and text[index + 1] == quote:
                 out.append(quote)
@@ -753,8 +746,9 @@ def bind_placeholders(sql: str, literals: list[str]) -> str:
 def sql_literal(value) -> str:
     """Render a Python value as a SQL literal for parameter binding.
 
-    Strings escape both the quote and the backslash (an escape character on the
-    retired engine), so a bound value can never end its literal early.
+    Strings double the quote, the only escape in a LakeSpace string literal,
+    so a bound value can never end its literal early. A backslash is an
+    ordinary character there (NSQL-LEX-003) and is sent as it is.
     """
     import datetime
     import decimal
@@ -790,5 +784,5 @@ def sql_literal(value) -> str:
         hours, remainder = divmod(abs(total), 3600)
         return f"'{sign}{hours:02d}:{remainder // 60:02d}:{remainder % 60:02d}'"
     if isinstance(value, str):
-        return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+        return "'" + value.replace("'", "''") + "'"
     raise ValueError(f"Unsupported parameter type {type(value).__name__}")

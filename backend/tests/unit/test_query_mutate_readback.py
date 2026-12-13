@@ -71,6 +71,7 @@ async def test_an_engine_refusal_raised_for_a_dropped_table_means_it_is_gone(mon
     from app.core.exceptions import EngineQueryError
 
     outcome, _ = await _write(monkeypatch, "DROP TABLE sales.daily",
-                              [EngineQueryError("Unknown table 'daily'", engine_code=1146)])
+                              [EngineQueryError("Unknown table 'daily'", engine_error={
+                                  "code": "LAKESPACE_OBJECT_NOT_FOUND"})])
     assert outcome.data["readback"][0]["confirmed"] is True
     assert "is gone" in outcome.summary

@@ -312,8 +312,8 @@ class EnginePortExecutor:
                     sql, role=self._role, database=self._database, max_rows=self._max_rows
                 )
         except Exception as error:  # an engine refusal is a measured outcome, not a crash
-            code = getattr(error, "engine_code", None)
-            return Execution(False, error_code=f"ENGINE_{code}" if code else type(error).__name__)
+            code = (getattr(error, "engine_error", None) or {}).get("code")
+            return Execution(False, error_code=code or type(error).__name__)
         if result.error:
             return Execution(False, error_code=result.error_code or "QUERY_ERROR")
         return Execution(

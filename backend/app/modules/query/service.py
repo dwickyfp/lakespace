@@ -140,8 +140,8 @@ def _redact_error_message(message: str) -> str:
     """The credential-free form of an engine error message, for the audit row.
 
     An engine failure message can echo the rejected statement, and a statement
-    that carried resolved storage credentials would put the keys in
-    ``LAKESPACE_SYSTEM.AUDIT_LOG``. ``redact_for_output`` fails closed on a
+    can carry a secret the caller typed, which must not reach the audit row.
+    ``redact_for_output`` fails closed on a
     credential value it cannot rewrite; this runs on the exception path, so a
     refusal must not replace the original error with a redaction error — the
     row gets a fixed placeholder instead, never the raw string.
@@ -222,7 +222,7 @@ def _object_kind(table_type: object) -> str | None:
 
 
 class QueryService:
-    """Orchestrates SQL execution with @stage dialect support."""
+    """Runs the caller's SQL on the gateway: guard, analysis, execution, audit."""
 
     def __init__(self) -> None:
         self._repo = QueryRepository()
@@ -248,7 +248,13 @@ class QueryService:
         client_transaction: bool = False,
         parameters: BoundParameters | None = None,
     ) -> QueryResult:
-        """Execute SQL with full @stage dialect pipeline.
+        """Run ``sql`` as the caller on the LakeSpace gateway.
+
+        The guard (``guard_user_statement``) refuses protected and egress
+        statements first; then ``native.run_statement`` asks the gateway to
+        analyse the statement on the caller's session, applies the destructive
+        confirmation and runs it there. ``@stage`` references reach the gateway
+        as written: it authorizes the stage and reads its files itself.
 
         Args:
             sql: The SQL statement to execute
@@ -405,10 +411,10 @@ class QueryService:
     ) -> None:
         """Record a statement that never reached the engine.
 
-        The two paths that use this — the guard refusing a statement and the
-        ``@stage`` translation failing — both return or raise *before* the
-        repository call, so the success/exception audit pair further down
-        ``execute`` never runs for them. Without this, a refused
+        The paths that use this — the guard or the security context refusing a
+        statement — raise *before* the statement reaches the gateway, so the
+        success/exception audit pair further down ``execute`` never runs for
+        them. Without this, a refused
         ``DROP ROLE ACCOUNTADMIN`` left no row at all: audit showed engine
         failures as ``status=ERROR`` and pre-engine refusals as nothing, so the
         absence of an ERROR row did not mean the absence of a failed attempt.
@@ -656,7 +662,6 @@ class QueryService:
             if analysis
             else None,
             execution_failure=getattr(exc, "execution_failure", None),
-            engine_error_code=getattr(exc, "engine_code", None),
         )
 
     async def get_history(
@@ -740,14 +745,12 @@ class QueryService:
     ) -> QueryResult:
         """Get EXPLAIN plan for a SQL statement.
 
-        Translates @stage references first, then runs EXPLAIN.
-
-        The signal path is the mirror of ``execute()``'s and leaks the same way:
-        the translation injects real storage credentials. The statement handed
-        to the engine therefore keeps them (EXPLAIN has to plan against a real
-        path and real credentials), while ``QueryResult`` replaces the values
-        with ``***`` before the result — the only object the router serialises
-        into the HTTP body — can leave this method.
+        Runs ``EXPLAIN`` through ``execute()``, so the guard, the gateway's
+        analysis and the audit apply as for any statement. The gateway plans
+        ``@stage`` reads itself and keeps storage keys out of the plan;
+        ``QueryResult`` still redacts any secret the caller typed before the
+        result — the only object the router serialises into the HTTP body —
+        can leave this method.
         """
 
         # The gateway's analysis of the EXPLAIN decides (W5 R11).

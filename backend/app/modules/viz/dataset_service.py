@@ -172,10 +172,11 @@ def _engine_refusal(error: EngineQueryError, refused: str) -> LakeSpaceException
     overloaded engine is not a refusal and must not read as one.
     """
     if error.engine_unavailable:
-        logger.warning("Dataviz read failed: engine unavailable (code %s)", error.engine_code)
+        logger.warning("Dataviz read failed: engine unavailable")
         return LakeSpaceException(
             "The data engine is not responding. Try again in a moment.", status_code=503)
-    logger.info("Dataviz read refused by the engine (code %s)", error.engine_code)
+    logger.info("Dataviz read refused by the engine (code %s)",
+                (error.engine_error or {}).get("code"))
     return LakeSpaceException(refused, status_code=403)
 
 

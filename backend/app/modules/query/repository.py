@@ -1,10 +1,11 @@
 """Query execution as the caller on the LakeSpace engine, and its result type.
 
-``executed_sql`` is the one field that carries the statement LakeSpace actually ran —
-post ``@stage`` → ``FILES()`` translation, with real storage credentials
-injected because the engine needs them. Every such statement leaves the process
-twice (API JSON body, ``LAKESPACE_SYSTEM.AUDIT_LOG``) and both destinations are on
-the never-store-credentials list in AGENTS.md §2.
+The app sends the caller's statement to the gateway as written: the gateway
+parses it, authorizes it (stages included, whose storage keys it issues itself
+and keeps out of SQL, plans and results) and runs it. ``executed_sql`` and
+``original_sql`` still leave the process in the API body and the audit row, and
+a statement can carry a secret the caller typed (a connection's ``SECRET``, a
+password), so both are on the never-store-credentials list in AGENTS.md.
 
 Redaction therefore lives here, on the constructor: this is the single point at
 which ``executed_sql`` can enter a ``QueryResult``, so no future code path —
@@ -73,20 +74,14 @@ class QueryResult:
     ``error`` is the explicit failure marker and the single source of the
     ``success`` contract (``x-request-id`` aside, ``POST /query/execute``
     serialises this object). It is ``None`` on success and carries the failure
-    message otherwise. Before it existed the router *inferred* failure from the
-    shape of the result — ``warnings`` non-empty and no columns and no rows —
-    which misreported every successful ``@stage`` DML statement, because
-    ``translate_stage_query`` always appends a warning on the success path
-    (``dialect/translator.py``) while DML returns no ``description``
-    (``columns=[]``, ``row_count=0``).
+    message otherwise. The router never infers failure from the shape of the
+    result: a successful DML statement has no columns and no rows too.
 
     The failure sites set it explicitly:
 
     - repository execution errors — raised as ``EngineQueryError``, so no result
       object reaches the caller;
     - ``execute_statements`` — the statement that raised becomes
-      ``error=str(exc)``;
-    - ``translate_stage_query`` — the statement LakeSpace refused to run becomes
       ``error=str(exc)``.
 
     ``warnings`` stays an informational channel for *non-fatal* notices and
@@ -119,7 +114,6 @@ class QueryResult:
     truncated: bool = False
     #: Rows were handed to a row sink as they arrived instead of kept in ``rows``.
     streamed: bool = False
-    engine_error_code: int | None = None
     fetch_ms: float | None = None
     engine_roundtrip_ms: float | None = None
     engine_ms: float | None = None

@@ -11,8 +11,8 @@ secret store instead of carrying the value inline::
           secret_ref: arn:aws:secretsmanager:us-east-1:123456789012:secret:lakespace/s3
 
 LakeSpace stores the *reference* — never the value. ``resolve_secret_reference``
-turns a reference into an ``(access_key, secret_key)`` pair at the moment a
-FILES() statement or an S3 client is built.
+turns a reference into an ``(access_key, secret_key)`` pair at the moment an
+S3 client is built.
 
 Design rules (NOVA-58):
 

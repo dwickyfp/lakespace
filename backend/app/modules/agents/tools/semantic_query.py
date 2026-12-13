@@ -617,8 +617,6 @@ class SemanticQueryTool:
                 generation_duration_ms=generation_duration_ms,
                 execution_duration_ms=execution_duration_ms,
             )
-            if failed.engine_error_code is not None:
-                trace["engine_error_code"] = failed.engine_error_code
             if failed.elapsed_ms > 0:
                 trace["statement_duration_ms"] = failed.elapsed_ms
             trace["error"] = "The generated query failed to run."
