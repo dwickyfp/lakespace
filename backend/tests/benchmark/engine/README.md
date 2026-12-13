@@ -6,9 +6,9 @@ was removed with that grammar (W5 R11); no corpus was extracted. See
 
 ## Run the harness (S3)
 
-No StarRocks baseline is run: the owner decided on 2026-11-30 that the engine
-change needs no StarRocks tests. The harness is tooling for measuring the LakeSpace
-engine later. `EnginePortExecutor` in [`runner.py`](runner.py) runs the same
+This harness runs no StarRocks baseline (owner decision, 2026-11-30). The
+TPC-H job below does, in CI only (owner request, 2026-12-13). The harness is
+tooling for measuring the LakeSpace engine later. `EnginePortExecutor` in [`runner.py`](runner.py) runs the same
 cases directly through the Engine Port (`app.sql_frontend.engine`) as one
 caller with one role, for any engine that implements the port.
 
@@ -70,8 +70,36 @@ values: `exact`, or `within_tolerance` when a number equals DuckDB's only within
 the tolerance (relative 1e-9, absolute 0.011). Tolerance is never reported as
 exact equality.
 
-CI's "Engine TPC-H SF1 benchmark (gateway, Iceberg)" job runs it on a release
-build of the gateway and keeps the output as the `tpch-sf1-gateway` artifact.
+With `--ballista N` it then starts a Ballista scheduler and `N` executors
+(`lakespace-worker`, 2 task slots each, `LAKESPACE_WORKER_BIN`) and a second
+gateway whose reads of the same database go to them, and runs the Iceberg
+track again as `iceberg_ballista`. Each query records how many scan
+partitions the executors ran; 0 means the gateway kept the statement (see
+[DISTRIBUTED_WORKERS](../../../../docs/architecture/native-engine/DISTRIBUTED_WORKERS.md)).
+
+With `--starrocks-image` it then starts that StarRocks all-in-one image on the
+host network as a **CI-only baseline**; StarRocks is never part of the
+product. `starrocks_iceberg` reads the same Iceberg tables through an external
+REST catalog on the same Polaris, as the planner principal with vended
+credentials. Nothing writes the tables after the load, so StarRocks reads the
+snapshot LakeSpace read. `starrocks_native` reads StarRocks' own copy of them
+(`CREATE TABLE ... AS SELECT`, then `ANALYZE TABLE ... WITH SYNC MODE`).
+StarRocks runs with its query cache and its data cache off, so it reads from
+the object store as LakeSpace does; the report lists the session settings it
+accepted. Its query text is dbgen's, with `SUBSTRING(s, a, n)`.
+
+Engines run one after another on the same host, with the same passes. The
+gateway's result cache would answer a repeated query from memory, so the run
+reads the gateway's `lakespace_gateway_result_cache_hits_total` before and
+after its tracks and fails if any answer came from the cache. The report
+compares each pair of tracks on the queries both answered correctly: the
+other engine's warm p50 divided by LakeSpace's, per query and as a geometric
+mean (above 1 means LakeSpace was faster). Timings are reported, never gated.
+
+CI's "Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks baseline)" job
+runs it with `--ballista 2` and StarRocks 4.2.0 pinned by digest, on release
+builds of the gateway and the worker, and keeps the output as the
+`tpch-sf1-gateway` artifact.
 To run it by hand, start the catalog stack (see its README; check
 `docker compose ls` first) and build the gateway:
 
@@ -88,11 +116,14 @@ The output directory gets `environment.json`, `raw_results.jsonl`,
 configuration holds the stack's credentials; it is written to a private
 temporary directory and removed after the run.
 
-The run passes only when every table loads in full and both tracks run all 22
+The run passes only when every table loads in full and each LakeSpace track
+(`iceberg`, `parquet` and, with `--ballista`, `iceberg_ballista`) runs all 22
 queries with one cold and `--warm` warm attempts (six by default), each
-matching DuckDB. A load error, a query error (also on a warm attempt after a
-good cold one), a mismatch, a missing track, query or attempt, or a run that
-aborts part way exits 1. The report and the raw results are still written; the
+matching DuckDB, and no answer came from the result cache. A load error, a
+query error (also on a warm attempt after a good cold one), a mismatch, a
+missing track, query or attempt, a result-cache answer, or a run that aborts
+part way exits 1. A StarRocks track must run, but a StarRocks error or wrong
+answer only leaves that query out of the comparison; the report shows it. The report and the raw results are still written; the
 report lists every failure first and marks the totals of an incomplete track
 as partial. A green CI job therefore means a complete run, but read the
 artifact for the numbers.

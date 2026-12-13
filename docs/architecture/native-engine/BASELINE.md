@@ -2,11 +2,14 @@
 
 Status: **TPC-H SF1 measured on the LakeSpace gateway in CI (W5 R14), waiting
 for the coordinator's sign-off under the owner's delegation; see
-[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway-w5-r14).** No StarRocks
-baseline is run. On 2026-11-30 the
-owner decided that no StarRocks tests are needed for the engine change and
-that work focuses on LakeSpace, so the StarRocks baseline was removed from the C1
-exit gate. The harness stays as tooling for measuring the LakeSpace engine later.
+[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway-w5-r14).** On
+2026-11-30 the owner decided that no StarRocks tests are needed for the engine
+change, so the StarRocks baseline was removed from the C1 exit gate. On
+2026-12-13 the owner asked for a read benchmark against StarRocks on the same
+data in CI: the TPC-H job now runs StarRocks as a CI-only baseline (protocol
+tracks B and A) and LakeSpace on Ballista (track C). StarRocks stays out of
+the product and of every deployment. The baseline is not a C1 exit gate and
+changes no sign-off.
 
 The harness is in [`backend/tests/benchmark/engine/`](../../../backend/tests/benchmark/engine/README.md#run-the-harness-s3)
 and follows [BENCHMARK_PROTOCOL](source/BENCHMARK_PROTOCOL.md). It is
@@ -49,7 +52,9 @@ signed benchmark is TPC-H at scale factor 1 on the LakeSpace gateway, run in
 CI, with the coordinator's sign-off in place of the owner's signature. It
 replaces the Tracks A–D window. The tool is
 [`tpch_gateway.py`](../../../backend/tests/benchmark/engine/tpch_gateway.py)
-and the CI job "Engine TPC-H SF1 benchmark (gateway, Iceberg)", whose
+and the CI job "Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks
+baseline)" (named "Engine TPC-H SF1 benchmark (gateway, Iceberg)" for the run
+below), whose
 `tpch-sf1-gateway` artifact holds `environment.json`, `raw_results.jsonl`,
 `summary.json` and `report.md`.
 

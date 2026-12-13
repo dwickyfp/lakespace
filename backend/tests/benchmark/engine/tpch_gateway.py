@@ -7,6 +7,14 @@ TPC-H queries through Flight SQL: one cold pass, then warm passes. It runs the
 same queries over the Parquet files (the gateway's static tables) as a second
 track. Every result is checked against DuckDB over the same files.
 
+With ``--ballista N`` it starts a Ballista scheduler and ``N`` executors
+(``lakespace-worker``) and a second gateway that sends the Iceberg reads to
+them (``iceberg_ballista``). With ``--starrocks-image`` it starts that
+StarRocks image as a CI-only baseline once the LakeSpace tracks are done:
+``starrocks_iceberg`` reads the same Iceberg tables through an external REST
+catalog on the same Polaris, and ``starrocks_native`` reads StarRocks' own
+copy of them. StarRocks is never part of the product; it runs only here.
+
 Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
 
@@ -18,8 +26,11 @@ Writes ``environment.json``, ``raw_results.jsonl``, ``summary.json`` and
 ``report.md`` to ``--out``, also when the run fails. Exits 1 unless every
 table loads in full and both tracks run all 22 queries with one cold and
 ``--warm`` warm attempts, each matching DuckDB. A query error, a mismatch, a
-missing track, query or attempt, or an aborted run fails it; the totals of a
-failed track are marked partial.
+missing track, query or attempt, a result the gateway's result cache answered,
+or an aborted run fails it; the totals of a failed track are marked partial.
+A StarRocks baseline track must run, but a StarRocks error or mismatch only
+leaves that query out of the comparison. Timings are reported, never gated:
+one shared CI host is too noisy for a speed gate.
 
 Results are compared under each query's written ORDER BY/LIMIT contract
 (``CONTRACTS``): rows may change places only among rows tied on the ORDER BY
@@ -41,12 +52,14 @@ import os
 import platform
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+import urllib.request
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,7 +128,7 @@ def generate(duckdb: Any, scale: float, directory: Path) -> tuple[Any, dict[str,
 
 
 @contextmanager
-def gateway(config: dict[str, Any], work: Path) -> Iterator[str]:
+def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Iterator[str]:
     """The gateway on loopback. Its config holds the stack's credentials, so
     it lives in a private temporary directory, never beside the report."""
     binary = os.environ["LAKESPACE_GATEWAY_BIN"]
@@ -123,7 +136,7 @@ def gateway(config: dict[str, Any], work: Path) -> Iterator[str]:
     path = private / "gateway.json"
     path.touch(mode=0o600)
     path.write_text(json.dumps(config))
-    audit = (work / "gateway.log").open("w")
+    audit = (work / log).open("w")
     process = subprocess.Popen([binary, "--config", str(path)],
                                stdout=subprocess.PIPE, stderr=audit, text=True)
     try:
@@ -134,7 +147,7 @@ def gateway(config: dict[str, Any], work: Path) -> Iterator[str]:
                 return
             if not line:
                 audit.flush()
-                tail = (work / "gateway.log").read_text().strip().splitlines()[-5:]
+                tail = (work / log).read_text().strip().splitlines()[-5:]
                 raise RuntimeError("the gateway exited before listening:\n" + "\n".join(tail))
     finally:
         process.terminate()
@@ -144,6 +157,173 @@ def gateway(config: dict[str, Any], work: Path) -> Iterator[str]:
             process.kill()
         audit.close()
         shutil.rmtree(private, ignore_errors=True)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def private_file(directory: Path, name: str, content: dict[str, Any]) -> Path:
+    """A configuration file only this user can read: it holds credentials."""
+    path = directory / name
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(content))
+    return path
+
+
+@contextmanager
+def ballista(values: dict[str, str], database: str, executors: int,
+             work: Path) -> Iterator[tuple[str, Path]]:
+    """A Ballista scheduler (planner principal) and ``executors`` executors
+    (executor principal, 2 task slots each) as ``lakespace-worker``
+    processes on loopback. Yields the scheduler address and the directory of
+    the executors' scan evidence (one line per scan partition run)."""
+    binary = os.environ["LAKESPACE_WORKER_BIN"]
+    private = Path(tempfile.mkdtemp(prefix="tpch-workers-"))
+    evidence = work / "ballista-evidence"
+    evidence.mkdir(parents=True, exist_ok=True)
+    iceberg = iceberg_config(values)
+
+    def profile(role: str) -> dict[str, Any]:
+        key = f"LAKESPACE_{role}_CLIENT"
+        return {f"lake.{database}": {
+            "uri": iceberg["uri"], "warehouse": iceberg["warehouse"],
+            "credential": values[f"{key}_ID"] + ":" + values[f"{key}_SECRET"],
+            "lake_root": iceberg["lake_root"], "storage": iceberg["storage"]}}
+
+    scheduler_port = free_port()
+    configs = [("scheduler", private_file(private, "scheduler.json", {
+        "bind_host": "127.0.0.1", "external_host": "127.0.0.1", "port": scheduler_port,
+        "profiles": profile("PLANNER")}))]
+    for i in range(executors):
+        shuffle = private / f"work-{i}"
+        shuffle.mkdir()
+        configs.append(("executor", private_file(private, f"exec-{i}.json", {
+            "bind_host": "127.0.0.1", "external_host": "127.0.0.1", "port": free_port(),
+            "grpc_port": free_port(), "scheduler": f"127.0.0.1:{scheduler_port}",
+            "executor_id": f"exec-{i}", "vcores": 2, "work_dir": str(shuffle),
+            "evidence_file": str(evidence / f"exec-{i}.jsonl"),
+            "profiles": profile("EXECUTOR")})))
+    processes: list[subprocess.Popen] = []
+    logs = []
+    try:
+        for number, (role, path) in enumerate(configs):
+            log = (work / f"worker-{number}-{role}.log").open("w")
+            logs.append(log)
+            processes.append(subprocess.Popen([binary, role, "--config", str(path)],
+                                              stdout=log, stderr=log))
+            if role == "scheduler":
+                wait_for_port(scheduler_port, processes[-1], "the Ballista scheduler")
+        time.sleep(3)  # executors register with the scheduler
+        if any(process.poll() is not None for process in processes):
+            raise RuntimeError("a Ballista worker exited at start; see worker-*.log")
+        yield f"127.0.0.1:{scheduler_port}", evidence
+    finally:
+        for process in processes:
+            process.terminate()
+        for process in processes:
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        for log in logs:
+            log.close()
+        shutil.rmtree(private, ignore_errors=True)
+
+
+def wait_for_port(port: int, process: subprocess.Popen, what: str) -> None:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"{what} exited before listening")
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.2)
+    raise RuntimeError(f"{what} did not listen within 60 s")
+
+
+def scans_run(evidence: Path) -> int:
+    """Scan partitions the executors have run so far."""
+    return sum(len(path.read_text().splitlines()) for path in evidence.glob("*.jsonl"))
+
+
+def result_cache_hits(metrics: str) -> int:
+    """The gateway's result cache hits so far, from its metrics endpoint."""
+    with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith("lakespace_gateway_result_cache_hits_total "):
+                return int(float(line.split()[1]))
+    raise RuntimeError("the gateway reports no result cache counter")
+
+
+#: StarRocks sessions read every block from the object store, as LakeSpace
+#: does: no query cache and no local data cache for external tables.
+STARROCKS_SESSION = {"enable_query_cache": "false", "enable_scan_datacache": "false",
+                     "enable_populate_datacache": "false", "query_timeout": "3600"}
+STARROCKS_PORT = 9030
+
+
+@contextmanager
+def starrocks(image: str, work: Path, secrets: list[str]) -> Iterator[Any]:
+    """A StarRocks all-in-one container on the host network (it reaches
+    Polaris and the object store on loopback, as their vended endpoint
+    says). Yields a MySQL connection as ``root``; removes the container."""
+    import pymysql  # supplied with ``uv run --with pymysql``
+
+    name = f"lakespace-bench-starrocks-{uuid4().hex[:8]}"
+    subprocess.run(["docker", "run", "-d", "--rm", "--network", "host", "--name", name, image],
+                   check=True, capture_output=True)
+    connection = None
+    try:
+        deadline = time.monotonic() + 900
+        while connection is None:
+            try:
+                candidate = pymysql.connect(host="127.0.0.1", port=STARROCKS_PORT, user="root",
+                                            password="", autocommit=True, read_timeout=3600)
+                if starrocks_nodes_alive(candidate):
+                    connection = candidate
+                    break
+                candidate.close()
+            except pymysql.err.MySQLError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("StarRocks had no live node within 15 minutes")
+            time.sleep(5)
+        yield connection
+    finally:
+        if connection is not None:
+            connection.close()
+        logs = subprocess.run(["docker", "logs", "--tail", "300", name],
+                              capture_output=True, text=True)
+        (work / "starrocks.log").write_text(scrub(logs.stdout + logs.stderr, secrets))
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def starrocks_nodes_alive(connection: Any) -> bool:
+    for statement in ("SHOW BACKENDS", "SHOW COMPUTE NODES"):
+        with connection.cursor() as cursor:
+            cursor.execute(statement)
+            columns = [d[0] for d in cursor.description]
+            if any(str(row[columns.index("Alive")]).lower() == "true"
+                   for row in cursor.fetchall()):
+                return True
+    return False
+
+
+def scrub(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "***")
+    return text
+
+
+def starrocks_sql(query: str) -> str:
+    """The TPC-H text for StarRocks: ``SUBSTRING(s FROM a FOR n)`` becomes
+    ``SUBSTRING(s, a, n)``; the rest of dbgen's text runs as written."""
+    return re.sub(r"substring\(([a-z_]+) FROM (\d+) FOR (\d+)\)", r"substring(\1, \2, \3)",
+                  query, flags=re.IGNORECASE)
 
 
 def lakespace_sql(query: str) -> str:
@@ -206,6 +386,10 @@ CONTRACTS: dict[int, Contract] = {
 }
 
 TRACKS = ("iceberg", "parquet")
+BALLISTA_TRACK = "iceberg_ballista"
+#: Baselines: they must run, but a query they fail is only left out of the
+#: comparison.
+BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
 #: Numeric results are equal within this tolerance; a result that needs it
 #: is reported as ``within_tolerance``, never as exact.
 REL_TOL, ABS_TOL = 1e-9, 0.011
@@ -371,22 +555,24 @@ def nearest_rank(samples: list[float], q: float) -> float:
 ORDER_RANK = {"exact": 0, "ties_reordered": 1, "limit_boundary_tie": 2, "unordered": 3}
 
 
-def run_track(session: GatewaySession, name: str, schema: str, queries: list[str],
+def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int,
-              raw: Any) -> dict[str, Any]:
-    """Every query, one cold attempt then ``warm`` warm ones. An error or a
-    mismatch stops that query's attempts; every attempt is a raw record."""
-    list(session.query(f"USE SCHEMA {schema}").batches)
+              raw: Any, scans: Callable[[], int] | None = None) -> dict[str, Any]:
+    """Every query through ``run``, one cold attempt then ``warm`` warm ones.
+    An error or a mismatch stops that query's attempts; every attempt is a
+    raw record. With ``scans``, each query records how many scan partitions
+    the Ballista executors ran for it."""
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
         timings: list[float] = []
         entry: dict[str, Any] = {"outcome": "match", "order": "exact", "values": "exact"}
+        scans_before = scans() if scans else 0
         for attempt in range(1 + warm):
-            record = {"track": name, "schema": schema, "query": f"Q{number}", "attempt": attempt,
+            record = {"track": name, "source": source, "query": f"Q{number}", "attempt": attempt,
                       "cache": "COLD_BEST_EFFORT" if attempt == 0 else "WARM"}
             started = time.perf_counter()
             try:
-                rows = rows_of(session, sql)
+                rows = run(sql)
             except Exception as failure:  # the engine's refusal is the result
                 entry = {"outcome": "error", "error": str(failure).splitlines()[0][:300]}
                 raw.write(json.dumps(record | {"correctness": "error",
@@ -406,6 +592,8 @@ def run_track(session: GatewaySession, name: str, schema: str, queries: list[str
             if verdict["values"] == "within_tolerance":
                 entry["values"] = "within_tolerance"
         entry["attempts"] = len(timings)
+        if scans:
+            entry["cluster_scans"] = scans() - scans_before
         if timings:
             entry["cold_ms"] = round(timings[0], 1)
         if len(timings) > 1:
@@ -419,11 +607,19 @@ def run_track(session: GatewaySession, name: str, schema: str, queries: list[str
 
 
 def gate(load: dict[str, Any], tables: dict[str, int], tracks: dict[str, Any],
-         query_count: int, attempts: int, run_errors: list[str]) -> list[str]:
+         required: list[str], baselines: list[str], query_count: int, attempts: int,
+         cache_hits: dict[str, int], run_errors: list[str]) -> list[str]:
     """Why the run fails; empty when it passes. A load error or short load, a
-    missing track or query, a query error or mismatch, and fewer attempts
-    than one cold plus the warm passes each fail the run."""
+    missing track or query, a query error or mismatch, fewer attempts than
+    one cold plus the warm passes, and a result-cache answer each fail the
+    run. A baseline track only has to run."""
     failures = list(run_errors)
+    for gateway_name, hits in cache_hits.items():
+        if hits:
+            failures.append(f"{gateway_name} gateway: {hits} results came from its result cache")
+    for name in baselines:
+        if name not in tracks:
+            failures.append(f"baseline {name}: not run")
     for table, expected in tables.items():
         entry = load.get(table)
         if entry is None:
@@ -432,7 +628,7 @@ def gate(load: dict[str, Any], tables: dict[str, int], tracks: dict[str, Any],
             failures.append(f"load {table}: {entry['error']}")
         elif entry.get("rows") != expected:
             failures.append(f"load {table}: {entry.get('rows')} rows, expected {expected}")
-    for name in TRACKS:
+    for name in required:
         track = tracks.get(name)
         if track is None:
             failures.append(f"track {name}: not run")
@@ -471,12 +667,60 @@ def summarize(track: dict[str, Any], query_count: int) -> dict[str, Any]:
     }
 
 
-def geomean(values: list[float]) -> float | None:
+def geomean(values: list[float], digits: int = 1) -> float | None:
     """The geometric mean; ``None`` when a value is not positive (a timing
     that rounds to zero has no logarithm) or there are none."""
     if not values or min(values) <= 0:
         return None
-    return round(math.exp(statistics.fmean(math.log(v) for v in values)), 1)
+    return round(math.exp(statistics.fmean(math.log(v) for v in values)), digits)
+
+
+#: (label, LakeSpace track, the track it is compared with).
+COMPARISONS = (
+    ("LakeSpace (gateway) vs StarRocks on the same Iceberg tables", "iceberg", "starrocks_iceberg"),
+    ("LakeSpace (gateway) vs StarRocks native tables", "iceberg", "starrocks_native"),
+    ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
+     "starrocks_iceberg"),
+    ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
+)
+
+
+def comparisons(tracks: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per pair, the other engine's time divided by LakeSpace's for every
+    query both answered correctly: above 1 means LakeSpace was faster."""
+    found = []
+    for label, ours, theirs in COMPARISONS:
+        if ours not in tracks or theirs not in tracks:
+            continue
+        rows = []
+        for query, mine in tracks[ours].items():
+            other = tracks[theirs].get(query, {})
+            if mine.get("outcome") == other.get("outcome") == "match" \
+                    and "warm_p50_ms" in mine and "warm_p50_ms" in other:
+                rows.append({"query": query, "lakespace_warm_p50_ms": mine["warm_p50_ms"],
+                             "other_warm_p50_ms": other["warm_p50_ms"],
+                             "lakespace_cold_ms": mine["cold_ms"],
+                             "other_cold_ms": other["cold_ms"],
+                             "warm_ratio": ratio(other["warm_p50_ms"], mine["warm_p50_ms"])})
+        warm_ratios = [r["warm_ratio"] for r in rows if r["warm_ratio"] is not None]
+
+        def total(key: str, rows: list[dict[str, Any]] = rows) -> float:
+            return round(sum(r[key] for r in rows) / 1000, 2)
+
+        found.append({
+            "label": label, "lakespace": ours, "other": theirs, "queries": rows,
+            "compared": len(rows), "lakespace_faster": sum(r > 1 for r in warm_ratios),
+            "warm_ratio_geomean": geomean(warm_ratios, digits=3),
+            "lakespace_warm_total_s": total("lakespace_warm_p50_ms"),
+            "other_warm_total_s": total("other_warm_p50_ms"),
+            "lakespace_cold_total_s": total("lakespace_cold_ms"),
+            "other_cold_total_s": total("other_cold_ms"),
+        })
+    return found
+
+
+def ratio(other: float, mine: float) -> float | None:
+    return round(other / mine, 3) if mine > 0 else None
 
 
 def main() -> int:
@@ -484,7 +728,15 @@ def main() -> int:
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--warm", type=int, default=5)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ballista", type=int, default=0, metavar="EXECUTORS",
+                        help="also run the Iceberg track on a Ballista cluster of this many "
+                             "executors (needs LAKESPACE_WORKER_BIN)")
+    parser.add_argument("--starrocks-image", metavar="IMAGE",
+                        help="also run StarRocks (this all-in-one image, pinned by digest) as "
+                             "a CI-only baseline on the same data")
     args = parser.parse_args()
+    if args.ballista < 0:
+        parser.error("--ballista takes a number of executors")
 
     import duckdb  # supplied with ``uv run --with duckdb``
 
@@ -508,7 +760,6 @@ def main() -> int:
             run_errors.append(f"Q{number}: {problem}")
             positions.append([])
 
-    engine_queries = [lakespace_sql(sql) for sql in queries]
     run_id = uuid4().hex[:10]
     database, source = f"tpch_{run_id}", "tpch_src"
     lake, files = f"{database}.tpch", f"{source}.tpch"
@@ -516,6 +767,7 @@ def main() -> int:
     config = {
         "coordinator": {"db": iceberg["engine_db"], "name": database.replace("_", "-")},
         "listen": "127.0.0.1:0",
+        "metrics_listen": f"127.0.0.1:{free_port()}",
         "session_ttl_secs": 4 * 3600,
         "assertion_keys": {KEY.kid: base64.b64encode(
             KEY.private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -537,17 +789,23 @@ def main() -> int:
         }],
     }
 
+    required = list(TRACKS) + ([BALLISTA_TRACK] if args.ballista else [])
+    baselines = list(BASELINE_TRACKS) if args.starrocks_image else []
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
+    cache_hits: dict[str, int] = {}
+    baseline: dict[str, Any] = {}
+    secrets = [values[k] for k in values if k.endswith(("_SECRET", "_PASSWORD"))]
     (out / "raw_results.jsonl").write_text("")  # present even when the gateway never starts
     try:
-        execute(config, out, run_id, lake, files, counts, engine_queries, answers, positions,
-                args.warm, load, tracks)
+        execute(config, values, args, out, lake, files, counts, queries, answers,
+                positions, load, tracks, cache_hits, baseline, secrets)
     except Exception as failure:  # the report still records what ran
-        run_errors.append(f"run aborted: {type(failure).__name__}: "
-                          + (str(failure).splitlines() or [""])[0][:300])
+        run_errors.append(scrub(f"run aborted: {type(failure).__name__}: "
+                                + (str(failure).splitlines() or [""])[0][:300], secrets))
 
-    failures = gate(load, counts, tracks, len(queries), 1 + args.warm, run_errors)
+    failures = gate(load, counts, tracks, required, baselines, len(queries), 1 + args.warm,
+                    cache_hits, run_errors)
     fixtures = hashlib.sha256("\n".join(queries).encode()).hexdigest()
     environment = {
         "run_group": run_id,
@@ -566,14 +824,22 @@ def main() -> int:
         "warm_passes": args.warm,
         "catalog": "Polaris + RustFS object store (engine/catalog-stack), single host",
         "client": "Flight SQL, one session, one statement at a time",
+        "ballista": (f"1 scheduler and {args.ballista} executors (2 task slots each), "
+                     "lakespace-worker processes on the same host; a second gateway with "
+                     "`distributed` (partitions 8)") if args.ballista else None,
+        "starrocks": ({"image": args.starrocks_image} | baseline.get("environment", {}))
+                     if args.starrocks_image else None,
         "sign_off": "pending: coordinator under owner delegation",
     }
     summary: dict[str, Any] = {
         "status": "fail" if failures else "pass", "failures": failures,
-        "required": {"tracks": list(TRACKS), "queries_per_track": len(queries),
-                     "attempts_per_query": 1 + args.warm},
+        "required": {"tracks": required, "baselines": baselines,
+                     "queries_per_track": len(queries), "attempts_per_query": 1 + args.warm},
         "load": load,
+        "result_cache_hits": cache_hits,
+        "baseline_load": baseline.get("load", {}),
         "tracks": {name: summarize(track, len(queries)) for name, track in tracks.items()},
+        "comparisons": comparisons(tracks),
     }
     (out / "environment.json").write_text(json.dumps(environment, indent=2))
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -586,17 +852,19 @@ def main() -> int:
     return 1 if failures else 0
 
 
-def execute(config: dict[str, Any], out: Path, run_id: str, lake: str, files: str,
-            counts: dict[str, int], queries: list[str], answers: list[list[tuple]],
-            positions: list[list[int]], warm: int, load: dict[str, Any],
-            tracks: dict[str, Any]) -> None:
-    """Loads the tables and runs both tracks, filling ``load`` and ``tracks``
-    as it goes so a failure part way still leaves what ran."""
+def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Namespace, out: Path,
+            lake: str, files: str, counts: dict[str, int], queries: list[str],
+            answers: list[list[tuple]], positions: list[list[int]], load: dict[str, Any],
+            tracks: dict[str, Any], cache_hits: dict[str, int], baseline: dict[str, Any],
+            secrets: list[str]) -> None:
+    """Loads the tables and runs every track, one engine at a time, filling
+    ``load``, ``tracks``, ``cache_hits`` and ``baseline`` as it goes so a
+    failure part way still leaves what ran. The tables are dropped last."""
+    database = lake.split(".")[0]
+    engine_queries = [lakespace_sql(sql) for sql in queries]
     with gateway(config, out) as address, (out / "raw_results.jsonl").open("w") as raw:
         client = GatewayClient("grpc://" + address, timeout_seconds=1800)
-        assertion = sign_assertion(KEY, principal=PRINCIPAL, role=ROLE,
-                                   security_context_version=1, session=f"tpch-{run_id}")
-        session = client.open_session(assertion)
+        session = open_session(client, database)
         try:
             list(session.query(f"CREATE SCHEMA {lake}").batches)
             loaded_all = True
@@ -613,11 +881,19 @@ def execute(config: dict[str, Any], out: Path, run_id: str, lake: str, files: st
                     load[table] = {"error": str(failure).splitlines()[0][:300]}
                     loaded_all = False
                 print(f"load {table}: {load[table]}", flush=True)
+            hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
-                tracks["iceberg"] = run_track(session, "iceberg", lake, queries, answers,
-                                              positions, warm, raw)
-            tracks["parquet"] = run_track(session, "parquet", files, queries, answers,
-                                          positions, warm, raw)
+                tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
+                                              engine_queries, answers, positions, args.warm, raw)
+            tracks["parquet"] = run_track(on_schema(session, files), "parquet", files,
+                                          engine_queries, answers, positions, args.warm, raw)
+            cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
+            if loaded_all and args.ballista:
+                run_ballista(config, values, args, out, database, lake, engine_queries, answers,
+                             positions, raw, tracks, cache_hits)
+            if loaded_all and args.starrocks_image:
+                run_starrocks(args, values, out, lake, starrocks_queries(queries), answers,
+                              positions, raw, counts, tracks, baseline, secrets)
         finally:
             for table in TABLES:
                 if "rows" in load.get(table, {}):
@@ -633,6 +909,122 @@ def execute(config: dict[str, Any], out: Path, run_id: str, lake: str, files: st
             client.close()
 
 
+def open_session(client: GatewayClient, database: str) -> GatewaySession:
+    assertion = sign_assertion(KEY, principal=PRINCIPAL, role=ROLE, security_context_version=1,
+                               session=f"tpch-{database}-{uuid4().hex[:6]}")
+    return client.open_session(assertion)
+
+
+def on_schema(session: GatewaySession, schema: str) -> Callable[[str], list[tuple]]:
+    list(session.query(f"USE SCHEMA {schema}").batches)
+    return lambda sql: rows_of(session, sql)
+
+
+def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.Namespace,
+                 out: Path, database: str, lake: str, queries: list[str],
+                 answers: list[list[tuple]], positions: list[list[int]], raw: Any,
+                 tracks: dict[str, Any], cache_hits: dict[str, int]) -> None:
+    """The Iceberg track again through a second gateway whose reads of the
+    same database go to a Ballista cluster; the first gateway stays idle."""
+    with ballista(values, database, args.ballista, out) as (scheduler, evidence):
+        distributed = config | {
+            "coordinator": config["coordinator"] | {"name": config["coordinator"]["name"] + "-d"},
+            "metrics_listen": f"127.0.0.1:{free_port()}",
+            "distributed": {"scheduler": scheduler, "databases": [database], "partitions": 8},
+        }
+        with gateway(distributed, out, "gateway-ballista.log") as address:
+            client = GatewayClient("grpc://" + address, timeout_seconds=1800)
+            session = open_session(client, database)
+            try:
+                hits = result_cache_hits(distributed["metrics_listen"])
+                tracks[BALLISTA_TRACK] = run_track(
+                    on_schema(session, lake), BALLISTA_TRACK, lake, queries, answers, positions,
+                    args.warm, raw, scans=lambda: scans_run(evidence))
+                cache_hits["ballista"] = result_cache_hits(distributed["metrics_listen"]) - hits
+            finally:
+                session.close()
+                client.close()
+
+
+def starrocks_queries(queries: list[str]) -> list[str]:
+    return [starrocks_sql(sql) for sql in queries]
+
+
+def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, lake: str,
+                  queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
+                  raw: Any, counts: dict[str, int], tracks: dict[str, Any],
+                  baseline: dict[str, Any], secrets: list[str]) -> None:
+    """StarRocks over the same Iceberg tables (external REST catalog on the
+    same Polaris, the planner principal's vended credentials; nothing writes
+    the tables after the load, so it reads the snapshot LakeSpace read), then
+    over its own copy of them (CREATE TABLE AS SELECT, then ANALYZE)."""
+    iceberg = iceberg_config(values)
+    with starrocks(args.starrocks_image, out, secrets) as connection:
+        def run(sql: str) -> list[tuple]:
+            with connection.cursor() as cursor:
+                cursor.execute(sql)
+                if cursor.description is None:
+                    return []
+                return [tuple(canonical(v) for v in row) for row in cursor.fetchall()]
+
+        environment: dict[str, Any] = {"version": run("SELECT current_version()")[0][0],
+                                       "session": {}}
+        baseline["environment"] = environment
+        for name, value in STARROCKS_SESSION.items():
+            try:
+                run(f"SET {name} = {value}")
+                environment["session"][name] = value
+            except Exception as failure:
+                environment["session"][name] = f"not set: {str(failure)[:120]}"
+        properties = {
+            "type": "iceberg", "iceberg.catalog.type": "rest",
+            "iceberg.catalog.uri": iceberg["uri"],
+            "iceberg.catalog.warehouse": iceberg["warehouse"],
+            "iceberg.catalog.security": "oauth2",
+            "iceberg.catalog.oauth2.credential": iceberg["credential"],
+            "iceberg.catalog.oauth2.scope": "PRINCIPAL_ROLE:ALL",
+            "iceberg.catalog.vended-credentials-enabled": "true",
+            "aws.s3.region": "us-east-1",
+            "aws.s3.endpoint": values["LAKESPACE_CATALOG_S3_ENDPOINT"],
+            "aws.s3.enable_path_style_access": "true", "aws.s3.enable_ssl": "false",
+        }
+        body = ", ".join(f'"{k}" = "{v}"' for k, v in properties.items())
+        try:
+            run(f"CREATE EXTERNAL CATALOG bench_lake PROPERTIES ({body})")
+        except Exception as failure:  # the statement holds a credential
+            raise RuntimeError(scrub(f"StarRocks catalog: {failure}", secrets)) from None
+        schema = lake.split(".")[1]  # a gateway schema is a Polaris namespace of that name
+        load = baseline.setdefault("load", {"iceberg": {}, "native": {}})
+        for table in TABLES:
+            load["iceberg"][table] = {"rows": row_count(run, f"bench_lake.{schema}.{table}"),
+                                      "expected": counts[table]}
+        run(f"USE bench_lake.{schema}")
+        tracks["starrocks_iceberg"] = run_track(run, "starrocks_iceberg", f"bench_lake.{schema}",
+                                                queries, answers, positions, args.warm, raw)
+        run("CREATE DATABASE bench_native")
+        run("USE default_catalog.bench_native")
+        for table in TABLES:
+            begun = time.perf_counter()
+            try:
+                run(f'CREATE TABLE {table} PROPERTIES ("replication_num" = "1") '
+                    f"AS SELECT * FROM bench_lake.{schema}.{table}")
+                run(f"ANALYZE TABLE {table} WITH SYNC MODE")
+                load["native"][table] = {"rows": row_count(run, table), "expected": counts[table],
+                                         "seconds": round(time.perf_counter() - begun, 2)}
+            except Exception as failure:
+                load["native"][table] = {"error": str(failure)[:300]}
+            print(f"starrocks native {table}: {load['native'][table]}", flush=True)
+        tracks["starrocks_native"] = run_track(run, "starrocks_native", "bench_native", queries,
+                                               answers, positions, args.warm, raw)
+
+
+def row_count(run: Callable[[str], list[tuple]], table: str) -> int | str:
+    try:
+        return run(f"SELECT count(*) FROM {table}")[0][0]
+    except Exception as failure:
+        return f"error: {str(failure)[:200]}"
+
+
 def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
     lines = [
         f"# TPC-H SF{environment['dataset']['scale_factor']:g} on the LakeSpace gateway", "",
@@ -640,33 +1032,55 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         f"{environment['gateway_build']}, {environment['host']['cpus']} CPUs, "
         f"{environment['host']['memory_gib']} GiB, {environment['catalog']}. "
         f"{environment['client']}; {environment['warm_passes']} warm passes after one cold "
-        "pass. Results checked against DuckDB over the same Parquet files.", "",
+        "pass. Results checked against DuckDB over the same Parquet files. Engines ran one "
+        "after another on the same host.", "",
     ]
+    if environment.get("ballista"):
+        lines += [f"Ballista: {environment['ballista']}.", ""]
+    if environment.get("starrocks"):
+        sr = environment["starrocks"]
+        lines += [f"StarRocks (CI-only baseline): `{sr['image']}`, version "
+                  f"{sr.get('version', 'unknown')}, all-in-one container; session "
+                  + ", ".join(f"`{k}` {v}" for k, v in sr.get("session", {}).items()) + ".", ""]
     required = summary["required"]
+    tracks_needed = ", ".join(required["tracks"])
     if summary["failures"]:
-        lines += [f"**FAILED.** The run needs both tracks, {required['queries_per_track']} "
-                  f"queries per track and {required['attempts_per_query']} successful attempts "
-                  "per query. Totals below are partial.", ""]
+        lines += [f"**FAILED.** The run needs the tracks {tracks_needed}, "
+                  f"{required['queries_per_track']} queries per track, "
+                  f"{required['attempts_per_query']} successful attempts per query and no "
+                  "result-cache answers. Totals below are partial.", ""]
         lines += [f"- {failure}" for failure in summary["failures"]] + [""]
     else:
-        lines += [f"**PASSED.** Both tracks, {required['queries_per_track']} queries each, "
-                  f"{required['attempts_per_query']} successful attempts per query.", ""]
+        lines += [f"**PASSED.** Tracks {tracks_needed}: {required['queries_per_track']} "
+                  f"queries each, {required['attempts_per_query']} successful attempts per "
+                  "query, no result-cache answers.", ""]
+    lines += ["Timings are reported, not gated: one shared CI host is too noisy for a speed "
+              "gate, and one run is not a trend.", ""]
+    for comparison in summary.get("comparisons", []):
+        lines += comparison_lines(comparison)
     lines += ["## Load (CREATE TABLE AS SELECT into Iceberg)", "",
               "| Table | Rows | Seconds |", "|---|---:|---:|"]
     for table, entry in summary["load"].items():
         lines.append(f"| {table} | {entry.get('rows', '—')} | "
                      f"{entry.get('seconds', entry.get('error', '—'))} |")
+    for kind, tables in summary.get("baseline_load", {}).items():
+        lines += ["", f"StarRocks {kind} tables: "
+                  + ", ".join(f"{t} {e.get('rows', e.get('error'))}"
+                              + ("" if e.get("rows") == e.get("expected") else " (SHORT)")
+                              for t, e in tables.items()) + "."]
     for name, track in summary["tracks"].items():
         totals = "Totals" if track["totals"] == "complete" else "PARTIAL totals (attempted queries)"
-        lines += ["", f"## {name.capitalize()} track", "",
+        cluster = name == BALLISTA_TRACK
+        lines += ["", f"## {name} track", "",
                   f"Passed {track['passed']} of {track['expected']}, errors {track['errors']}, "
                   f"mismatches {track['mismatches']}; {track['ties_reordered']} with tied rows "
                   f"in another order, {track['within_tolerance']} equal within the numeric "
                   f"tolerance (rel {REL_TOL:g}, abs {ABS_TOL:g}). {totals}: cold "
                   f"{track['cold_total_s']} s, warm p50 {track['warm_p50_total_s']} s, warm p50 "
                   f"geometric mean {track['warm_p50_geomean_ms']} ms.", "",
-                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms |",
-                  "|---|---|---:|---:|---:|---:|"]
+                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms |"
+                  + (" Cluster scans |" if cluster else ""),
+                  "|---|---|---:|---:|---:|---:|" + ("---:|" if cluster else "")]
         for query, entry in track["queries"].items():
             if entry["outcome"] == "match":
                 result = f"match (order {entry['order']}, values {entry['values']})"
@@ -674,12 +1088,36 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                 result = entry["outcome"] + ": " + (entry.get("error") or entry.get("detail", ""))
             lines.append(f"| {query} | {result.replace('|', '/')} | {entry['attempts']} | "
                          f"{entry.get('cold_ms', '—')} | {entry.get('warm_p50_ms', '—')} | "
-                         f"{entry.get('warm_p95_ms', '—')} |")
-    for name in TRACKS:
+                         f"{entry.get('warm_p95_ms', '—')} |"
+                         + (f" {entry.get('cluster_scans', '—')} |" if cluster else ""))
+        if cluster:
+            gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
+            lines += ["", "Cluster scans count the scan partitions the executors ran for the "
+                      "query; 0 means the gateway ran it (" + (", ".join(gateway_only) or "none")
+                      + ")."]
+    for name in required["tracks"] + required.get("baselines", []):
         if name not in summary["tracks"]:
-            lines += ["", f"## {name.capitalize()} track", "", "Not run."]
+            lines += ["", f"## {name} track", "", "Not run."]
     return "\n".join(lines) + "\n"
 
+
+def comparison_lines(comparison: dict[str, Any]) -> list[str]:
+    lines = [f"## {comparison['label']}", "",
+             f"{comparison['compared']} queries both answered correctly. Speed is the "
+             f"`{comparison['other']}` warm p50 divided by the `{comparison['lakespace']}` warm "
+             "p50: above 1 means LakeSpace was faster. "
+             f"LakeSpace was faster on {comparison['lakespace_faster']} of "
+             f"{comparison['compared']}; geometric mean speed "
+             f"{comparison['warm_ratio_geomean']}. Warm p50 totals: LakeSpace "
+             f"{comparison['lakespace_warm_total_s']} s, other "
+             f"{comparison['other_warm_total_s']} s; cold totals "
+             f"{comparison['lakespace_cold_total_s']} s and {comparison['other_cold_total_s']} s.",
+             "", "| Query | LakeSpace warm p50 ms | Other warm p50 ms | Speed |",
+             "|---|---:|---:|---:|"]
+    for row in comparison["queries"]:
+        lines.append(f"| {row['query']} | {row['lakespace_warm_p50_ms']} | "
+                     f"{row['other_warm_p50_ms']} | {row['warm_ratio']} |")
+    return lines + [""]
 
 if __name__ == "__main__":
     sys.exit(main())
