@@ -5,12 +5,12 @@ The agent gives a business question. The model writes a structured
 is in (the turn planner's plan is used when it has one). LakeSpace validates the
 plan, applies the user's intent frame to the turn's first query, resolves the
 relationship graph, checks grain, additivity, and fanout, and compiles
-StarRocks SQL. The model never supplies the SQL or the join path.
+SQL. The model never supplies the SQL or the join path.
 
 Non-negotiables, identical to ``query_execute``:
 
 * **Delegate-first.** The generated SQL runs on the user's connection, so
-  StarRocks RBAC decides. There is no service identity.
+  the caller's role decides. There is no service identity.
 * **Grounded on metadata, never rows.** The planner sees the catalog (datasets,
   fields, metrics, relationships, sample values), not table data.
 * **Guarded.** LakeSpace's compiled SQL is run through the *same* pipeline as any user SQL:
@@ -145,7 +145,7 @@ class SemanticQueryTool:
     description = (
         "Answer a governed business metric question. LakeSpace selects a published "
         "Semantic View, validates a SemanticPlan, resolves joins and grain, compiles "
-        "StarRocks SQL, and runs it read-only. Do not use for explicit SQL or "
+        "SQL, and runs it read-only. Do not use for explicit SQL or "
         "schema inspection. Returns verified rows and semantic evidence."
     )
     parameters = _PARAMETERS

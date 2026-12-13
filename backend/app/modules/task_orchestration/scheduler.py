@@ -127,11 +127,10 @@ class SchedulerPlan:
 
 
 def naive_engine_time_to_utc(value: datetime, engine_timezone: str) -> datetime:
-    """Interpret a naive StarRocks ``DATETIME`` in the engine's session timezone.
+    """Interpret a naive engine ``DATETIME`` in the engine's session timezone.
 
-    ``NOW()`` is written in the engine session timezone (the design records that
-    this is ``Asia/Jakarta`` on the probed FE), so reading it back as UTC would
-    silently offset every schedule anchor. The zone is resolved from the engine
+    ``NOW()`` is written in the engine session timezone, so reading it back as
+    UTC would silently offset every schedule anchor. The zone is resolved from the engine
     (or an explicit override), never assumed.
     """
     if value.tzinfo is not None:
@@ -224,8 +223,8 @@ def build_graphs(tasks: list[dict[str, Any]], edges: list[dict[str, Any]]) -> di
 
 def _scheduled_here(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The tasks this process schedules. On LakeSpace a pipe is the gateway's
-    and the gateway runs its loads: the app's ``pipe.load`` tasks (StarRocks
-    pipes, W5 R8) are not started."""
+    and the gateway runs its loads: the app's ``pipe.load`` tasks (pipes of
+    the retired engine, W5 R8) are not started."""
     return [task for task in tasks if task.get("handler") != "pipe.load"]
 
 
@@ -313,7 +312,7 @@ def plan_tick(
     bounded (``schedule.MAX_CATCH_UP_OCCURRENCES``) so a very long outage
     converges to the present instead of replaying unbounded history.
 
-    ``engine_timezone`` is the StarRocks session timezone that ``created_at``
+    ``engine_timezone`` is the engine session timezone that ``created_at``
     was written in; callers obtain it from the engine (see
     ``resolve_engine_timezone``) rather than a config default.
     """
@@ -484,12 +483,11 @@ class SchedulerTick:
         leaves a stray ``pending`` row behind (a stray row would count as active
         forever and block every future occurrence under ``skip``).
 
-        The create is **create-if-absent**: ``CONFIG_TASK_GRAPH_RUNS`` is a
-        StarRocks Primary-Key table where a plain ``INSERT`` is a destructive
-        upsert, so a re-tick (or a second leader during a lock-TTL window) must
-        not reset a run that is already ``running``/``success``. Only a
-        genuinely new row is published; an existing one means the occurrence is
-        already owned by the stream or the reconciler.
+        The create is **create-if-absent**: a re-tick (or a second leader
+        during a lock-TTL window) must not reset a run that is already
+        ``running``/``success``. Only a genuinely new row is published; an
+        existing one means the occurrence is already owned by the stream or the
+        reconciler.
         """
         # Idempotency short-circuit first: on a re-tick for an occurrence that
         # already exists, there is nothing to decide — the stream or the

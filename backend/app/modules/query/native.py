@@ -28,7 +28,7 @@ asking the app's internal ML API as the caller
 (``app.modules.ml_engine.engine_api``). The app's own ML syntax
 (``CREATE ML_MODEL``, ``ML_PREDICT``, ``ML_FORECAST``, ``ML_MATERIALIZE``) is
 refused before any analysis with ``ML_SYNTAX_REFUSED``, which names the
-LakeSpace forms; it stays on StarRocks until step 11.
+LakeSpace forms.
 Everything else, AI functions included, runs on the gateway.
 """
 

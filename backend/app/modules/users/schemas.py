@@ -1,4 +1,4 @@
-"""User management API schemas for StarRocks-backed administration."""
+"""User management API schemas for administration over the user store."""
 
 from datetime import datetime
 from typing import Literal
@@ -43,7 +43,7 @@ RoleMemberType = Literal["user", "role"]
 
 
 class UserCreate(BaseModel):
-    """Request body for creating a StarRocks user."""
+    """Request body for creating a user."""
 
     username: str
     display_name: str = Field(default="", max_length=200)
@@ -72,7 +72,7 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    """Request body for updating an existing StarRocks user."""
+    """Request body for updating an existing user."""
 
     password: str | None = None
     granted_roles_add: list[str] = Field(default_factory=list)
@@ -109,7 +109,7 @@ def validate_explicit_default(mode: str | None, roles: list[str]) -> None:
 
 
 class UserResponse(BaseModel):
-    """Normalized StarRocks user identity response."""
+    """Normalized user identity response."""
 
     username: str
     host: str

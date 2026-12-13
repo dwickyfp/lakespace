@@ -474,8 +474,7 @@ class ProxyConnection:
 
         A notebook or task token is considered only from a sandbox network.
         Anything else, or any lookup failure, falls through to the ordinary
-        login: the StarRocks relay, which refuses a token it has never seen,
-        or the user store on the gateway engine.
+        login against the user store.
         """
         if not data_tokens.sandbox_peer_allowed(self._peer_host):
             return None

@@ -25,9 +25,9 @@ dropping it locks the whole system. The guard hard-blocks:
 - `DROP GLOBAL FUNCTION AI_* | ML_PREDICT`
 
 These are the protected operations. **Adding a policy store grant to ACCOUNTADMIN is
-allowed.** Do not interpret "immutable" as a ban on new grants. On the LakeSpace
-engine, Verify Access checks policy store grants for the exact active role; native
-StarRocks `ALL ON *.*` does not satisfy a missing policy store grant. If Verify Access
+allowed.** Do not interpret "immutable" as a ban on new grants. Verify Access
+checks policy store grants for the exact active role; no other grant satisfies
+a missing policy store grant. If Verify Access
 reports a gap for ACCOUNTADMIN, keep ACCOUNTADMIN as the target. Use
 `inspect_role_access` to check the effective policy, then `grant_role_access`
 for missing permissions after approval. These are typed, in-process tools; do

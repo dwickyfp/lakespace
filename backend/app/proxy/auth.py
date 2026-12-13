@@ -1,8 +1,7 @@
 """The signed-in client of a MySQL proxy connection.
 
 The proxy signs a client in over TLS against LakeSpace's user store, with the
-same ``LakeSpaceSignIn`` the HTTP sign-in uses (``app/proxy/engine_login.py``);
-nothing here talks to StarRocks.
+same ``LakeSpaceSignIn`` the HTTP sign-in uses (``app/proxy/engine_login.py``).
 """
 
 from __future__ import annotations

@@ -214,8 +214,7 @@ class EvidenceCollector:
         self, family_id: str, scope: Scope, sample: str, connection, *,
         parameter_digest: str | None = None,
     ) -> Evidence:
-        """The replay sample's plan: ``EXPLAIN COSTS`` on StarRocks, the
-        gateway's ``EXPLAIN`` on LakeSpace."""
+        """The replay sample's plan: the gateway's ``EXPLAIN``."""
         return await self.capture(
             family_id=family_id, scope=scope, kind="plan",
             statement=gateway.explain(sample), connection=connection,

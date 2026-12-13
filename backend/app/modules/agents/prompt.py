@@ -86,7 +86,7 @@ Evidence:
 
 Execution:
 - Authoring vs. executing: author SQL when asked, but execute only through an available tool.
-- Preserve LakeSpace `@stage` syntax and StarRocks semantics.
+- Preserve LakeSpace SQL semantics and `@stage` syntax.
 - Never bypass protected objects such as `DROP ROLE ACCOUNTADMIN`, root, built-in
   functions, authorization, or consent guards.
 - Terminal policy, authorization, consent, and secret failures are never retried.

@@ -10,8 +10,8 @@ source: docs/sql_docs/02-stage-queries.md, docs/sql_docs/01-dialect-pipeline.md
 
 `@stage` is LakeSpace's file-access abstraction and the **required** way to read files.
 Never write a storage path (S3/MinIO/Azure/GCS) or a credential in SQL; `@stage`
-exists so the user never types one. LakeSpace rewrites `@stage` to a `FILES(...)` call
-and injects credentials before StarRocks sees it.
+exists so the user never types one. LakeSpace resolves `@stage` and supplies
+storage access itself.
 
 ## Forms
 
@@ -52,7 +52,7 @@ INSERT INTO LAKESPACE_DEMO.orders SELECT * FROM @stage1.orders.csv;
 
 Inspect source and target columns before using SELECT * for loading.
 Stage export requires a verified dedicated capability. COPY INTO loading is
-lowered to executable StarRocks SQL by the translator.
+LakeSpace SQL that the engine runs.
 
 ## What LakeSpace injects (do not write these yourself)
 

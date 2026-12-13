@@ -1,4 +1,4 @@
-"""Lower checked formulas to StarRocks SQL.
+"""Lower checked formulas to SQL.
 
 The lowerer turns an expanded syntax tree (calculated fields already
 inlined) into one SQL expression. Where an expression's value lives depends
@@ -10,8 +10,7 @@ on the query layer, so the compiler supplies callbacks:
   aggregate already computed (``None`` lowers the aggregate inline);
 * ``table(node)`` — the column holding a table calculation.
 
-Every function maps onto a StarRocks built-in checked against the pinned
-engine; literals are validated or escaped and identifiers are quoted by the
+Literals are validated or escaped and identifiers are quoted by the
 compiler's callbacks, never interpolated raw.
 """
 

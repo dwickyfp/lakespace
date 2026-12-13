@@ -1,10 +1,8 @@
 """Signing in to the MySQL proxy on the gateway engine (ADR-003 D3).
 
-On StarRocks the proxy relays the engine's own challenge and never sees a
-password (``app/proxy/auth.py``). On the gateway engine passwords live in the user store as
-Argon2id hashes, so the proxy verifies them itself, through the same
-``LakeSpaceSignIn`` the HTTP sign-in uses: lockout, audit and timing stay the same
-whichever door a user comes through.
+Passwords live in the user store as Argon2id hashes, so the proxy verifies
+them itself, through the same ``LakeSpaceSignIn`` the HTTP sign-in uses:
+lockout, audit and timing stay the same whichever door a user comes through.
 
 The exchange is ``caching_sha2_password`` with full authentication every time.
 Its fast path compares a SHA-256 scramble against a cache of unsalted password

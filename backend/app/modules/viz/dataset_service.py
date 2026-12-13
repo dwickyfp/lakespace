@@ -134,10 +134,9 @@ async def held_engine_session(user: Mapping[str, Any]) -> AsyncIterator[None]:
     request ends, timed out or not. A scheduled run already holds its worker's
     session for this account and keeps it.
 
-    StarRocks signs the session in with the caller's stored password; without
-    one nothing is held. The gateway engine signs it in by the caller's
-    identity, so it needs no password, and an identity it refuses ends the
-    session as a changed password does.
+    The gateway engine signs the session in by the caller's identity, so it
+    needs no password, and an identity it refuses ends the session as a
+    changed password does.
     """
     from app.modules.query.service import delegated_connection, delegated_connection_for
 

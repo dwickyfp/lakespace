@@ -94,10 +94,10 @@ class SessionStore:
     """Redis session store for authenticated user sessions.
 
     Each session stores:
-    - username: StarRocks user
-    - encrypted_password: Fernet-encrypted DB password on StarRocks; empty on
-      the gateway engine, which signs callers in by identity assertion
-    - roles: comma-separated StarRocks roles
+    - username: the LakeSpace user
+    - encrypted_password: empty; the gateway engine signs callers in by
+      identity assertion
+    - roles: comma-separated LakeSpace roles
     """
 
     def __init__(self, client: aioredis.Redis | None = None):

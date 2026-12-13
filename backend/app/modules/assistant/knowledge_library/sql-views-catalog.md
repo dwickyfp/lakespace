@@ -2,10 +2,9 @@
 
 Keywords: sql-views-catalog, database, schema, catalog, view, materialized view, mv, refresh, external, iceberg, hive.
 
-StarRocks has catalogs containing databases containing tables/views. LakeSpace's
-displayed default schema is normalized by its query service. Use db.table in
-the default catalog and catalog.db.table for external objects. Do not turn
-Snowflake's database.schema model into invented StarRocks schemas.
+LakeSpace has databases containing schemas containing tables and views. Name
+an object as database.schema.name, schema.name or name. External catalogs
+appear as databases. Do not invent schemas that are not in the catalog.
 
 ```sql
 CREATE DATABASE IF NOT EXISTS analytics;
@@ -21,8 +20,7 @@ SHOW CREATE VIEW analytics.order_totals;
 DROP VIEW IF EXISTS analytics.order_totals;
 ```
 
-StarRocks does not support `SHOW VIEWS`. List SQL views using
-`information_schema.views` and filter `TABLE_SCHEMA` to the requested database.
+List SQL views with `SHOW VIEWS IN SCHEMA db.schema`.
 `SHOW CREATE VIEW db.view_name` inspects one view's definition.
 
 A view stores a query; it is not refreshed like a materialized view. For an
@@ -42,9 +40,8 @@ Without synchronous refresh completion, inspect information_schema.task_runs
 before claiming the MV is updated. A synchronous rollup MV has different
 restrictions; do not mix its creation form with asynchronous MV options.
 
-SHOW CATALOGS inspects catalogs. CREATE EXTERNAL CATALOG ... PROPERTIES (...)
-is a native StarRocks family, but actual connector properties and secrets belong
-to protected configuration. Do not produce live storage credentials or expose
+External catalogs are added with Add catalog; their connection properties
+and secrets belong to protected configuration. Do not produce live storage credentials or expose
 backend storage names/paths. Use LakeSpace's named storage connections and @stage
 for user file operations. Catalog/table privileges remain caller-scoped.
 

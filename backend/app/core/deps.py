@@ -54,8 +54,8 @@ async def get_current_user(
         if session is None:
             raise SessionExpiredError()
 
-    # On StarRocks sessions store an encrypted engine password; on the gateway
-    # engine they hold none (``session_password``). If the backend restarted
+    # A session on the gateway engine holds no engine password
+    # (``session_password``). If the backend restarted
     # with a different Fernet key, old sessions become unreadable and should be
     # treated as expired instead of surfacing 500s from downstream handlers.
     try:

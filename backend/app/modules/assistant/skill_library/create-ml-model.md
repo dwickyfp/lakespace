@@ -9,7 +9,7 @@ source: docs/28-native-ml-runtime.md
 # Skill: create-ml-model
 
 Author a `CREATE ML_MODEL` worksheet statement. LakeSpace intercepts the statement
-and runs its bounded native ML runtime; the DDL is not sent to StarRocks as-is.
+and runs its bounded native ML runtime.
 Do not claim that a drafted statement has trained a model.
 
 ## Grammar

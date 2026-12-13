@@ -11,9 +11,8 @@ identity with exactly one active role, chosen from the user's stored roles
 what the app asserts to the LakeSpace gateway (``open_user_session``): the
 gateway never sees a password.
 
-On the LakeSpace engine (``LAKESPACE_ENGINE=lakespace``) product sign-in, role switch and
-password change use this store (``auth/service.py``). On StarRocks, the
-default until the W5 cutover, StarRocks still authenticates users.
+Product sign-in, role switch and password change use this store
+(``auth/service.py``).
 """
 
 from __future__ import annotations
@@ -294,7 +293,7 @@ class LakeSpaceUserRepository:
         password: str | None = None, must_change_password: bool = True,
     ) -> dict[str, Any]:
         """A new user with their roles. Without a password they cannot sign in
-        until one is set (a user carried over from StarRocks)."""
+        until one is set (a user carried over from the retired engine)."""
         await self._bound()
         folded = _folded_roles(roles)
         default = fold_role(default_role.strip())

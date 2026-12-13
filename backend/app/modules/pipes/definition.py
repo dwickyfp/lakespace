@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from app.sql_frontend.errors import SemanticError
 
-#: Defaults are the StarRocks ones: poll every 300 s, at most 1 GB or 256 files a batch.
+#: Defaults: poll every 300 s, at most 1 GB or 256 files a batch.
 DEFAULT_POLL_INTERVAL = 300
 
 DEFAULT_BATCH_SIZE = 1024**3

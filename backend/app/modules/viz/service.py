@@ -1,6 +1,6 @@
 """Execution and persistence for the viz core.
 
-Every computation runs under the caller's own StarRocks session through
+Every computation runs under the caller's own engine session through
 ``QueryService`` — the viz core holds no connection of its own and broadens no
 access. A chart computes in two steps:
 

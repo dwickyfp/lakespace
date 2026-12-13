@@ -63,7 +63,7 @@ def _epoch_seconds(value: Any) -> float | None:
 async def active_queries(actor: SecurityContext) -> list[dict]:
     """The caller's visible running statements, newest first.
 
-    Shaped as the StarRocks process list rows the page already shows: ``id``
+    Shaped as the process list rows the page already shows: ``id``
     is the query ID, which is also what ``cancel_query`` takes.
     """
     async with _session(actor) as session:
@@ -579,7 +579,7 @@ async def loads(
 
 async def load_stats(actor: SecurityContext) -> dict:
     """Load counts over what the caller may see, in the console's buckets:
-    a failed load counts as ``cancelled``, as on StarRocks."""
+    a failed load counts as ``cancelled``."""
     items = await _show_loads(actor, None) or []
     states = [i["state"] for i in items]
     return {

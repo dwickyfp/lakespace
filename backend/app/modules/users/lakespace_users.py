@@ -1,9 +1,8 @@
 """User administration on the LakeSpace engine, over the PG user store.
 
 On LakeSpace users, their Argon2id password hashes and their roles live in
-``lakespace_meta`` (ADR-003 D3, migration 0065); StarRocks does not sign them in.
-The users router sends its user endpoints here and answers in the shapes of
-the StarRocks path, so the Access pages work on either engine.
+``lakespace_meta`` (ADR-003 D3, migration 0065). The users router sends its
+user endpoints here, and they answer in the shapes the Access pages read.
 
 Every call runs in the caller's actor-bound metadata transaction. Row
 security and the 0065 triggers check the administrator again and keep at
@@ -11,7 +10,7 @@ least one unlocked ``accountadmin`` holder; a change names the revision it
 read, so a concurrent change is a conflict (409), never an overwrite.
 
 A LakeSpace user has exactly one default role and no host, connection limit
-or StarRocks session properties: a request that sets those is refused rather
+or engine session properties: a request that sets those is refused rather
 than ignored. A new user must change their password at the next sign-in when
 the administrator asks for it; a reset password always must be changed.
 """
@@ -33,7 +32,7 @@ from app.modules.auth.user_store import LakeSpaceUserRepository
 from app.modules.users.schemas import UserCreate, UserUpdate
 from app.sql_frontend.engine.assertion import fold_role
 
-#: Users the administration never changes (the StarRocks path's list).
+#: Users the administration never changes.
 PROTECTED_USERS = set(legacy_principals.PRIVILEGED)
 
 

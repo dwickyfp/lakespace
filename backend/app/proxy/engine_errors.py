@@ -15,8 +15,7 @@ builds the MySQL ``ERR`` packet for it:
 * a refused sign-in is errno 1045 with SQLSTATE ``28000`` and never says
   whether the user exists.
 
-Nothing in the product path calls this until the proxy runs on the gateway
-(W5 cutover); today the proxy relays StarRocks' own errors.
+No product path calls this module yet.
 """
 
 from __future__ import annotations

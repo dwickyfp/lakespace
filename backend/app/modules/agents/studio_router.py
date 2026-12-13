@@ -1015,7 +1015,7 @@ async def verify_agent_access(
     """Check a role can reach everything this agent uses.
 
     Resolves the agent's dependencies and checks each against LakeSpace-managed
-    policy store state. Native StarRocks marker-role grants are not consulted.
+    policy store state.
     """
     from app.modules.agents.access import verify_access
 
@@ -1467,7 +1467,7 @@ async def compute_shared_dashboard(
     """Compute a shared dashboard's zones, executing as the viewer.
 
     The share exposes the layout; every query still runs under the viewer's
-    own StarRocks session, exactly like a shared thread.
+    own engine session, exactly like a shared thread.
     """
     from app.modules.viz.service import viz_service
     from app.modules.viz.spec import DashboardSpec, parse_filter

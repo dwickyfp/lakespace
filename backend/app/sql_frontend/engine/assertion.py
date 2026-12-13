@@ -4,9 +4,8 @@ The contract is docs/architecture/native-engine/IDENTITY_ASSERTION.md
 (ADR-003 D3.4). The app signs a short-lived compact JWS (Ed25519) that names
 one principal, its one active role, the LakeSpace session's security context
 version and the session; the LakeSpace gateway verifies it before it opens a
-session. The LakeSpace implementation of the Engine Port, selected with
-``LAKESPACE_ENGINE=lakespace`` (``selection.py``), is the one caller that signs;
-StarRocks stays the default engine until the W5 cutover.
+session. The LakeSpace implementation of the Engine Port (``selection.py``)
+is the one caller that signs.
 
 An assertion never carries a password or any other credential, and the
 signing key never leaves LakeSpace's app processes.

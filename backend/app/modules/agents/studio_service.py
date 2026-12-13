@@ -1,11 +1,10 @@
 """LakeStudio service — identity, role/warehouse options, and preferences.
 
-Studio is a standalone surface but uses the same session and the same StarRocks
-identity. This service answers two questions the Studio Settings panel asks:
+Studio is a standalone surface but uses the same session and the same
+LakeSpace identity. This service answers two questions the Studio Settings panel asks:
 
 * **Who am I and what can I switch between?** Roles come from the user's
-  applicable roles; warehouses (resource groups) from the live engine. Both run
-  on the caller's connection, so the engine's RBAC decides what is listed.
+  session. The LakeSpace engine has no warehouses, so that list is empty.
 * **What are my Studio preferences?** Small UI settings. They live in
   the preference metadata (LakeSpace has no user table) under
   ``studio.*`` keys, so they cannot collide with the account flags stored there.

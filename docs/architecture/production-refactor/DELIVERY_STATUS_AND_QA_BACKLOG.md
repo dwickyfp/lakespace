@@ -427,6 +427,23 @@ findings. In particular:
   on the locally built gateway with a recording user store, unit suites and
   evals. Open: a live run on prod-local after the next release, and a
   real-PostgreSQL test of `user_ddl` against the user store.
+- StarRocks-era code found while removing the StarRocks wording from
+  `backend/app` (14 December 2026); not yet fixed:
+  - `viz/calc/lower.py` emits `LOCATE`, `TIMESTAMPADD`, `TIMESTAMPDIFF`,
+    `REGEXP_EXTRACT` and `DAYNAME`, which LakeSpace SQL rejects or lacks.
+  - A backslash is an ordinary character in LakeSpace string literals, but
+    `viz/compiler.py` `quote_literal` and `proxy/session.py` `sql_literal`
+    still double it, and the proxy does not report
+    `SERVER_STATUS_NO_BACKSLASH_ESCAPES` to MySQL clients.
+  - `ontology/evidence/profiling.py` calls `murmur_hash3_32`, which is not a
+    LakeSpace function.
+  - `engine_code` checks (`core/exceptions.py`, `assistant/tools/query_execute.py`,
+    `query_autopilot/runtime.py`) test MySQL error numbers nothing sets;
+    `proxy/engine_errors.py` has no caller; most of `pipes/runner.py` is dead.
+  - Assistant prompts and skills still teach `CREATE ML_MODEL`, `@stage` to
+    `FILES()` translation, materialized views and resource groups
+    (`skills.py`, `create-ml-model.md`, `debug-sql.md`,
+    `sql-views-catalog.md`, `operations-monitoring.md`).
 - The earlier two-login approval probe failed and remains in the
   [baseline](../../reports/production-refactor/proposal-identity/pending-context-baseline.json).
   The integrated broker now binds principal/login/role/version; controlled

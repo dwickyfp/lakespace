@@ -99,7 +99,7 @@ async def _require_model(user: dict, model_id: str, need: model_access.Need) -> 
 
 
 def _caller_credentials(user: dict) -> str:
-    """The decrypted StarRocks password from the caller's session.
+    """The engine password from the caller's session (empty on the gateway).
 
     ML routes that run caller-supplied SQL must forward this so the statement
     executes on the caller's engine connection. A session whose credential
@@ -217,8 +217,8 @@ async def batch_predict(
     user: dict = require_user,
 ):
     """Run batch predictions using features from a SQL query."""
-    # `prediction_sql` is caller-supplied and must run on the caller's StarRocks
-    # connection; forwarding no identity let it execute as root, exposing
+    # `prediction_sql` is caller-supplied and must run on the caller's engine
+    # session; forwarding no identity let it execute as root, exposing
     # cross-tenant and system data and allowing DDL/DML/SET ROLE as a superuser
     # (NOVA-118). `_caller_credentials` fails closed when the session carries no
     # readable credential.

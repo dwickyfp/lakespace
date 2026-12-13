@@ -1,4 +1,4 @@
-"""Public contracts and StarRocks metadata for Studio business work."""
+"""Public contracts and metadata for Studio business work."""
 
 from __future__ import annotations
 

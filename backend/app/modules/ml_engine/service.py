@@ -702,8 +702,7 @@ class MLEngineService:
         create this model: ``CREATE MODEL`` on the schema, granted or through
         the schema's ownership. The gateway audits the answer; a refusal
         raises ``EngineQueryError`` with ``LAKESPACE_PERMISSION_DENIED`` before any
-        data is read or any job or model record exists. StarRocks has no
-        model privilege; there nothing is asked.
+        data is read or any job or model record exists.
         """
         from app.sql_frontend.engine import current_engine
         from app.sql_frontend.engine.lakespace import LakeSpaceSession

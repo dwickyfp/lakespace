@@ -5,7 +5,7 @@ reads to any permission on that namespace and writes to ``owner``/``edit``.
 Object payloads stay with the existing storage owner: this repository reserves
 version numbers before an object is written and publishes its receipt after,
 so a lost writer leaves a visible reservation rather than a silent overwrite.
-Runtime callers switch at the all-domain cutover; there is no StarRocks fallback.
+There is no fallback to another metadata store.
 """
 
 from __future__ import annotations

@@ -40,8 +40,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 #: Roles that may read every graph. Mirrors `modules/users/router.py:ADMIN_ROLES`
-#: — `ACCOUNTADMIN` is the LakeSpace super user; the rest are the StarRocks security
-#: roles. Kept as a local constant rather than importing the users module, so a
+#: — `ACCOUNTADMIN` is the LakeSpace super user; the rest are the security
+#: administration roles. Kept as a local constant rather than importing the users module, so a
 #: change there is a deliberate decision here too.
 ADMIN_ROLES = ("ACCOUNTADMIN", "user_admin", "security_admin")
 

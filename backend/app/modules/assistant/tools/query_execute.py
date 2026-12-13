@@ -4,8 +4,8 @@ Non-negotiable properties (spec §5, §7):
 
 * **Delegate-first.** The tool runs on the *requesting user's* connection —
   ``username`` / ``encrypted_password`` / ``active_role`` / ``session_id`` from
-  the authenticated request — so StarRocks RBAC is the authorization source of
-  truth. There is no service-identity fallback.
+  the authenticated request — so the engine, governing that caller, is the
+  authorization source of truth. There is no service-identity fallback.
 * **In-process.** It calls ``query_service.execute_statements`` directly. It
   never imports ``asyncmy`` or ``app.core.database``, never opens a socket, and
   never calls ``POST /api/v1/query/execute``.
@@ -56,13 +56,13 @@ ASSISTANT_MAX_PREVIEW_CHARS = 4000
 ASSISTANT_MAX_CELL_CHARS = 500
 
 #: The engine's privilege-denied error numbers. 5203 is "Access denied"; the
-#: neighbouring 52xx family is StarRocks' authorization range. A privilege
+#: neighbouring 52xx family was the retired engine's authorization range. A privilege
 #: error terminates the tool for that statement — no retry with elevated
 #: credentials (spec §5.3).
 _PRIVILEGE_ERROR_CODES = (5203,)
 
-#: MySQLError carries ``args[0]`` as the numeric code; StarRocks' own messages
-#: also embed ``(5203)`` in text. Both forms are checked.
+#: MySQLError carries ``args[0]`` as the numeric code; the retired engine's
+#: messages also embed ``(5203)`` in text. Both forms are checked.
 _ENGINE_DENIED_MARKERS = ("access denied", "denied", "permission")
 
 _TOOL_PARAMETERS = {

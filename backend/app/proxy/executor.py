@@ -8,8 +8,8 @@ which owns exactly three responsibilities and delegates all of them:
   translation, credential injection and the audit write — the proxy must not
   reach the engine any other way, or a query would bypass the guard and leave
   no audit row);
-* handing that pipeline the connection the proxy authenticated **by relay**
-  (``app/proxy/auth.py``), which is why it can never pass a password; and
+* handing that pipeline the engine session the proxy opened for the signed-in
+  client (``app/proxy/auth.py``), which is why it can never pass a password; and
 * keeping credentials off the wire — the engine statement carries real storage
   credentials, and ``QueryResult.executed_sql`` is already redacted by its
   constructor, but this module is the last hop, so it re-runs
@@ -397,7 +397,7 @@ class ResponseSink(Protocol):
     async def end_rows(self, *, more: bool) -> None: ...
 
 
-#: MySQL/StarRocks error numbers for "the caller may not read this".
+#: MySQL error numbers (and the retired engine's 5203/5204) for "the caller may not read this".
 _ACCESS_REFUSALS = frozenset({1044, 1142, 1143, 1227, 5203, 5204})
 
 
@@ -511,9 +511,9 @@ class ProxyQueryExecutor:
         statement stops it before anything runs. Each statement then runs
         through ``QueryService`` on its own; execution stops at the first error.
 
-        ``connection`` is the relay-authenticated StarRocks connection for this
-        client. It is passed to the pipeline instead of a password because the
-        proxy never has one (see ``app/proxy/auth.py``).
+        ``connection`` is the engine session the proxy opened for this client.
+        It is passed to the pipeline instead of a password because the proxy
+        never holds one (see ``app/proxy/auth.py``).
         """
         statements = split_statements(sql)
         if not statements:
@@ -715,14 +715,13 @@ class ProxyQueryExecutor:
     ) -> WireResult | None:
         """What the proxy answers itself on a notebook connection, or ``None``.
 
-        DuckDB opens a transaction around every write. StarRocks explicit
-        transactions refuse DDL and LakeSpace's MERGE, so the proxy answers the
+        DuckDB opens a transaction around every write. The proxy answers the
         scanner's ``START TRANSACTION``/``COMMIT``/``ROLLBACK`` and each
         statement commits as it runs (a ``ROLLBACK`` undoes nothing).
 
-        StarRocks cannot write to a JDBC catalog (Postgres, Snowflake), so a
-        write sent through such a catalog's attach is refused with where writes
-        go instead: the notebook's write-back calls, which LakeSpace governs.
+        A write sent through a Postgres or Snowflake catalog's attach is
+        refused with where writes go instead: the notebook's write-back calls,
+        which LakeSpace governs.
         """
         if transaction_control(statement) is not None:
             return WireResult()

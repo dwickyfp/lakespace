@@ -6,11 +6,9 @@ one batch of rows, for the user, active role, current database and query ID
 of the statement that called ``TABLE(FORECAST(...))`` or
 ``TABLE(PREDICT(...))``.
 
-Why: on StarRocks the app read its own ML syntax (``ML_FORECAST``,
-``ML_PREDICT``) with its own grammar. On LakeSpace the gateway owns the
-syntax, plans the input rows under the caller's role, so grants, row filters
-and masks apply before a model sees a row, and asks this service only for
-what the app owns: the trained models.
+Why: the gateway owns the syntax, plans the input rows under the caller's
+role, so grants, row filters and masks apply before a model sees a row, and
+asks this service only for what the app owns: the trained models.
 
 How: the caller is the gateway, checked like every internal endpoint (a
 loopback or trusted peer, and the internal token in

@@ -122,10 +122,9 @@ class Settings(BaseSettings):
     #: deployment. Set it when the proxy is reached through a different
     #: hostname/load balancer than the web UI.
     PROXY_PUBLIC_HOST: str = ""
-    #: The proxy's TLS certificate chain and private key (PEM files). Required
-    #: when ``LAKESPACE_ENGINE`` is ``lakespace``: clients then sign in with
-    #: ``caching_sha2_password`` over TLS only, and the proxy does not start
-    #: without them. Unused on StarRocks.
+    #: The proxy's TLS certificate chain and private key (PEM files). Required:
+    #: clients sign in with ``caching_sha2_password`` over TLS only, and the
+    #: proxy does not start without them.
     PROXY_TLS_CERT_FILE: str = ""
     PROXY_TLS_KEY_FILE: str = ""
     #: The CA certificate (PEM file) notebook and task sandboxes verify the
@@ -175,7 +174,7 @@ class Settings(BaseSettings):
     SCHEDULER_POLL_INTERVAL_SECONDS: float = 15.0
     SCHEDULER_LEADER_LOCK_KEY: str = "lakespace:scheduler:leader"
     SCHEDULER_LEADER_LOCK_TTL_SECONDS: int = 60
-    # The StarRocks session timezone of the scheduler's system connection. LakeSpace
+    # The engine session timezone of the scheduler's system connection. LakeSpace
     # writes ``NOW()`` values (e.g. ``created_at``) in this zone and reads them
     # back naive. Empty means "ask the engine" via ``SELECT @@time_zone``, which
     # is the only answer that cannot drift from the deployment. Set it only to
@@ -212,7 +211,7 @@ class Settings(BaseSettings):
     WORKER_MAX_CONCURRENT_GRAPH_RUNS: int = 4
     WORKER_MAX_PARALLEL_NODES: int = 4
     WORKER_SHUTDOWN_GRACE_SECONDS: float = 30.0
-    # Dedicated StarRocks principal used only by the standalone task worker.
+    # Dedicated engine principal used only by the task and automation workers.
     # Grant IMPERSONATE on specific task owners; never grant on ALL USERS.
     WORKER_IMPERSONATION_USER: str = ""
     WORKER_IMPERSONATION_PASSWORD: str = ""
@@ -248,7 +247,7 @@ class Settings(BaseSettings):
     #: (docs/architecture/native-engine/IDENTITY_ASSERTION.md): the standard
     #: base64 of the 32-byte private key, and the ``kid`` the gateway holds its
     #: public key under. Read only where the LakeSpace engine opens gateway
-    #: sessions; StarRocks is the engine until the W5 cutover.
+    #: sessions.
     LAKESPACE_ASSERTION_SIGNING_KEY: SecretStr = SecretStr("")
     LAKESPACE_ASSERTION_KEY_ID: str = ""
     #: The syntax analysis service and its role, which holds no privilege

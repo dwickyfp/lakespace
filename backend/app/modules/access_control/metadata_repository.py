@@ -4,7 +4,7 @@ The prepared replacement for the ``LAKESPACE_SYSTEM`` paths of
 :class:`AccessControlService` (role projections, managed policy state, data
 scope assignments) and of ``business_policy.py``, switched in at the
 all-domain cutover. These rows record what LakeSpace asked the earlier policy service and
-StarRocks to do and how far that got. They are never an authorization source:
+the retired engine to do and how far that got. They are never an authorization source:
 the engine decides every user-data read.
 
 Every change runs in the caller's actor-bound metadata transaction, names the

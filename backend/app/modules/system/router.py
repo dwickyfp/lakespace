@@ -3,7 +3,7 @@
 Endpoints under /api/v1/system:
   GET /info → how to reach LakeSpace (MySQL proxy host/port, version)
 
-Credentials are intentionally never returned: users are StarRocks users, and
+Credentials are intentionally never returned: users are LakeSpace users, and
 each client supplies its own username/password.
 """
 

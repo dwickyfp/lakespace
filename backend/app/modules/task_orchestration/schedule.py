@@ -1,12 +1,11 @@
 """Pure next-fire computation for LakeSpace's cron/interval scheduler.
 
-No I/O, no database, no Redis. StarRocks 4.1.1 has no cron and its ``START``
-literals are interpreted in the engine's session timezone, so LakeSpace owns both the
-cron parser and the tick. Every computation here is done against an explicit
-IANA timezone carried by the task — UTC is never assumed.
+No I/O, no database, no Redis. LakeSpace owns both the cron parser and the
+tick. Every computation here is done against an explicit IANA timezone
+carried by the task — UTC is never assumed.
 
 ``croniter`` (MIT) supplies the cron arithmetic; the interval form is parsed by
-LakeSpace because ``SCHEDULE EVERY(INTERVAL …)`` is a StarRocks-shaped expression,
+LakeSpace because ``SCHEDULE EVERY(INTERVAL …)`` is an interval expression,
 not a cron expression.
 """
 
@@ -70,7 +69,7 @@ class Interval:
 def _parse_offset(name: str) -> timezone | None:
     """Return the fixed-offset ``timezone`` for ``[+-]HH:MM``, else ``None``.
 
-    StarRocks accepts offset session zones (``SET time_zone='+07:00'``), so
+    An engine session zone may be a fixed offset, so
     ``@@time_zone`` may report a numeric offset rather than an IANA key. A fixed
     ``timezone`` is the right representation for those: it carries no DST rules,
     which matches what the engine itself does with an offset.
@@ -93,10 +92,9 @@ def resolve_timezone(name: str) -> ZoneInfo | timezone:
     """Return a zone for ``name`` or raise ``ScheduleError``.
 
     Accepts an IANA name (``Asia/Jakarta``) primarily, and also the numeric
-    offset form StarRocks reports for offset session zones (``+07:00``). An
-    explicit timezone is mandatory: StarRocks interprets ``START`` literals in
-    the session timezone, so silently defaulting to UTC would fire tasks at the
-    wrong wall-clock moment.
+    offset form an engine reports for offset session zones (``+07:00``). An
+    explicit timezone is mandatory: silently defaulting to UTC would fire tasks
+    at the wrong wall-clock moment.
     """
     if not name or not name.strip():
         raise ScheduleError("task timezone is required and must be an IANA name")
@@ -114,7 +112,7 @@ def engine_timezone_matches(configured: str, engine_reported: str) -> bool:
     """Whether ``configured`` and the engine's ``@@time_zone`` mean the same zone.
 
     ``resolve_timezone`` already accepts both an IANA key and the numeric offset
-    StarRocks reports for offset session zones, so the comparison is done on the
+    an engine reports for offset session zones, so the comparison is done on the
     instant in question rather than on the spelling: the engine may report
     ``+07:00`` for a session the override names ``Asia/Jakarta`` (and vice versa),
     and refusing to start over a synonym would be a false alarm. A genuinely

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from app.common.sql_guard import split_sql_statements, strip_sql_comments
 
 #: Role assignment, e.g. ``SET ROLE ACCOUNTADMIN`` / ``SET ROLE 'analyst'``.
-#: StarRocks spells this without an ``=``, so it needs its own rule.
+#: It is spelled without an ``=``, so it needs its own rule.
 _SET_ROLE = re.compile(
     r"^\s*SET\s+ROLE\s+(?:TO\s+)?(?P<role>.+?)\s*;?\s*$",
     re.IGNORECASE,
@@ -462,8 +462,8 @@ async def gateway_stage_names(
 def _skip_single_quoted(statement: str, start: int) -> int:
     """Index just past a single-quoted literal that starts at ``start``.
 
-    Handles the doubled-quote escape (``'it''s'``) and a backslash escape, since
-    StarRocks accepts both by default.
+    Handles the doubled-quote escape (``'it''s'``) and a backslash escape, as
+    MySQL clients write both.
     """
     index = start + 1
     length = len(statement)
@@ -549,8 +549,8 @@ _CATALOG_SWITCH = re.compile(
 def connect_database(name: str | None) -> str | None:
     """The database a handshake's database field selects, or ``None``.
 
-    StarRocks clients send ``catalog.`` to select a catalog without a
-    database (some SQL tools do so to browse schemas). For the
+    Some SQL tools send ``catalog.`` to select a catalog without a
+    database, to browse schemas. For the
     default catalog that is the same as no database; re-selecting it as a
     database name would fail every later statement.
     """
@@ -572,7 +572,7 @@ def external_catalog(database: str | None) -> str | None:
 def parse_use_statement(statement: str) -> str | None:
     """Return the target of ``USE <db>`` or ``USE <catalog>.<db>``, or ``None``.
 
-    The qualified form is StarRocks' ``catalog.database`` and is kept whole:
+    The qualified form ``catalog.database`` is kept whole:
     the proxy re-selects this value before every statement, and the engine's
     database selection resolves ``catalog.database`` itself. Recording only the
     first segment selected a database named after the catalog and broke every
@@ -751,10 +751,10 @@ def bind_placeholders(sql: str, literals: list[str]) -> str:
 
 
 def sql_literal(value) -> str:
-    """Render a Python value as a StarRocks SQL literal for parameter binding.
+    """Render a Python value as a SQL literal for parameter binding.
 
-    Strings escape both the quote and the backslash, which StarRocks treats as
-    an escape character, so a bound value can never end its literal early.
+    Strings escape both the quote and the backslash (an escape character on the
+    retired engine), so a bound value can never end its literal early.
     """
     import datetime
     import decimal

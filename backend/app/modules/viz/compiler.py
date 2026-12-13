@@ -1,4 +1,4 @@
-"""Compile a worksheet specification into one StarRocks SELECT.
+"""Compile a worksheet specification into one SELECT.
 
 The semantic query built from the shelves, marks card, filters and
 calculated fields becomes SQL for the engine. A view runs in this order,
@@ -100,7 +100,7 @@ class CompileError(ValueError):
 
 
 def quote_ident(name: str) -> str:
-    """Backtick-quote a StarRocks identifier, rejecting anything unquoteable."""
+    """Backtick-quote an identifier, rejecting anything unquoteable."""
     if not name or "\x00" in name:
         raise CompileError(f"Field name cannot be used in SQL: {name!r}")
     return f"`{name.replace('`', '``')}`"
@@ -109,8 +109,9 @@ def quote_ident(name: str) -> str:
 def quote_literal(value: str) -> str:
     """Single-quote a string literal.
 
-    StarRocks treats backslash as an escape inside literals, so backslashes
-    are doubled before quotes are: ``a\\' OR 1=1`` stays one literal.
+    Backslashes are doubled before quotes are, a rule from the retired
+    engine, where backslash was an escape inside literals: ``a\\' OR 1=1``
+    stays one literal.
     """
     if "\x00" in value:
         raise CompileError("Filter values cannot contain null bytes.")
@@ -207,7 +208,7 @@ def compile_worksheet(
     known_columns: list[str] | None = None,
     column_types: dict[str, DataType] | None = None,
 ) -> CompiledQuery:
-    """Compile the worksheet to one StarRocks SELECT.
+    """Compile the worksheet to one SELECT.
 
     ``known_columns``, when given, pins every referenced field to a real
     source column or calculated field; without it fields are still

@@ -1231,10 +1231,10 @@ async def test_a_pipe_create_is_decided_by_the_gateway_as_the_caller(lakespace) 
     )
     with pytest.raises(GatewayPipeError) as refused:
         await router.create_pipe(body, _studio_user())
-    assert "StarRocks pipe properties" not in str(refused.value)
+    assert "not LakeSpace pipe properties" not in str(refused.value)
     assert lakespace.opened == [("alice", "analyst", 3)]
     # A StarRocks property is refused by the app before any session opens.
-    with pytest.raises(GatewayPipeError, match="StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="not LakeSpace pipe properties"):
         await router.create_pipe(body.model_copy(update={"poll_interval": 30}), _studio_user())
     assert lakespace.opened == [("alice", "analyst", 3)]
 

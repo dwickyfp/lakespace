@@ -71,8 +71,7 @@ class ActingAs:
     ``role`` is the role the owner's work runs under, as the work records it;
     there is no fallback to the owner's default role. ``work`` is a typed
     reference, ``<kind>:<id>`` with a kind from ``WORK_KINDS``. An engine that
-    signs in by identity needs both and refuses without them; StarRocks
-    impersonates the owner and leaves the role to the session.
+    signs in by identity needs both and refuses without them.
     """
 
     owner: str

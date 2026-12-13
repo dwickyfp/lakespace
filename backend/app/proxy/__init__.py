@@ -3,7 +3,7 @@
 Any MySQL client — CLI, JDBC, Python driver, dbt — can connect to LakeSpace on
 ``PROXY_PORT`` (default 4406). The proxy:
 
-* authenticates against StarRocks (no second credential store),
+* authenticates against LakeSpace's user store (no second credential store),
 * routes every statement through ``QueryService``, so the ``@stage`` → ``FILES()``
   translation, the ACCOUNTADMIN guard, credential injection and the audit write
   all happen exactly as they do over HTTP,

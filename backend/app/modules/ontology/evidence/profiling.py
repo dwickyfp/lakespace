@@ -1,4 +1,4 @@
-"""Column profiles and value sketches, computed in StarRocks as the caller.
+"""Column profiles and value sketches, computed on the engine as the caller.
 
 A profile is a handful of numbers per column: rows, distinct values (HLL via
 ``approx_count_distinct``), non-null values and value lengths. A sketch is the

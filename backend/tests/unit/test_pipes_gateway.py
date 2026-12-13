@@ -192,7 +192,7 @@ async def test_the_api_creates_a_pipe_without_starrocks_defaults(engine) -> None
     created = await router.create_pipe(PipeCreate(**create_body()), user)
     assert created.name == "orders_pipe"
     assert engine.statements[0][0].startswith('CREATE PIPE "sales"."public"."orders_pipe"')
-    with pytest.raises(GatewayPipeError, match="poll_interval are StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="poll_interval are not LakeSpace pipe properties"):
         await router.create_pipe(PipeCreate(**create_body(poll_interval=30)), user)
 
 
@@ -200,7 +200,7 @@ async def test_the_api_creates_a_pipe_without_starrocks_defaults(engine) -> None
     "field,value", [("poll_interval", 30), ("batch_size", "10MB"), ("batch_files", 5)]
 )
 async def test_starrocks_pipe_properties_are_refused(engine, field, value) -> None:
-    with pytest.raises(GatewayPipeError, match="StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="not LakeSpace pipe properties"):
         await PipeService().create_pipe(create_body(**{field: value}), **CALLER)
     assert engine.statements == []
 

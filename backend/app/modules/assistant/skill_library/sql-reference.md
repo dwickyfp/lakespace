@@ -1,24 +1,22 @@
 ---
 name: sql-reference
 title: LakeSpace SQL reference and compatibility
-summary: Select the implemented LakeSpace or StarRocks 4.1 SQL family; search_knowledge provides exact syntax, examples and unsupported forms.
+summary: Select the implemented LakeSpace SQL family; search_knowledge provides exact syntax, examples and unsupported forms.
 triggers: sql, query, syntax, sintaks, select, join, cte, window, insert, update, delete, create, alter, drop, materialized, show, explain, database, catalog, function, grant
-source: app/sql_dialect/grammar/StarRocks.g4, app/modules/query/service.py, knowledge_library/sql-*.md
+source: app/modules/assistant/lakespace_grammar.ebnf, app/modules/query/service.py, knowledge_library/sql-*.md
 ---
 
 # LakeSpace SQL reference
 
-LakeSpace speaks StarRocks 4.1 SQL plus explicitly implemented LakeSpace extensions.
+LakeSpace speaks LakeSpace SQL, the dialect the LakeSpace engine parses.
 Snowflake examples are workflow inspiration, not a compatible SQL grammar.
 Use search_knowledge for the relevant SQL topic before drafting an unfamiliar
 statement. Do not guess syntax from its name.
 
 For any native statement or clause beyond the examples, search_knowledge accepts
-`syntax:CREATE TABLE`, `syntax:SHOW RESOURCE GROUP`, or an exact grammar rule
-such as `syntax:createTableStatement`. On StarRocks this reads the StarRocks
-4.1.4 grammar packaged with LakeSpace; on the LakeSpace engine it reads the LakeSpace
-SQL grammar, whose rules are named like `create_table`. Follow referenced rule
-names when needed. It covers
+`syntax:CREATE TABLE`, `syntax:SHOW GRANTS`, or an exact grammar rule
+such as `syntax:create_table`. This reads the LakeSpace SQL grammar packaged
+with LakeSpace. Follow referenced rule names when needed. It covers
 the entire packaged grammar, but does not prove runtime support, installed
 functions, object types or permissions. Run validate_sql on the completed draft;
 if invalid, repair it and check again before answering.

@@ -2,8 +2,7 @@
 
 LakeSpace's PostgreSQL user store checks passwords and holds role
 assignments (ADR-003 D3, ``auth/user_store.py``), and the gateway confirms
-each identity by assertion before a session is used. Nothing here connects
-to StarRocks.
+each identity by assertion before a session is used.
 """
 
 import logging

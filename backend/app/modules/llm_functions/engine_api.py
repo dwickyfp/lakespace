@@ -6,9 +6,8 @@ of rows of ``AI_COMPLETE``, ``AI_SENTIMENT``, ``AI_CLASSIFY``,
 user, active role and query ID of the statement that called it, and answers
 one value per row with the tokens spent.
 
-Why: on StarRocks the functions were global UDFs that reached the provider
-from the engine with a token in the function body, and the engine never said
-who ran the SQL. The gateway now asks this service instead. The provider
+Why: the gateway asks this service rather than reaching the provider
+itself, and says who ran the SQL. The provider
 configuration administrators choose in LakeStudio (the function's selected
 alias, its model, prompt and parameters), the provider key and the usage
 metering stay here; the engine holds only this API's address and the
@@ -17,8 +16,8 @@ in flight and time itself.
 
 How: the caller is the gateway, checked like every internal endpoint (a
 loopback or trusted peer, and the internal token, here presented in
-``X-LakeSpace-Internal-Token``). The rows are rendered into the same prompts
-as the StarRocks function bodies (the alias's own system prompt when it has
+``X-LakeSpace-Internal-Token``). The rows are rendered into the function's
+prompt template (the alias's own system prompt when it has
 one), sent through :meth:`LLMGateway.send` so they share its concurrency
 slots, timeout and metering, and answered in order. A function without a
 selected alias is ``404``. A function whose alias, model or provider an
@@ -98,7 +97,7 @@ def require_gateway_caller(request: Request) -> None:
 
 
 def render_prompt(function_type: str, system_prompt: str | None, args: list[str]) -> str:
-    """The prompt for one row, as the StarRocks function body built it.
+    """The prompt for one row, from the function's prompt template.
 
     Arguments are inserted with plain replacement, never formatting, so a row
     that holds braces is sent as written.
@@ -275,7 +274,7 @@ async def answer_rows(function_type: str, batch: FunctionRows) -> JSONResponse:
     try:
         resolved: Resolution = await llm_gateway.resolve(str(alias["id"]))
     except GatewayRefusal as refusal:
-        # The resolution speaks the StarRocks gateway's language: 401 is an
+        # The LLM gateway's resolution statuses: 401 is an
         # alias that no longer resolves, 503 a provider without an endpoint
         # or key. Anything else keeps its status and fixed message.
         if refusal.status_code == 401:

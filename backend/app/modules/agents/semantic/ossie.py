@@ -41,9 +41,9 @@ _KNOWN_UNSUPPORTED = {
     ),
 }
 
-#: Expression dialects LakeSpace can compile to StarRocks. ANSI_SQL is the safe
-#: common denominator; StarRocks-specific dialect text is not itself an Ossie
-#: dialect, so a model should express metrics in ANSI_SQL.
+#: Expression dialects LakeSpace can compile. ANSI_SQL is the safe common
+#: denominator; engine-specific dialect text is not itself an Ossie dialect,
+#: so a model should express metrics in ANSI_SQL.
 _PREFERRED_DIALECTS = ("ANSI_SQL",)
 
 

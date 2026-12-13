@@ -14,9 +14,8 @@ in ``app.core.deps`` so that adding it does not drag that module's pre-existing
 ruff baseline into a changed-files lint diff, and so the granted-vs-active
 distinction has one obvious home.
 
-``require_role`` keeps its granted-roles semantics deliberately: the
-user-administration module gates on grants because it talks to StarRocks as
-``root`` rather than as the caller, and documents that behaviour.
+``require_role`` keeps its granted-roles semantics deliberately for the
+callers that gate on grants rather than on the active role.
 """
 
 from typing import Annotated

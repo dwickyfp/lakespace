@@ -865,7 +865,7 @@ def _custom_tool_row(row: list[Any]) -> dict:
 
 
 def _dump(value: Any) -> str:
-    """Serialise a JSON column value. StarRocks accepts a JSON string literal."""
+    """Serialise a JSON column value as a JSON string."""
     return json.dumps(value, separators=(",", ":"))
 
 

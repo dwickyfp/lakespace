@@ -3,8 +3,7 @@
 Each entry declares how a function type-checks (arity, parameter kinds,
 return type), which evaluation level it belongs to (row, aggregate or table
 calculation), and the documentation the Studio formula editor shows. SQL
-lowering lives in :mod:`app.modules.viz.calc.lower`; every function there
-maps onto StarRocks built-ins verified against the pinned engine.
+lowering lives in :mod:`app.modules.viz.calc.lower`.
 """
 
 from __future__ import annotations
@@ -14,9 +13,8 @@ from typing import Literal
 
 FunctionKind = Literal["row", "aggregate", "table"]
 
-#: Parameter kinds. ``date`` accepts dates, datetimes and date-shaped text
-#: (StarRocks casts text implicitly in date functions); ``part``/``int``/
-#: ``direction`` must be constants.
+#: Parameter kinds. ``date`` accepts dates, datetimes and date-shaped text;
+#: ``part``/``int``/``direction`` must be constants.
 ParamKind = Literal["number", "string", "date", "boolean", "any", "part", "int", "direction"]
 
 #: Return rules: a data type, ``arg:N`` (the type of argument N) or

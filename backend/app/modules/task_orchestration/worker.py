@@ -73,8 +73,8 @@ def task_scope(task: dict[str, Any]) -> tuple[str | None, str | None]:
     On the LakeSpace engine a task the app scheduler kept through the W5
     cutover carries the LakeSpace database and schema its translated body
     runs in (``handler_config.gateway_scope``, written by the task transfer's
-    ``rewrite-bodies``); its stored names stay the StarRocks ones, which its
-    graph is keyed by.
+    ``rewrite-bodies``); its stored names stay the ones it was created with on
+    the retired engine, which its graph is keyed by.
     """
 
     config = task.get("handler_config")

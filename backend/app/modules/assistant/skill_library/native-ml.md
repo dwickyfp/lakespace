@@ -10,7 +10,7 @@ audience: assistant, agents
 # Native ML
 
 Use LakeSpace's ML runtime for numerical ML work. Do not imitate a model result with
-prose, hand-written scores, or arbitrary SQL. Keep the user's StarRocks identity,
+prose, hand-written scores, or arbitrary SQL. Keep the user's LakeSpace identity,
 database, schema, and role as the security boundary.
 
 ## Choose the surface

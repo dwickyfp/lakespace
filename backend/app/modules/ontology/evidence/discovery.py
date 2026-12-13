@@ -238,8 +238,7 @@ async def _join_pairs(statements: list[tuple[str, str | None]]) -> list[list[Joi
     """The join pairs of each ``(sql, default database)``; a statement that does not parse has none.
 
     On the LakeSpace engine the gateway's ``AnalyzeJoins`` reads them as the
-    syntax analysis service: only syntax is read, nothing is bound. StarRocks
-    keeps the app grammar until W5 step 11.
+    syntax analysis service: only syntax is read, nothing is bound.
     """
 
     if not statements:

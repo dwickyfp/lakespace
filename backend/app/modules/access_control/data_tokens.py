@@ -101,8 +101,7 @@ class TokenSession:
     security_context_version: int
     encrypted_password: str
     #: A background run's session: the owner under the run's role, with no
-    #: password. StarRocks reaches it through the worker account's
-    #: impersonation; the gateway engine through a signed run grant.
+    #: password. The gateway engine opens it through a signed run grant.
     delegated: bool = False
     #: The run a delegated session belongs to (its sandbox runtime), if named.
     run: str = ""
@@ -222,9 +221,8 @@ async def create_delegated_session(
     """Record a background run's session as ``username`` under ``active_role``.
 
     Returns its session id (``delegated:<id>``). The proxy opens such a session
-    without a password: on StarRocks through the worker account's
-    impersonation, on the gateway engine through a run grant signed here for
-    ``run`` (the run's sandbox runtime), which expires after ``ttl``. The
+    without a password, through a run grant signed here for ``run`` (the
+    run's sandbox runtime), which expires after ``ttl``. The
     caller has already established that the run may act as this principal.
     """
     from app.modules.access_control.run_delegation import GrantRefused, sign_grant

@@ -3,7 +3,7 @@
 Two process-wide secrets back LakeSpace's credential storage:
 
 * ``SECRET_KEY`` — signs JWT session tokens (``app.core.security``).
-* ``FERNET_KEY`` — encrypts StarRocks passwords and stored API keys
+* ``FERNET_KEY`` — encrypts stored passwords and API keys
   (``app.core.security`` and ``app.common.crypto``).
 
 Both previously had fail-open defaults: an unset ``FERNET_KEY`` silently became

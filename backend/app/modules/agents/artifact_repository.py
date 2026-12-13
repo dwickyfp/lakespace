@@ -2,7 +2,7 @@
 
 An artifact stores presentation metadata and the redacted statement needed to
 rebuild it. Query rows are deliberately absent from the table: opening an
-artifact re-executes under the caller's current StarRocks session, so both
+artifact re-executes under the caller's current engine session, so both
 data and RBAC remain current.
 
 Studio artifacts are historical: nothing creates them any more, and native

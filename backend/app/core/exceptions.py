@@ -144,7 +144,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: LakeSpaceException
     ) -> "SanitizingJSONResponse":
         # Deliberately *not* a plain ``JSONResponse``: ``exc.message`` can carry
-        # an engine error that echoes the statement StarRocks rejected, and for
+        # an engine error that echoes the statement the engine rejected, and for
         # a ``@stage`` query that statement has the injected storage credentials
         # in it. ``SanitizingJSONResponse`` reruns the same value-only,
         # fail-closed redaction the success path uses, so this handler — which
@@ -171,7 +171,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         # handler renders with a plain ``JSONResponse``, so a module that
         # surfaces a service error as ``raise HTTPException(400, detail=str(exc))``
         # bypasses ``SanitizingJSONResponse`` entirely. ``detail`` is routinely
-        # the engine's own error text, and StarRocks echoes the rejected
+        # the engine's own error text, which can echo the rejected
         # statement in it — for a repository/catalog statement that text carries
         # the storage keys. Registering this handler applies the same
         # fail-closed value-only redaction to every ``HTTPException`` in the

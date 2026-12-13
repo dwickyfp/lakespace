@@ -124,7 +124,7 @@ class Budget(Model):
     max_memory_bytes: int = Field(default=536870912, ge=1048576, le=2147483648)
     repetitions: int = Field(default=30, ge=30, le=100)
     warmups: int = Field(default=3, ge=3, le=10)
-    #: Recorded by enrollments made while StarRocks resource groups existed.
+    #: Recorded by enrollments made on the retired engine's resource groups.
     #: The LakeSpace engine has none, so nothing reads it.
     resource_group: str = Field(default="default", min_length=1, max_length=128)
 

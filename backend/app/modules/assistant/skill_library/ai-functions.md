@@ -8,10 +8,10 @@ source: docs/sql_docs/05-ai-functions.md, docs/sql_docs/11-query-catalog.md
 
 # Skill: ai-functions
 
-Seven `AI_*` functions are StarRocks global UDFs wrapping the engine's
-`ai_query(VARCHAR, JSON)`. They run in the engine and are configured by a
-provider alias. If no alias is set, the UDF returns an error **string** rather
-than failing as "function not found".
+Seven `AI_*` functions run in the LakeSpace engine, which asks LakeSpace to
+answer each batch of rows. They are configured by a provider alias. If no
+alias is set, or its model or provider is turned off, the statement fails
+with that reason.
 
 ## Signatures
 

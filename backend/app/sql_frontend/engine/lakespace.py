@@ -89,7 +89,7 @@ _ROW_STATEMENTS = frozenset(
         "LIST", "GET",
     }
 )
-#: Rows handed to a row sink per call, as the StarRocks executor does.
+#: Rows handed to a row sink per call.
 _SINK_BATCH_ROWS = 1000
 
 
@@ -275,7 +275,8 @@ class LakeSpaceSession:
         "_caller", "_database", "_gateway", "_principal", "_reopen", "_role", "sandbox_database",
     )
 
-    #: Tells a port session from a raw driver connection (see ``starrocks.py``).
+    #: Tells a port session from a raw driver connection
+    #: (see ``app.modules.query.repository``).
     is_engine_session = True
 
     def __init__(

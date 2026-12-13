@@ -15,7 +15,7 @@ It owns three things the spec makes non-negotiable:
 * **Serialized tool calls** — one at a time per turn, so partial state cannot
   interleave.
 
-What this module does **not** do: touch StarRocks, hold credentials, or build
+What this module does **not** do: touch the engine, hold credentials, or build
 SQL. Stage C's tool owns execution and the redaction boundary.
 """
 
@@ -6324,7 +6324,7 @@ Evidence and execution:
 - Never bypass protected operations, including `DROP ROLE ACCOUNTADMIN`,
   revoking or altering ACCOUNTADMIN, root, or built-in LakeSpace functions. Adding
   policy store grants for ACCOUNTADMIN is allowed. Keep the role the user
-  requested; do not substitute a new role. Preserve `@stage` and StarRocks syntax.
+  requested; do not substitute a new role. Preserve `@stage` and LakeSpace syntax.
 - Terminal policy, authorization, consent, and secret failures are not retried.
   Follow LakeSpace's one focused repair instruction only for a recoverable failure.
 

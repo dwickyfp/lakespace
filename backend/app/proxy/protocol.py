@@ -2,7 +2,7 @@
 
 This module is deliberately engine-free and socket-free: every function takes
 and returns ``bytes``. That is what lets the proxy's protocol layer be tested
-without StarRocks, without MinIO and without a network — see
+without an engine, without MinIO and without a network — see
 ``tests/unit/test_mysql_proxy_protocol.py``.
 
 Scope is exactly the subset the proxy needs:
@@ -58,21 +58,19 @@ CLIENT_DEPRECATE_EOF = 1 << 24
 
 #: What LakeSpace advertises in its handshake.
 #:
-#: Every bit here is a claim the proxy actually honours, and the set mirrors
-#: what StarRocks itself advertises (measured: ``0x38820c``) rather than what is
+#: Every bit here is a claim the proxy actually honours, rather than what is
 #: theoretically supportable. Two exclusions carry real weight:
 #:
 #: * ``CLIENT_DEPRECATE_EOF`` is **not** advertised. Advertising it makes the
-#:   server responsible for OK-terminated result sets, and StarRocks terminates
+#:   server responsible for OK-terminated result sets, and the proxy terminates
 #:   with classic EOF packets. A client that negotiated the flag and then
 #:   received EOF reads it as a protocol violation and drops the connection —
 #:   which is exactly what the ``mysql`` 8.0.46 CLI did against an earlier
 #:   revision of this file. Not offering the capability keeps both sides in EOF
-#:   mode, which is the mode the engine is in.
-#: * ``CLIENT_SSL`` is **not** advertised here: the StarRocks relay speaks
-#:   plaintext and must not let a client believe it can upgrade mid-handshake.
-#:   The gateway engine login (``app/proxy/engine_login.py``) adds it, because it
-#:   accepts TLS connections only.
+#:   mode.
+#: * ``CLIENT_SSL`` is **not** part of this base set. The login
+#:   (``app/proxy/engine_login.py``) adds it, because it accepts TLS
+#:   connections only.
 SERVER_CAPABILITIES = (
     CLIENT_LONG_PASSWORD
     | CLIENT_FOUND_ROWS
@@ -106,13 +104,10 @@ SERVER_MORE_RESULTS_EXISTS = 1 << 3
 
 #: Status flags the proxy reports.
 #:
-#: ``SERVER_STATUS_NO_BACKSLASH_ESCAPES`` would tell the client that ``\`` is an
-#: ordinary character in string literals, and the client then stops escaping it.
-#: StarRocks itself reports only autocommit (measured: its post-login OK packet
-#: carries status ``0x0000``, i.e. not even the autocommit bit), so advertising
-#: the no-backslash flag would describe a server the client is not talking to.
-#: Autocommit alone is what both StarRocks and MySQL report on a healthy
-#: connection and it is the only flag the proxy depends on.
+#: Autocommit alone is what MySQL reports on a healthy connection, and it is
+#: the only flag the proxy depends on. ``SERVER_STATUS_NO_BACKSLASH_ESCAPES``,
+#: which tells the client that ``\`` is an ordinary character in string
+#: literals so the client stops escaping it, is not reported.
 DEFAULT_SERVER_STATUS = SERVER_STATUS_AUTOCOMMIT
 
 # ── Command bytes ─────────────────────────────────────────────────────────
