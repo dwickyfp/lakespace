@@ -3215,18 +3215,23 @@ impl TableDdl for IcebergDdl {
             )
             .with_hint("drop or rename the schema that holds the name first")
         };
+        // A live schema of the name refuses first, as UNDROP TABLE does,
+        // whether or not a dropped one is restorable.
+        let ns = NamespaceIdent::new(schema.to_owned());
+        match writer.catalog.namespace_exists(&ns).await {
+            Ok(false) => {}
+            Ok(true) => return Err(taken()),
+            Err(_) => return Err(unavailable("read the schema")),
+        }
+        if writer.objects.schema(database, schema).await?.is_some() {
+            return Err(taken());
+        }
         let Some((record, members)) = writer.objects.dropped_schema(database, schema).await? else {
             return Err(gone());
         };
         match crate::clones::restorable_until(&writer.objects, &record).await? {
             Some(until) if std::time::SystemTime::now() < until => {}
             _ => return Err(gone()),
-        }
-        let ns = NamespaceIdent::new(schema.to_owned());
-        match writer.catalog.namespace_exists(&ns).await {
-            Ok(false) => {}
-            Ok(true) => return Err(taken()),
-            Err(_) => return Err(unavailable("read the schema")),
         }
         // The schema's record first: it holds the name.
         let restored = match writer
