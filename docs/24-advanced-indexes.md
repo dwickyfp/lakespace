@@ -30,15 +30,4 @@ statements, and there is no full-text search predicate.
 
 ## Index API
 
-`/api/v1/indexes` (`backend/app/modules/indexes/router.py`) is still
-mounted, but it builds StarRocks DDL, so on LakeSpace:
-
-| Method | Path | On LakeSpace |
-|--------|------|--------------|
-| `POST` | `/api/v1/indexes/create` | `501` *This operation is not available on LakeSpace; run the SQL in a worksheet* |
-| `POST` | `/api/v1/indexes/drop` | `501`, as above |
-| `GET`  | `/api/v1/indexes/{database}/{table}` | `501`, as above |
-| `POST` | `/api/v1/indexes/validate-predicate` | Checks a `MATCH*` predicate shape only; the gateway does not run such a predicate |
-| `GET`  | `/api/v1/indexes/capabilities` | Still reports the StarRocks preconditions and values; they do not apply to LakeSpace |
-
-No index management page exists in the Console.
+There is no index API and no index management page in the Console.

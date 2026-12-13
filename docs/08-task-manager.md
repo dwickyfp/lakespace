@@ -25,8 +25,7 @@ gateway. Both kinds appear on the **Tasks** page.
 > `information_schema.tasks` / `task_runs`, the FE task configs
 > (`task_runs_concurrency`, `task_runs_ttl_second`, …), auto-pause after
 > consecutive failures, and one-shot native tasks per graph node are gone.
-> The native `/api/v1/tasks` route still exists but answers `501` ("not
-> available on LakeSpace; run the SQL in a worksheet"). The app's earlier
+> The native `/api/v1/tasks` route was removed with them. The app's earlier
 > Snowflake-style spellings (`SCHEDULE = 'USING CRON …'`, `OVERLAP_POLICY`,
 > `FINALIZE`, `SYSTEM$STREAM_HAS_DATA`) are not LakeSpace SQL; use the forms
 > below.

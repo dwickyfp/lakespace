@@ -19,8 +19,6 @@ services:
       PROXY_ENABLED: "false"
       # lakespace-worker trains models, so no API process holds a training run.
       ML_TRAINING_EXECUTOR: worker
-      # AI_* calls from the engine go straight to the query tier.
-      LLM_GATEWAY_URL: ${LLM_GATEWAY_URL:-http://lakespace-query:8000}
     ports: !override []
     healthcheck: &lakespace-ready
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).read()"]

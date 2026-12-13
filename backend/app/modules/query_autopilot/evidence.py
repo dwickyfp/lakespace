@@ -89,7 +89,7 @@ class EvidenceCollector:
 
         ``statement`` is ``None`` when the selected engine has no statement
         for this evidence; it is then recorded as unsupported and nothing is
-        sent. ``summarize`` replaces the StarRocks summary of ``kind``.
+        sent. ``summarize`` turns the gateway's rows into the summary of ``kind``.
         """
         identifier = str(uuid4())
         now = utcnow()
@@ -158,14 +158,6 @@ class EvidenceCollector:
                 summary = summarize(result.columns, result.rows)
             elif kind == "plan":
                 summary = structured_plan(text)
-            elif kind == "analyzed_profile":
-                from app.modules.query_autopilot.profile import analyzed_profile_summary
-
-                summary = analyzed_profile_summary(text, query_id=query_ids[0])
-            elif kind == "profile":
-                from app.modules.query_autopilot.profile import profile_summary
-
-                summary = profile_summary(text)
             elif kind == "statistics":
                 from app.modules.query_autopilot.statistics_evidence import statistics_summary
 

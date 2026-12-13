@@ -24,7 +24,6 @@ import pytest
 from app.modules.task_orchestration.credentials import (
     CredentialUnavailable,
     OwnerCredentialProvider,
-    StaticCredentialProvider,
 )
 from app.modules.task_orchestration.dag import GraphState, NodeState
 from app.modules.task_orchestration.execution import (
@@ -264,7 +263,7 @@ class RecordingExecutor(DelegateExecutor):
         when_error_for: set[str] | None = None,
         delay: float = 0.0,
     ) -> None:
-        super().__init__(StaticCredentialProvider({}))
+        super().__init__(_DenyProvider())
         self.submissions: list[tuple[TaskSpec, str]] = []
         self.fail_for = fail_for or set()
         self.when_false_for = when_false_for or set()
@@ -730,9 +729,3 @@ class TestCredentialInvisible:
         serialized = str(job).lower()
         for bad in ("password", "secret", "token"):
             assert bad not in serialized
-
-    async def test_static_provider_never_leaks_the_password_in_its_error(self):
-        provider = StaticCredentialProvider({})
-        with pytest.raises(CredentialUnavailable) as exc:
-            await provider.password_for("nobody")
-        assert "nobody" in str(exc.value)

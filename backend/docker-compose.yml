@@ -20,8 +20,9 @@ services:
       retries: 10
     networks:
       lakespace:
-        # backend/app/core/config.py (to_docker_endpoint) still names the
-        # in-network storage host `minio`; drop this alias when it moves.
+        # Lake configs name the in-network storage host `minio`
+        # (backend/app/core/config.py _resolve_endpoint); drop this alias
+        # when they move.
         aliases: [minio]
 
   redis:

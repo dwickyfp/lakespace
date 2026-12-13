@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-from app.common.sql_guard import redact_sql_credentials
 from app.modules.catalog.connectors import connector_for
 from app.modules.catalog.errors import CatalogError
 from app.modules.catalog.schemas import ExternalCatalogAlter
@@ -35,7 +34,6 @@ def test_iceberg_endpoint_keeps_uri_and_storage_options():
     }
     https = source.parse_endpoint("https://catalog.example.com/api/catalog")
     assert https.port == 443 and https.options == {"scheme": "https", "path": "/api/catalog"}
-    assert source.catalog_uri(https) == "https://catalog.example.com:443/api/catalog"
     assert source.parse_endpoint("iceberg-rest").port == 8181
 
 
@@ -58,30 +56,6 @@ def test_iceberg_endpoint_keeps_uri_and_storage_options():
 def test_iceberg_endpoint_refuses_credentials_and_bad_values(value):
     with pytest.raises(CatalogError):
         source_for("iceberg").parse_endpoint(value)
-
-
-def test_iceberg_catalog_sql_carries_the_storage_keys_only_for_the_engine():
-    source = source_for("iceberg")
-    endpoint = source.parse_endpoint(
-        "http://iceberg-rest:8181?s3_endpoint=http://minio:9000&warehouse=s3://lake/w"
-    )
-    sql = source.build_catalog_sql(
-        "lake", endpoint, KEYS, comment="Lake",
-        properties={"enable_iceberg_metadata_cache": "false"},
-    )
-    assert sql.startswith("CREATE EXTERNAL CATALOG lake COMMENT 'Lake' PROPERTIES (")
-    for expected in (
-        "'type' = 'iceberg'", "'iceberg.catalog.type' = 'rest'",
-        "'iceberg.catalog.uri' = 'http://iceberg-rest:8181'",
-        "'iceberg.catalog.warehouse' = 's3://lake/w'",
-        "'aws.s3.endpoint' = 'http://minio:9000'",
-        "'aws.s3.enable_path_style_access' = 'true'", "'aws.s3.region' = 'us-east-1'",
-        "'aws.s3.access_key' = 'AKIAEXAMPLE'", "'enable_iceberg_metadata_cache' = 'false'",
-    ):
-        assert expected in sql
-    # The secret is escaped for the engine and redacted everywhere else.
-    assert "'aws.s3.secret_key' = 'S3cr3t\\\\''key'" in sql
-    assert "S3cr3t" not in redact_sql_credentials(sql)
 
 
 @pytest.mark.parametrize(

@@ -59,8 +59,6 @@ services:
       FERNET_KEY: ${LAKESPACE_FERNET_KEY:?set LAKESPACE_FERNET_KEY in docker/.env}
       LAKESPACE_CONFIG_PATH: /opt/lakespace/config/lakespace.yaml
       PROXY_ENABLED: "true"
-      # Where the engine's backends reach the AI_* gateway.
-      LLM_GATEWAY_URL: ${LLM_GATEWAY_URL:-http://lakespace-backend:8000}
       # A provider endpoint on localhost means the host machine, not this container.
       AI_PROVIDER_LOOPBACK_HOST: ${AI_PROVIDER_LOOPBACK_HOST:-host.docker.internal}
       # Scheduled workloads run as their owner through this account's
@@ -230,9 +228,9 @@ services:
       retries: 10
     networks:
       lakespace:
-        # backend/app/core/config.py (to_docker_endpoint, used by the
-        # migration service) still names the in-network storage host
-        # `minio`; drop this alias when that code moves to `object-store`.
+        # Lake configs name the in-network storage host `minio`
+        # (backend/app/core/config.py _resolve_endpoint); drop this alias
+        # when they move to `object-store`.
         aliases: [minio]
 
   # ── Object store init (auto-create buckets + service account) ─────

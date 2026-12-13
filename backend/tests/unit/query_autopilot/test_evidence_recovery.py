@@ -1,5 +1,4 @@
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
@@ -7,47 +6,9 @@ from app.modules.query_autopilot.enrichment import measured_facts
 from app.modules.query_autopilot.evidence import structured_plan
 from app.modules.query_autopilot.jobs import exclusive
 from app.modules.query_autopilot.models import Evidence, utcnow
-from app.modules.query_autopilot.profile import analyzed_profile_summary, profile_summary
 from app.modules.query_autopilot.statistics_evidence import statistics_summary
 from tests.unit.query_autopilot.test_service import MemoryRepository
 from tests.unit.single_engine import starrocks_path
-
-FIXTURES = Path(__file__).parents[2] / "fixtures" / "query_autopilot"
-
-
-def test_pinned_profiles_bind_cardinality_to_the_actual_engine_execution():
-    raw = (FIXTURES / "analyzed-profile.txt").read_text()
-    summary = analyzed_profile_summary(raw, query_id="00000000-0000-0000-0000-000000000001")
-    assert summary["query_id_verified"]
-    assert len(summary["operators"]) == 2
-    assert summary["operators"][1]["actual_rows"] == 50000
-    assert summary["operators"][1]["estimated_rows"] == 50000
-    with pytest.raises(ValueError, match="identity_mismatch"):
-        analyzed_profile_summary(raw, query_id="different-query")
-    profile = profile_summary((FIXTURES / "profile.txt").read_text())
-    assert profile["facts"]["cpu_ms"] == 15.535
-    assert profile["facts"]["execution_ms"] == 54.133
-    assert profile["facts"]["peak_memory_bytes"] > 350000
-    assert profile["facts"]["spill_bytes"] == 0
-
-
-def test_pinned_profile_exact_counts_and_frontend_pending_are_not_pipeline_waits():
-    summary = profile_summary("""  Planner:
-     - -- Pending[1] 2s471ms
-  Execution:
-     - QueryExecutionWallTime: 5s767ms
-     - RawRowsRead: 50.000K (50001)
-     - NumSentRows: 1
-     - PendingTime: 99s
-     - InputEmptyTime: 99s
-""")
-    assert summary["facts"] == {
-        "queue_ms": 2471,
-        "execution_ms": 5767,
-        "scanned_rows": 50001,
-        "output_rows": 1,
-    }
-    assert profile_summary("- -- Pending[2] 2s\n- PendingTime: 10s")["facts"] == {}
 
 
 def test_plan_hash_tracks_shape_and_distribution_separately_from_estimates():
@@ -353,12 +314,6 @@ def test_skew_requires_multiple_instances_of_the_same_operator():
     assert Detector.OPERATOR_SKEW not in {
         f.detector for f in detect(replace(facts, operator_instance_count=0), Policy())
     }
-    unrelated = profile_summary("""SCAN (plan_node_id=1):
- - OperatorTotalTime: 2s
-AGGREGATE (plan_node_id=2):
- - OperatorTotalTime: 1ms
-""")
-    assert "max_operator_ms" not in unrelated["facts"]
 
 
 @pytest.mark.parametrize("reason,expected", [

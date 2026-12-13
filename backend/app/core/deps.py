@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.common import roles
 from app.core.console_query_session import console_identity
-from app.core.exceptions import InsufficientRoleError, LakeSpaceException, SessionExpiredError
+from app.core.exceptions import InsufficientRoleError, SessionExpiredError
 from app.core.metadata_actor import bind_request_actor
 from app.core.redis import session_store
 from app.core.security import decode_token, session_password
@@ -122,17 +122,3 @@ async def get_user_connection(user: Annotated[dict, Depends(get_current_user)]):
     ) as session:
         yield session
     return
-
-
-async def get_starrocks_user_connection(user: Annotated[dict, Depends(get_current_user)]):
-    """The caller's own session for routes whose SQL is StarRocks syntax.
-
-    Backticked names, ``DISTRIBUTED BY``, ``SET ROLE``, StarRocks indexes,
-    Java UDFs and ``SUBMIT TASK`` have no LakeSpace form, so on the gateway
-    engine these routes answer 501 before any session opens instead of
-    sending StarRocks SQL to it.
-    """
-    raise LakeSpaceException(
-        "This operation is not available on LakeSpace; run the SQL in a worksheet",
-        status_code=501,
-    )

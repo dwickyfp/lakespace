@@ -1,27 +1,14 @@
-"""Object Browser service — tree navigation + detail views.
+"""Object Browser service: the worksheet's database, schema and object tree.
 
-Orchestrates metadata queries for the Snowsight-style sidebar:
-  Catalog → Database → Schema → Tables/Views/MVs
+Every listing is one ``GetTables`` call on the caller's own gateway session,
+so it shows what the session's active role may read:
+  Database → Schema → Tables/Views
 """
 
 from typing import Any
 
 from app.core.exceptions import InsufficientRoleError, StarRocksError
 from app.modules.explorer.repository import caller_metadata
-from app.modules.objects.repository import ObjectRepository
-from app.modules.stages.access import StageAccessDenied
-from app.modules.stages.service import caller_actor, discover_stages
-
-
-async def _stage_identities(
-    database: str, username: str, role: str | None, *, schema: str | None = None,
-) -> list[dict]:
-    """Stage ids and names in ``database`` (no payload); none without an active role."""
-    try:
-        actor = caller_actor(username, role)
-    except StageAccessDenied:
-        return []
-    return await discover_stages(actor, database=database, schema=schema)
 
 #: The schema a gateway table is in when the request names none.
 DEFAULT_GATEWAY_SCHEMA = "public"
@@ -53,7 +40,7 @@ async def _gateway_objects(
 ) -> dict[str, list[dict]]:
     """A database's tables and views as the caller's gateway session lists them.
 
-    Entries keep the StarRocks shape (``name``, ``database``, ``type``) and add
+    Entries keep the browser's shape (``name``, ``database``, ``type``) and add
     ``schema``, since a gateway database holds schemas; ``schema`` narrows the
     listing to one of them. The gateway has no materialized views.
     """
@@ -124,9 +111,6 @@ async def _gateway_schema_tree(
 class ObjectService:
     """High-level object browsing operations."""
 
-    def __init__(self):
-        self._repo = ObjectRepository()
-
     async def browse_tree(
         self,
         *,
@@ -141,20 +125,6 @@ class ObjectService:
         comes from the caller's gateway session (``user`` is required there).
         """
         return await _gateway_tree(user, role)
-
-    async def list_databases(
-        self,
-        *,
-        username: str,
-        encrypted_password: str,
-        role: str | None = None,
-    ) -> list[dict]:
-        """List all databases."""
-        return await self._repo.list_databases(
-            username=username,
-            encrypted_password=encrypted_password,
-            role=role,
-        )
 
     async def get_database_detail(
         self,
@@ -203,42 +173,6 @@ class ObjectService:
                 "materialized_view": "materialized_views"}.get(object_type)
         return {key: (rows if keep in (None, key) else [])
                 for key, rows in found.items()}
-
-    async def get_table_detail(
-        self,
-        database: str,
-        table: str,
-        *,
-        username: str,
-        encrypted_password: str,
-        role: str | None = None,
-    ) -> dict | None:
-        """Get full table detail — columns, DDL, status."""
-        return await self._repo.get_table_detail(
-            database,
-            table,
-            username=username,
-            encrypted_password=encrypted_password,
-            role=role,
-        )
-
-    async def get_view_detail(
-        self,
-        database: str,
-        view: str,
-        *,
-        username: str,
-        encrypted_password: str,
-        role: str | None = None,
-    ) -> dict | None:
-        """Get view detail — definition, columns."""
-        return await self._repo.get_view_detail(
-            database,
-            view,
-            username=username,
-            encrypted_password=encrypted_password,
-            role=role,
-        )
 
     async def get_columns(
         self,

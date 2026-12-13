@@ -653,11 +653,8 @@ class TestShowDatabasesDetection:
     def test_not_recognised(self, statement):
         assert is_show_databases(statement) is False
 
-    def test_lakespace_system_is_hidden(self):
-        assert "LAKESPACE_SYSTEM" in HIDDEN_DATABASES
-
     def test_engine_internals_are_hidden(self):
-        assert {"information_schema", "sys", "_statistics_"} <= HIDDEN_DATABASES
+        assert {"information_schema", "sys"} <= HIDDEN_DATABASES
 
 
 @pytest.mark.parametrize(

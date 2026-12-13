@@ -1,12 +1,10 @@
-"""An abandoned node is verified or settled, never left holding its run forever.
+"""An abandoned node is settled, never left holding its run forever.
 
 A node is abandoned when its worker's heartbeat lapses or the engine outcome of
 its submission is unknown. The run used to stay ``running`` with no exit, so the
 task could never be dropped. These tests pin the settlement rules:
 
-* a native attempt with a verified ``SUCCESS``/``FAILED`` trace takes that
-  outcome and the graph continues without re-submitting anything;
-* otherwise the run is held until no effect of the attempt can still be in
+* the run is held until no effect of the attempt can still be in
   flight, then settled ``failed``; the node stays ``abandoned`` with an
   explanation and is never re-run;
 * ``DROP TASK`` refuses only while a run is live.
@@ -21,7 +19,6 @@ import pytest
 
 from app.core.config import settings
 from app.modules.task_orchestration.dag import GraphState
-from app.modules.task_orchestration.native import NativeRun, NativeState
 from app.modules.task_orchestration.reconciler import (
     STOPPED_REPORTING_MESSAGE,
     UNKNOWN_OUTCOME_MESSAGE,
@@ -39,10 +36,6 @@ JUST_NOW = NOW - timedelta(minutes=5)
 
 class FakeRepository(WorkerRepository):
     """Worker fake plus the abandoned-node surface, with the SQL guards."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.failure_resets: list[str] = []
 
     def abandoned_node(
         self,
@@ -90,28 +83,6 @@ class FakeRepository(WorkerRepository):
             row["error_message"] = error_message
         return True
 
-    async def reset_consecutive_failures(self, task_id: str) -> None:
-        self.failure_resets.append(task_id)
-
-    async def get_engine_timezone(self):
-        return None
-
-
-class FakeObserver:
-    def __init__(self, runs: dict[str, NativeRun] | None = None, *, fail: bool = False) -> None:
-        self.runs = runs or {}
-        self.fail = fail
-        self.reads: list[list[str]] = []
-
-    async def read_runs(self, task_names: list[str]) -> dict[str, NativeRun]:
-        self.reads.append(task_names)
-        if self.fail:
-            raise ConnectionError("engine unavailable")
-        return {
-            name: self.runs.get(name, NativeRun(task_name=name, state=NativeState.MISSING))
-            for name in task_names
-        }
-
 
 class NeverExecute:
     """An executor that fails the test if anything is (re-)submitted."""
@@ -142,8 +113,8 @@ def _repo(handler: str = "python") -> tuple[FakeRepository, str]:
     return repo, task_id
 
 
-def _reconciler(repo: FakeRepository, observer: FakeObserver | None = None) -> Reconciler:
-    return Reconciler(repo, observer=observer or FakeObserver(), heartbeat_timeout_seconds=120)
+def _reconciler(repo: FakeRepository) -> Reconciler:
+    return Reconciler(repo, heartbeat_timeout_seconds=120)
 
 
 class TestEffectDeadline:
@@ -179,7 +150,7 @@ class TestSettleUnknownOutcome:
 
         report = await _reconciler(repo).settle_abandoned_runs(now=NOW)
 
-        assert report.settled == ["gr1"] and report.requeue == [] and report.held == []
+        assert report.settled == ["gr1"] and report.held == []
         assert repo.graph_runs["gr1"]["state"] == "failed"
         assert node["state"] == "abandoned"
         assert node["error_message"] == UNKNOWN_OUTCOME_MESSAGE
@@ -270,67 +241,29 @@ class TestSettleUnknownOutcome:
         assert report.settled == ["gr1"]
         assert "of a dropped task" in audit[-1]["error_message"]
 
-    async def test_nothing_abandoned_reads_nothing(self, audit):
+    async def test_nothing_abandoned_settles_nothing(self, audit):
         repo, _ = _repo()
-        observer = FakeObserver()
-        report = await _reconciler(repo, observer).settle_abandoned_runs(now=NOW)
-        assert report.settled == [] and observer.reads == []
-
-
-class TestVerifyNativeAttempt:
-    @pytest.mark.parametrize("native, node", [(NativeState.SUCCESS, "success"),
-                                              (NativeState.FAILED, "failed")])
-    async def test_verified_trace_settles_the_node_and_requeues(self, audit, native, node):
-        repo, task_id = _repo("sql")
-        row = repo.abandoned_node(task_id, heartbeat_at=JUST_NOW, delegated=True)
-        observer = FakeObserver({"py_summary": NativeRun(
-            task_name="py_summary", state=native, query_id="q-1", error_message=None,
-        )})
-
-        report = await _reconciler(repo, observer).settle_abandoned_runs(now=NOW)
-
-        assert report.verified == [row["id"]] and report.requeue == ["gr1"]
-        assert row["state"] == node and row["starrocks_query_id"] == "q-1"
-        assert repo.failure_resets == ([task_id] if node == "success" else [])
-        # Driving the run again continues from the verified state; nothing is re-submitted.
-        worker = GraphRunWorker(repo, NeverExecute())  # type: ignore[arg-type]
-        expected = GraphState.SUCCESS if node == "success" else GraphState.FAILED
-        assert await worker.handle(GraphRunJob("gr1", task_id)) == expected
-
-    async def test_a_native_run_still_in_flight_holds_past_the_window(self, audit):
-        repo, task_id = _repo("sql")
-        row = repo.abandoned_node(task_id, delegated=True)
-        observer = FakeObserver({"py_summary": NativeRun(
-            task_name="py_summary", state=NativeState.RUNNING,
-        )})
-
-        report = await _reconciler(repo, observer).settle_abandoned_runs(now=NOW)
-
-        assert report.held == ["gr1"] and row["state"] == "abandoned"
+        report = await _reconciler(repo).settle_abandoned_runs(now=NOW)
+        assert report.settled == [] and report.held == []
         assert repo.graph_runs["gr1"]["state"] == "running"
 
-    async def test_an_older_attempts_trace_is_not_this_outcome(self, audit):
-        repo, task_id = _repo("sql")
-        row = repo.abandoned_node(task_id, heartbeat_at=JUST_NOW, delegated=True)
-        observer = FakeObserver({"py_summary": NativeRun(
-            task_name="py_summary", state=NativeState.SUCCESS,
-            create_time=(row["started_at"] - timedelta(hours=1)).replace(tzinfo=None),
-        )})
-
-        report = await _reconciler(repo, observer).settle_abandoned_runs(now=NOW)
-
-        assert report.verified == [] and row["state"] == "abandoned"
-        assert report.held == ["gr1"]
-
-    @pytest.mark.parametrize("fail", [False, True])
-    async def test_missing_or_unreadable_trace_settles_after_the_window(self, audit, fail):
+    async def test_a_delegated_sql_node_settles_after_the_window(self, audit):
+        """The engine keeps no task trace: a SQL node settles by its deadline alone."""
         repo, task_id = _repo("sql")
         row = repo.abandoned_node(task_id, delegated=True)
 
-        report = await _reconciler(repo, FakeObserver(fail=fail)).settle_abandoned_runs(now=NOW)
+        report = await _reconciler(repo).settle_abandoned_runs(now=NOW)
 
         assert report.settled == ["gr1"]
         assert row["state"] == "abandoned" and row["error_message"] == UNKNOWN_OUTCOME_MESSAGE
+
+    async def test_a_delegated_sql_node_inside_its_window_keeps_the_run_held(self, audit):
+        repo, task_id = _repo("sql")
+        row = repo.abandoned_node(task_id, heartbeat_at=JUST_NOW, delegated=True)
+
+        report = await _reconciler(repo).settle_abandoned_runs(now=NOW)
+
+        assert report.held == ["gr1"] and row["state"] == "abandoned"
 
 
 class TestStaleHeartbeatMessage:
@@ -444,23 +377,18 @@ class TestDropTaskWaitsOnlyForLiveRuns:
 
 
 class TestWorkerServiceSettles:
-    async def test_reconcile_requeues_verified_runs_and_reports_settlement(self):
+    async def test_reconcile_requeues_abandoned_runs_after_settlement(self):
         from app.modules.task_orchestration.reconciler import AbandonedSettleReport
         from app.modules.task_orchestration.worker_service import WorkerService
 
         driven: list[str] = []
 
         class Reconcile:
-            async def reconcile_native(self):
-                from app.modules.task_orchestration.reconciler import NativeReconcileReport
-
-                return NativeReconcileReport()
-
             async def abandon_stale_nodes(self):
                 return []
 
             async def settle_abandoned_runs(self):
-                return AbandonedSettleReport(verified=["n1"], requeue=["gr1"], settled=["gr2"])
+                return AbandonedSettleReport(settled=["gr2"])
 
             async def scan(self):
                 from app.modules.task_orchestration.reconciler import ReconcileReport
@@ -499,4 +427,4 @@ class TestWorkerServiceSettles:
                 raise RuntimeError("metadata unavailable")
 
         service = WorkerService(None, executor=None, consumer=None, reconciler=Broken())  # type: ignore[arg-type]
-        assert await service._settle_abandoned_runs() == (False, [])
+        assert await service._settle_abandoned_runs() is False

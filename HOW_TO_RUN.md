@@ -464,8 +464,6 @@ token, request paralel dan waktu per statement.
   pemanggil SQL.
 - Setiap batch, dijawab atau ditolak, tercatat di audit atas nama pemanggil
   (`AI_FUNCTION`), tanpa isi baris atau jawaban provider.
-- `LLM_GATEWAY_URL` dan route `/api/v1/internal/llm/chat/completions` berasal
-  dari jalur StarRocks lama; gateway LakeSpace tidak memakainya.
 
 ### Provider LLM lokal
 

@@ -85,24 +85,9 @@ _TOOL_PARAMETERS = {
 }
 
 
-_STARROCKS_DESCRIPTION = (
-    "Run one read-only StarRocks SELECT/SHOW/DESCRIBE/EXPLAIN on the user's "
-    "connection for explicit SQL, schema inspection, or data outside a semantic "
-    "model. Do not use for governed metrics defined by semantic_query. "
-    "To list SQL views, SELECT TABLE_NAME FROM information_schema.views with "
-    "TABLE_SCHEMA filtered to the requested database; SHOW VIEWS is unsupported. "
-    "Use SHOW CREATE VIEW db.view_name to inspect a view definition. "
-    "Queries run as the active role the user picked in LakeSpace. "
-    "USE ROLE or SET ROLE switches the session to one granted role after approval. "
-    "When access is denied and another of the user's assigned_roles may allow "
-    "it, offer that switch, run it alone, then retry; never a role outside "
-    "assigned_roles, and say which role is active now. "
-    "Destructive and DDL statements are refused."
-)
-
-#: The same guidance on the LakeSpace engine, whose discovery is ``SHOW`` and
-#: ``DESCRIBE`` and whose ``information_schema`` columns are lowercase
-#: (grammar/ddl.md §7). The StarRocks spelling would fail there.
+#: The model's guidance for the LakeSpace engine, whose discovery is ``SHOW``
+#: and ``DESCRIBE`` and whose ``information_schema`` columns are lowercase
+#: (grammar/ddl.md §7).
 _LAKESPACE_DESCRIPTION = (
     "Run one read-only LakeSpace SELECT, SHOW, DESCRIBE or EXPLAIN on the user's "
     "own session for explicit SQL, schema inspection, or data outside a semantic "

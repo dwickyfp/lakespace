@@ -618,25 +618,7 @@ class TestUserVariableSubstitutionIsWiredIn:
 
 
 class TestShowDatabasesFiltering:
-    """``LAKESPACE_SYSTEM`` must not be visible to any client."""
-
-    async def test_lakespace_system_is_removed(self, monkeypatch):
-        fake = FakeQueryService(
-            [
-                QueryResult(
-                    columns=["Database"],
-                    rows=[["LAKESPACE_DEMO"], ["LAKESPACE_SYSTEM"], ["LAKESPACE_ANALYTICS"]],
-                    row_count=3,
-                )
-            ]
-        )
-        _patch_service(monkeypatch, fake)
-        executor = ProxyQueryExecutor(SessionState())
-
-        result = await executor.execute("SHOW DATABASES", username="u", connection=object())
-
-        assert result.is_resultset
-        assert [row[0] for row in result.rows] == ["LAKESPACE_DEMO", "LAKESPACE_ANALYTICS"]
+    """Engine internals must not be visible to any client."""
 
     async def test_engine_internals_are_removed(self, monkeypatch):
         fake = FakeQueryService(
@@ -647,9 +629,8 @@ class TestShowDatabasesFiltering:
                         ["LAKESPACE_DEMO"],
                         ["information_schema"],
                         ["sys"],
-                        ["_statistics_"],
                     ],
-                    row_count=4,
+                    row_count=3,
                 )
             ]
         )
@@ -662,7 +643,7 @@ class TestShowDatabasesFiltering:
 
     async def test_show_schemas_alias_is_filtered_too(self, monkeypatch):
         fake = FakeQueryService(
-            [QueryResult(columns=["Database"], rows=[["LAKESPACE_SYSTEM"], ["db1"]], row_count=2)]
+            [QueryResult(columns=["Database"], rows=[["information_schema"], ["db1"]], row_count=2)]
         )
         _patch_service(monkeypatch, fake)
         executor = ProxyQueryExecutor(SessionState())
@@ -993,7 +974,7 @@ class TestStreamedResults:
 
     async def test_hidden_databases_are_filtered_while_streaming(self, monkeypatch):
         service = self.StreamingService(
-            [[["LAKESPACE_SYSTEM"], ["sales"]], [["information_schema"], ["ops"]]],
+            [[["sys"], ["sales"]], [["information_schema"], ["ops"]]],
             columns=("Database",),
         )
         _patch_service(monkeypatch, service)

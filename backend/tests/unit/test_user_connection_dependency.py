@@ -1,9 +1,8 @@
-"""The request's engine session dependencies (``app.core.deps``).
+"""The request's engine session dependency (``app.core.deps``).
 
 ``get_user_connection`` opens the caller's own session: on an engine that
 signs in by identity it carries the caller's security context and no
-password. ``get_starrocks_user_connection`` serves routes whose SQL is
-StarRocks syntax, and on such an engine refuses before any session opens.
+password.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from app.core import deps
-from app.core.exceptions import InsufficientRoleError, LakeSpaceException
+from app.core.exceptions import InsufficientRoleError
 
 USER = {
     "username": "alice",
@@ -68,10 +67,3 @@ async def test_on_the_gateway_a_session_without_a_valid_role_opens_nothing(engin
         _ = [s async for s in deps.get_user_connection(stale)]
     assert engine.opened == []
 
-
-@pytest.mark.parametrize("engine", [True], indirect=True)
-async def test_on_the_gateway_starrocks_routes_refuse_before_a_session(engine) -> None:
-    with pytest.raises(LakeSpaceException) as refused:
-        await deps.get_starrocks_user_connection(USER)
-    assert refused.value.status_code == 501
-    assert engine.opened == []

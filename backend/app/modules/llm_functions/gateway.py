@@ -1,29 +1,22 @@
-"""Internal LLM gateway for the ``AI_*`` SQL functions.
+"""Provider access and usage metering for the ``AI_*`` SQL functions.
 
-StarRocks' ``ai_query()`` sends an OpenAI-style chat request to the endpoint in
-the function body, with the body's ``api_key`` as a bearer token. Pointing that
-at LakeSpace instead of the provider keeps the provider's key out of the engine: the
-function body carries only a token that names one alias, and this gateway adds
-the real key. It is also the only place the token usage of ``AI_*`` is visible.
-
-The engine does not forward who ran the SQL, so usage is recorded per function
-and alias, not per user.
+The LakeSpace gateway asks ``engine_api.py`` to answer its AI functions. That
+API resolves the function's alias here (its model, the provider endpoint and
+key) and sends each chat request through :meth:`LLMGateway.send`, which holds
+the provider key, bounds concurrency and time, and counts the tokens. Usage is
+recorded per function, alias and model in batches.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import hmac
 import logging
 import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
 
 from app.common.metadata_actors import metadata_scope, service_actor
 from app.common.ssrf_guard import BlockedEndpointError, guarded_async_client
@@ -34,44 +27,14 @@ from app.modules.llm_functions.metadata_repository import LLMUsageMetadataReposi
 from app.observability.metrics import LLM_FUNCTION_REQUESTS, LLM_FUNCTION_TOKENS
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
 
-GATEWAY_PATH = "/api/v1/internal/llm/chat/completions"
-TOKEN_PREFIX = "nvf1"
-#: Request fields a function body may set. ``model`` is not among them: the
-#: alias decides the model, so a token cannot be used to reach another one.
+#: Request fields an alias's parameters may set. ``model`` is not among them:
+#: the alias decides the model.
 FORWARDED_PARAMETERS = ("temperature", "max_tokens", "top_p")
 _RESOLUTION_TTL_SECONDS = 30.0
 
 #: The SERVICE actor that appends gateway usage totals.
 USAGE_WRITER = service_actor("llm_gateway")
-
-
-def alias_token(alias_id: str) -> str:
-    """The bearer token a function body presents for ``alias_id``.
-
-    It is an HMAC over the alias id, so it needs no storage, cannot be turned
-    into a token for another alias, and stops working when the alias is deleted
-    or ``SECRET_KEY`` is rotated. It is worthless against the provider.
-    """
-    return f"{TOKEN_PREFIX}.{alias_id}.{_signature(alias_id)}"
-
-
-def alias_from_token(token: str) -> str | None:
-    prefix, _, rest = token.partition(".")
-    alias_id, _, signature = rest.rpartition(".")
-    if prefix != TOKEN_PREFIX or not alias_id or not signature:
-        return None
-    return alias_id if hmac.compare_digest(signature, _signature(alias_id)) else None
-
-
-def _signature(alias_id: str) -> str:
-    key = settings.SECRET_KEY.encode()
-    return hmac.new(key, b"lakespace-llm-function:" + alias_id.encode(), hashlib.sha256).hexdigest()
-
-
-def gateway_endpoint() -> str:
-    return settings.LLM_GATEWAY_URL.rstrip("/") + GATEWAY_PATH
 
 
 def provider_endpoint(base: str) -> str:
@@ -230,17 +193,6 @@ class LLMGateway:
         self._resolved[alias_id] = (time.monotonic() + _RESOLUTION_TTL_SECONDS, resolved)
         return resolved
 
-    async def complete(self, token: str, body: Any) -> tuple[int, dict]:
-        alias_id = alias_from_token(token)
-        if alias_id is None:
-            raise GatewayRefusal(401, "Unknown AI function token")
-        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
-            raise GatewayRefusal(400, "Expected a chat completion request")
-        resolved = await self.resolve(alias_id)
-        payload = {"model": resolved.model_name, "messages": body["messages"]}
-        payload.update({name: body[name] for name in FORWARDED_PARAMETERS if name in body})
-        return 200, await self.send(resolved, payload)
-
     async def send(self, resolved: Resolution, payload: dict[str, Any]) -> dict:
         """Send one chat completion to the alias's provider and return its answer.
 
@@ -292,21 +244,3 @@ class LLMGateway:
 
 llm_gateway = LLMGateway()
 
-
-@router.post("/chat/completions", include_in_schema=False)
-async def chat_completions(request: Request) -> JSONResponse:
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    try:
-        if scheme.lower() != "bearer":
-            raise GatewayRefusal(401, "Unknown AI function token")
-        try:
-            body = await request.json()
-        except ValueError:
-            raise GatewayRefusal(400, "Expected a chat completion request") from None
-        status_code, content = await llm_gateway.complete(token.strip(), body)
-    except GatewayRefusal as refusal:
-        return JSONResponse(
-            status_code=refusal.status_code,
-            content={"error": {"message": refusal.message, "type": "lakespace_gateway_error"}},
-        )
-    return JSONResponse(status_code=status_code, content=content)

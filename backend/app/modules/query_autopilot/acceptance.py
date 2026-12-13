@@ -42,20 +42,3 @@ def policy_acceptance_reason(
         return "policy_filter_or_mask_acceptance_unproven"
     return None
 
-
-async def collect_policy_acceptance(
-    sql,
-    repo,
-    candidate,
-    enrollment,
-    replay: str,
-    sandbox: Scope,
-    connection,
-    owned,
-) -> Evidence:
-    """Compare governed results on the registered snapshot under the workload identity."""
-
-    from app.modules.query_autopilot.actions import require_native_action
-
-    require_native_action(candidate.kind)
-    raise ValueError("gateway_acceptance_requires_starrocks")

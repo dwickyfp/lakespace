@@ -39,12 +39,6 @@ def _stage_configs(stage_name: str = "stage1"):
 
 @pytest.fixture
 def service(monkeypatch):
-    monkeypatch.setattr(
-        "app.modules.query.sql_pipeline.get_credential_params",
-        lambda *a, **kw: {"aws.s3.access_key": "PIPE_A", "aws.s3.secret_key": "PIPE_S"},
-    raising=False,
-    )
-
     async def stage_configs(parsed, **kwargs):
         configs = _stage_configs()
         if any(ref.stage_name not in configs for ref in parsed.stage_refs):

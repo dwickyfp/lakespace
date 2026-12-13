@@ -20,7 +20,6 @@ MIGRATED = (
     "modules/viz/dataset_service.py",
     "core/deps.py",
     "modules/explorer/repository.py",
-    "modules/objects/repository.py",
     "modules/task_orchestration/access.py",
     "modules/ml_engine/data/mysql_fallback.py",
     "modules/query_autopilot/runtime.py",
@@ -76,13 +75,11 @@ ADMIN_MIGRATED = (
     "modules/access_control/service.py",
     "modules/auth/service.py",
     "modules/query/repository.py",
-    "modules/task_orchestration/native.py",
     "modules/task_orchestration/execution.py",
     "modules/task_orchestration/repository.py",
     "proxy/__main__.py",
     "scheduler/__main__.py",
     "worker/__main__.py",
-    "modules/agents/examples/seed_demo.py",
 )
 
 #: Documented exceptions (C1 exit report): the monitoring security probe opens
@@ -116,14 +113,11 @@ def test_administration_is_only_the_engine_lifecycle(purpose: str) -> None:
 
 #: Owners that no longer drive the engine driver through ``EngineSession.handle``.
 HANDLE_FREE = (
-    "modules/objects/repository.py",
     "modules/explorer/repository.py",
     "modules/ml_engine/data/mysql_fallback.py",
     "modules/auth/service.py",
     "modules/task_orchestration/access.py",
     "core/deps.py",
-    "modules/tasks/service.py",
-    "modules/indexes/repository.py",
     "modules/query/worksheet_session.py",
     "modules/viz/dataset_service.py",
     "modules/task_orchestration/execution.py",

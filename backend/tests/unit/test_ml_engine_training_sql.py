@@ -87,16 +87,7 @@ def _conn_with(cursor: RecordingCursor):
 
 @pytest.fixture
 def service(monkeypatch):
-    """MLEngineService with credential injection and stage configs stubbed."""
-    monkeypatch.setattr(
-        "app.modules.query.sql_pipeline.get_credential_params",
-        lambda *a, **kw: {
-            "aws.s3.access_key": ACCESS_KEY,
-            "aws.s3.secret_key": SECRET_KEY,
-        },
-    raising=False,
-    )
-
+    """The MLEngineService under test."""
     return MLEngineService()
 
 
@@ -237,14 +228,6 @@ class TestNoCredentialMaterialEscapes:
             artifact_store=MemoryArtifactStore(),
             repository=Repository(),
             ephemeral_repository=MemoryEphemeralRepository(),
-        )
-        monkeypatch.setattr(
-            "app.modules.query.sql_pipeline.get_credential_params",
-            lambda *a, **kw: {
-                "aws.s3.access_key": ACCESS_KEY,
-                "aws.s3.secret_key": SECRET_KEY,
-            },
-        raising=False,
         )
 
         async def stage_configs(parsed, **kwargs):

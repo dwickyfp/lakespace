@@ -1,8 +1,8 @@
 """The worksheet's object tree on the LakeSpace engine.
 
 Schemas, a schema's tables and views, and a table's columns come from one
-``GetTables`` listing on the caller's own gateway session; nothing reaches
-StarRocks and a role other than the session's active role is refused.
+``GetTables`` listing on the caller's own gateway session; a role other than
+the session's active role is refused.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import pyarrow as pa
 import pytest
 
 from app.core.exceptions import InsufficientRoleError, StarRocksError
-from app.modules.objects import repository as repository_module
 from app.modules.objects import router
 from app.modules.objects import service as service_module
 from app.sql_frontend.engine.gateway import GatewayTable
@@ -60,13 +59,8 @@ def gateway(monkeypatch):
         opened.append(user["active_role"])
         yield Caller(state["listing"], state["unreachable"])
 
-    def refuse(*_args, **_kwargs):  # pragma: no cover - must never be reached
-        raise AssertionError("StarRocks metadata on LakeSpace")
-
     monkeypatch.setattr(service_module, "on_gateway", lambda: True, raising=False)
     monkeypatch.setattr(service_module, "caller_metadata", caller_metadata)
-    monkeypatch.setattr(repository_module.ObjectRepository, "_execute_user", refuse)
-    monkeypatch.setattr(repository_module.ObjectRepository, "get_database", refuse, raising=False)
     state["opened"] = opened
     return state
 

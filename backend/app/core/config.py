@@ -154,11 +154,6 @@ class Settings(BaseSettings):
     AUDIT_GROUP_MAX_ROWS: int = Field(default=200, ge=1)
 
     # --- AI_* SQL functions ---
-    #: Where the engine's backends reach this service. ``AI_*`` function bodies
-    #: call ``<url>/api/v1/internal/llm/chat/completions`` so the provider key
-    #: stays in LakeSpace. Must be reachable from every StarRocks BE, and should be
-    #: an internal address: the route is not meant for the public gateway.
-    LLM_GATEWAY_URL: str = "http://host.docker.internal:8000"
     LLM_GATEWAY_TIMEOUT_SECONDS: float = 60.0
     #: Where an AI provider endpoint on ``localhost`` is reached. Empty when the
     #: backend runs on the host; a container sets ``host.docker.internal`` so a
@@ -222,11 +217,6 @@ class Settings(BaseSettings):
     WORKER_IMPERSONATION_USER: str = ""
     WORKER_IMPERSONATION_PASSWORD: str = ""
     WORKER_IMPERSONATION_ROLE: str = ""
-    #: LakeSpace's default for the engine's ``max_task_consecutive_fail_count`` (10).
-    #: The reconciler prefers the engine's live value from
-    #: ``ADMIN SHOW FRONTEND CONFIG`` and falls back to this when the engine's
-    #: FE-config surface is unavailable.
-    WORKER_MAX_CONSECUTIVE_FAIL_COUNT: int = 10
 
     # --- Security ---
     # No default on purpose (NOVA-108): the environment must supply real keys,
@@ -370,12 +360,9 @@ class Settings(BaseSettings):
     #: Package indexes a sandbox may reach while an approved install runs.
     NOTEBOOK_PACKAGE_INDEX_HOSTS: str = "pypi.org,files.pythonhosted.org"
     # ── LakeSpace Streams (docs/sql_docs/13-lakespace-streams.md) ────────────────────
-    #: The dedicated account that commits captured writes to stream sources
-    #: together with their change journal on StarRocks.
-    #: Unset means Streams cannot be created (fail closed).
+    #: The stream-writer service account name. Account management treats it as
+    #: a protected service account.
     STREAM_WRITER_USER: str = ""
-    STREAM_WRITER_PASSWORD: str = ""
-    STREAM_WRITER_ROLE: str = ""
     #: How long a process trusts its list of stream sources and stream names.
     #: Registration waits this long before taking a source's baseline.
     STREAM_REGISTRY_CACHE_SECONDS: float = Field(default=3.0, ge=0.5, le=60)
@@ -559,22 +546,6 @@ def _resolve_endpoint(endpoint: str) -> str:
     # `minio` are not resolvable. Prefer the host-side env endpoint if present.
     if settings.S3_ENDPOINT:
         return settings.S3_ENDPOINT
-    return endpoint
-
-
-def to_docker_endpoint(endpoint: str) -> str:
-    """Convert a host-side endpoint back to docker-internal for StarRocks.
-
-    e.g. http://127.0.0.1:9000 → http://minio:9000
-    StarRocks runs inside Docker and can only resolve docker-internal hostnames.
-    """
-    if not endpoint:
-        return endpoint
-    parsed = urlparse(endpoint)
-    # Map localhost/127.0.0.1 → minio (the Docker service name)
-    if parsed.hostname in {"127.0.0.1", "localhost", "0.0.0.0"}:
-        port = parsed.port or 9000
-        return f"{parsed.scheme}://minio:{port}"
     return endpoint
 
 

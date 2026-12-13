@@ -1,17 +1,12 @@
-"""Unit tests for native-state reconciliation (NOVA-37).
+"""Unit tests for heartbeat reconciliation (NOVA-37).
 
-These prove the acceptance criteria an engine cannot easily show, with fakes:
+These prove, with fakes, that:
 
-* a **lost trace** — a running node whose worker heartbeat lapsed — is marked
+* a **lost node** — a running node whose worker heartbeat lapsed — is marked
   ``abandoned``, an explicit state, never success;
-* a **fresh node with no native row** is never settled by ``reconcile_native``
-  (no abandon, no audit) — only the heartbeat path may settle it;
-* a settled native run advances the node (``SUCCESS``/``FAILED``);
-* **auto-pause** (the engine's ``max_task_consecutive_fail_count``) is surfaced
-  to the audit log instead of letting a DAG hang silently;
-* two reconcile passes on unchanged engine state change nothing (idempotency);
-* config is read through the FE-config surface, and an unavailable engine is
-  tolerated (``UNKNOWN``, no write).
+* a fresh node is never abandoned;
+* two passes on unchanged state change nothing (idempotency);
+* ``scan`` reports only genuinely pending runs for re-enqueue.
 """
 
 from __future__ import annotations
@@ -20,13 +15,6 @@ from typing import Any
 
 import pytest
 
-from app.modules.task_orchestration.native import (
-    NativeConfig,
-    NativeRun,
-    NativeState,
-    parse_consecutive_failures,
-    schedule_is_paused,
-)
 from app.modules.task_orchestration.reconciler import Reconciler
 from tests.unit.test_task_orchestration_worker import FakeRepository as WorkerRepository
 
@@ -80,9 +68,6 @@ class FakeRepository(WorkerRepository):
     async def list_tasks(self, graph_id: str | None = None):
         return list(self.tasks.values())
 
-    async def list_running_task_runs(self, *, limit: int = 500):
-        return [r for r in self.task_runs.values() if r["state"] == "running"][:limit]
-
     async def transition_task_run(
         self, run_id, from_states, to_state, *, query_id=None, error_message=None
     ):
@@ -96,14 +81,6 @@ class FakeRepository(WorkerRepository):
             row["error_message"] = error_message
         return True
 
-    async def increment_consecutive_failures(self, task_id: str) -> int:
-        task = self.tasks[task_id]
-        task["consecutive_fail_count"] = task.get("consecutive_fail_count", 0) + 1
-        return task["consecutive_fail_count"]
-
-    async def reset_consecutive_failures(self, task_id: str) -> None:
-        self.tasks[task_id]["consecutive_fail_count"] = 0
-
     async def list_graph_runs_by_state(self, states, *, limit=1000):
         return [
             r for r in self.graph_runs.values() if r["state"] in states
@@ -114,36 +91,6 @@ class FakeRepository(WorkerRepository):
 
     async def list_stale_graph_runs(self, older_than_seconds, *, limit=200):
         return []
-
-
-class FakeObserver:
-    def __init__(
-        self,
-        runs: dict[str, NativeRun] | None = None,
-        config: NativeConfig | None = None,
-        schedules: dict[str, str] | None = None,
-    ) -> None:
-        self.runs = runs or {}
-        self.config = config or NativeConfig(
-            task_runs_ttl_second=604800,
-            max_task_consecutive_fail_count=10,
-            available=True,
-        )
-        self.schedules = schedules or {}
-        self.config_reads = 0
-
-    async def read_native_config(self) -> NativeConfig:
-        self.config_reads += 1
-        return self.config
-
-    async def read_runs(self, task_names: list[str]) -> dict[str, NativeRun]:
-        return {
-            name: self.runs.get(name, NativeRun(task_name=name, state=NativeState.MISSING))
-            for name in task_names
-        }
-
-    async def read_schedules(self, task_names: list[str]) -> dict[str, str]:
-        return {name: self.schedules.get(name, "") for name in task_names}
 
 
 @pytest.fixture
@@ -160,475 +107,15 @@ def audit(monkeypatch):
     return captured
 
 
-def _reconciler(repo: FakeRepository, observer: FakeObserver) -> Reconciler:
-    return Reconciler(repo, observer=observer, heartbeat_timeout_seconds=120)
-
-
-class TestLostTrace:
-    async def test_missing_native_run_is_not_settled(self, audit):
-        """NOVA-52: no native row proves nothing per-task, so nothing settles.
-
-        A ``MISSING`` observation must not abandon the node via
-        ``reconcile_native``: the engine's archive is engine-wide and carries no
-        per-task information. The lost trace is the heartbeat path's job
-        (``abandon_stale_nodes``), which is the only writer of
-        ``NODE_ABANDONED``.
-        """
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.MISSING)}
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.lost_traces == []
-        assert report.advanced == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert repo.task_runs["n1"]["state"] != "success"
-        assert audit == []
-
-    async def test_missing_native_run_is_idempotent(self, audit):
-        """Criterion 5: repeated passes on a MISSING read change nothing."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.MISSING)}
-        )
-        reconciler = _reconciler(repo, observer)
-
-        await reconciler.reconcile_native()
-        audit_count = len(audit)
-        second = await reconciler.reconcile_native()
-
-        assert second.advanced == []
-        assert second.lost_traces == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert len(audit) == audit_count
-
-    async def test_unknown_read_does_not_write(self, audit):
-        """A failed native read must not be treated as lost work."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.UNKNOWN)}
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.unknown == ["A"]
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-
-class TestAdvanceFromNative:
-    async def test_uuid_node_uses_its_unique_native_attempt_name(self, audit):
-        from app.modules.task_orchestration.execution import native_attempt_name
-
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        run_id = "9243c29e-35c2-4b55-b8c3-8ed28acb1c9e"
-        repo.add_node_run(run_id, task_id)
-        native_name = native_attempt_name(run_id)
-        observer = FakeObserver(
-            {
-                native_name: NativeRun(
-                    task_name=native_name, state=NativeState.SUCCESS, query_id="q1"
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == [run_id]
-        assert repo.task_runs[run_id]["starrocks_query_id"] == "q1"
-
-    async def test_native_success_advances_the_node(self, audit):
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {
-                "A": NativeRun(
-                    task_name="A", state=NativeState.SUCCESS, query_id="q1"
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == ["n1"]
-        row = repo.task_runs["n1"]
-        assert row["state"] == "success"
-        assert row["starrocks_query_id"] == "q1"
-
-    async def test_native_failure_advances_the_node(self, audit):
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {
-                "A": NativeRun(
-                    task_name="A",
-                    state=NativeState.FAILED,
-                    error_message="engine exploded",
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == ["n1"]
-        assert repo.task_runs["n1"]["state"] == "failed"
-        assert repo.task_runs["n1"]["error_message"] == "engine exploded"
-
-    async def test_still_running_native_leaves_the_node_running(self, audit):
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.RUNNING)}
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-    async def test_settled_node_is_not_reconciled(self, audit):
-        """Only running rows are polled — never every task."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id, state="success")
-        observer = FakeObserver()
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.observed == 0
-        assert observer.config_reads == 0
-
-
-class TestAutoPause:
-    """Criterion 3, gated on the real threshold (NOVA-42).
-
-    The defect this replaces alarmed on the *first* failure. These tests pin the
-    threshold: failures 1..9 are quiet, the tenth consecutive failure raises the
-    alarm, a success resets the run, and a native pause marker raises it
-    immediately. They also prove the helper signals are wired, not dead.
-    """
-
-    async def test_first_failure_does_not_surface_auto_pause(self, audit):
-        """A single failure is just a failure — no false auto-pause alarm."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.FAILED)}
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.auto_paused == []
-        actions = [e["action"] for e in audit]
-        assert "NODE_FAILED" in actions
-        assert "TASK_AUTO_PAUSE_SUSPECTED" not in actions
-        assert repo.tasks[task_id]["consecutive_fail_count"] == 1
-
-    async def test_tenth_consecutive_failure_surfaces_auto_pause(self, audit):
-        """Failures 1..9 are quiet; the tenth raises the alarm."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        reconciler = _reconciler(
-            repo, FakeObserver({"A": NativeRun(task_name="A", state=NativeState.FAILED)})
-        )
-
-        for attempt in range(1, 10):
-            repo.add_node_run(f"n{attempt}", task_id)
-            report = await reconciler.reconcile_native()
-            assert report.auto_paused == [], f"alarmed early at attempt {attempt}"
-
-        repo.add_node_run("n10", task_id)
-        report = await reconciler.reconcile_native()
-
-        assert report.auto_paused == ["A"]
-        entry = next(e for e in audit if e["action"] == "TASK_AUTO_PAUSE_SUSPECTED")
-        assert "10 consecutive failures" in (entry["error_message"] or "")
-
-    async def test_success_resets_the_consecutive_run(self, audit):
-        """A success breaks the run, so a later failure starts from one again."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.FAILED)}
-        )
-        reconciler = _reconciler(repo, observer)
-        for attempt in range(5):
-            repo.add_node_run(f"n{attempt}", task_id)
-            await reconciler.reconcile_native()
-        assert repo.tasks[task_id]["consecutive_fail_count"] == 5
-
-        repo.add_node_run("ok", task_id)
-        observer.runs["A"] = NativeRun(task_name="A", state=NativeState.SUCCESS)
-        await reconciler.reconcile_native()
-
-        assert repo.tasks[task_id]["consecutive_fail_count"] == 0
-        audit.clear()
-
-        # The next four failures must not alarm: 9 is still below the ceiling.
-        observer.runs["A"] = NativeRun(task_name="A", state=NativeState.FAILED)
-        for attempt in range(4):
-            repo.add_node_run(f"again{attempt}", task_id)
-            report = await reconciler.reconcile_native()
-            assert report.auto_paused == []
-
-    async def test_engine_reported_count_is_honoured(self, audit):
-        """When the engine embeds the count, it is preferred over LakeSpace's own."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {
-                "A": NativeRun(
-                    task_name="A",
-                    state=NativeState.FAILED,
-                    error_message="task has failed 10 consecutive times",
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.auto_paused == ["A"]
-        # The engine's count is authoritative, so LakeSpace's counter is not bumped.
-        assert repo.tasks[task_id]["consecutive_fail_count"] == 0
-
-    async def test_schedule_pause_marker_surfaces_immediately(self, audit):
-        """Criterion 3: a native pause marker is surfaced on the first failure."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.FAILED)},
-            schedules={"A": "PAUSED"},
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.auto_paused == ["A"]
-        entry = next(e for e in audit if e["action"] == "TASK_AUTO_PAUSE_SUSPECTED")
-        assert "SCHEDULE" in (entry["error_message"] or "")
-
-    async def test_auto_pause_ceiling_comes_from_the_engine(self, audit):
-        """The threshold read from the engine, not a hardcoded 10."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        reconciler = _reconciler(
-            repo,
-            FakeObserver(
-                {"A": NativeRun(task_name="A", state=NativeState.FAILED)},
-                config=NativeConfig(max_task_consecutive_fail_count=3, available=True),
-            ),
-        )
-
-        for attempt in range(1, 3):
-            repo.add_node_run(f"n{attempt}", task_id)
-            report = await reconciler.reconcile_native()
-            assert report.auto_paused == [], f"alarmed early at attempt {attempt}"
-
-        repo.add_node_run("n3", task_id)
-        report = await reconciler.reconcile_native()
-
-        assert report.auto_paused == ["A"]
-        entry = next(e for e in audit if e["action"] == "TASK_AUTO_PAUSE_SUSPECTED")
-        assert "3 consecutive" in (entry["error_message"] or "")
-
-    async def test_auto_pause_alarm_is_idempotent_across_passes(self, audit):
-        """Once the node is no longer running, another pass adds no alarm."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        reconciler = _reconciler(
-            repo,
-            FakeObserver(
-                {"A": NativeRun(task_name="A", state=NativeState.FAILED)},
-                config=NativeConfig(max_task_consecutive_fail_count=1, available=True),
-            ),
-        )
-        repo.add_node_run("n1", task_id)
-        await reconciler.reconcile_native()
-        alarms = [e for e in audit if e["action"] == "TASK_AUTO_PAUSE_SUSPECTED"]
-        assert len(alarms) == 1
-
-        second = await reconciler.reconcile_native()
-
-        assert second.auto_paused == []
-        alarms = [e for e in audit if e["action"] == "TASK_AUTO_PAUSE_SUSPECTED"]
-        assert len(alarms) == 1
-
-
-class TestStaleNativeRowGuard:
-    """NOVA-42 second finding: a stale native row must not fail a live node.
-
-    A prior attempt's FAILED row is the newest row only until the in-flight
-    attempt's own run appears. Settling on it would fail a node another worker
-    is still waiting on (and could raise a false auto-pause).
-    """
-
-    async def test_row_older_than_the_node_is_ignored(self, audit):
-        from datetime import datetime
-
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run(
-            "n1", task_id, started_at=datetime(2026, 9, 18, 12, 0, 30)
-        )
-        observer = FakeObserver(
-            {
-                "A": NativeRun(
-                    task_name="A",
-                    state=NativeState.FAILED,
-                    create_time=datetime(2026, 9, 18, 12, 0, 0),
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == []
-        assert report.auto_paused == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-    async def test_row_at_or_after_the_node_is_settled(self, audit):
-        from datetime import datetime
-
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run(
-            "n1", task_id, started_at=datetime(2026, 9, 18, 12, 0, 0)
-        )
-        observer = FakeObserver(
-            {
-                "A": NativeRun(
-                    task_name="A",
-                    state=NativeState.FAILED,
-                    create_time=datetime(2026, 9, 18, 12, 0, 0),
-                )
-            }
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == ["n1"]
-        assert repo.task_runs["n1"]["state"] == "failed"
-
-    async def test_guard_skips_when_timestamps_are_unknown(self, audit):
-        """No timestamps means no comparison — the row still settles."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"A": NativeRun(task_name="A", state=NativeState.FAILED)}
-        )
-
-        report = await _reconciler(repo, observer).reconcile_native()
-
-        assert report.advanced == ["n1"]
-
-
-class TestScheduleParsing:
-
-
-    def test_schedule_pause_markers(self):
-        assert schedule_is_paused("PAUSED") is True
-        assert schedule_is_paused("SUSPENDED") is True
-        assert schedule_is_paused("EVERY(INTERVAL 5 MINUTE)") is False
-        assert schedule_is_paused(None) is False
-
-    def test_parse_consecutive_failures(self):
-        assert parse_consecutive_failures("failed 10 consecutive times") == 10
-        assert parse_consecutive_failures("boom") is None
-        assert parse_consecutive_failures(None) is None
-
-
-class TestNoRunningNodes:
-    async def test_no_running_nodes_reads_no_engine(self):
-        """No in-flight work means no engine round trip, no config read."""
-        repo = FakeRepository()
-        observer = FakeObserver()
-        report = await _reconciler(repo, observer).reconcile_native()
-        assert report.observed == 0
-        assert observer.config_reads == 0
-
-
-class TestStaleReadStillLivenessChecked:
-    """NOVA-43: an empty read is MISSING only if the engine is proven live."""
-
-    async def test_dead_probe_never_marks_a_node_abandoned(self, audit, monkeypatch):
-        """The end-to-end consequence: stale empty + dead probe writes nothing."""
-        repo = FakeRepository()
-        task_id = repo.add_task("A")
-        repo.add_node_run("n1", task_id)
-
-        async def stale_fetch(task_names):
-            return {n: NativeRun(task_name=n, state=NativeState.UNKNOWN) for n in task_names}
-
-        reconciler = _reconciler(repo, FakeObserver())
-        monkeypatch.setattr(reconciler._observer, "read_runs", stale_fetch)
-
-        report = await reconciler.reconcile_native()
-
-        assert report.lost_traces == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-
-class TestArchiveFailureIsUnknownNotMissing:
-    """NOVA-46 / NOVA-47: an unreadable run is ``UNKNOWN``, never a settled trace."""
-
-    async def test_archive_failure_does_not_settle_a_running_node(
-        self, audit, monkeypatch
-    ):
-        """The end-to-end consequence: a failed read writes nothing.
-
-        The node stays ``running`` — it is not abandoned from an uninformative
-        read, and it is not silently succeeded. The heartbeat path settles it
-        once the worker's heartbeat lapses (proven separately).
-        """
-        repo = FakeRepository()
-        task_id = repo.add_task("lost_1")
-        repo.add_node_run("n1", task_id)
-
-        async def archive_failure(task_names):
-            return {
-                name: NativeRun(task_name=name, state=NativeState.UNKNOWN)
-                for name in task_names
-            }
-
-        reconciler = _reconciler(repo, FakeObserver())
-        monkeypatch.setattr(reconciler._observer, "read_runs", archive_failure)
-
-        report = await reconciler.reconcile_native()
-
-        assert report.lost_traces == []
-        assert report.unknown == ["lost_1"]
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-
 class TestLostTraceSettledByHeartbeat:
     """AC #2 via the durable signal: a lapsed heartbeat settles the node.
 
-    The native archive cannot say whether a trace is absent (NOVA-46), so the
-    lost trace is settled here instead: ``scan`` reports a ``RUNNING`` node
-    whose worker heartbeat stopped and ``abandon_stale_nodes`` performs the
-    conditional write with ``NODE_ABANDONED`` audit, independent of any engine
-    read. This is the "task was running when the FE/worker died" scenario, and
-    it cannot fire on a healthy in-flight node because the worker keeps stamping
-    its heartbeat.
+    The engine keeps no task trace, so a lost node is settled here: ``scan``
+    reports a ``RUNNING`` node whose worker heartbeat stopped and
+    ``abandon_stale_nodes`` performs the conditional write with
+    ``NODE_ABANDONED`` audit, independent of any engine read. This is the "task
+    was running when the worker died" scenario, and it cannot fire on a healthy
+    in-flight node because the worker keeps stamping its heartbeat.
     """
 
     async def test_stale_heartbeat_is_reported_for_abandonment(self):
@@ -637,9 +124,7 @@ class TestLostTraceSettledByHeartbeat:
         node = repo.add_node_run("n1", task_id)
         repo.stale_task_runs.append(node)
 
-        report = await Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        ).scan()
+        report = await Reconciler(repo, heartbeat_timeout_seconds=120).scan()
 
         assert report.abandoned_task_runs == ["n1"]
         assert report.abandoned_graph_runs == ["gr1"]
@@ -651,9 +136,7 @@ class TestLostTraceSettledByHeartbeat:
         other = repo.add_node_run("n2", task_id, graph_run_id="gr2")
         repo.stale_task_runs.extend([node, other])
 
-        ids = await Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        ).abandoned_node_ids("gr1")
+        ids = await Reconciler(repo, heartbeat_timeout_seconds=120).abandoned_node_ids("gr1")
 
         assert ids == ["n1"]
 
@@ -663,9 +146,7 @@ class TestLostTraceSettledByHeartbeat:
         task_id = repo.add_task("A")
         repo.add_node_run("n1", task_id)
 
-        report = await Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        ).scan()
+        report = await Reconciler(repo, heartbeat_timeout_seconds=120).scan()
 
         assert report.abandoned_task_runs == []
 
@@ -676,9 +157,7 @@ class TestLostTraceSettledByHeartbeat:
         node = repo.add_node_run("n1", task_id)
         repo.stale_task_runs.append(node)
 
-        abandoned = await Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        ).abandon_stale_nodes()
+        abandoned = await Reconciler(repo, heartbeat_timeout_seconds=120).abandon_stale_nodes()
 
         assert [row["id"] for row in abandoned] == ["n1"]
         assert repo.task_runs["n1"]["state"] == "abandoned"
@@ -690,9 +169,7 @@ class TestLostTraceSettledByHeartbeat:
         task_id = repo.add_task("A")
         node = repo.add_node_run("n1", task_id)
         repo.stale_task_runs.append(node)
-        reconciler = Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        )
+        reconciler = Reconciler(repo, heartbeat_timeout_seconds=120)
 
         first = await reconciler.abandon_stale_nodes()
         audit_count = len(audit)
@@ -708,37 +185,9 @@ class TestLostTraceSettledByHeartbeat:
         task_id = repo.add_task("A")
         repo.add_node_run("n1", task_id)
 
-        abandoned = await Reconciler(
-            repo, observer=FakeObserver(), heartbeat_timeout_seconds=120
-        ).abandon_stale_nodes()
+        abandoned = await Reconciler(repo, heartbeat_timeout_seconds=120).abandon_stale_nodes()
 
         assert abandoned == []
-        assert repo.task_runs["n1"]["state"] == "running"
-        assert audit == []
-
-    async def test_reconcile_native_never_abandons_a_fresh_inflight_node(self, audit):
-        """NOVA-52 fail-before: a fresh node with no native row stays running.
-
-        A worker that just sent ``SUBMIT TASK`` has a running row and a fresh
-        heartbeat but no ``task_runs`` row yet. ``reconcile_native`` reads that
-        as ``MISSING``; before the fix it settled the node as ``abandoned`` and
-        wrote ``NODE_ABANDONED``. No observation from the engine's archive may
-        settle a node — only the lapsed heartbeat may.
-        """
-        repo = FakeRepository()
-        task_id = repo.add_task("qa_healthy")
-        repo.add_node_run("n1", task_id)
-        observer = FakeObserver(
-            {"qa_healthy": NativeRun(task_name="qa_healthy", state=NativeState.MISSING)}
-        )
-
-        reconciler = _reconciler(repo, observer)
-        scan_report = await reconciler.scan()
-        native_report = await reconciler.reconcile_native()
-
-        assert scan_report.abandoned_task_runs == []
-        assert native_report.advanced == []
-        assert native_report.lost_traces == []
         assert repo.task_runs["n1"]["state"] == "running"
         assert audit == []
 

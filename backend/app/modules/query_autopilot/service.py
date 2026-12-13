@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from app.common import roles
@@ -21,7 +21,6 @@ from app.modules.query_autopilot.aggregation import aggregate
 from app.modules.query_autopilot.correctness import prove_result
 from app.modules.query_autopilot.engine_state import (
     ObjectState,
-    baseline_for_sample,
     compensation_sql,
     inspect_object,
     object_name,
@@ -1152,18 +1151,7 @@ class AutopilotService:
                     sample_id=sample_evidence.id,
                     application_definition_digest=application_definition_digest,
                 )
-            trial_candidate = candidate
-            refresh_source = None
-            if candidate.kind == "REFRESH_POLICY":
-                trial_candidate = candidate.model_copy(
-                    update={
-                        "parameters": {
-                            **candidate.parameters,
-                            "name": "lakespace_ap_" + digest([candidate.id, job["id"]])[:24],
-                        },
-                    }
-                )
-            statements = await self.validated_actions(trial_candidate, targets=targets,
+            statements = await self.validated_actions(candidate, targets=targets,
                                                      sample_sql=replay)
             async with (
                 self.sql.connection(candidate.scope) as source_conn,
@@ -1179,13 +1167,6 @@ class AutopilotService:
                 )
                 evidence = EvidenceCollector(self.sql, self.repo, self.payloads)
                 plans = {}
-                trial_ownership: dict[str, Any] = {}
-                if candidate.kind == "REFRESH_POLICY":
-                    # A refresh-policy trial clones the materialized view into the
-                    # sandbox, which the LakeSpace engine cannot do.
-                    raise ValueError(
-                        "LakeSpace does not support cloning a materialized view with SHOW CREATE"
-                    )
 
                 async def revalidate():
                     current = Enrollment.model_validate(
@@ -1204,12 +1185,6 @@ class AutopilotService:
                         category="diagnostic",
                         max_rows=2000,
                     )
-                    if refresh_source is not None:
-                        current_object = await self.owned_refresh_object(
-                            candidate, candidate.scope, source_conn
-                        )
-                        if current_object.binding != refresh_source.binding:
-                            return False
                     return True
 
                 async def snapshot():
@@ -1265,13 +1240,6 @@ class AutopilotService:
                         candidate.family_id, sandbox, replay, connection
                     )
                     plans["before"] = before_plan.summary
-                    if (
-                        candidate.kind == "PLAN_BASELINE"
-                        and (
-                            await baseline_for_sample(self.sql, replay, sandbox, connection)
-                        ).exists
-                    ):
-                        raise ValueError("sandbox_baseline_already_exists")
                     intent = {
                         "id": job["id"],
                         "candidate_id": candidate.id,
@@ -1283,13 +1251,6 @@ class AutopilotService:
                         "snapshot_id": enrollment.snapshot_id,
                         "enrollment_binding": digest(enrollment.model_dump(mode="json")),
                     }
-                    if trial_ownership:
-                        intent.update(
-                            owned_object=asdict(trial_ownership["state"]),
-                            trial_candidate=trial_ownership["candidate"].model_dump(mode="json"),
-                        )
-                    if refresh_source is not None:
-                        intent["refresh_source"] = asdict(refresh_source)
                     await self.repo.put(
                         "experiments",
                         job["id"],
@@ -1298,113 +1259,14 @@ class AutopilotService:
                         cohort_id=candidate.scope.cohort_id,
                         state="APPLYING",
                     )
-                    if candidate.kind in {"MATERIALIZED_VIEW", "ADD_INDEX"}:
-                        inspection = trial_candidate.model_copy(update={"targets": targets})
-                        if (await inspect_object(self.sql, inspection, sandbox, connection)).exists:
-                            raise ValueError(
-                                "sandbox_object_already_exists_requires_reconciliation"
-                            )
                     for statement in statements:
                         await self.sql.execute(
                             statement, sandbox, connection=connection, category="experiment"
-                        )
-                    if candidate.kind == "REFRESH_POLICY":
-                        owned = await wait_ready(
-                            self.sql, trial_ownership["candidate"], sandbox, connection
-                        )
-                        trial_ownership["state"] = owned
-                        intent["owned_object"] = asdict(owned)
-                        await self.repo.put(
-                            "experiments",
-                            job["id"],
-                            {**intent, "state": "APPLIED"},
-                            family_id=candidate.family_id,
-                            cohort_id=candidate.scope.cohort_id,
-                            state="APPLIED",
-                        )
-                    if candidate.kind == "PLAN_BASELINE":
-                        owned = await baseline_for_sample(self.sql, replay, sandbox, connection)
-                        if not owned.exists or not owned.ready:
-                            raise ValueError("sandbox_baseline_outcome_uncertain")
-                        intent["owned_object"] = asdict(owned)
-                        trial_ownership.update(
-                            candidate=candidate.model_copy(
-                                update={"owned_object": "baseline:" + owned.identity}
-                            ),
-                            state=owned,
-                        )
-                        intent["trial_candidate"] = trial_ownership["candidate"].model_dump(
-                            mode="json"
-                        )
-                        await self.repo.put(
-                            "experiments",
-                            job["id"],
-                            intent,
-                            family_id=candidate.family_id,
-                            cohort_id=candidate.scope.cohort_id,
-                            state="APPLIED",
-                        )
-                    if candidate.kind in {"MATERIALIZED_VIEW", "ADD_INDEX"}:
-                        owned = await wait_ready(self.sql, inspection, sandbox, connection)
-                        trial_ownership.update(candidate=inspection, state=owned)
-                        intent["owned_object"] = asdict(owned)
-                        intent["trial_candidate"] = inspection.model_dump(mode="json")
-                        await self.repo.put(
-                            "experiments",
-                            job["id"],
-                            intent,
-                            family_id=candidate.family_id,
-                            cohort_id=candidate.scope.cohort_id,
-                            state="APPLIED",
                         )
                     after_plan = await evidence.plan(
                         candidate.family_id, sandbox, replay, connection
                     )
                     plans["after"] = after_plan.summary
-
-                async def rewrite():
-                    nonlocal candidate
-                    from app.modules.query_autopilot.acceptance import (
-                        collect_policy_acceptance,
-                        policy_acceptance_reason,
-                    )
-
-                    acceptance = (
-                        await self.repo.get("evidence", enrollment.policy_acceptance_ref)
-                        if enrollment.policy_acceptance_ref else None
-                    )
-                    if acceptance is None and not enrollment.policy_acceptance_ref:
-                        for identifier in reversed(candidate.evidence_ids):
-                            value = await self.repo.get("evidence", identifier)
-                            if value and value.get("kind") == "policy_acceptance":
-                                acceptance = value
-                                break
-                    if acceptance is None and not enrollment.policy_acceptance_ref:
-                        proof = await collect_policy_acceptance(
-                            self.sql, self.repo, trial_ownership["candidate"], enrollment,
-                            replay, sandbox, connection, trial_ownership["state"],
-                        )
-                        acceptance = proof.model_dump(mode="json")
-                        candidate = candidate.model_copy(update={
-                            "evidence_ids": (*candidate.evidence_ids, proof.id),
-                        })
-                        candidate = candidate.model_copy(update={
-                            "evidence_digest": await self.evidence_digest(candidate),
-                        })
-                        await self._candidate(candidate)
-                    reason = policy_acceptance_reason(
-                        acceptance, candidate.scope, enrollment.snapshot_id, replay, utcnow(),
-                        family_id=candidate.family_id, execution_scope=sandbox,
-                        snapshot_state=await snapshot(),
-                    )
-                    if reason:
-                        raise ValueError(reason)
-                    name = object_name(trial_candidate)
-                    result = await self.sql.execute(
-                        "EXPLAIN " + replay, sandbox, connection=connection, category="experiment"
-                    )
-                    fresh = await inspect_object(self.sql, trial_candidate, sandbox, connection)
-                    return plan_uses_object(result, name) and fresh.exists and fresh.ready
 
                 runner = Experiment(enrollment.budget, minimum_gain=policy.minimum_gain)
                 result = await runner.run(
@@ -1412,21 +1274,9 @@ class AutopilotService:
                     snapshot=snapshot,
                     apply=apply_trial,
                     revalidate=revalidate,
-                    require_rewrite=rewrite
-                    if candidate.kind in {"MATERIALIZED_VIEW", "REFRESH_POLICY"}
-                    else None,
                 )
+                # The gateway kinds run here create no sandbox object to remove.
                 cleanup = "not_required"
-                if trial_ownership:
-                    cleanup = await self.cleanup_trial(
-                        trial_ownership["candidate"],
-                        trial_ownership["state"],
-                        sandbox,
-                        connection,
-                        job["id"],
-                    )
-                    if cleanup != "verified_object_removed":
-                        result = replace(result, status="INCONCLUSIVE", reason=cleanup)
                 if result.status == "SUCCESS" and any(
                     not values.get("resource") for values in (result.before, result.after)
                 ):
@@ -1440,7 +1290,7 @@ class AutopilotService:
                         "control": digest(control),
                         "enrollment": enrollment.model_dump(mode="json"),
                         "candidate": candidate.binding,
-                        "refresh_source": asdict(refresh_source) if refresh_source else None,
+                        "refresh_source": None,
                         "application_definition_digest": application_definition_digest,
                     }
                 )
@@ -1458,11 +1308,9 @@ class AutopilotService:
                     "snapshot_id": enrollment.snapshot_id,
                     "cleanup": cleanup,
                     "enrollment_binding": digest(enrollment.model_dump(mode="json")),
-                    "refresh_source": asdict(refresh_source) if refresh_source else None,
-                    "trial_candidate": trial_ownership["candidate"].model_dump(mode="json")
-                    if trial_ownership
-                    else None,
-                    "owned_object": asdict(trial_ownership["state"]) if trial_ownership else None,
+                    "refresh_source": None,
+                    "trial_candidate": None,
+                    "owned_object": None,
                 }
                 await self.repo.put(
                     "experiments",
@@ -1727,32 +1575,6 @@ class AutopilotService:
             await self._candidate(candidate)
             return {"state": "COMPLETED", "reason": result.reason}
 
-    async def owned_refresh_object(self, candidate, scope, connection) -> ObjectState:
-        require_native_action(candidate.kind)
-        current = await inspect_object(self.sql, candidate, scope, connection)
-        if not current.exists or not current.ready:
-            raise ValueError("refresh_object_unavailable_or_not_fresh")
-        cursor = ""
-        while True:
-            page = await self.repo.page(
-                "actions",
-                family_id=candidate.family_id,
-                cohort_id=candidate.scope.cohort_id,
-                after=cursor,
-                limit=1000,
-            )
-            if not page:
-                break
-            if any(
-                action.get("state") == "APPLIED"
-                and action.get("kind") in {"MATERIALIZED_VIEW", "REFRESH_POLICY"}
-                and action.get("owned_object_binding") == current.binding
-                for action in page
-            ):
-                return current
-            cursor = page[-1]["id"]
-        raise ValueError("refresh_object_ownership_unproven")
-
     async def cleanup_trial(self, candidate, owned, sandbox, connection, operation_id) -> str:
         identifier = "trial-cleanup:" + operation_id
         current = await inspect_object(self.sql, candidate, sandbox, connection)
@@ -1942,23 +1764,6 @@ class AutopilotService:
             await self.sql.execute(
                 "EXPLAIN " + sample, candidate.scope, connection=caller, category="diagnostic"
             )
-            before_object = None
-            if candidate.kind == "PLAN_BASELINE":
-                before_object = await baseline_for_sample(self.sql, sample, actor, connection)
-                if before_object.exists:
-                    raise ValueError("production_baseline_already_exists")
-            if candidate.kind in {"MATERIALIZED_VIEW", "ADD_INDEX", "REFRESH_POLICY"}:
-                before_object = await inspect_object(self.sql, candidate, actor, connection)
-                if candidate.kind != "REFRESH_POLICY" and before_object.exists:
-                    raise ValueError("production_object_already_exists")
-                if candidate.kind == "REFRESH_POLICY":
-                    before_object = await self.owned_refresh_object(candidate, actor, connection)
-                    tested_source = experiment.get("refresh_source")
-                    if (
-                        not tested_source
-                        or ObjectState(**tested_source).binding != before_object.binding
-                    ):
-                        raise ValueError("refresh_object_changed_since_experiment")
             candidate = transition(candidate, State.APPLYING)
             await self._candidate(candidate)
             intent = {
@@ -1973,7 +1778,8 @@ class AutopilotService:
                 "actor_role": actor.active_role,
                 "actor_version": actor.security_context_version,
                 "started_at": utcnow().isoformat(),
-                "before_object": asdict(before_object) if before_object else None,
+                # The applicable gateway kinds create no owned object.
+                "before_object": None,
             }
             await self.repo.put(
                 "actions",
@@ -1987,23 +1793,6 @@ class AutopilotService:
                 await self.sql.execute(
                     statement, actor, connection=connection, category="maintenance"
                 )
-            if candidate.kind == "PLAN_BASELINE":
-                after_object = await baseline_for_sample(self.sql, sample, actor, connection)
-                if not after_object.exists or not after_object.ready:
-                    raise ValueError("baseline_application_outcome_uncertain")
-                intent["owned_object_binding"] = after_object.binding
-                intent["owned_object"] = asdict(after_object)
-                candidate = candidate.model_copy(
-                    update={"owned_object": "baseline:" + cast(str, after_object.identity)}
-                )
-            if candidate.kind in {"MATERIALIZED_VIEW", "ADD_INDEX", "REFRESH_POLICY"}:
-                after_object = await wait_ready(self.sql, candidate, actor, connection)
-                intent["owned_object_binding"] = after_object.binding
-                intent["owned_object"] = asdict(after_object)
-                if candidate.kind != "REFRESH_POLICY":
-                    candidate = candidate.model_copy(
-                        update={"owned_object": object_name(candidate)}
-                    )
             candidate = transition(candidate, State.APPLIED)
             await self._candidate(candidate)
             await self.repo.put(
@@ -2395,15 +2184,8 @@ class AutopilotService:
                             async with self.sql.connection(
                                 actor, session_id=job.get("actor_session_id")
                             ) as connection:
-                                current = (
-                                    await baseline_for_sample(
-                                        self.sql, await self.sample(candidate), actor, connection
-                                    )
-                                    if candidate.kind == "PLAN_BASELINE"
-                                    and not candidate.owned_object
-                                    else await inspect_object(
-                                        self.sql, candidate, actor, connection
-                                    )
+                                current = await inspect_object(
+                                    self.sql, candidate, actor, connection
                                 )
                                 reason = (
                                     "engine_object_present_ownership_unproven"

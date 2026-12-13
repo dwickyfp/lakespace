@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-SYSTEM_SCHEMAS = frozenset({"information_schema", "sys", "_statistics_", "starrocks_audit_db__"})
+SYSTEM_SCHEMAS = frozenset({"information_schema", "sys"})
 
 
 @dataclass(frozen=True, slots=True)

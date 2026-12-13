@@ -567,49 +567,6 @@ async def test_a_worksheet_session_statement_is_refused_before_anything_runs(
     assert [success for _, _, success in audited] == [False]
 
 
-async def test_worksheet_state_left_from_starrocks_does_not_break_a_lakespace_run(
-    lakespace, audited, monkeypatch
-) -> None:
-    """Redis sessions outlive a restart that switches the engine. A worksheet
-    that remembers StarRocks settings runs on LakeSpace: the held session keeps
-    its fixed role (no ``SET ROLE``), and the remembered settings and
-    variables, which a LakeSpace script never applies, are cleared with a
-    notice instead of failing the run."""
-    from app.modules.query import worksheet_session
-    from app.modules.query.worksheet_session import WorksheetState
-
-    user = _studio_user()
-    remembered = WorksheetState("alice", "analyst", 3)
-    remembered.settings["query_timeout"] = "query_timeout = 60"
-    remembered.variables["v1"] = "1"
-
-    class Store:
-        def __init__(self) -> None:
-            self.states = {(user["session_id"], "worksheet-1"): worksheet_session._encode(
-                remembered
-            )}
-
-        async def get_worksheet_state(self, session_id, file_id):
-            return self.states.get((session_id, file_id))
-
-        async def set_worksheet_state(self, session_id, file_id, value):
-            self.states[(session_id, file_id)] = value
-            return True
-
-        async def clear_worksheet_state(self, session_id, file_id):
-            self.states.pop((session_id, file_id), None)
-
-    store = Store()
-    monkeypatch.setattr(worksheet_session, "_store", lambda: store)
-
-    results = await _run_script(user, "SELECT name FROM lakespace.public.emp ORDER BY name")
-    assert [result.error for result in results] == [None]
-    assert results[0].rows == [["ana"], ["bo"]]
-    notices = " ".join(results[0].warnings)
-    assert "query_timeout" in notices and "@v1" in notices
-    assert store.states == {}  # nothing LakeSpace refused is kept for the next run
-
-
 async def test_the_explorer_lists_what_the_role_may_read_from_the_gateway(lakespace) -> None:
     from app.modules.explorer.service import explorer_service
 
@@ -699,8 +656,7 @@ async def test_the_workspace_picker_lists_the_callers_databases_and_schemas(lake
 
 
 async def test_a_request_session_is_the_callers_own_gateway_session(lakespace) -> None:
-    from app.core.deps import get_starrocks_user_connection, get_user_connection
-    from app.core.exceptions import LakeSpaceException
+    from app.core.deps import get_user_connection
 
     alice = {**_studio_user(), "encrypted_password": ""}  # nothing to decrypt
     async for session in get_user_connection(alice):
@@ -714,17 +670,12 @@ async def test_a_request_session_is_the_callers_own_gateway_session(lakespace) -
                 await cursor.execute("SELECT name FROM lakespace.public.emp")
     assert "LAKESPACE_PERMISSION_DENIED" in str(refused.value)
     assert lakespace.opened == [("alice", "analyst", 3), ("bob", "reader", 3)]
-    # Routes whose SQL is StarRocks syntax refuse before a session opens.
-    with pytest.raises(LakeSpaceException) as unsupported:
-        await get_starrocks_user_connection(alice)
-    assert unsupported.value.status_code == 501
 
 
 async def test_the_worksheet_database_list_comes_from_the_callers_gateway_session(
     lakespace,
 ) -> None:
-    from app.core.exceptions import InsufficientRoleError, LakeSpaceException
-    from app.modules.objects.repository import object_repo
+    from app.core.exceptions import InsufficientRoleError
     from app.modules.objects.service import object_service
 
     alice = _studio_user()
@@ -741,12 +692,7 @@ async def test_the_worksheet_database_list_comes_from_the_callers_gateway_sessio
         await object_service.browse_tree(
             username="alice", encrypted_password="", role="reader", user=alice
         )
-    # StarRocks metadata statements are refused before any session opens.
-    with pytest.raises(LakeSpaceException) as refused:
-        await object_repo.get_table_detail(
-            "public", "emp", username="alice", encrypted_password=""
-        )
-    assert refused.value.status_code == 501
+    # Another role is refused before any session opens.
     assert len(lakespace.opened) == 2
 
 

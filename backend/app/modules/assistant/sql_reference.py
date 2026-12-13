@@ -1,12 +1,10 @@
 """Bounded syntax lookup from the exact grammar packaged with the app.
 
-On an engine that analyses statements (the LakeSpace engine) the reference is
-the LakeSpace SQL grammar, ``lakespace_grammar.ebnf`` beside this module. It is
-generated from ``docs/architecture/native-engine/grammar`` by
-``scripts/generate_lakespace_grammar_reference.py``. A unit test keeps it equal
-to the docs, and ``lakespace-sql``'s ``grammar_reference`` test keeps its object
-kinds equal to the gateway parser's. On StarRocks it is the packaged
-``StarRocks.g4``, until that grammar is deleted (W5 step 11).
+The reference is the LakeSpace SQL grammar, ``lakespace_grammar.ebnf`` beside
+this module. It is generated from ``docs/architecture/native-engine/grammar``
+by ``scripts/generate_lakespace_grammar_reference.py``. A unit test keeps it
+equal to the docs, and ``lakespace-sql``'s ``grammar_reference`` test keeps its
+object kinds equal to the gateway parser's.
 """
 
 from __future__ import annotations
@@ -16,7 +14,6 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-_GRAMMAR = Path(__file__).resolve().parents[2] / "sql_dialect" / "grammar" / "StarRocks.g4"
 LAKESPACE_GRAMMAR = Path(__file__).resolve().with_name("lakespace_grammar.ebnf")
 LAKESPACE_GRAMMAR_HEADER = (
     "-- LakeSpace SQL grammar reference, generated from "
@@ -27,13 +24,6 @@ _RULE_START = re.compile(r"^([a-z_][a-z0-9_]*)\s*::=")
 #: A comment line that opens with a phase tag introduces the next production.
 _PHASE_TAG = re.compile(r"^--\s*\[(?:v1|v1\.x|P2|P3)\]")
 
-_STARROCKS_PREFACE = (
-    "StarRocks 4.1.4 + LakeSpace packaged syntax. ANTLR notation: ? optional, "
-    "* repetition, | alternatives; lowercase names refer to other rules. "
-    "This is syntax evidence, not runtime/permission/function availability. "
-    "LakeSpace ML/task/password parsers and sql-extensions take precedence. "
-    "Do not expose this notation as executable SQL.\n\n"
-)
 _LAKESPACE_PREFACE = (
     "LakeSpace SQL grammar. EBNF: [ ] optional, * zero or more, + one or more, "
     "| alternatives, list(a) is a comma-separated list; KEYWORDS are terminals and "

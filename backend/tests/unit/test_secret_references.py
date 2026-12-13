@@ -308,20 +308,6 @@ class TestInjectorUsesProviderWhenReferenceConfigured:
         assert "INLINE_PLACEHOLDER_A" not in str(excinfo.value)
         assert "INLINE_PLACEHOLDER_B" not in str(excinfo.value)
 
-    def test_get_credential_params_uses_resolved_secret(self, monkeypatch):
-        from app.storage.secrets import SecretValue
-
-        provider = FakeProvider(SecretValue(ACCESS_KEY, SECRET_KEY))
-        monkeypatch.setattr(
-            injector, "get_storage_connection", lambda name: self._conn(REF)
-        )
-        monkeypatch.setattr(
-            injector, "resolve_secret_reference", lambda ref: provider.fetch(ref)
-        )
-        params = injector.get_credential_params("s3", "production")
-        assert params["aws.s3.access_key"] == ACCESS_KEY
-        assert params["aws.s3.secret_key"] == SECRET_KEY
-
 
 class TestRedactionOfResolvedSecret:
     """Acceptance 5: a resolved value never reaches an outbound surface."""
@@ -470,7 +456,7 @@ class TestDefaultPathIsUnchanged:
             secret_key="",
         )
         monkeypatch.setattr(injector, "get_storage_connection", lambda name: conn)
-        assert injector.get_credential_params("s3") == {}
+        assert injector.resolve_storage_credentials("production") == ("", "")
 
     def test_no_aws_call_when_no_reference_is_configured(self, monkeypatch):
         """A connection without secret_ref must never touch a provider."""

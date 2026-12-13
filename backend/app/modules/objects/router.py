@@ -1,12 +1,13 @@
-"""Object Browser API router — database/table/view browsing endpoints.
+"""Object Browser API router: the worksheet's database, schema and object tree.
 
-These endpoints power the Snowsight-style sidebar tree:
-  GET /databases          → list all databases
-  GET /databases/{name}   → database detail + object counts
-  GET /objects/{db}       → list objects in database (tables, views, MVs)
-  GET /tables/{db}/{tbl}  → table detail (columns, DDL, status)
-  GET /views/{db}/{vw}    → view detail (columns, definition)
-  GET /columns/{db}/{tbl} → column list
+Every answer comes from the caller's own gateway session (``service.py``):
+  GET /databases                                → databases with object counts
+  GET /databases/{db}                           → one database's object counts
+  GET /databases/{db}/objects                   → tables and views, by type
+  GET /databases/{db}/tables, /views            → tables, or views
+  GET /databases/{db}/tables/{table}/columns    → a table's or view's columns
+  GET /databases/{db}/schemas                   → schemas holding a readable relation
+  GET /databases/{db}/schemas/{schema}/tree     → one schema's tables and views
 """
 
 from typing import Annotated
@@ -105,26 +106,6 @@ async def list_tables(
     return {"tables": tables["tables"], "count": len(tables["tables"])}
 
 
-@router.get("/databases/{database}/tables/{table}")
-async def get_table(
-    user: CurrentUser,
-    database: str,
-    table: str,
-    role: str | None = None,
-):
-    """Get table detail — columns, DDL, status."""
-    detail = await object_service.get_table_detail(
-        database,
-        table,
-        username=user["username"],
-        encrypted_password=user["encrypted_password"],
-        role=role,
-    )
-    if not detail:
-        raise HTTPException(status_code=404, detail=f"Table '{database}.{table}' not found")
-    return detail
-
-
 # ── Views ──────────────────────────────────────────────────────
 
 
@@ -146,26 +127,6 @@ async def list_views(
         user=user,
     )
     return {"views": views["views"], "count": len(views["views"])}
-
-
-@router.get("/databases/{database}/views/{view}")
-async def get_view(
-    user: CurrentUser,
-    database: str,
-    view: str,
-    role: str | None = None,
-):
-    """Get view detail — definition, columns."""
-    detail = await object_service.get_view_detail(
-        database,
-        view,
-        username=user["username"],
-        encrypted_password=user["encrypted_password"],
-        role=role,
-    )
-    if not detail:
-        raise HTTPException(status_code=404, detail=f"View '{database}.{view}' not found")
-    return detail
 
 
 # ── Columns ────────────────────────────────────────────────────
@@ -190,26 +151,6 @@ async def get_columns(
         user=user,
     )
     return {"columns": columns, "count": len(columns)}
-
-
-@router.get("/databases/{database}/tables/{table}/ddl")
-async def get_table_ddl(
-    user: CurrentUser,
-    database: str,
-    table: str,
-    role: str | None = None,
-):
-    """Get the CREATE TABLE DDL for a table."""
-    detail = await object_service.get_table_detail(
-        database,
-        table,
-        username=user["username"],
-        encrypted_password=user["encrypted_password"],
-        role=role,
-    )
-    if not detail:
-        raise HTTPException(status_code=404, detail=f"Table '{database}.{table}' not found")
-    return {"ddl": detail["ddl"], "database": database, "table": table}
 
 
 @router.get("/databases/{database}/schemas")

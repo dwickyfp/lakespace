@@ -41,7 +41,6 @@ from app.modules.explorer.router import router as explorer_router
 from app.modules.external_catalogs.router import router as external_catalogs_router
 from app.modules.functions.router import router as functions_router
 from app.modules.home.router import router as home_router
-from app.modules.indexes.router import router as indexes_router
 from app.modules.intelligence.autopilot import router as semantic_autopilot_router
 from app.modules.intelligence.business_events_router import router as business_events_router
 from app.modules.intelligence.engine_router import router as intelligence_engine_router
@@ -52,7 +51,6 @@ from app.modules.intelligence.search import router as search_router
 from app.modules.intelligence.semantic_views import router as semantic_views_router
 from app.modules.llm_functions.engine_api import router as llm_engine_router
 from app.modules.llm_functions.gateway import llm_gateway
-from app.modules.llm_functions.gateway import router as llm_gateway_router
 from app.modules.llm_functions.router import router as llm_fn_router
 from app.modules.ml_engine.engine_api import router as ml_engine_api_router
 from app.modules.ml_engine.router import router as ml_router
@@ -69,12 +67,9 @@ from app.modules.search.router import router as global_search_router
 from app.modules.stages.router import router as stages_router
 from app.modules.streams.router import router as streams_router
 from app.modules.system.router import router as system_router
-from app.modules.tables.router import router as tables_router
 from app.modules.task_orchestration.router import router as task_orchestration_router
-from app.modules.tasks.router import router as tasks_router
 from app.modules.users.router import router as users_router
 from app.modules.variables.router import router as variables_router
-from app.modules.views.router import router as views_router
 from app.modules.viz.assets_router import router as native_viz_assets_router
 from app.modules.viz.router import router as native_viz_router
 from app.modules.viz.studio_documents_router import router as studio_artifacts_router
@@ -86,15 +81,6 @@ from app.observability.metrics import PROXY_EXPECTED, set_service_up
 from app.sql_frontend.engine import current_engine
 
 logger = logging.getLogger(__name__)
-# from app.modules.query.router import router as query_router
-# from app.modules.objects.router import router as objects_router
-# from app.modules.tables.router import router as tables_router
-# from app.modules.views.router import router as views_router
-# from app.modules.external_catalogs.router import router as ext_router
-# from app.modules.cluster.router import router as cluster_router
-# from app.modules.dashboards.router import router as dash_router
-# from app.modules.system.router import router as sys_router
-
 
 #: Held by the one process that checks the control metadata and prepares the
 #: managed payload bucket at startup.
@@ -268,9 +254,6 @@ def create_app() -> FastAPI:
         query_autopilot_router, prefix="/api/v1/query-autopilot", tags=["query-autopilot"]
     )
     app.include_router(objects_router, prefix=f"{prefix}/objects", tags=["objects"])
-    app.include_router(tables_router, prefix=f"{prefix}/tables", tags=["tables"])
-    app.include_router(indexes_router, prefix=f"{prefix}/indexes", tags=["indexes"])
-    app.include_router(views_router, prefix=f"{prefix}/views", tags=["views"])
     app.include_router(stages_router, prefix=f"{prefix}/stages", tags=["stages"])
     app.include_router(explorer_router, prefix=f"{prefix}/explorer", tags=["explorer"])
     app.include_router(home_router, prefix=f"{prefix}/home", tags=["home"])
@@ -301,9 +284,6 @@ def create_app() -> FastAPI:
     app.include_router(feature_runs_router, prefix=f"{prefix}/features", tags=["features"])
     app.include_router(llm_fn_router, prefix=f"{prefix}/ai", tags=["ai"])
     app.include_router(ml_router, prefix=f"{prefix}/ml", tags=["ml"])
-    # Called by the engine's ``ai_query()``, not by browsers. Authenticated by
-    # the per-alias token in the function body; keep it off the public gateway.
-    app.include_router(llm_gateway_router, prefix=f"{prefix}/internal/llm", tags=["internal"])
     # Called by the LakeSpace gateway for its AI functions, with the caller's
     # identity; checked like every internal endpoint (engine_api.py).
     app.include_router(
@@ -320,12 +300,9 @@ def create_app() -> FastAPI:
     app.include_router(monitoring_router, prefix=f"{prefix}/monitoring", tags=["monitoring"])
     app.include_router(functions_router, prefix=f"{prefix}/functions", tags=["functions"])
     # The engine's parameters: read with DESCRIBE SESSION, set with ALTER
-    # SESSION/ACCOUNT. StarRocks resource groups and backup repositories are
-    # retired: the engine has neither (see /docs Protect and restore data).
+    # SESSION/ACCOUNT.
     app.include_router(variables_router, prefix=f"{prefix}/variables", tags=["variables"])
-    app.include_router(tasks_router, prefix=f"{prefix}/tasks", tags=["tasks"])
-    # LakeSpace orchestration metadata (CREATE TASK graphs/runs) — distinct from
-    # `/tasks`, which reads StarRocks' native task surface. Read-only.
+    # LakeSpace orchestration metadata (CREATE TASK graphs and runs).
     app.include_router(
         task_orchestration_router,
         prefix=f"{prefix}/task-orchestration",
@@ -387,13 +364,6 @@ def create_app() -> FastAPI:
         prefix=f"{prefix}/external-catalogs",
         tags=["external-catalogs"],
     )
-
-    # Future modules:
-    # app.include_router(query_router, prefix=f"{prefix}/query", tags=["query"])
-    # app.include_router(objects_router, prefix=f"{prefix}/objects", tags=["objects"])
-    # stages_router registered above
-    # app.include_router(users_router, prefix=f"{prefix}/users", tags=["users"])
-    # ... etc
 
     @app.get("/health")
     async def health():

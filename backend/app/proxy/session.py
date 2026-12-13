@@ -647,10 +647,9 @@ def is_show_databases(statement: str) -> bool:
     return bool(_SHOW_DATABASES.match(strip_sql_comments(statement)))
 
 
-#: Database names the client must never see. The system database holds the
-#: product's own configuration and audit tables; ``information_schema``,
-#: ``sys`` and ``_statistics_`` are engine internals the HTTP API already hides.
-HIDDEN_DATABASES = frozenset({"LAKESPACE_SYSTEM", "information_schema", "sys", "_statistics_"})
+#: Database names the client must never see: ``information_schema`` and
+#: ``sys`` are engine internals the HTTP API already hides.
+HIDDEN_DATABASES = frozenset({"information_schema", "sys"})
 
 
 # ── Prepared statements ────────────────────────────────────────────────────

@@ -5,11 +5,9 @@ is one :class:`CatalogSource` subclass that knows three things about its
 system:
 
 * how a connection endpoint is written and validated (:meth:`parse_endpoint`);
-* the StarRocks JDBC catalog that reads it (:meth:`jdbc_uri`,
-  :meth:`build_catalog_sql`), with the driver bundled in the FE and BE images;
-* how to classify its relations (:meth:`read_objects`). The engine reports
-  every JDBC relation as a plain table, so a source reads its own metadata to
-  tell tables, views, and materialized views apart;
+* which catalog properties a caller may alter (:meth:`check_properties`);
+* how to classify its relations (:meth:`read_objects`): a source reads its own
+  metadata to tell tables, views, and materialized views apart;
 * what the catalog holds (:meth:`harvest`): its databases, relations and
   columns, read from the source itself with the connection's credential. The
   catalog sync stores that description; nothing is read from the engine.
@@ -28,18 +26,13 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl
 
 from app.common.sql_guard import is_credential_property
 from app.core.config import settings
 
-from ..errors import CatalogError, safe_catalog_name
+from ..errors import CatalogError
 from .writes import WriteRefused, WriteRequest, WriteResult
-
-#: Where the FE and BE images keep bundled JDBC drivers. StarRocks loads the
-#: driver from ``driver_url`` on both: the FE to read metadata, every BE to scan.
-#: A ``file://`` URL under this directory means no download at create time.
-JDBC_DRIVER_DIR = "/opt/starrocks/drivers"
 
 #: Explorer groups a source catalog shows. External catalogs are data
 #: providers: LakeSpace's own objects (stages, pipes, tasks, ...) live in LakeSpace.
@@ -94,14 +87,10 @@ _JDBC_ALLOWED_PROPERTY = re.compile(
 
 @dataclass(frozen=True)
 class JdbcDriver:
-    """A JDBC driver bundled in the FE and BE images."""
+    """The JDBC driver a source's catalog was pinned to (a record, nothing loads it)."""
 
     jar: str
     driver_class: str
-
-    @property
-    def driver_url(self) -> str:
-        return f"file://{JDBC_DRIVER_DIR}/{self.jar}"
 
 
 @dataclass(frozen=True)
@@ -141,12 +130,6 @@ class ObjectKind:
 
 
 ObjectKinds = dict[tuple[str, str], ObjectKind]
-
-
-def engine_literal(value: str) -> str:
-    """A StarRocks string literal: the engine reads a backslash as an escape,
-    so a password holding one must have it doubled to arrive unchanged."""
-    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def check_jdbc_properties(properties: dict[str, str]) -> dict[str, str]:
@@ -242,48 +225,11 @@ class CatalogSource(ABC):
         """The host as stored; a subclass may accept an alternate spelling."""
         return host
 
-    # ── Engine catalog ───────────────────────────────────────────
-
-    def jdbc_uri(self, endpoint: Endpoint) -> str:
-        uri = f"jdbc:{self.jdbc_scheme}://{endpoint.host}:{endpoint.port}"
-        if endpoint.database:
-            uri += f"/{endpoint.database}"
-        if endpoint.options:
-            uri += "?" + urlencode(sorted(endpoint.options.items()))
-        return uri
-
-    def engine_properties(self, endpoint: Endpoint, credentials: Credentials) -> dict[str, str]:
-        """The engine catalog's properties. Carries the password."""
-        return {
-            "type": "jdbc",
-            "user": credentials.username,
-            "password": credentials.password,
-            "jdbc_uri": self.jdbc_uri(endpoint),
-            "driver_url": self.driver.driver_url,
-            "driver_class": self.driver.driver_class,
-        }
+    # ── Catalog properties ───────────────────────────────────────
 
     def check_properties(self, properties: dict[str, str]) -> dict[str, str]:
         """Engine catalog properties a caller may add or alter on this source."""
         return check_jdbc_properties(properties)
-
-    def build_catalog_sql(
-        self,
-        name: str,
-        endpoint: Endpoint,
-        credentials: Credentials,
-        *,
-        comment: str | None = None,
-        properties: dict[str, str] | None = None,
-    ) -> str:
-        """``CREATE EXTERNAL CATALOG`` for the engine. Carries the password."""
-        params = self.engine_properties(endpoint, credentials)
-        params.update(self.check_properties(properties or {}))
-        clause = f"COMMENT {engine_literal(comment)} " if comment else ""
-        values = ", ".join(
-            f"{engine_literal(key)} = {engine_literal(value)}" for key, value in params.items()
-        )
-        return f"CREATE EXTERNAL CATALOG {safe_catalog_name(name)} {clause}PROPERTIES ({values})"
 
     # ── Notebook write-back ──────────────────────────────────────
 

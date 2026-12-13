@@ -1,6 +1,6 @@
-"""Bundled Agent Studio examples: a semantic model and a seed script.
+"""A bundled example semantic model.
 
-``lakespace_sales.ossie.yaml`` is a working Ossie model over the built-in
-``LAKESPACE_DEMO`` / ``LAKESPACE_CATALOG`` sample data. ``seed_demo`` creates it plus an
-agent bound to it.
+``lakespace_sales.ossie.yaml`` is an Ossie model over a sample ``LAKESPACE_DEMO``
+sales schema. No seed creates that schema; the semantic view tests use the
+model as their canonical definition.
 """

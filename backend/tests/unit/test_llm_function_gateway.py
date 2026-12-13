@@ -1,8 +1,9 @@
-"""The internal LLM gateway keeps provider keys out of the engine.
+"""The LLM gateway behind the engine's ``AI_*`` functions.
 
-``AI_*`` function bodies used to embed the decrypted provider key, readable by
-anyone who could see the function. They now carry a token that only names an
-alias; the gateway holds the key, picks the model, and counts the tokens.
+``engine_api.py`` resolves a function's alias here and sends each chat request
+through :meth:`LLMGateway.send`. The gateway holds the provider key, the alias
+picks the model, every call shares bounded slots and a timeout, and the tokens
+are counted in batches.
 """
 
 from __future__ import annotations
@@ -13,8 +14,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.metadata_db import MetadataOutcomeUnknown
@@ -23,8 +22,6 @@ from app.modules.llm_functions.gateway import (
     GatewayRefusal,
     LLMGateway,
     UsageMeter,
-    alias_from_token,
-    alias_token,
     provider_endpoint,
 )
 
@@ -49,14 +46,8 @@ REPLY = {
     "choices": [{"message": {"role": "assistant", "content": "pong"}}],
     "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15},
 }
-REQUEST = {
-    "model": "anything",
-    "messages": [{"role": "user", "content": "ping"}],
-    "temperature": 0.0,
-    "max_tokens": 16,
-    "top_p": 1.0,
-    "stream": True,
-}
+MESSAGES = [{"role": "user", "content": "ping"}]
+PARAMETERS = {"temperature": 0.0, "max_tokens": 16, "top_p": 1.0}
 
 
 class _Provider:
@@ -99,40 +90,15 @@ def stack(monkeypatch):
     return LLMGateway(), provider, alias, upstream
 
 
-# ── Tokens ──────────────────────────────────────────────────────────────────
+async def complete(llm: LLMGateway, alias_id: str = "alias-1") -> dict:
+    """What ``engine_api.py`` does for one row: resolve the alias, then send."""
+    resolved = await llm.resolve(alias_id)
+    return await llm.send(
+        resolved, {"model": resolved.model_name, "messages": MESSAGES, **PARAMETERS}
+    )
 
 
-def test_token_names_exactly_one_alias():
-    token = alias_token("alias-1")
-
-    assert alias_from_token(token) == "alias-1"
-    assert PROVIDER_KEY not in token and settings.SECRET_KEY not in token
-
-
-@pytest.mark.parametrize(
-    "forged",
-    [
-        "",
-        "nvf1.alias-1.",
-        "nvf1.alias-2." + alias_token("alias-1").rsplit(".", 1)[1],
-        alias_token("alias-1")[:-1] + "0",
-        alias_token("alias-1").replace("nvf1", "nvf2"),
-        PROVIDER_KEY,
-    ],
-)
-def test_forged_or_reused_tokens_are_rejected(forged):
-    assert alias_from_token(forged) is None
-
-
-def test_rotating_the_signing_key_invalidates_every_token(monkeypatch):
-    token = alias_token("alias-1")
-    monkeypatch.setattr(settings, "SECRET_KEY", "a-different-signing-key")
-
-    assert alias_from_token(token) is None
-
-
-def test_alias_ids_containing_dots_round_trip():
-    assert alias_from_token(alias_token("team.alias.v2")) == "team.alias.v2"
+# ── Provider endpoint ───────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -154,49 +120,23 @@ def test_provider_endpoint_is_completed(base, expected):
 async def test_request_is_forwarded_with_the_provider_key_and_the_alias_model(stack):
     llm, provider, _, _ = stack
 
-    status, content = await llm.complete(alias_token("alias-1"), REQUEST)
+    content = await complete(llm)
 
-    assert (status, content) == (200, REPLY)
+    assert content == REPLY
     call = provider.calls[0]
     assert call["url"] == "https://llm.example.com/v1/chat/completions"
     assert call["headers"] == {"Authorization": f"Bearer {PROVIDER_KEY}"}
-    # The alias chooses the model; the caller's model and extra fields are dropped.
-    assert call["json"] == {
-        "model": "provider-model",
-        "messages": REQUEST["messages"],
-        "temperature": 0.0,
-        "max_tokens": 16,
-        "top_p": 1.0,
-    }
+    # The alias chooses the model.
+    assert call["json"] == {"model": "provider-model", "messages": MESSAGES, **PARAMETERS}
     assert provider.timeout == settings.LLM_GATEWAY_TIMEOUT_SECONDS
 
 
-@pytest.mark.parametrize("token", ["", "garbage", PROVIDER_KEY])
-async def test_bad_token_never_reaches_the_provider(stack, token):
-    llm, provider, _, _ = stack
-
-    with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(token, REQUEST)
-
-    assert refused.value.status_code == 401 and provider.calls == []
-
-
-@pytest.mark.parametrize("body", [None, [], {}, {"messages": "ping"}])
-async def test_malformed_request_is_refused(stack, body):
-    llm, provider, _, _ = stack
-
-    with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(alias_token("alias-1"), body)
-
-    assert refused.value.status_code == 400 and provider.calls == []
-
-
-async def test_deleted_or_disabled_alias_stops_its_token(stack):
+async def test_deleted_or_disabled_alias_is_refused(stack):
     llm, provider, alias, _ = stack
     alias["is_active"] = False
 
     with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(alias_token("alias-1"), REQUEST)
+        await complete(llm)
 
     assert refused.value.status_code == 401 and provider.calls == []
 
@@ -210,7 +150,7 @@ async def test_unusable_provider_is_unavailable(stack, change):
     upstream.update(change)
 
     with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(alias_token("alias-1"), REQUEST)
+        await complete(llm)
 
     assert refused.value.status_code == 503 and provider.calls == []
 
@@ -231,7 +171,7 @@ async def test_provider_failures_never_carry_the_key(stack, caplog, failure, sta
     provider.response = failure
 
     with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(alias_token("alias-1"), REQUEST)
+        await complete(llm)
 
     assert refused.value.status_code == status
     assert PROVIDER_KEY not in refused.value.message and PROVIDER_KEY not in caplog.text
@@ -244,7 +184,7 @@ async def test_blocked_endpoint_is_reported_as_a_provider_failure(stack):
     provider.response = BlockedEndpointError("blocked")
 
     with pytest.raises(GatewayRefusal) as refused:
-        await llm.complete(alias_token("alias-1"), REQUEST)
+        await complete(llm)
 
     assert refused.value.status_code == 502
 
@@ -253,14 +193,12 @@ async def test_alias_lookup_is_cached_and_can_be_dropped(stack):
     from app.modules.llm_functions.service import llm_function_service
 
     llm, _, _, _ = stack
-    token = alias_token("alias-1")
-
-    await llm.complete(token, REQUEST)
-    await llm.complete(token, REQUEST)
+    await complete(llm)
+    await complete(llm)
     assert llm_function_service.get_alias.await_count == 1
 
     llm.forget("alias-1")
-    await llm.complete(token, REQUEST)
+    await complete(llm)
     assert llm_function_service.get_alias.await_count == 2
 
 
@@ -279,7 +217,7 @@ async def test_forwarding_is_bounded(monkeypatch, stack):
         return httpx.Response(200, json=REPLY)
 
     provider.post = slow_post
-    calls = [asyncio.create_task(llm.complete(alias_token("alias-1"), REQUEST)) for _ in range(6)]
+    calls = [asyncio.create_task(complete(llm)) for _ in range(6)]
     await asyncio.sleep(0.01)
     assert peak == 2
     release.set()
@@ -318,13 +256,11 @@ def usage_store(monkeypatch, fake_metadata_db):
 
 async def test_usage_is_summed_per_function_and_written_in_one_row(stack, usage_store):
     llm, provider, _, _ = stack
-    token = alias_token("alias-1")
-
     for _ in range(3):
-        await llm.complete(token, REQUEST)
+        await complete(llm)
     provider.response = httpx.Response(500, text="down")
     with pytest.raises(GatewayRefusal):
-        await llm.complete(token, REQUEST)
+        await complete(llm)
 
     assert usage_store.rows == []
     assert await llm.meter.flush() == 2
@@ -339,22 +275,22 @@ async def test_usage_is_summed_per_function_and_written_in_one_row(stack, usage_
 async def test_usage_written_never_contains_secrets(stack, usage_store):
     llm, _, _, _ = stack
 
-    await llm.complete(alias_token("alias-1"), REQUEST)
+    await complete(llm)
     await llm.meter.flush()
 
     written = json.dumps(usage_store.rows, default=str)
-    assert PROVIDER_KEY not in written and alias_token("alias-1") not in written
+    assert PROVIDER_KEY not in written
 
 
 async def test_failed_flush_keeps_the_usage_for_the_next_one(stack, usage_store):
     llm, _, _, _ = stack
-    await llm.complete(alias_token("alias-1"), REQUEST)
+    await complete(llm)
 
     usage_store.fail = True
     with pytest.raises(ConnectionError):
         await llm.meter.flush()
     usage_store.fail = False
-    await llm.complete(alias_token("alias-1"), REQUEST)
+    await complete(llm)
 
     assert await llm.meter.flush() == 1
     assert usage_store.rows[0][4:8] == (2, 22, 8, 30)
@@ -388,71 +324,14 @@ async def test_meter_loop_flushes_on_interval_and_at_stop(monkeypatch, usage_sto
     assert len(usage_store.rows) == 2
 
 
-# ── Route ───────────────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def client(monkeypatch, stack):
-    llm, provider, _, _ = stack
-    monkeypatch.setattr(gateway, "llm_gateway", llm)
-    app = FastAPI()
-    app.include_router(gateway.router, prefix="/api/v1/internal/llm")
-    return TestClient(app), provider
-
-
-def test_route_answers_the_engine_in_the_openai_shape(client):
-    http, _ = client
-
-    response = http.post(
-        gateway.GATEWAY_PATH,
-        json=REQUEST,
-        headers={"Authorization": f"Bearer {alias_token('alias-1')}"},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["choices"][0]["message"]["content"] == "pong"
-
-
-@pytest.mark.parametrize(
-    "headers",
-    [{}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer nope"}],
-)
-def test_route_rejects_callers_without_a_valid_token(client, headers):
-    http, provider = client
-
-    response = http.post(gateway.GATEWAY_PATH, json=REQUEST, headers=headers)
-
-    assert response.status_code == 401 and provider.calls == []
-    assert response.json()["error"]["type"] == "lakespace_gateway_error"
-
-
-def test_route_rejects_a_body_that_is_not_json(client):
-    http, _ = client
-
-    response = http.post(
-        gateway.GATEWAY_PATH,
-        content=b"not json",
-        headers={"Authorization": f"Bearer {alias_token('alias-1')}"},
-    )
-
-    assert response.status_code == 400
-
-
-def test_gateway_is_mounted_on_the_internal_prefix():
-    from app.main import app
-
-    # 401 from the gateway, not 404: the route exists on the application.
-    assert TestClient(app).post(gateway.GATEWAY_PATH, json=REQUEST).status_code == 401
-
-
 async def test_unknown_usage_commit_is_never_replayed(stack, usage_store):
     llm, _, _, _ = stack
-    await llm.complete(alias_token("alias-1"), REQUEST)
+    await complete(llm)
     usage_store.unknown = True
     with pytest.raises(MetadataOutcomeUnknown):
         await llm.meter.flush()
     usage_store.unknown = False
     assert await llm.meter.flush() == 0
-    await llm.complete(alias_token("alias-1"), REQUEST)
+    await complete(llm)
     assert await llm.meter.flush() == 1
     assert usage_store.rows[0][4:8] == (1, 11, 4, 15)
