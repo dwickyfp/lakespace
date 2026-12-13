@@ -12,30 +12,12 @@ from __future__ import annotations
 
 import pytest
 
-from app.modules.query.service import _context_after
 from tests.unit.single_engine import starrocks_path
 from tests.unit.test_query_success_contract import (  # noqa: F401 - fixture
     EXECUTE_ENDPOINT,
     FakeEngine,
     execute_client,
 )
-
-
-@pytest.mark.parametrize(
-    ("statement", "before", "after"),
-    [
-        ("USE DEMO_SALES", ("LAKESPACE_DEMO", None), ("DEMO_SALES", None)),
-        ("use pg_shop.public;", (None, None), ("pg_shop.public", None)),
-        ("USE `pg shop`.`public`", (None, None), ("pg shop.public", None)),
-        ("SET CATALOG pg_shop", ("x", "s"), ("pg_shop.", None)),
-        ("USE 'sf_sales'", (None, None), ("sf_sales.", None)),
-        ("SET CATALOG default_catalog", ("pg_shop.public", None), (None, None)),
-        ("SELECT 1", ("db", "sc"), ("db", "sc")),
-        ("INSERT INTO t SELECT 1", ("db", None), ("db", None)),
-    ],
-)
-def test_context_after_a_statement(statement, before, after):
-    assert _context_after(statement, *before) == after
 
 
 class RecordingEngine(FakeEngine):

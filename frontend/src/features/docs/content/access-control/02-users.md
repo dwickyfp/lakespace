@@ -23,7 +23,7 @@ every user with:
 | Column | Meaning |
 | --- | --- |
 | **User** | The login name and display name, when set. |
-| **Default role** | See the note under *Limits*. |
+| **Default role** | The role the user starts with when they sign in. |
 | **Other roles** | The roles the user holds, with **+N** when there are more. |
 | **Last sign-in** | When the user last signed in. |
 | **Status** | **Active**, or **Protected** for accounts LakeSpace will not let you change, such as the built-in administrator. |
@@ -44,37 +44,21 @@ the selected users as a CSV file, or the filtered list when none are selected.
 LakeSpace creates the account, gives it the default role, and makes that role the
 one the user starts with. Give the user their password through a safe channel.
 
-> **Tip:** To make the person choose their own password at first sign-in, run
-> this in a worksheet after you create the user:
+> **Tip:** To make the person choose their own password at their next sign-in,
+> run this in a worksheet:
 >
 > ```sql
-> ALTER USER docs_qa_acl_user2 REQUIRE PASSWORD CHANGE;
+> ALTER USER docs_qa_acl_user2 SET MUST_CHANGE_PASSWORD = TRUE;
 > ```
 >
-> LakeSpace answers with `must_change_password` = `true`. At the next sign-in the
-> user is asked for a new password before they can continue. To cancel the
-> requirement, run `ALTER USER docs_qa_acl_user2 REQUIRE PASSWORD CHANGE OFF;`.
+> At the next sign-in the user is asked for a new password before they can
+> continue. To cancel the requirement, set it to `FALSE`.
 
 ### Create a user with SQL
 
-You can do the same in a worksheet. Create the account, give it a role, then
-make that role the default:
-
-```sql
-CREATE USER docs_qa_acl_user4 IDENTIFIED BY '<a strong password>';
-GRANT DOCS_QA_ACL_ANALYST TO USER docs_qa_acl_user4;
-SET DEFAULT ROLE DOCS_QA_ACL_ANALYST TO docs_qa_acl_user4;
-```
-
-> **Note:** `CREATE USER ... DEFAULT ROLE ...` in one statement is refused with
-> *Assign roles in Access Control after creating the account*. Use the three
-> statements above.
-
-### Users with SQL on the LakeSpace engine
-
-On the LakeSpace engine, user statements name the default role in the same
-statement and never carry a password. Set the first password on the Users
-page; until then the user cannot sign in.
+You can do the same in a worksheet. `CREATE USER` names the default role in the
+same statement and never carries a password. Set the first password on the
+Users page; until then the user cannot sign in.
 
 ```sql
 CREATE USER docs_qa_acl_user5 DEFAULT_ROLE = DOCS_QA_ACL_ANALYST;
@@ -102,7 +86,7 @@ DROP USER IF EXISTS docs_qa_acl_user5;
 Or in SQL:
 
 ```sql
-GRANT DOCS_QA_ACL_VIEWER TO USER docs_qa_acl_user;
+GRANT ROLE DOCS_QA_ACL_VIEWER TO USER docs_qa_acl_user;
 ```
 
 The person sees the new role after they sign out and sign in again.
@@ -126,7 +110,7 @@ with a password keeps its role until it reconnects.
 Or in SQL:
 
 ```sql
-REVOKE DOCS_QA_ACL_VIEWER FROM USER docs_qa_acl_user;
+REVOKE ROLE DOCS_QA_ACL_VIEWER FROM USER docs_qa_acl_user;
 ```
 
 ## Reset a password
@@ -181,13 +165,9 @@ with these differences:
 
 ## Limits and errors
 
-- **The Default role column and field can show "None"** even
-  when the user has a default role. The user still signs in under the default
-  role you chose. To check it, ask the person to look at the role under their
-  name in the account menu right after signing in.
-- **Lock user** and **Unlock user** are disabled while StarRocks authenticates
-  users. After the W5 authentication cutover, administrators can use the row
-  menu or the user's **Danger zone** to stop or allow new sign-ins.
+- **Lock user** in the row menu or the user's **Danger zone** stops new
+  sign-ins; **Unlock user** allows them again. In SQL, use
+  `ALTER USER <name> SET DISABLED = TRUE` (or `FALSE`).
 - **Protected users** (such as the built-in administrator) cannot be reset,
   changed, or deleted from this page. Their actions are turned off.
 - **Create user** without a **Default role** is refused with a message that

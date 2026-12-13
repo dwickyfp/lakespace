@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field
 
 from app.common.news_entitlement import is_news_enabled
 from app.common.roles import folded
-from app.common.user_flags import is_must_change_password
 from app.core.deps import get_current_user
 from app.core.metadata_scope import actor_for, metadata_transaction
 from app.core.redis import console_device, session_store
@@ -172,7 +171,7 @@ async def get_me(user: CurrentUser):
             raise HTTPException(401, "Sign in again")
         require_change = row["must_change_password"]
     else:
-        require_change = actor is not None and await is_must_change_password(actor)
+        require_change = False  # no active role: no account row can be read
     return SessionInfo(
         username=user["username"],
         roles=user["roles"],

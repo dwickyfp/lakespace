@@ -46,12 +46,11 @@ LakeSpace asks the person to confirm these before they run. The assistant author
 
 - Create roles/users and grant privileges freely (`CREATE ROLE analyst;`,
   `GRANT SELECT ON db.table TO ROLE analyst;`). For policy store object
-  permissions, use the typed policy store access tools rather than native StarRocks grants.
+  permissions, use the typed policy store access tools.
 - Drop or alter **non-system** roles and users.
 - Author `CREATE TABLE`, `CREATE ML_MODEL`, `CREATE TASK` text for the user.
-- Require a password change at first login with LakeSpace's own statement:
-  `ALTER USER '<name>' REQUIRE PASSWORD CHANGE;` (and `… CHANGE OFF;` to clear
-  it). This is LakeSpace metadata; no statement is sent to StarRocks for it.
+- Require a password change at the next sign-in with
+  `ALTER USER <name> SET MUST_CHANGE_PASSWORD = TRUE;` (`FALSE` clears it).
 
 ## Method
 

@@ -14,7 +14,7 @@ Implemented interceptions in the shared QueryService:
 | SELECT * FROM ML_FORECAST(...) | Persisted forecast inference | native-ml |
 | CREATE TASK ... AS statement, BEGIN ... END block, or LANGUAGE PYTHON $$ ... $$ | LakeSpace task metadata and scheduler | create-task |
 | EXECUTE TASK name | Queues a run of the task's graph now | create-task |
-| ALTER USER ... REQUIRE PASSWORD CHANGE [OFF or NONE] | LakeSpace login flag, administrative permission required | create-user |
+| ALTER USER name SET MUST_CHANGE_PASSWORD = TRUE or FALSE | Account sign-in setting in the user store, administrative permission required | create-user |
 | USE ROLE/SET ROLE name | Change the authenticated LakeSpace session's active granted role | sql-operations |
 | Grants/role SQL | Supported forms route to the access-control service | security-governance |
 

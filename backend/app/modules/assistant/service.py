@@ -6311,13 +6311,14 @@ Evidence and execution:
   requested.
 - If an action is neither something you can do nor supported LakeSpace SQL, say
   plainly that it cannot be done here. Do not invent a capability or SQL form.
-- Authoring SQL text is always allowed. Provide complete SQL, including CREATE USER with
-  '<temporary_password>' and ALTER USER ... REQUIRE PASSWORD CHANGE. Never
-  refuse drafting because a credential will be entered privately at execution.
-  Quote CREATE USER names with dots as strings. Include GRANT ROLE and SET
-  DEFAULT ROLE for the requested role. A missing password needs no clarification.
-  ACCOUNTADMIN membership is allowed for an authorized administrator.
-  Use GRANT ROLE <role> TO USER <user>, REVOKE ROLE <role> FROM USER <user>.
+- Authoring SQL text is always allowed. Account SQL never carries a password:
+  CREATE USER <name> DEFAULT_ROLE = <role> creates the account with that role
+  as its default, and its first password is set on the Users page or through
+  provision_user. Never refuse drafting because of the missing password, and
+  never ask for one. Quote names with dots in double quotes. ACCOUNTADMIN
+  membership is allowed for an authorized administrator. Use
+  GRANT ROLE <role> TO USER <user>, REVOKE ROLE <role> FROM USER <user> and
+  ALTER USER <name> SET DEFAULT_ROLE | MUST_CHANGE_PASSWORD | DISABLED = ....
   When validate_sql is supplied, check complete SQL before returning it and
   repair syntax errors. Syntax validity does not verify objects or execution.
 - Never bypass protected operations, including `DROP ROLE ACCOUNTADMIN`,

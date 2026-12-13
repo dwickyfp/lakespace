@@ -416,6 +416,17 @@ findings. In particular:
     8,000 so a round still takes seconds. CI evidence for the new fixture
     is still to be recorded.
 
+- User DDL in the SQL worksheet (13 December 2026). On prod-local v0.1.7,
+  `CREATE USER x DEFAULT_ROLE = R` in a worksheet failed with
+  `LAKESPACE_FEATURE_UNSUPPORTED`: the worksheet sent user statements to the
+  engine instead of the user store, and `ALTER USER ... SET
+  MUST_CHANGE_PASSWORD = TRUE` was refused as a credential (HTTP 500). Fixed
+  on `feat/lakespace-next`; the assistant, code card and Users page now use
+  only the engine's account forms (no `IDENTIFIED BY`, `REQUIRE PASSWORD
+  CHANGE` or temporary-password SQL). Tested: the gateway e2e worksheet case
+  on the locally built gateway with a recording user store, unit suites and
+  evals. Open: a live run on prod-local after the next release, and a
+  real-PostgreSQL test of `user_ddl` against the user store.
 - The earlier two-login approval probe failed and remains in the
   [baseline](../../reports/production-refactor/proposal-identity/pending-context-baseline.json).
   The integrated broker now binds principal/login/role/version; controlled

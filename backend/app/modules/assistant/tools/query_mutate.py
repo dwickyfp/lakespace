@@ -26,11 +26,10 @@ def validated_write_sql(arguments: dict[str, Any]) -> str:
     if redact_sql_credentials(sql) != sql:
         raise ValueError("Credentials belong in protected input, never in SQL tool arguments.")
     for statement in statements:
-        if re.match(r"(?:CREATE\s+USER|ALTER\s+USER|SET\s+PASSWORD)\b", statement, re.I):
-            from app.modules.query.dialect.force_password_change import is_force_password_change
-
-            if not is_force_password_change(statement):
-                raise ValueError("Use provision_user for account creation with protected input.")
+        # ALTER USER ... SET changes settings only; an account and its password
+        # come from provision_user, whose form collects the password privately.
+        if re.match(r"(?:CREATE\s+(?:OR\s+REPLACE\s+)?USER|SET\s+PASSWORD)\b", statement, re.I):
+            raise ValueError("Use provision_user for account creation with protected input.")
         if not re.match(
             r"(?:CREATE|ALTER|DROP|TRUNCATE|INSERT|UPDATE|DELETE|GRANT|REVOKE|COPY|"
             r"REFRESH|CANCEL|PAUSE|RESUME|SUBMIT|SET|SHOW|SELECT|WITH|EXPLAIN|DESC|DESCRIBE|ANALYZE)\b",

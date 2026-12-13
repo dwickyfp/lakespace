@@ -52,6 +52,9 @@ def test_credential_shape_detector_accepts_placeholders_rejects_values():
     assert contains_credential_shape("'aws.s3.access_key'='AKIAIOSFODNN7EXAMPLE'")
     assert contains_credential_shape('aws.s3.secret_key="s3cr3t-value"')
     assert contains_credential_shape("gcp.gcs.service_account_private_key='abc123'")
+    # An account setting named like a password is not a credential.
+    assert not contains_credential_shape("ALTER USER bob SET MUST_CHANGE_PASSWORD = TRUE")
+    assert contains_credential_shape("password = 'hunter2'")
 
 
 def test_provider_request_from_the_loop_carries_no_credential_shape():

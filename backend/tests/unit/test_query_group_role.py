@@ -230,24 +230,6 @@ def test_the_session_role_comes_back_when_the_run_fails(setup):
     assert sessions.session["active_role"] == "ANALYST"
 
 
-@starrocks_path
-def test_temporary_password_check_uses_the_group_role(setup):
-    """A security-admin group may create the account; an analyst group may not."""
-    client, _sessions, repo, _audits = setup(roles=["ANALYST", "FINANCE"], active_role="ANALYST")
-
-    response = client.post(
-        EXECUTE_ENDPOINT,
-        json={
-            "sql": "CREATE USER 'bob' IDENTIFIED BY '<temporary_password>'",
-            "temporary_password": "Temp-pass-12",
-            "group_role": "FINANCE",
-        },
-    )
-
-    assert response.status_code == 403
-    assert repo.roles == []
-
-
 def test_group_runs_in_one_session_never_interleave(monkeypatch):
     """Switch, run and restore of one group finish before the next group switches."""
     import app.modules.query.router as router_module

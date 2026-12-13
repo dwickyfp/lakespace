@@ -696,7 +696,7 @@ def _redact_account_credentials(sql: str) -> str:
                 if i + 1 < len(sql) and sql[i + 1] == quote:
                     i += 2
                     continue
-                if sql[start + 1 : i] not in {"", "***", "<temporary_password>"}:
+                if sql[start + 1 : i] not in {"", "***"}:
                     edits.append((start, i + 1))
                 break
             else:

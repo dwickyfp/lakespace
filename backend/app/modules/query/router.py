@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 import weakref
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -14,20 +13,14 @@ from pydantic import BaseModel, Field, SecretStr
 from app.common import roles
 from app.common.audit import write_audit_log
 from app.common.responses import SanitizingJSONResponse
-from app.common.sql_guard import (
-    split_sql_statements,
-    strip_sql_comments,
-)
 from app.core.deps import get_current_user
 from app.modules.access_control.security_context import SecurityContext, SecurityContextError
 from app.modules.auth.exceptions import InvalidCredentialsError
-from app.modules.auth.passwords import PasswordRefused, validate_new_password
 from app.modules.auth.service import auth_service
 from app.modules.query.admission import Admitted
 from app.modules.query.column_types import display_types
-from app.modules.query.service import _context_after, query_service
+from app.modules.query.service import query_service
 from app.modules.query.worksheet import WorksheetRoleChange, run_worksheet
-from app.proxy.session import parse_role_statement
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -125,23 +118,6 @@ async def _as_group_role(
                 logger.warning("Could not restore the session role after a group run: %s", exc)
 
 
-def _requested_role(sql: str) -> str | None:
-    """Return the role a ``USE ROLE``/``SET ROLE`` request names, or ``None``.
-
-    A role change must be the whole request. Inside a script it would either be
-    read as one long role name or reach the engine, where it changes nothing
-    for the statements after it, so it is refused instead.
-    """
-    statements = split_sql_statements(sql)
-    if len(statements) > 1:
-        if any(parse_role_statement(strip_sql_comments(stmt)) is not None for stmt in statements):
-            raise ValueError(
-                "Run USE ROLE or SET ROLE on its own, then run the other statements"
-            )
-        return None
-    return parse_role_statement(strip_sql_comments(statements[0])) if statements else None
-
-
 def _history_subject(user: dict, requested_user: str | None) -> str:
     if not requested_user or requested_user == user["username"]:
         return user["username"]
@@ -173,48 +149,6 @@ class QueryRequest(BaseModel):
     file_id: str | None = None
     confirm_destructive: bool = False
     temporary_password: SecretStr | None = Field(None, exclude=True, repr=False)
-
-
-def _bind_temporary_password(req: QueryRequest) -> str:
-    placeholder = "'<temporary_password>'"
-    if req.temporary_password is None:
-        if placeholder in req.sql:
-            raise HTTPException(
-                status_code=400, detail="Enter a temporary password in protected input."
-            )
-        return req.sql
-    secret = req.temporary_password.get_secret_value()
-    try:
-        validate_new_password(secret)
-    except PasswordRefused as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    statements = split_sql_statements(req.sql)
-    if req.sql.count(placeholder) != 1:
-        raise HTTPException(
-            status_code=400, detail="Protected input requires exactly one CREATE USER placeholder."
-        )
-    bound = []
-    for statement in statements:
-        if placeholder not in statement:
-            bound.append(statement)
-            continue
-        match = re.fullmatch(
-            r"CREATE\s+USER\s+(?P<identity>'(?:''|[^'])*'(?:\s*@\s*'(?:''|[^'])*')?)"
-            r"\s+IDENTIFIED\s+BY\s+'<temporary_password>'",
-            statement,
-            re.I,
-        )
-        if not match:
-            raise HTTPException(
-                status_code=400,
-                detail="Protected input is only supported for CREATE USER password placeholders.",
-            )
-        escaped = secret.replace("\\", "\\\\").replace("'", "\\'")
-        bound.append(statement.replace(placeholder, f"'{escaped}'"))
-        requirement = f"ALTER USER {match.group('identity')} REQUIRE PASSWORD CHANGE"
-        if not any(s.casefold() == requirement.casefold() for s in statements):
-            bound.append(requirement)
-    return ";\n".join(bound)
 
 
 class QueryStatistics(BaseModel):
@@ -318,28 +252,16 @@ async def execute_query(
     Stops on first error — returns results collected so far plus an error result.
     Always returns a list (single statement → list with one element).
     """
-    native = True
-    if native:
-        if req.temporary_password is not None:
-            raise HTTPException(
-                status_code=400, detail="CREATE USER requires its protected account interface"
-            )
-        # The worksheet runner recognises USE ROLE itself and reports it.
-        sql, requested_role = req.sql, None
-    else:
-        sql = _bind_temporary_password(req)
-        try:
-            requested_role = _requested_role(req.sql)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if requested_role is not None:
-        return await _switch_role(req, user, requested_role)
-
+    # A protected password belongs to the Users page or provision_user, never SQL.
+    if req.temporary_password is not None:
+        raise HTTPException(
+            status_code=400, detail="CREATE USER requires its protected account interface"
+        )
     if req.group_role:
         return await _as_group_role(
-            user, req.group_role, lambda run_user: _execute_statements(req, sql, run_user, native)
+            user, req.group_role, lambda run_user: _execute_statements(req, run_user)
         )
-    return await _execute_statements(req, sql, user, native)
+    return await _execute_statements(req, user)
 
 
 async def _switch_role(req: QueryRequest, user: dict, requested_role: str) -> list[QueryResponse]:
@@ -398,83 +320,43 @@ def _statistics_of(result: Any, statistics: dict[str, dict]) -> QueryStatistics 
     return QueryStatistics(**record) if record else None
 
 
-async def _execute_statements(req: QueryRequest, sql: str, user: dict, native: bool):
+async def _execute_statements(req: QueryRequest, user: dict):
     """Run the request's statements as ``user``'s active role and shape the responses."""
-    worksheet = None
-    if native:
-        worksheet = await run_worksheet(
-            req.sql, SecurityContext.from_session(user), database=req.database,
-            schema=req.schema_name, max_rows=req.max_rows, confirm=req.confirm_destructive,
-            allow_stage_export=True,
-        )
-        if isinstance(worksheet, WorksheetRoleChange):
-            return await _switch_role(req, user, worksheet.role)
-        results = [entry.result for entry in worksheet]
-        for entry in worksheet:
-            result = entry.result
-            await write_audit_log(
-                event_type="query",
-                user_name=user["username"],
-                active_role=_resolve_active_role(user),
-                action="execute",
-                object_type="sql",
-                object_name=entry.database or "workspace",
-                status="SUCCESS" if result.success else "ERROR",
-                sql_text=result.original_sql or None,
-                rewritten_sql=None,
-                error_message=result.error,
-                duration_ms=int(result.elapsed_ms),
-                rows_affected=result.affected_rows,
-                database_name=entry.database,
-                schema_name=entry.schema,
-                session_id=user["session_id"],
-                file_id=req.file_id,
-                security_context_version=int(user.get("security_context_version") or 1),
-                lakespace_execution_id=result.lakespace_execution_id,
-                engine_query_ids=result.engine_query_ids,
-            )
-    else:
-        if req.temporary_password is not None and _resolve_active_role(user) not in {
-            "ACCOUNTADMIN",
-            "SECURITYADMIN",
-            "user_admin",
-            "security_admin",
-        }:
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Activate a security-admin role before creating a temporary-password account."
-                ),
-            )
-        results = await query_service.execute_statements(
-            source="web",
-            tenant=user.get("tenant", "default"),
-            security_context_version=user.get("security_context_version", 1),
-            sql=sql,
-            username=user["username"],
-            encrypted_password=user["encrypted_password"],
-            database=req.database,
-            schema=req.schema_name,
-            role=_resolve_active_role(user),
-            max_rows=req.max_rows,
+    worksheet = await run_worksheet(
+        req.sql, SecurityContext.from_session(user), database=req.database,
+        schema=req.schema_name, max_rows=req.max_rows, confirm=req.confirm_destructive,
+        allow_stage_export=True,
+    )
+    if isinstance(worksheet, WorksheetRoleChange):
+        return await _switch_role(req, user, worksheet.role)
+    results = [entry.result for entry in worksheet]
+    for entry in worksheet:
+        result = entry.result
+        await write_audit_log(
+            event_type="query",
+            user_name=user["username"],
+            active_role=_resolve_active_role(user),
+            action="execute",
+            object_type="sql",
+            object_name=entry.database or "workspace",
+            status="SUCCESS" if result.success else "ERROR",
+            sql_text=result.original_sql or None,
+            rewritten_sql=None,
+            error_message=result.error,
+            duration_ms=int(result.elapsed_ms),
+            rows_affected=result.affected_rows,
+            database_name=entry.database,
+            schema_name=entry.schema,
             session_id=user["session_id"],
-            confirm_destructive=req.confirm_destructive,
             file_id=req.file_id,
-            # The worksheet may unload to a stage the active role can write to,
-            # after confirmation; storage URLs and inline credentials stay refused.
-            allow_stage_export=True,
+            security_context_version=int(user.get("security_context_version") or 1),
+            lakespace_execution_id=result.lakespace_execution_id,
+            engine_query_ids=result.engine_query_ids,
         )
-
     statistics = await _statement_statistics(user, results)
     responses = []
-    context_database, context_schema = req.database, req.schema_name
     for index, result in enumerate(results):
-        if isinstance(worksheet, list):
-            context_database, context_schema = worksheet[index].database, worksheet[index].schema
-        elif result.success:
-            context_database, context_schema = _context_after(
-                result.original_sql, context_database, context_schema
-            )
+        context_database, context_schema = worksheet[index].database, worksheet[index].schema
         # ``success`` is the statement's own verdict, carried explicitly on the
         # result (``QueryResult.error``) rather than inferred from the shape of
         # what came back. The shape heuristic that used to live here —
