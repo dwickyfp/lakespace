@@ -11,9 +11,7 @@ StarRocks pipes (`CREATE PIPE … AS INSERT INTO … SELECT FROM FILES(…)` wit
 `POLL_INTERVAL`, `BATCH_SIZE`, `BATCH_FILES`, `information_schema.pipe_files`)
 and StarRocks Routine Load were removed with StarRocks at the W5 cutover.
 `CREATE ROUTINE LOAD` is refused with a message that points to `COPY INTO`
-and pipes. Pipes that existed before the cutover were moved to gateway pipes
-by `python -m app.modules.pipes.migration` (export, plan, files, apply,
-resume).
+and pipes.
 
 ## Authorization
 

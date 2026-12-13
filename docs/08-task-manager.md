@@ -247,7 +247,7 @@ Startup creates no tables; the one-shot metadata migrator does.
 | `config_task_graph_runs` | One row per graph run: trigger, state, overlap policy, execution user and role, timings |
 | `config_task_runs` | One row per node attempt: state, output, redacted error, heartbeat |
 | `config_task_role_bindings` | The execution user bound to an owner role for scheduled runs |
-| `config_task_transfers` | Graphs moved to the gateway at the W5 cutover (`ownership_migration.py`) |
+| `config_task_transfers` | Graphs moved to the gateway scheduler; the scheduler reads each row's fence |
 
 ### Scheduler and worker
 

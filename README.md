@@ -203,7 +203,7 @@ cargo test --workspace --locked
 | Engine decisions | [Native engine index](docs/architecture/native-engine/README.md), [ADR-001 engine strategy](docs/architecture/native-engine/ADR-001-engine-strategy.md), [ADR-003 access, protocol and platform](docs/architecture/native-engine/ADR-003-access-protocol-platform.md) |
 | SQL dialect | [ADR-002](docs/architecture/native-engine/ADR-002-lakespace-sql-dialect.md), [grammar](docs/architecture/native-engine/grammar/README.md) |
 | Governance | [Policy store](docs/architecture/native-engine/POLICY_STORE.md), [user store](docs/architecture/native-engine/USER_STORE.md), [identity assertion](docs/architecture/native-engine/IDENTITY_ASSERTION.md) |
-| Cutover | [W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md), [table migration](docs/architecture/native-engine/TABLE_MIGRATION.md), [hybrid backend roadmap](docs/roadmap/BACKEND_RUST.md) |
+| Roadmap | [Hybrid backend roadmap](docs/roadmap/BACKEND_RUST.md) |
 | LakeStudio and AI | [Governed Studio](docs/arch-15-governed-studio.md), [Business ontology](docs/arch-18-business-ontology.md), [Dataviz](docs/arch-19-studio-dataviz.md), [Notebooks](docs/arch-20-lakespace-notebook.md) |
 | Operations | [HOW_TO_RUN.md](HOW_TO_RUN.md), [production Compose](deploy/production/README.md) |
 | Design | [DESIGN.md](DESIGN.md) |

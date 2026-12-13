@@ -15,7 +15,7 @@
 //!   `LAKESPACE_FEATURE_UNSUPPORTED`; nothing is dropped silently.
 //! - **An informational `PRIMARY KEY`** is not enforced. Its columns become
 //!   `NOT NULL` and the table's Iceberg identifier fields, so readers such
-//!   as the optimizer, semantic views and `lakespace-migrate` can see it.
+//!   as the optimizer and semantic views can see it.
 //!   A key column must exist, appear once and have a type Iceberg allows
 //!   in an identifier (no `REAL`, `DOUBLE`, `VARIANT` or nested type).
 //! - **`AS query` commits table and rows together** (NSQL-DDL-015): the

@@ -1735,8 +1735,7 @@ fn iceberg_type(
 }
 
 /// The Iceberg schema `CREATE TABLE` gives `columns`: top-level fields take
-/// IDs 1..n in order and nested fields follow. The table migration verifier
-/// (`lakespace-migrate`) checks a migrated table against it.
+/// IDs 1..n in order and nested fields follow.
 pub fn iceberg_schema(columns: &[NewColumn]) -> LakeSpaceResult<Schema> {
     iceberg_schema_declared(columns).map(|(schema, _)| schema)
 }

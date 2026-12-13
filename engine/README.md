@@ -5,9 +5,8 @@ The Rust workspace for LakeSpace's own analytical engine and SQL layer
 Q12, Q13) and the LakeSpace SQL dialect
 ([ADR-002](../docs/architecture/native-engine/ADR-002-lakespace-sql-dialect.md)).
 
-Nothing here is in the product path. StarRocks stays the only product engine,
-and `backend/app/sql_frontend/` stays the owner of today's SQL, until a later
-ADR approves a cutover.
+This is the product engine. The `lakespace-gateway` image serves it, and the
+backend reaches it over Flight SQL through `backend/app/sql_frontend/engine/`.
 
 ## Crates
 
@@ -20,7 +19,6 @@ ADR approves a cutover.
 | `lakespace-spark-connect` | Spark Connect for LakeSpace (M7-S0): the Spark 4.3.0 protocol, vendored and pinned (`proto/PINNED.tsv`, generated at build time without `protoc`), and what needs no session: a plan as a typed LakeSpace statement with bound values (`spark.table`, `select`, `filter`, `limit`, comparisons, `and`/`or`/`not`, null tests, `isin`, aliases, typed literals), Spark multipart names as LakeSpace names, LakeSpace result types as Spark types and Arrow batches, the settings the client reads, and LakeSpace errors as the client's exceptions. Everything else is `LAKESPACE_FEATURE_UNSUPPORTED`. `lakespace-gateway` serves it. Not yet: `spark.sql()` in the LakeSpace dialect, joins, aggregates, sorts, the Catalog API, writes, reattach (M7a/M7b) |
 | `lakespace-policy` | The LakeSpace policy engine (ADR-003 D1) as the planner's `PolicyProvider`: loads roles, role grants, privileges, and row access and masking policies from LakeSpace governance statements or from the PostgreSQL policy store as `lakespace-gateway` reads it (`Governance::from_store`), compiles each policy branch through the LakeSpace planner, and answers table policies, role activation and the store revision. It also answers DDL privileges (`may`) from grants and object ownership, and serves `lakespace-gateway` when its configuration names a `governance` script |
 | `lakespace-dr` | Recovery drills on the single-host catalog stack (M6-005): the `lakespace-dr` operator tool takes a quiesced, snapshot-consistent checkpoint (engine and catalog database dumps, table file inventory checked against storage, unfinished writes and stream offsets), restores it into scratch databases only and verifies it, or holds it in `SAFE_HOLD` with reasons. See "Run a recovery drill" below |
-| `lakespace-migrate` | Table migration from StarRocks to LakeSpace Iceberg v3 tables (ADR-003 D4), without running StarRocks: the `lakespace-migrate` operator tool reads an export (each table's `SHOW CREATE TABLE` text and its rows as Parquet), maps every column to a LakeSpace type exactly or reports a decision, loads each table into its empty Iceberg v3 target once and repeatably, and verifies each migrated table: Iceberg format 3, the mapped columns, the export's row count and an order-independent content digest equal to the target's, read with LakeSpace's scan. See "Migrate a table" below |
 | `lakespace-testkit` | Dev-only test support: Iceberg Java fixture manifests, the canonical row form shared with the Java reference reader, in-process Ballista clusters, distribution and secret-leak checks, Polaris + object store test stack access |
 
 The workspace keeps a few modular crates and adds one only when it owns a
@@ -370,8 +368,7 @@ in one JSON file, kept outside Git with the deployment's other files:
   LakeSpace's API, proxy, worker and scheduler wait up
   to 60 seconds at start for it and do not start while the gateway is not
   ready or refuses `LAKESPACE_TIMEZONE`; the API's readiness probe asks it too.
-  Each LakeSpace session then takes `LAKESPACE_TIMEZONE` when it opens, in place of
-  the StarRocks frontend's global `time_zone`.
+  Each LakeSpace session then takes `LAKESPACE_TIMEZONE` when it opens.
 - This static policy and principal list stand in for the LakeSpace policy store
   and user store (W3).
 - `GET @stage/path` returns one stage file to a role with `READ` on the
@@ -581,30 +578,6 @@ The source object store stays stopped through those reads. PostgreSQL,
 the checkpoint, runner disk, images, configuration and credentials survive.
 Polaris restarts against its existing catalog. A timed host-loss restore at
 production size and historical key recovery remain open.
-
-## Migrate a table
-
-`lakespace-migrate` is W5 cutover tooling for ADR-003 D4. It never connects to
-StarRocks or deletes a source, and the source stays until its table is
-`verified`. Only `load` writes, and only into empty target tables. See
-[TABLE_MIGRATION.md](../docs/architecture/native-engine/TABLE_MIGRATION.md)
-for the export layout, the type mapping, the reason codes and the runbook.
-
-```sh
-cargo run -p lakespace-migrate -- plan   --export /path/to/export
-cargo run -p lakespace-migrate -- load   --export /path/to/export --targets targets.json
-cargo run -p lakespace-migrate -- verify --export /path/to/export --targets targets.json
-```
-
-`plan` maps every table and prints the LakeSpace column list of each exact one.
-`load` writes each export table into its empty target as one snapshot
-marked with the export's content digest, as the catalog's writer principal
-(`ddl_credential`); a rerun finds that snapshot and writes nothing again.
-`verify` reads each target through the catalog's read-only principal with
-vended credentials (`catalog`, a gateway database setting) or from a local
-warehouse (`local_root` and each table's `metadata_location`). Each prints a
-JSON report and exits 0 when every table is `exact`, `loaded` or
-`verified`, 2 when one is not, and 1 when an input is refused.
 
 ## Build and check
 

@@ -3357,30 +3357,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lakespace-migrate"
-version = "0.0.0"
-dependencies = [
- "arrow-flight",
- "async-trait",
- "datafusion",
- "futures",
- "iceberg",
- "lakespace-gateway",
- "lakespace-iceberg",
- "lakespace-iceberg-write",
- "lakespace-sql",
- "parquet-variant-compute",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlparser",
- "tempfile",
- "tokio",
- "tonic",
- "uuid",
-]
-
-[[package]]
 name = "lakespace-policy"
 version = "0.0.0"
 dependencies = [
