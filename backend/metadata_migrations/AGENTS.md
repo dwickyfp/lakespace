@@ -19,7 +19,7 @@ evidence, not a generic table template.
 Record source and target authority separately. A prepared PG repository or
 fixture does not authorize a production caller switch. Port callers through the
 approved all-domain cutover; do not add backend selection flags, dual-write or
-StarRocks fallback. Keep new work within the existing domain owner and the one
+a fallback to an earlier metadata store. Keep new work within the existing domain owner and the one
 async metadata pool/UoW boundary.
 
 ## Transactions, identities and effects
@@ -33,8 +33,8 @@ async metadata pool/UoW boundary.
   applicable. They cannot own schema objects, migrate, assume owner roles or
   bypass RLS. Audit any fixed SECURITY DEFINER projection: restrict its callers,
   search path, returned fields and operation, and validate the bound actor.
-- RLS protects control metadata. It does not replace Ranger checks on user
-  data. Shared-file membership and active data-role authorization have different
+- RLS protects control metadata. It does not replace the gateway's
+  policy-store checks on user data. Shared-file membership and active data-role authorization have different
   contracts; preserve the owning domain's distinction.
 - Use constraints and revision compare-and-swap for concurrent changes. Return
   revision conflicts as 409 and maintenance write refusal as 503 through the
@@ -45,7 +45,7 @@ async metadata pool/UoW boundary.
 - Persist exact effect intent before external mutation. Keep receipts and
   lease/fencing checks tied to that intent. An unknown outcome enters explicit
   verification or blocked recovery; lease expiry is not permission to replay.
-  A PG transaction alone cannot make object storage, StarRocks or provider
+  A PG transaction alone cannot make object storage, engine or provider
   effects atomic. Preserve Stream journals that belong in the data transaction.
 - Preserve encrypted values and secret references through the existing owner.
   SQL errors, manifests and test artifacts must not expose values or credentials.
@@ -73,7 +73,7 @@ async metadata pool/UoW boundary.
    verify counts, key sets, digests and semantics. Publish the epoch only after
    validation, smoke-test, then reopen writes.
 6. After PG accepts new writes, recover from PG and associated receipts. Never
-   switch back to the stale StarRocks metadata copy. Update ownership, storage
+   switch back to a stale metadata copy. Update ownership, storage
    grants, traceability, risks and operational/docs contracts with the result.
 
 ## Validation
@@ -87,8 +87,9 @@ Cover fresh install, upgrade, checksum/epoch mismatch, rollback, RLS and direct
 SQL grant refusal, actor/login/role changes, cross-user access, concurrent CAS,
 maintenance, cancellation and pool reuse. Test imports against the real schema;
 retain failed attempts and explicit skips. Add effect crash/receipt tests where
-the domain mutates another system. Use patched-FE/Ranger acceptance for affected
-user-data paths; PG fixtures cannot establish that boundary.
+the domain mutates another system. Use the gateway's policy-store and role
+acceptance for affected user-data paths; PG fixtures cannot establish that
+boundary.
 
 When adding a metadata suite, register it in CI's explicit test selection.
 Do not call a collection with zero cases or skipped prerequisites a pass.

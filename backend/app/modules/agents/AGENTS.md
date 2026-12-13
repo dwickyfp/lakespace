@@ -40,7 +40,7 @@ delegation feature is restored for them.
   process-local ownership. Preserve session affinity until their durable
   handoff and recovery are implemented. A persisted run is not permission to
   replay its tools after process loss. Follow the root one-way migration
-  contract; never fall back to historical StarRocks rows.
+  contract; never fall back to historical rows from an earlier store.
 - Missions link to direct turns through the turn hooks; keep their admission
   lock, scope checks, and cancellation semantics. Automations run per agent in
   the dedicated automation workload as the schedule owner through the authorized
