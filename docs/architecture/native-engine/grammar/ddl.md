@@ -140,11 +140,12 @@ create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
   does (§3), all as of the same instant, and makes each view of `s` again
   in `s2` reading the clones of the tables and views it read in `s` (and
   what it read elsewhere, unchanged). It needs `CREATE` on the database
-  and `SELECT` on each table and view. Streams, tasks and dynamic tables
+  and read access to each table and view, as a query has. Streams, tasks and dynamic tables
   are not cloned; a notice names them. `SNAPSHOT =>` names one table's
   history and is `LAKESPACE_FEATURE_UNSUPPORTED`, as are a source in
   another database and `OR REPLACE`. If any table cannot be cloned, `s2`
-  is dropped again.
+  is dropped again. The statement's lineage records the first object it
+  creates.
 - `CREATE DATABASE ... CLONE` is `LAKESPACE_FEATURE_UNSUPPORTED`
   (NSQL-DDL-016): a clone in another database would share the source's
   folder across two catalogs, and the source's orphan sweep would stop
@@ -227,7 +228,8 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   which keeps the source snapshot's ID and time, without a parent, and an
   empty metadata log, statistics and change records; time travel on `t`
   to before that snapshot is `LAKESPACE_SNAPSHOT_EXPIRED`.
-  - Who: `SELECT` on `s` and `CREATE` on `t`'s schema; `OR REPLACE` also
+  - Who: a role that may read `s` as a query reads it (a grant, `SELECT`
+    in the policy store, or ownership) and `CREATE` on `t`'s schema; `OR REPLACE` also
     needs `OWNERSHIP` of the table it replaces, which is dropped as
     `DROP TABLE` drops it (restorable with `UNDROP TABLE`). `t` is owned
     by the creating role and copies `s`'s comment and retention; grants on

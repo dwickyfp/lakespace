@@ -141,7 +141,22 @@ impl Drop for Gateway {
         }
         self.child.wait().ok();
         if let Some(reader) = self.stderr.take() {
-            let _ = reader.join();
+            let text = reader.join();
+            // A failing test shows what the gateway said last.
+            if std::thread::panicking()
+                && let Ok(Ok(text)) = text
+            {
+                let said: Vec<&str> = text
+                    .lines()
+                    .filter(|l| !l.starts_with("lakespace-gateway audit:"))
+                    .collect();
+                let tail = &said[said.len().saturating_sub(40)..];
+                eprintln!(
+                    "gateway stderr, audit left out (last {} lines):\n{}",
+                    tail.len(),
+                    tail.join("\n")
+                );
+            }
         }
     }
 }
@@ -4200,6 +4215,26 @@ mod iceberg_stack {
                 .unwrap()
                 .contains("already exists")
         );
+        // The source's share group: every live clone, by its UUID.
+        let shares = lakespace_gateway::clones::CloneShares::connect(engine_db, "lake")
+            .await
+            .unwrap();
+        let uuid = |t: &::iceberg::table::Table| t.metadata().uuid().to_string();
+        let mut members: Vec<String> = shares
+            .members(&home, &uuid(&source))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.table_uuid)
+            .collect();
+        members.sort();
+        let mut expected = vec![
+            uuid(&cloned),
+            uuid(&twice),
+            uuid(&writer.load_table(&ident(&cs1)).await.unwrap()),
+        ];
+        expected.sort();
+        assert_eq!(members, expected);
         // OR REPLACE: the table it replaces can be restored.
         query(cy, &format!("create or replace table {cs1} clone {cc}"))
             .await
@@ -4220,26 +4255,13 @@ mod iceberg_stack {
                 .is_empty()
         );
 
-        // The source's share group: every live clone, by its UUID.
-        let shares = lakespace_gateway::clones::CloneShares::connect(engine_db, "lake")
-            .await
-            .unwrap();
-        let uuid = |t: &::iceberg::table::Table| t.metadata().uuid().to_string();
-        let mut members: Vec<String> = shares
-            .members(&home, &uuid(&source))
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| m.table_uuid)
-            .collect();
-        members.sort();
-        let mut expected = vec![uuid(&cloned), uuid(&twice)];
-        expected.push(uuid(&writer.load_table(&ident(&cs1)).await.unwrap()));
-        expected.sort();
-        // The first clone at s1 was replaced: it is dropped and restorable,
-        // which stops the sweep until its retention ends.
-        let replaced = shares.members(&home, &uuid(&source)).await;
-        assert!(replaced.is_err() || members == expected, "{members:?}");
+        // Replaced, the first clone at s1 is dropped and can be restored:
+        // the source's sweep stops until its retention ends.
+        let replaced = shares.members(&home, &uuid(&source)).await.unwrap_err();
+        assert!(
+            replaced.message().contains("can still be restored"),
+            "{replaced}"
+        );
 
         // The source goes; the clones read on, and it comes back.
         query(cy, &format!("drop table {cs}")).await.unwrap();

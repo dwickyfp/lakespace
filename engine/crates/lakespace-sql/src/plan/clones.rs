@@ -106,6 +106,26 @@ impl LakeSpaceSession {
         Ok(Some((self.travel_point(point, params).await?, *before)))
     }
 
+    /// Whether the active role may read `table`, decided as a scan of it is
+    /// ([`policy::read_policy`]): a grant, ownership, or `SELECT` in the
+    /// policy store. A clone copies what the role could read, so it needs
+    /// no more and no less.
+    async fn readable(&self, table: &TableReference) -> Result<()> {
+        let Some(provider) = &self.policy else {
+            return Ok(());
+        };
+        let role = self.role.as_deref().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                "the session has no active role",
+            )
+            .with_hint("USE ROLE <role> first")
+        })?;
+        policy::read_policy(provider.as_ref(), table, role)
+            .await
+            .map(|_| ())
+    }
+
     /// Refuses a table that a row access or masking policy governs.
     fn refuse_governed(&self, table: &TableReference) -> Result<()> {
         if let Some(provider) = &self.policy
@@ -139,11 +159,7 @@ impl LakeSpaceSession {
                 format!("{source} is a view; a view is cloned with its schema"),
             ));
         }
-        self.authorize(
-            policy::Privilege::Select,
-            &policy::Securable::Table(source.clone()),
-        )
-        .await?;
+        self.readable(&source).await?;
         self.authorize(
             policy::Privilege::Create,
             &policy::Securable::Schema {
@@ -246,19 +262,11 @@ impl LakeSpaceSession {
         };
         for t in &tables {
             let source = full(&from, t);
-            self.authorize(
-                policy::Privilege::Select,
-                &policy::Securable::Table(source.clone()),
-            )
-            .await?;
+            self.readable(&source).await?;
             self.refuse_governed(&source)?;
         }
         for v in &views {
-            self.authorize(
-                policy::Privilege::Select,
-                &policy::Securable::Table(full(&from, &v.name)),
-            )
-            .await?;
+            self.readable(&full(&from, &v.name)).await?;
         }
         let schema_record = records.iter().find(|o| o.kind == RecordKind::Schema);
         let new = NewSchema {

@@ -49,7 +49,15 @@ use lakespace_sql::types::LakeSpaceType;
 struct Grants;
 
 impl PolicyProvider for Grants {
-    fn table_policy(&self, _: &TableReference, _: &str) -> Result<TablePolicy> {
+    /// Every role reads every table, but `maker`, which may create in
+    /// lakespace.public, does not read `t`.
+    fn table_policy(&self, table: &TableReference, role: &str) -> Result<TablePolicy> {
+        if role == "maker" && table.table() == "t" {
+            return Err(lakespace_sql::error::LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                format!("role {role} cannot read table {table}"),
+            ));
+        }
         Ok(TablePolicy::default())
     }
 
