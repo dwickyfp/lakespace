@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.modules.ml_engine.execution.job_runner import InlineJobRunner
 from app.modules.ml_engine.service import MLEngineService
-from tests.unit.single_engine import starrocks_path
+from tests.unit.test_ml_gateway_read import SELECT, _analysis, _engine
 
 BATCH_PATH = "/api/v1/ml/predict/batch"
 SECRET_PASSWORD = "s3cr3t-caller-password"
@@ -198,15 +198,20 @@ class TestPredictionSqlUsesCallerScope:
             )
         assert service.recording_source.calls == []
 
-    @starrocks_path
-    async def test_system_identity_cannot_substitute_for_caller(self, service):
+    async def test_system_identity_cannot_substitute_for_caller(self, service, monkeypatch):
+        # Even a query the gateway accepts for the caller is not read as the system.
+        engine = _engine(monkeypatch, _analysis(SELECT, sql=CALLER_SQL))
         with pytest.raises(ValueError, match="System identity cannot run prediction"):
             await service.batch_predict(
                 model_alias="churn_model",
                 prediction_sql=CALLER_SQL,
-                database_name=None,
+                database_name="prod_db",
+                username="analyst",
+                password=SECRET_PASSWORD,
+                role="analyst",
                 as_system=True,
             )
+        assert len(engine.calls) == 1
         assert service.recording_source.calls == []
 
     @pytest.mark.requires_gateway
@@ -221,8 +226,9 @@ class TestPredictionSqlUsesCallerScope:
             )
         assert service.recording_source.calls == []
 
-    @starrocks_path
     async def test_authenticated_proxy_connection_needs_no_password(self, service, monkeypatch):
+        engine = _engine(monkeypatch, _analysis(SELECT, sql=CALLER_SQL))
+
         async def successful_predict(*args, **kwargs):
             del args, kwargs
             return {"model_name": "m", "version": 1}, [8.0, 10.0], None
@@ -234,9 +240,14 @@ class TestPredictionSqlUsesCallerScope:
             prediction_sql=CALLER_SQL,
             database_name="prod_db",
             username="analyst",
+            role="analyst",
             connection=connection,
         )
 
+        # The gateway checked the query as the caller, with no password.
+        [(principal, identity, database, analysed, bind)] = engine.calls
+        assert (principal, database, analysed, bind) == ("analyst", "prod_db", CALLER_SQL, True)
+        assert identity.active_role == "analyst"
         assert connection.last_cursor.sql == CALLER_SQL
         assert result["total_rows"] == 2
         assert [row["prediction"] for row in result["predictions"]] == [8.0, 10.0]

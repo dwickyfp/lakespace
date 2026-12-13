@@ -1,48 +1,16 @@
 # Engine benchmark
 
-The query-history extractor read statements with the app's StarRocks lexer and
-was removed with that grammar (W5 R11); no corpus was extracted. See
-[WORKLOAD_INVENTORY](../../../../docs/architecture/native-engine/WORKLOAD_INVENTORY.md).
+## BI harness
 
-## Run the harness (S3)
-
-This harness runs no StarRocks baseline (owner decision, 2026-11-30). The
-TPC-H job below does, in CI only (owner request, 2026-12-13). The harness is
-tooling for measuring the LakeSpace engine later. `EnginePortExecutor` in [`runner.py`](runner.py) runs the same
-cases directly through the Engine Port (`app.sql_frontend.engine`) as one
-caller with one role, for any engine that implements the port.
-
-The command below runs the BI cases in [`cases.py`](cases.py) through the normal
-product path: the user signs in through `/auth/login` and every statement goes
-through `POST /query/execute`, so the LakeSpace SQL frontend, the gateway and audit
-apply. It needs a running LakeSpace backend, StarRocks and the policy store. It never starts,
-stops or recreates containers. Check `docker compose ls` and `docker ps` first.
-
-Prerequisites:
-
-- The TPC-H lab database exists (`python -m tests.benchmark.tpch_lab.seed`
-  prints its SQL; an administrator loads it once).
-- A non-root LakeSpace user whose active role can `SELECT` from it. `root` is
-  refused.
-
-```sh
-cd backend
-LAKESPACE_BENCH_USER=<user> LAKESPACE_BENCH_PASSWORD=<password> \
-uv run python -m tests.benchmark.engine.run_baseline \
-    --role <active role> --concurrency 1,8,32,64 --duration-seconds 120 \
-    --open-loop-rates 5,20 --out <output directory>
-```
-
-Without `LAKESPACE_BENCH_USER`, the `docker/.env` test principals are used
-(`--principal steward`, the default, or `admin`). The password is never
-printed or written. `LAKESPACE_API` (or `--api`) sets the API base URL.
-
-The run has four phases: a serial reference pass, which is also the
-best-effort cold sample; a warm-up pass; closed-loop runs at each concurrency;
-and open-loop runs at each arrival rate. It refuses to start when the engine
-query cache is on. The output directory gets `environment.json`,
-`raw_results.jsonl`, `summary.json` and `report.md`. The report states
-correctness first and is "not signed off"; see
+[`cases.py`](cases.py) holds BI cases over the TPC-H lab dataset
+(`python -m tests.benchmark.tpch_lab.seed` prints its SQL).
+[`runner.py`](runner.py) runs them in a serial reference pass, a warm-up pass,
+closed-loop runs at each concurrency and open-loop runs at each arrival rate.
+`EnginePortExecutor` runs the cases through the Engine Port
+(`app.sql_frontend.engine`) as one caller with one role, and `HttpExecutor`
+through `POST /query/execute`. [`oracle.py`](oracle.py) compares results
+losslessly and [`report.py`](report.py) aggregates the raw records; the
+report states correctness first and is "not signed off". See
 [BASELINE.md](../../../../docs/architecture/native-engine/BASELINE.md).
 
 ## TPC-H on the gateway (W5 R14)

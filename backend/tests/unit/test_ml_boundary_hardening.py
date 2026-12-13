@@ -29,7 +29,6 @@ from app.modules.ml_engine.runtime.model_runtime import ModelRuntime
 from app.modules.ml_engine.service import MLEngineService
 from app.modules.ml_engine.spec import ExecutionBudget, MLExecutionSpec, MLSecurityContext, MLTask
 from tests.unit.ml_fakes import MemoryEphemeralRepository
-from tests.unit.single_engine import starrocks_path
 
 SECURITY = MLSecurityContext("alice", "secret", database="analytics", role="analyst")
 BUDGET = ExecutionBudget(5, 10_000, 10_000_000)
@@ -218,53 +217,6 @@ async def test_ml_execute_classification_is_invocation_scoped_under_concurrency(
     assert values[0::2] == ["read_only"] * 50
     assert values[1::2] == ["destructive"] * 50
     assert tool.classification == "read_only"
-
-
-@starrocks_path
-@pytest.mark.asyncio
-async def test_query_service_intercepts_ml_forecast_as_table_semantics(monkeypatch):
-    from app.modules.ml_engine import service as ml_service_module
-    from app.modules.query import service as query_service_module
-    from app.modules.query.service import QueryService
-
-    captured: dict = {}
-
-    async def forecast_alias(alias, horizon, **kwargs):
-        captured.update(alias=alias, horizon=horizon, **kwargs)
-        return {
-            "forecast": [
-                {
-                    "timestamp": "2026-02-01",
-                    "series": "west",
-                    "prediction": 42.0,
-                    "lower": 40.0,
-                    "upper": 44.0,
-                }
-            ]
-        }
-
-    async def no_audit(**kwargs):
-        del kwargs
-
-    monkeypatch.setattr(ml_service_module.ml_engine_service, "forecast_alias", forecast_alias)
-    monkeypatch.setattr(query_service_module, "write_audit_log", no_audit)
-    result = await QueryService().execute(
-        "SELECT * FROM ML_FORECAST(MODEL => 'sales', HORIZON => 1, SERIES => 'west')",
-        role="analyst",
-        username="alice",
-        encrypted_password="unused",
-        database="analytics",
-    )
-    assert result.columns == ["timestamp", "series", "prediction", "lower", "upper"]
-    assert result.rows == [["2026-02-01", "west", 42.0, 40.0, 44.0]]
-    assert captured == {
-        "alias": "sales",
-        "horizon": 1,
-        "owner_name": "alice",
-        "database_name": "analytics",
-        "level": 95,
-        "series": "west",
-    }
 
 
 def test_hyperparameters_reach_the_explicit_estimator():

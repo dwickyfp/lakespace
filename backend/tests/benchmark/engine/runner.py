@@ -1,4 +1,4 @@
-"""Closed- and open-loop load runner for the engine benchmark (BENCHMARK_PROTOCOL B7, B10, B13).
+"""Closed- and open-loop load runner for the engine benchmark.
 
 The runner is engine-agnostic: it drives an ``Executor`` and never opens an
 engine connection itself. The baseline uses ``HttpExecutor``, which goes

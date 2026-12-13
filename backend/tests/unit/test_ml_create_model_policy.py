@@ -2,7 +2,7 @@
 
 On the gateway engine the caller's own session asks, on the schema the model
 is created in, before any training data is read or any job or model record
-exists. StarRocks has no model privilege and is not asked.
+exists.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from app.core.exceptions import EngineQueryError
 from app.modules.ml_engine.service import MLEngineService
 from app.sql_frontend.engine.lakespace import LakeSpaceSession, ModelCreationRefused
-from tests.unit.single_engine import starrocks_path
 
 REFUSAL = "SQL error: role analyst lacks CREATE MODEL (LAKESPACE_PERMISSION_DENIED, SQLSTATE 42501)"
 
@@ -140,14 +139,6 @@ async def test_a_session_that_is_not_the_gateway_s_fails_closed(service, monkeyp
     with pytest.raises(ValueError, match="gateway session"):
         await _train(service)
     service._check_named_columns.assert_not_awaited()
-
-
-@starrocks_path
-async def test_starrocks_is_not_asked(service, monkeypatch):
-    engine = _engine(monkeypatch, by_identity=False)
-    with pytest.raises(Stop):
-        await _train(service, password="caller-secret")
-    assert engine.callers == [] and engine.session.asked == []
 
 
 async def test_system_training_is_not_asked(service, monkeypatch):

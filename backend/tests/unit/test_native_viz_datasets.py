@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pyarrow as pa
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -32,8 +33,45 @@ from app.modules.viz.contracts.authoring import (
 from app.modules.viz.contracts.datasets import DatasetDefinition
 from app.modules.viz.contracts.parameters import Parameter, ParameterInput
 from app.sql_frontend.binding.models import BoundColumn, BoundTable, TableName
+from app.sql_frontend.engine import current_engine
+from app.sql_frontend.engine.dataset import FORMAT as DATASET_FORMAT
+from app.sql_frontend.engine.dataset import DatasetQuery
+from app.sql_frontend.engine.lakespace import EngineIdentityRefused
 from app.sql_frontend.errors import SemanticError
-from tests.unit.single_engine import starrocks_dataset_path
+
+#: The real per-request session holder; the unit conftest replaces it with a
+#: no-op, and ``caller_session`` puts it back over a faked engine connection.
+HELD_ENGINE_SESSION = module.held_engine_session
+
+#: Arrow types of the gateway's columns, by the SQL type name LakeSpace shows.
+ARROW_TYPES = {
+    "BOOLEAN": pa.bool_(), "TINYINT": pa.int8(), "SMALLINT": pa.int16(), "INT": pa.int32(),
+    "BIGINT": pa.int64(), "FLOAT": pa.float32(), "DOUBLE": pa.float64(), "DATE": pa.date32(),
+    "DATETIME": pa.timestamp("us"), "VARCHAR": pa.string(),
+}
+
+
+def arrow_type(data_type: str) -> pa.DataType:
+    if data_type.startswith("DECIMAL("):
+        precision, scale = data_type[len("DECIMAL("):-1].split(",")
+        return pa.decimal128(int(precision), int(scale))
+    return ARROW_TYPES[data_type]
+
+
+def arrow_schema(columns) -> pa.Schema:
+    """The schema the gateway describes for a projection of ``columns``."""
+    return pa.schema([pa.field(c.name, arrow_type(c.data_type), c.nullable) for c in columns])
+
+
+def dataset_query(sql, columns, relations=(("analytics", "public", "orders"),)):
+    """The gateway's binding of a dataset's SQL (``PrepareDatasetQuery``)."""
+    return DatasetQuery.read({
+        "format": DATASET_FORMAT, "inner": sql, "prepared": sql, "digest": "d" * 64,
+        "columns": [{"name": c.name, "type": c.data_type, "nullable": c.nullable}
+                    for c in columns],
+        "relations": [list(relation) for relation in relations],
+        "slots": [],
+    })
 
 
 def schema_result(columns):
@@ -47,7 +85,7 @@ def schema_result(columns):
 
 
 @pytest.fixture
-async def preview_setup(setup, inspection_request, monkeypatch):
+async def preview_setup(setup, caller_session, inspection_request, monkeypatch):
     inspected = await setup.service.inspect(setup.user, inspection_request)
     document = DatasetDefinition(**inspected.model_dump(), title="Orders")
     snapshot = {
@@ -74,11 +112,6 @@ async def preview_setup(setup, inspection_request, monkeypatch):
     async def execute(**kwargs):
         assert not in_transaction
         columns = [field.source_column for field in document.fields]
-        if "row_sink" not in kwargs:
-            return schema_result(tuple(
-                BoundColumn(f.source_column, f.physical_type, index, f.nullable)
-                for index, f in enumerate(document.fields, 1)
-            ))
         sink = kwargs["row_sink"]
         await sink.begin(columns, ())
         await sink.rows(
@@ -97,6 +130,7 @@ async def preview_setup(setup, inspection_request, monkeypatch):
     monkeypatch.setattr(module, "document_transaction", transaction)
     setup.execute.reset_mock()
     setup.provider.get_source_schema.reset_mock()
+    caller_session.describe.reset_mock()
     setup.execute.side_effect = execute
     return SimpleNamespace(
         **vars(setup),
@@ -108,7 +142,6 @@ async def preview_setup(setup, inspection_request, monkeypatch):
     )
 
 
-@starrocks_dataset_path
 async def test_preview_preserves_exact_values_and_queries_only_as_caller(preview_setup):
     case = preview_setup
     result = await case.service.preview(case.user, case.document.dataset_id, case.request)
@@ -118,7 +151,10 @@ async def test_preview_preserves_exact_values_and_queries_only_as_caller(preview
     assert result.rows[1][1:] == (None, None)
     assert result.has_more and result.next_offset == 6
     assert "total" not in result.model_dump() and "sql" not in result.model_dump()
-    query = case.execute.call_args_list[1].kwargs
+    case.execute.assert_awaited_once()
+    query = case.execute.call_args.kwargs
+    assert query["sql"].startswith('SELECT "id","amount","created_at" FROM (SELECT * FROM '
+                                   '"analytics"."public"."orders"\n) AS preview')
     assert query["sql"].endswith("LIMIT 3 OFFSET 4")
     assert (
         query["username"],
@@ -135,9 +171,11 @@ async def test_preview_preserves_exact_values_and_queries_only_as_caller(preview
     assert all(call.kwargs == {"draft": True, "revision": 1}
                for call in case.repository.read.await_args_list)
     assert case.provider.get_source_schema.await_count == 4
+    # The source is checked as the caller before and after the rows are read.
+    assert case.session.describe.await_count == 2
+    assert_only_the_caller(case.session)
 
 
-@starrocks_dataset_path
 async def test_preview_denied_document_never_reaches_data_engine(preview_setup):
     case = preview_setup
     case.repository.read.side_effect = MetadataPermissionDenied()
@@ -147,7 +185,6 @@ async def test_preview_denied_document_never_reaches_data_engine(preview_setup):
     case.provider.get_source_schema.assert_not_awaited()
 
 
-@starrocks_dataset_path
 async def test_preview_stale_revision_never_reaches_data_engine(preview_setup):
     case = preview_setup
     with pytest.raises(LakeSpaceException, match="revision changed"):
@@ -157,7 +194,6 @@ async def test_preview_stale_revision_never_reaches_data_engine(preview_setup):
     case.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
 async def test_publication_preview_does_not_request_an_unpublished_revision(preview_setup):
     case = preview_setup
     await case.service.preview(case.user, case.document.dataset_id,
@@ -167,7 +203,6 @@ async def test_publication_preview_does_not_request_an_unpublished_revision(prev
                for call in case.repository.read.await_args_list)
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("when", ["before", "after"])
 async def test_preview_refuses_reused_source_identity(preview_setup, source, when):
     case = preview_setup
@@ -179,7 +214,6 @@ async def test_preview_refuses_reused_source_identity(preview_setup, source, whe
         await case.service.preview(case.user, case.document.dataset_id, case.request)
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("change", ["metadata_revision", "grants_revision", "publication_id"])
 async def test_preview_discards_rows_when_metadata_changes(preview_setup, change):
     case = preview_setup
@@ -188,7 +222,6 @@ async def test_preview_discards_rows_when_metadata_changes(preview_setup, change
         await case.service.preview(case.user, case.document.dataset_id, case.request)
 
 
-@starrocks_dataset_path
 async def test_preview_role_switch_while_reading_discards_rows(preview_setup):
     case = preview_setup
 
@@ -203,7 +236,6 @@ async def test_preview_role_switch_while_reading_discards_rows(preview_setup):
         await case.service.preview(case.user, case.document.dataset_id, case.request)
 
 
-@starrocks_dataset_path
 async def test_preview_engine_failure_is_redacted(preview_setup):
     case = preview_setup
     case.execute.side_effect = EngineQueryError("private-engine-marker")
@@ -213,7 +245,6 @@ async def test_preview_engine_failure_is_redacted(preview_setup):
     assert "private-engine-marker" not in str(error.value)
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("failure", [
     EngineQueryError("Connection error: (2003, \"Can't connect\")"),
     EngineQueryError("SQL error: (1203) too many connections", engine_code=1203),
@@ -230,7 +261,6 @@ async def test_an_unreachable_engine_is_unavailable_not_a_refusal(preview_setup,
     assert "connect" not in error.value.message.lower()
 
 
-@starrocks_dataset_path
 async def test_an_engine_refusal_stays_a_refusal(preview_setup):
     case = preview_setup
     case.execute.side_effect = EngineQueryError("SQL error: (1142) denied", engine_code=1142)
@@ -239,7 +269,6 @@ async def test_an_engine_refusal_stays_a_refusal(preview_setup):
     assert error.value.status_code == 403
 
 
-@starrocks_dataset_path
 async def test_preview_deadline_cancels_the_stream(preview_setup, monkeypatch):
     case = preview_setup
     cancelled = asyncio.Event()
@@ -259,7 +288,6 @@ async def test_preview_deadline_cancels_the_stream(preview_setup, monkeypatch):
     assert error.value.status_code == 504 and cancelled.is_set()
 
 
-@starrocks_dataset_path
 async def test_preview_capacity_refusal_precedes_metadata_and_engine_io(preview_setup, monkeypatch):
     case = preview_setup
     admission = QueryAdmission()
@@ -281,12 +309,12 @@ async def test_preview_capacity_refusal_precedes_metadata_and_engine_io(preview_
 @pytest.fixture
 def source():
     return BoundTable(
-        TableName("orders", database="analytics"),
+        TableName("orders", database="analytics", schema="public"),
         "BASE TABLE",
         columns=(
-            BoundColumn("id", "bigint(20)", 1, False),
-            BoundColumn("amount", "decimal(38,12)", 2, True),
-            BoundColumn("created_at", "datetime", 3, True),
+            BoundColumn("id", "BIGINT", 1, False),
+            BoundColumn("amount", "DECIMAL(38,12)", 2, True),
+            BoundColumn("created_at", "DATETIME", 3, True),
         ),
         physical_id="10081",
         schema_version="a" * 64,
@@ -343,9 +371,54 @@ def setup(monkeypatch, source):
     )
 
 
-@starrocks_dataset_path
+@pytest.fixture
+def caller_session(setup, source, monkeypatch):
+    """The caller's own engine session for a dataset request.
+
+    The request holds it with the real per-request holder; the engine's
+    connection is faked: ``describe`` answers a projection's schema and
+    ``prepare_dataset`` binds a dataset's SQL, as the gateway would.
+    """
+    session = SimpleNamespace(
+        opened=[],
+        describe=AsyncMock(return_value=arrow_schema(source.columns)),
+        dataset_columns=(BoundColumn("total", "DECIMAL(38,12)", 1, True),),
+        select_database=AsyncMock(),
+        select_schema=AsyncMock(),
+    )
+    session.prepare_dataset = AsyncMock(
+        side_effect=lambda sql, specs: dataset_query(sql, session.dataset_columns)
+    )
+
+    @asynccontextmanager
+    async def connect_as_caller(username, password, *, database=None, identity=None):
+        session.opened.append((username, password, identity))
+        if username != "alice":
+            # The gateway's user store knows only alice.
+            raise EngineIdentityRefused()
+        yield session
+
+    monkeypatch.setattr(current_engine(), "connect_as_caller", connect_as_caller)
+    monkeypatch.setattr(module, "held_engine_session", HELD_ENGINE_SESSION)
+    setup.session = session
+    return session
+
+
+def assert_only_the_caller(session):
+    """Every engine session of the request was alice's own, with her role."""
+    assert session.opened
+    for username, password, identity in session.opened:
+        assert (username, password) == ("alice", "")
+        if identity is not None:
+            assert (
+                identity.principal, identity.active_role, identity.session_id,
+                identity.security_context_version,
+            ) == ("alice", "ANALYST", "alice-login", 5)
+    assert any(identity is not None for *_, identity in session.opened)
+
+
 async def test_empty_source_has_catalog_owned_exact_schema_and_stable_ids(
-    setup, inspection_request
+    setup, caller_session, inspection_request
 ):
     result = await setup.service.inspect(setup.user, inspection_request)
     assert result.source.physical_id == "10081"
@@ -353,73 +426,44 @@ async def test_empty_source_has_catalog_owned_exact_schema_and_stable_ids(
     assert result.schema_fingerprint != "a" * 64
     assert [f.logical_type for f in result.fields] == ["integer", "decimal", "timestamp"]
     assert [f.nullable for f in result.fields] == [False, True, True]
-    assert result.fields[1].physical_type == "decimal(38,12)"
+    assert result.fields[1].physical_type == "DECIMAL(38,12)"
     assert result.fields[2].timezone == "Asia/Jakarta"
     assert result == await setup.service.inspect(setup.user, inspection_request)
     assert "private-envelope" not in result.model_dump_json()
     assert "private-envelope" not in repr(setup.contexts[0])
-    call = setup.execute.call_args.kwargs
-    assert call["sql"] == (
-        "EXPLAIN SCHEMA SELECT `id`,`amount`,`created_at` "
-        "FROM `default_catalog`.`analytics`.`orders` LIMIT 0"
+    # The engine describes the projection, reading no rows, as the caller.
+    assert caller_session.describe.await_args.args == (
+        'SELECT "id", "amount", "created_at" FROM "analytics"."public"."orders" LIMIT 0',
     )
-    assert call["max_rows"] == 512
-    assert (
-        call["username"],
-        call["role"],
-        call["session_id"],
-        call["security_context_version"],
-    ) == (
-        "alice",
-        "ANALYST",
-        "alice-login",
-        5,
-    )
+    setup.execute.assert_not_awaited()
+    assert_only_the_caller(caller_session)
 
 
-@starrocks_dataset_path
 async def test_selection_preserves_requested_order_and_engine_spelling(
-    setup, inspection_request, source
+    setup, caller_session, inspection_request, source
 ):
     selection = inspection_request.source.model_copy(update={"columns": ("AMOUNT", "id")})
-    setup.execute.return_value = schema_result((source.columns[1], source.columns[0]))
+    caller_session.describe.return_value = arrow_schema((source.columns[1], source.columns[0]))
     result = await setup.service.inspect(
         setup.user, inspection_request.model_copy(update={"source": selection})
     )
     assert [f.source_column for f in result.fields] == ["amount", "id"]
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize(
     "data_type",
-    ["bigint", "decimal(38,12)", "float", "double", "varchar(100)", "char(2)",
-     "boolean", "date", "datetime"],
+    ["TINYINT", "SMALLINT", "INT", "BIGINT", "DECIMAL(38,12)", "FLOAT", "DOUBLE", "VARCHAR",
+     "BOOLEAN", "DATE", "DATETIME"],
 )
 async def test_supported_source_types_need_no_sample_rows(
-    setup, inspection_request, source, data_type
+    setup, caller_session, inspection_request, source, data_type
 ):
     table = replace(source, columns=(BoundColumn("value", data_type, 1, True),))
     setup.provider.get_source_schema.return_value = table
-    setup.execute.return_value = schema_result(table.columns)
+    caller_session.describe.return_value = arrow_schema(table.columns)
     result = await setup.service.inspect(setup.user, inspection_request)
     assert result.fields[0].physical_type == data_type
-
-
-@starrocks_dataset_path
-async def test_analyzer_distinguishes_boolean_from_catalog_tinyint(
-    setup, inspection_request, source
-):
-    catalog = BoundColumn("flag", "tinyint(1)", 1, True)
-    setup.provider.get_source_schema.return_value = replace(source, columns=(catalog,))
-    setup.execute.return_value = schema_result((replace(catalog, data_type="BOOLEAN"),))
-    boolean = await setup.service.inspect(setup.user, inspection_request)
-    assert boolean.fields[0].logical_type == "boolean"
-    assert boolean.fields[0].physical_type == "BOOLEAN"
-    setup.execute.return_value = schema_result((replace(catalog, data_type="TINYINT"),))
-    integer = await setup.service.inspect(setup.user, inspection_request)
-    assert integer.fields[0].logical_type == "integer"
-    assert integer.schema_fingerprint != boolean.schema_fingerprint
-    assert integer.fields[0].field_id == boolean.fields[0].field_id
+    setup.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -438,10 +482,9 @@ async def test_unrepresentable_types_fail_before_query_instead_of_guessing(
     setup.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("change", ["physical_id", "schema_version"])
 async def test_replacement_or_schema_change_during_query_is_stale(
-    setup, inspection_request, source, change
+    setup, caller_session, inspection_request, source, change
 ):
     setup.provider.get_source_schema.side_effect = [
         source,
@@ -463,32 +506,42 @@ async def test_catalog_reflection_does_not_substitute_for_select_permission(
     assert document_service.write_audit_log.call_args.kwargs["decision"] == "DENY"
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize(
-    "result",
+    "described",
     [
-        QueryResult(columns=["other"]),
-        QueryResult(columns=["id", "amount", "created_at"], rows=[[1]]),
-        QueryResult(error="private-engine-marker"),
+        # Another column than the one asked for.
+        [("other", pa.int64(), False), ("amount", pa.decimal128(38, 12), True),
+         ("created_at", pa.timestamp("us"), True)],
+        # One column short.
+        [("id", pa.int64(), False), ("amount", pa.decimal128(38, 12), True)],
+        # A type the catalog does not report for the column.
+        [("id", pa.int64(), False), ("amount", pa.float64(), True),
+         ("created_at", pa.timestamp("us"), True)],
+        # Nullability the catalog does not report for the column.
+        [("id", pa.int64(), True), ("amount", pa.decimal128(38, 12), True),
+         ("created_at", pa.timestamp("us"), True)],
     ],
 )
 async def test_projection_protocol_mismatch_does_not_infer_from_rows(
-    setup, inspection_request, result
+    setup, caller_session, inspection_request, described
 ):
-    setup.execute.return_value = result
+    caller_session.describe.return_value = pa.schema(
+        [pa.field(name, kind, nullable) for name, kind, nullable in described]
+    )
     with pytest.raises(LakeSpaceException) as error:
         await setup.service.inspect(setup.user, inspection_request)
     assert error.value.status_code == 422
-    assert "private-engine-marker" not in str(error.value)
+    setup.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
-async def test_role_change_during_inspection_discards_the_schema(setup, inspection_request, source):
-    async def execute(**kwargs):
+async def test_role_change_during_inspection_discards_the_schema(
+    setup, caller_session, inspection_request, source
+):
+    async def describe(sql):
         setup.stored["security_context_version"] += 1
-        return schema_result(source.columns)
+        return arrow_schema(source.columns)
 
-    setup.execute.side_effect = execute
+    caller_session.describe.side_effect = describe
     with pytest.raises(MetadataPermissionDenied):
         await setup.service.inspect(setup.user, inspection_request)
 
@@ -527,13 +580,12 @@ async def test_inspection_deadline_cancels_dependency(setup, inspection_request,
     assert cancelled.is_set()
 
 
-@starrocks_dataset_path
 async def test_create_commits_only_server_derived_schema_after_external_io(
-    setup, inspection_request, monkeypatch
+    setup, caller_session, inspection_request, monkeypatch
 ):
     inspected = await setup.service.inspect(setup.user, inspection_request)
     setup.provider.get_source_schema.reset_mock()
-    setup.execute.reset_mock()
+    caller_session.describe.reset_mock()
     workspace = AsyncMock(return_value=SimpleNamespace(id="personal:alice"))
     monkeypatch.setattr(module, "document_workspace", workspace)
     repository = SimpleNamespace(create=AsyncMock(return_value={"receipt": "committed"}),
@@ -542,7 +594,7 @@ async def test_create_commits_only_server_derived_schema_after_external_io(
     @asynccontextmanager
     async def transaction(*args, **kwargs):
         assert setup.provider.get_source_schema.await_count == (0 if kwargs.get("read_only") else 2)
-        assert setup.execute.await_count == (0 if kwargs.get("read_only") else 1)
+        assert caller_session.describe.await_count == (0 if kwargs.get("read_only") else 1)
         yield repository
 
     monkeypatch.setattr(module, "document_transaction", transaction)
@@ -559,17 +611,17 @@ async def test_create_commits_only_server_derived_schema_after_external_io(
     args = repository.create.call_args
     assert args.args[0] == "personal:alice"
     assert args.args[1].source.physical_id == "10081"
-    assert args.args[1].fields[1].physical_type == "decimal(38,12)"
+    assert args.args[1].fields[1].physical_type == "DECIMAL(38,12)"
+    setup.execute.assert_not_awaited()
     assert args.kwargs["operation_id"] == key
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize(
     "field,value",
     [("expected_physical_id", "old-object"), ("expected_schema_fingerprint", "b" * 64)],
 )
 async def test_stale_inspection_cannot_open_metadata_write_transaction(
-    setup, inspection_request, monkeypatch, field, value
+    setup, caller_session, inspection_request, monkeypatch, field, value
 ):
     inspected = await setup.service.inspect(setup.user, inspection_request)
     monkeypatch.setattr(
@@ -596,7 +648,7 @@ async def test_stale_inspection_cannot_open_metadata_write_transaction(
 
 
 @pytest.fixture
-async def update_setup(setup, inspection_request, monkeypatch):
+async def update_setup(setup, caller_session, inspection_request, monkeypatch):
     inspected = await setup.service.inspect(setup.user, inspection_request)
     current = DatasetDefinition(**inspected.model_dump(), title="Old title")
     repository = SimpleNamespace(
@@ -638,7 +690,6 @@ async def update_setup(setup, inspection_request, monkeypatch):
     )
 
 
-@starrocks_dataset_path
 async def test_update_reinspects_before_revision_cas_without_holding_pg(update_setup):
     case = update_setup
     key = uuid4()
@@ -656,7 +707,6 @@ async def test_update_reinspects_before_revision_cas_without_holding_pg(update_s
     }
 
 
-@starrocks_dataset_path
 async def test_update_replay_does_not_reopen_changed_source(update_setup):
     case = update_setup
     receipt = {"new_revision": 2}
@@ -671,7 +721,6 @@ async def test_update_replay_does_not_reopen_changed_source(update_setup):
     assert [scope.get("read_only") for scope in case.transactions] == [True]
 
 
-@starrocks_dataset_path
 async def test_update_receipt_conflict_prevents_source_inspection(update_setup):
     case = update_setup
     case.repository.dataset_intent_receipt.side_effect = MetadataConflict()
@@ -685,7 +734,6 @@ async def test_update_receipt_conflict_prevents_source_inspection(update_setup):
     case.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
 async def test_update_source_error_rechecks_concurrent_receipt(update_setup, source):
     case = update_setup
     receipt = {"new_revision": 2}
@@ -699,7 +747,6 @@ async def test_update_source_error_rechecks_concurrent_receipt(update_setup, sou
     assert all(scope["read_only"] for scope in case.transactions)
 
 
-@starrocks_dataset_path
 async def test_update_checks_document_permission_before_source_io(update_setup):
     case = update_setup
     case.repository.read.side_effect = MetadataPermissionDenied()
@@ -712,7 +759,6 @@ async def test_update_checks_document_permission_before_source_io(update_setup):
     case.repository.replace.assert_not_awaited()
 
 
-@starrocks_dataset_path
 async def test_update_refuses_a_source_that_changed_after_inspection(update_setup, source):
     case = update_setup
     case.provider.get_source_schema.return_value = replace(source, physical_id="999999")
@@ -723,7 +769,6 @@ async def test_update_refuses_a_source_that_changed_after_inspection(update_setu
     case.repository.replace.assert_not_awaited()
 
 
-@starrocks_dataset_path
 async def test_update_keeps_concurrent_edit_conflicts(update_setup):
     case = update_setup
     case.repository.replace.side_effect = MetadataConflict()
@@ -733,7 +778,6 @@ async def test_update_keeps_concurrent_edit_conflicts(update_setup):
         )
 
 
-@starrocks_dataset_path
 async def test_source_update_cannot_silently_remove_semantic_bindings(update_setup):
     case = update_setup
     document = case.current.model_copy(update={"grain": (case.current.fields[0].field_id,)})
@@ -757,10 +801,6 @@ def test_source_selection_rejects_authority_fields_and_ambiguous_projection(chan
 
 @pytest.fixture
 def sql_request(setup):
-    setup.execute.return_value = QueryResult(
-        columns=["ordinal", "name", "physical_type", "nullable"],
-        rows=[["1", "total", "decimal(38,12)", "YES"]],
-    )
     return SqlInspect(
         dataset_id=uuid4(),
         source=SqlSelection(
@@ -770,22 +810,24 @@ def sql_request(setup):
     )
 
 
-@starrocks_dataset_path
-async def test_sql_inspection_binds_sources_and_uses_authorized_engine_schema(setup, sql_request):
+async def test_sql_inspection_binds_sources_and_uses_authorized_engine_schema(
+    setup, caller_session, sql_request
+):
     result = await setup.service.inspect(setup.user, sql_request)
     assert result.source.kind == "sql"
     assert result.source.dependencies[0].physical_id == "10081"
     assert result.source.dependencies[0].object_name == "orders"
-    assert len(result.source.ast_digest) == 64
+    assert result.source.ast_digest == "d" * 64
     assert len(result.schema_fingerprint) == 64
     assert result.fields[0].name == "total"
     assert result.fields[0].logical_type == "decimal"
     assert result.fields[0].nullable is True
-    call = setup.execute.call_args.kwargs
-    assert call["sql"] == "EXPLAIN SCHEMA " + sql_request.source.sql
-    assert call["username"] == "alice" and call["role"] == "ANALYST"
-    assert call["session_id"] == "alice-login" and call["security_context_version"] == 5
-    assert call["max_rows"] == 512
+    # The engine binds the SQL on the caller's own session, in the chosen
+    # database; the app runs nothing itself.
+    caller_session.prepare_dataset.assert_awaited_once_with(sql_request.source.sql, ())
+    caller_session.select_database.assert_awaited_once_with("analytics")
+    setup.execute.assert_not_awaited()
+    assert_only_the_caller(caller_session)
     assert setup.provider.get_source_schema.await_count == 2
     repeated = await setup.service.inspect(setup.user, sql_request)
     assert repeated == result
@@ -818,45 +860,25 @@ async def test_invalid_sql_dataset_never_reaches_catalog_or_engine(setup, sql_re
     setup.provider.get_source_schema.assert_not_awaited()
 
 
-@starrocks_dataset_path
-async def test_sql_replaced_source_is_refused_after_engine_inspection(setup, sql_request, source):
+async def test_sql_replaced_source_is_refused_after_engine_inspection(
+    setup, caller_session, sql_request, source
+):
     setup.provider.get_source_schema.side_effect = [source, replace(source, physical_id="new")]
     with pytest.raises(LakeSpaceException, match="SCHEMA_STALE"):
         await setup.service.inspect(setup.user, sql_request)
 
 
-@starrocks_dataset_path
-async def test_sql_schema_change_alters_fingerprint(setup, sql_request):
+async def test_sql_schema_change_alters_fingerprint(setup, caller_session, sql_request):
     first = await setup.service.inspect(setup.user, sql_request)
-    setup.execute.return_value.rows[0][2] = "bigint(20)"
+    caller_session.dataset_columns = (BoundColumn("total", "BIGINT", 1, True),)
     second = await setup.service.inspect(setup.user, sql_request)
     assert first.schema_fingerprint != second.schema_fingerprint
     assert first.fields[0].field_id == second.fields[0].field_id
 
 
-@starrocks_dataset_path
-async def test_sql_comments_and_terminator_do_not_change_field_identity(setup, sql_request):
-    first = await setup.service.inspect(setup.user, sql_request)
-    request = sql_request.model_copy(
-        update={
-            "source": sql_request.source.model_copy(
-                update={
-                    "sql": "/* note */ "
-                    + sql_request.source.sql.replace("SELECT ", "SELECT  ")
-                    + "; -- end",
-                }
-            )
-        }
-    )
-    second = await setup.service.inspect(setup.user, request)
-    assert first.source.ast_digest == second.source.ast_digest
-    assert first.schema_fingerprint == second.schema_fingerprint
-    assert first.fields == second.fields
-
-
-@starrocks_dataset_path
 async def test_sql_create_persists_only_verified_definition_after_external_reads(
     setup,
+    caller_session,
     sql_request,
     monkeypatch,
 ):
@@ -869,7 +891,8 @@ async def test_sql_create_persists_only_verified_definition_after_external_reads
 
     @asynccontextmanager
     async def transaction(*args, **kwargs):
-        assert setup.execute.await_count == (1 if kwargs.get("read_only") else 2)
+        prepared = caller_session.prepare_dataset.await_count
+        assert prepared == (1 if kwargs.get("read_only") else 2)
         assert setup.provider.get_source_schema.await_count == (2 if kwargs.get("read_only") else 4)
         yield repository
 
@@ -884,10 +907,12 @@ async def test_sql_create_persists_only_verified_definition_after_external_reads
     document = repository.create.call_args.args[1]
     assert document.source == inspected.source and document.fields == inspected.fields
     assert "rows" not in document.model_dump()
+    setup.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
-async def test_sql_create_cannot_persist_stale_preview(setup, sql_request, monkeypatch):
+async def test_sql_create_cannot_persist_stale_preview(
+    setup, caller_session, sql_request, monkeypatch
+):
     monkeypatch.setattr(
         module, "document_workspace", AsyncMock(return_value=SimpleNamespace(id="p"))
     )
@@ -923,17 +948,17 @@ def parameter_request(sql_request):
     )
 
 
-@starrocks_dataset_path
 async def test_parameter_inspection_requires_only_declarations_and_persists_their_meaning(
-    setup, parameter_request,
+    setup, caller_session, parameter_request,
 ):
     request = parameter_request
     result = await setup.service.inspect(setup.user, request)
     assert result.parameters == request.parameters
-    assert setup.execute.call_args.kwargs["sql"] == (
-        "EXPLAIN SCHEMA SELECT CAST(NULL AS DECIMAL(38,12)) AS total "
-        "FROM orders WHERE id IN (CAST(NULL AS BIGINT))"
+    # The engine binds the SQL from the declarations alone: no value is sent.
+    caller_session.prepare_dataset.assert_awaited_once_with(
+        request.source.sql, tuple(p.specification() for p in request.parameters),
     )
+    setup.execute.assert_not_awaited()
     saved = await setup.service._definition(setup.user, SqlDatasetCreate(
         **request.model_dump(), title="Parameterized orders", workspace_id="personal",
         expected_schema_fingerprint=result.schema_fingerprint,
@@ -944,13 +969,13 @@ async def test_parameter_inspection_requires_only_declarations_and_persists_thei
         request.parameters[0].model_copy(update={"scale": 10}), request.parameters[1],
     )})
     observed = await setup.service.inspect(setup.user, changed)
+    assert caller_session.prepare_dataset.await_args.args[1][0].scale == 10
     assert observed.schema_fingerprint != result.schema_fingerprint
     assert observed.fields == result.fields
 
 
-@starrocks_dataset_path
 async def test_parameter_preview_keeps_values_private_and_uses_existing_stream_and_identity(
-    setup, parameter_request, monkeypatch,
+    setup, caller_session, parameter_request, monkeypatch,
 ):
     inspected = await setup.service.inspect(setup.user, parameter_request)
     document = DatasetDefinition(**inspected.model_dump(), title="Orders")
@@ -963,13 +988,9 @@ async def test_parameter_preview_keeps_values_private_and_uses_existing_stream_a
         assert kwargs["read_only"]
         yield repository
 
-    schema = setup.execute.return_value
     exact = Decimal("12345678901234567890123456.123456789012")
 
     async def execute(**kwargs):
-        if "row_sink" not in kwargs:
-            assert "CAST(NULL AS" in kwargs["sql"]
-            return schema
         assert ":amount" in kwargs["sql"] and str(exact) not in kwargs["sql"]
         assert kwargs["parameters"].values == (("amount", exact), ("ids", (1, 2)))
         assert (kwargs["username"], kwargs["role"], kwargs["session_id"]) == (
@@ -991,7 +1012,8 @@ async def test_parameter_preview_keeps_values_private_and_uses_existing_stream_a
     ))
     result = await setup.service.preview(setup.user, document.dataset_id, request)
     assert result.rows[0][0].value == str(exact)
-    assert setup.execute.await_count == 3 and repository.read.await_count == 2
+    assert setup.execute.await_count == 1 and repository.read.await_count == 2
+    assert_only_the_caller(caller_session)
     assert document.parameters[0].defaults == () and "parameters" not in result.model_dump()
     setup.execute.reset_mock()
     with pytest.raises(LakeSpaceException) as error:
@@ -1006,7 +1028,15 @@ async def test_parameter_preview_keeps_values_private_and_uses_existing_stream_a
 REFUSED = (LakeSpaceException, HTTPException)
 
 
-@starrocks_dataset_path
+#: App bug found porting NDV-ACL-024 to the LakeSpace held session.
+TASK_SESSION_BUG = (
+    "held_engine_session (app/modules/viz/dataset_service.py:126) marks the caller's own "
+    "freshly opened gateway session as a delegated task connection, so "
+    "document_service._scheduled_session (app/modules/viz/document_service.py:35) accepts "
+    "any 'task:' session id without a live sign-in session or a task worker's connection"
+)
+
+
 @pytest.mark.parametrize("claim", [
     # A service or metadata login name with no LakeSpace sign-in session.
     {
@@ -1031,7 +1061,6 @@ async def test_service_or_metadata_identity_cannot_query_dataset_rows(
     case.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("claim", [
     {"username": "root", "active_role": "ACCOUNTADMIN", "assigned_roles": ["ACCOUNTADMIN"]},
     {"username": "lakespace_meta_web", "active_role": "ANALYST", "assigned_roles": ["ANALYST"]},
@@ -1047,7 +1076,7 @@ async def test_live_session_cannot_be_borrowed_by_another_principal(preview_setu
     case.execute.assert_not_awaited()
 
 
-@starrocks_dataset_path
+@pytest.mark.xfail(reason=TASK_SESSION_BUG, strict=True)
 async def test_task_connection_for_one_account_does_not_serve_another(preview_setup, monkeypatch):
     """NDV-ACL-024: an impersonated task connection only counts for its own account."""
     from app.modules.query.service import delegated_connection

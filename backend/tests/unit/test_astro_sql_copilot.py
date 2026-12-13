@@ -14,7 +14,6 @@ from app.modules.assistant.tools.provision_user import ProvisionUserTool
 from app.modules.assistant.tools.query_mutate import QueryMutateTool, validated_write_sql
 from app.modules.assistant.tools.search_knowledge import search_references
 from app.modules.query.repository import QueryResult
-from tests.unit.single_engine import starrocks_path
 
 
 def context(role="ACCOUNTADMIN"):
@@ -157,7 +156,8 @@ def test_planning_context_is_bounded_and_new_threads_are_empty():
     assert _planning_history(AssistantThread("two", "user", "two"), "user tadi") == []
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_sql_batch_stops_on_returned_error(monkeypatch):
     from app.modules.query.service import QueryService
 
@@ -167,9 +167,11 @@ async def test_sql_batch_stops_on_returned_error(monkeypatch):
     )
     monkeypatch.setattr(service, "execute", execute)
     results = await service.execute_statements(
-        "SELECT missing; DROP TABLE t", "u", "encrypted", confirm_destructive=True
+        "SELECT missing; DROP TABLE t", "u", "encrypted", role="analyst",
+        confirm_destructive=True,
     )
     assert len(results) == 1 and execute.await_count == 1
+    assert execute.await_args.kwargs["sql"] == "SELECT missing"
 
 
 async def test_password_input_cleared_on_validation_failure(monkeypatch):

@@ -14,7 +14,6 @@ fail for the reported reason rather than merely on an exception.
 import pytest
 
 from app.modules.stages.service import StagePathError, StageService
-from tests.unit.single_engine import starrocks_path
 
 STAGE = {
     "id": "stage-1",
@@ -215,32 +214,44 @@ class TestRouterMapsEscapeToBadRequest:
                 "encrypted_password": "enc",
             }
 
+        from app.core.exceptions import register_exception_handlers
+
         app = FastAPI()
+        register_exception_handlers(app)
         app.include_router(stages_router, prefix="/api/v1/stages")
         app.dependency_overrides[deps_module.get_current_user] = caller
         return TestClient(app, raise_server_exceptions=False)
 
-    async def _service_get_stage(self, stage_id, actor, *, action="read"):
-        return STAGE if stage_id == "stage-1" else None
+    @staticmethod
+    def _gateway(monkeypatch) -> list[str]:
+        """The caller's gateway session sees ``stage-1`` only; statements are recorded."""
+        from app.modules.stages import gateway
 
-    @starrocks_path
-    def test_download_traversal_is_400(self, client, monkeypatch):
-        from app.modules.stages.service import StageService
+        ran: list[str] = []
 
-        monkeypatch.setattr(StageService, "get_stage", self._service_get_stage)
+        async def find_stage(stage_id, actor):
+            return STAGE if stage_id == "stage-1" else None
+
+        async def run(sql, actor):
+            ran.append(sql)
+            return [{"files_removed": 1}]
+
+        async def no_audit(**kwargs):
+            return None
+
+        monkeypatch.setattr(gateway, "find_stage", find_stage)
+        monkeypatch.setattr(gateway, "_run", run)
+        monkeypatch.setattr("app.modules.stages.router.write_audit_log", no_audit)
+        return ran
+
+    def test_delete_traversal_is_400(self, client, monkeypatch):
+        ran = self._gateway(monkeypatch)
         # URL-encoded so the traversal reaches the route as a path parameter;
         # httpx would normalize a literal `../` away before it is sent.
-        resp = client.get("/api/v1/stages/stage-1/files/%2e%2e/other/secret.csv")
-        assert resp.status_code == 400, resp.text
-        assert "Invalid" in resp.text
-
-    @starrocks_path
-    def test_delete_traversal_is_400(self, client, monkeypatch):
-        from app.modules.stages.service import StageService
-
-        monkeypatch.setattr(StageService, "get_stage", self._service_get_stage)
         resp = client.delete("/api/v1/stages/stage-1/files/%2e%2e/other/secret.csv")
         assert resp.status_code == 400, resp.text
+        assert "Invalid" in resp.text
+        assert ran == [], "an escaping path must never reach the engine"
 
     def test_upload_traversal_is_400(self, client, monkeypatch):
         from app.modules.stages.service import StageService
@@ -252,18 +263,25 @@ class TestRouterMapsEscapeToBadRequest:
         )
         assert resp.status_code == 400, resp.text
 
-    @starrocks_path
     def test_list_traversal_prefix_is_400(self, client, monkeypatch):
-        from app.modules.stages.service import StageService
-
-        monkeypatch.setattr(StageService, "get_stage", self._service_get_stage)
+        ran = self._gateway(monkeypatch)
         resp = client.get("/api/v1/stages/stage-1/files", params={"prefix": "../other"})
         assert resp.status_code == 400, resp.text
+        assert "Invalid prefix" in resp.text
+        assert ran == []
 
-    @starrocks_path
+    def test_a_path_inside_the_stage_is_removed(self, client, monkeypatch):
+        """The negative control: a path that stays below the stage still works."""
+        ran = self._gateway(monkeypatch)
+        resp = client.delete("/api/v1/stages/stage-1/files/incoming/data.csv")
+        assert resp.status_code == 200, resp.text
+        assert ran == ['REMOVE @"db"."schema"."stage1"/incoming/data.csv']
+
     def test_missing_stage_is_still_404(self, client, monkeypatch):
-        from app.modules.stages.service import StageService
-
-        monkeypatch.setattr(StageService, "get_stage", self._service_get_stage)
-        resp = client.get("/api/v1/stages/nope/files/data.csv")
+        ran = self._gateway(monkeypatch)
+        resp = client.get("/api/v1/stages/nope/files")
         assert resp.status_code == 404, resp.text
+        assert ran == []
+
+    async def _service_get_stage(self, stage_id, actor, *, action="read"):
+        return STAGE if stage_id == "stage-1" else None

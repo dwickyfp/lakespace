@@ -4,7 +4,6 @@ import pytest
 from fastapi import HTTPException
 
 from app.modules.agents import artifact_provenance
-from tests.unit.single_engine import starrocks_path
 
 USER = {"username": "analyst", "active_role": "SALES", "roles": ["SALES"], "session_id": "s1"}
 
@@ -29,8 +28,8 @@ def redis(monkeypatch):
     return fake
 
 
-@starrocks_path
-async def test_proof_round_trips_for_the_issuing_session(redis):
+@pytest.mark.requires_gateway
+async def test_proof_round_trips_for_the_issuing_session(redis, caller_sessions):
     identity = await artifact_provenance.issue_provenance(
         {"sql": "SELECT region, SUM(amount) FROM sales.orders GROUP BY region"}, USER
     )
@@ -39,6 +38,10 @@ async def test_proof_round_trips_for_the_issuing_session(redis):
     assert all("sales.orders" not in key for key in redis.values)
     sql = await artifact_provenance.read_provenance(identity, USER)
     assert "FROM sales.orders" in sql
+    # The engine checked it as the caller, under the caller's role; nothing ran.
+    opened = [(s.principal, s.workload_caller.active_role) for s in caller_sessions.opened]
+    assert opened == [("analyst", "SALES")]
+    assert caller_sessions.executed == []
 
 
 @pytest.mark.parametrize(

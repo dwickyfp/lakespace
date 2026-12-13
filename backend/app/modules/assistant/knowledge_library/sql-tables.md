@@ -1,64 +1,63 @@
-# Table models, schema changes and DML
+# Tables, schema changes and DML
 
-Keywords: sql-tables, create table, tabel, primary key, duplicate key, aggregate key, insert, update, delete, upsert, merge, ctas, alter table, truncate, partition, index.
+Keywords: sql-tables, create table, tabel, columns, insert, update, delete, upsert, merge, ctas, alter table, partition, distribution, cluster by, insert overwrite, transaction.
 
-Use a Primary Key table for mutable records. Key columns must appear first in
-schema order. Duplicate Key tables retain duplicate rows; Aggregate Key tables
-combine values with declared aggregation functions. These are data models, not
-ordinary uniqueness constraints added to the same table.
+Every LakeSpace table is a managed Iceberg table: columns with LakeSpace types,
+optional `PARTITION BY (...)` transforms, and the properties `COMMENT` and
+`RETENTION`. There is no key model, `DISTRIBUTED BY`, `BUCKETS`,
+`PROPERTIES (...)`, `DUPLICATE KEY` or `ENGINE` clause, and no uniqueness is
+enforced. Load create-table for the column types and partition transforms.
 
 ```sql
-CREATE TABLE analytics.accounts (
+CREATE TABLE analytics.sales.accounts (
   account_id BIGINT NOT NULL,
   name VARCHAR(200),
   balance DECIMAL(18,2)
-) PRIMARY KEY(account_id)
-DISTRIBUTED BY HASH(account_id) BUCKETS 4;
-INSERT INTO analytics.accounts (account_id, name, balance)
+);
+INSERT INTO analytics.sales.accounts (account_id, name, balance)
 VALUES (1, 'Example account', 10.00);
-UPDATE analytics.accounts SET balance = 20.00 WHERE account_id = 1;
-DELETE FROM analytics.accounts WHERE account_id = 1;
+UPDATE analytics.sales.accounts SET balance = 20.00 WHERE account_id = 1;
+DELETE FROM analytics.sales.accounts WHERE account_id = 1;
 ```
 
-INSERT into a Primary Key table upserts a key; since 3.3.1 an explicit target
-column list performs a partial update, whereas omitting it performs full upsert.
-UPDATE affects matching existing rows in Primary Key tables; it does not insert
-a missing row. DELETE also supports other key models with model-specific
-predicate restrictions. Inspect SHOW CREATE TABLE before choosing mutation
-semantics. Use explicit INSERT target columns and align SELECT expressions.
-Avoid MySQL ON DUPLICATE KEY UPDATE. LakeSpace SQL has MERGE INTO for a Primary
-Key target: ON must equate every target key column with a source value joined
-by AND, other filters go in WHEN ... AND, the first matching clause applies, and
-WHEN MATCHED ... DELETE cannot be combined with WHEN NOT MATCHED ... INSERT:
-MERGE INTO analytics.accounts AS t USING crm.public.accounts AS s
+INSERT always adds rows; it never replaces a row with the same id. Name the
+target columns and align the SELECT expressions; `INSERT INTO t BY NAME SELECT
+...` matches columns by name. `INSERT OVERWRITE INTO t SELECT ...` replaces all
+rows at once. `UPDATE ... FROM other WHERE ...` and `DELETE ... USING other
+WHERE ...` use another table. For an upsert use MERGE INTO: a matched row takes
+the first WHEN MATCHED clause whose condition holds, there may be one WHEN NOT
+MATCHED clause, and each target row may match at most one source row:
+MERGE INTO analytics.sales.accounts AS t USING crm.public.accounts AS s
 ON t.account_id = s.id
 WHEN MATCHED THEN UPDATE SET name = s.name
 WHEN NOT MATCHED THEN INSERT (account_id, name) VALUES (s.id, s.name);
+`UPDATE ALL BY NAME` and `INSERT ALL BY NAME` copy columns by name. MySQL
+`ON DUPLICATE KEY UPDATE` and `REPLACE INTO` are not LakeSpace SQL.
 
-CTAS: CREATE TABLE analytics.copy_accounts AS SELECT * FROM analytics.accounts;
-CTAS creates and loads; CREATE TABLE analytics.empty_accounts LIKE
-analytics.accounts copies table structure. Inspect key/distribution properties
-after CTAS instead of assuming it preserves the source model.
+CTAS: CREATE TABLE analytics.sales.copy_accounts AS SELECT * FROM
+analytics.sales.accounts; creates and loads in one step. `CREATE TABLE ...
+CLONE analytics.sales.accounts` copies a table without copying its data. `LIKE`
+is not a CREATE TABLE form.
 
-ALTER TABLE analytics.accounts ADD COLUMN status VARCHAR(20);
-ALTER TABLE analytics.accounts RENAME accounts_v2;
-SHOW ALTER TABLE COLUMN FROM analytics;
-Schema changes may be asynchronous; submitted is not completed.
+ALTER TABLE analytics.sales.accounts ADD COLUMN status VARCHAR(20);
+ALTER TABLE analytics.sales.accounts RENAME COLUMN status TO account_status;
+ALTER TABLE analytics.sales.accounts ALTER COLUMN name SET DATA TYPE VARCHAR(300);
+ALTER TABLE analytics.sales.accounts RENAME TO accounts_v2;
+A rename keeps the table in its schema. A column type changes in place only by
+a widening such as INT to BIGINT; otherwise rebuild with CREATE TABLE ... AS
+SELECT.
 
-DROP TABLE IF EXISTS analytics.accounts; TRUNCATE TABLE analytics.accounts;
-Both remove data and require explicit confirmation in LakeSpace. DELETE without a
-WHERE also needs confirmation. Never use a destructive workaround for a syntax
-error. A multi-statement batch is not a transaction and stops at its first error.
+DROP TABLE IF EXISTS analytics.sales.accounts; removes a table and asks for
+confirmation; UNDROP TABLE brings it back within its retention. `TRUNCATE
+TABLE` is not LakeSpace SQL: DELETE FROM a table without WHERE empties it and
+also asks for confirmation. Never use a destructive workaround for a syntax
+error. BEGIN ... COMMIT groups changes to one table; outside a transaction a
+multi-statement batch stops at its first error and earlier statements stay.
 
-Daily expression partitioning is `PARTITION BY date_trunc('day', event_date)`;
-partitions are created during loading. A fixed `PARTITION BY RANGE(event_date)`
-with START/END/EVERY defines bounded ranges and is a different choice. Do not
-replace an expression-partition request with arbitrary date boundaries.
-
-Partitioning, hash/random distribution, sort keys, bloom filters, bitmap/inverted
-indexes and replication are engine-specific choices. Ask for the access pattern
-and inspect cluster topology before selecting values. replication_num=1 is a
-single-node development choice, not a production default. LakeSpace manages its own
-control metadata through product services. Never write internal metadata tables
+Daily partitioning is `PARTITION BY (DAY(event_time))`; YEAR, MONTH, HOUR,
+BUCKET(n, col) and TRUNCATE(n, col) are the other transforms. Partitions are
+created as data arrives; there are no fixed range partitions. Partitioning
+and clustering (`ALTER TABLE t CLUSTER BY (col)`) depend on the access
+pattern; ask for it before choosing. LakeSpace manages its own control
+metadata through product services. Never write internal metadata tables
 through user SQL.
-

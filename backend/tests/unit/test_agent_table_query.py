@@ -15,7 +15,6 @@ from app.modules.agents.resources import ResourceBindings
 from app.modules.agents.tools import table_query
 from app.modules.agents.tools.table_query import TableQueryTool
 from app.modules.assistant.tools import ToolInvocation
-from tests.unit.single_engine import starrocks_path
 
 PHYSICAL = {
     "sales_db.refunds": ("refund_id", "order_id", "amount", "reason", "customer_email"),
@@ -108,11 +107,63 @@ def test_select_star_expands_only_to_bound_columns(engine, monkeypatch):
     assert run("SELECT * FROM sales_db.refunds").ok is True
 
 
-@starrocks_path
-def test_runs_as_the_asking_role_and_shows_the_sql(engine):
+class _BindingEngine:
+    """The gateway's bound analysis of one SELECT, as the caller's session reports it."""
+
+    def __init__(self, references):
+        self.references = references
+        self.opened: list[tuple[str, str, str]] = []
+        self.asked: list[tuple[str, bool, bool]] = []
+
+    def connect_as_caller(self, username, password, *, database=None, identity=None):
+        from contextlib import asynccontextmanager
+
+        from app.sql_frontend.analysis.effects import PlanEffects
+        from app.sql_frontend.engine.analysis import (
+            AnalyzedStatement,
+            StatementAnalysis,
+            TableReferences,
+        )
+
+        self.opened.append((username, password, identity.active_role))
+        engine = self
+
+        class Session:
+            async def analyze(self, sql, *, bind=False, names=None, references=False):
+                engine.asked.append((sql, bind, references))
+                statement = AnalyzedStatement(
+                    index=0, start=0, end=len(sql), line=1, column=1, kind="query",
+                    effects=PlanEffects(reads_data=True), read_only=True,
+                    transaction_control=False, session_state=False,
+                    allowed_in_transaction=True, carries_secret=False, objects=(),
+                    target=None, positional_parameters=0, named_parameters=(),
+                    columns=None, error=None,
+                    references=tuple(
+                        TableReferences(table, columns)
+                        for table, columns in engine.references
+                    ),
+                    functions=(),
+                )
+                return StatementAnalysis("sales_db", "public", (statement,), None)
+
+        @asynccontextmanager
+        async def opened():
+            yield Session()
+
+        return opened()
+
+
+def test_runs_as_the_asking_role_and_shows_the_sql(engine, monkeypatch):
     sql = "SELECT refund_id, customer_email FROM sales_db.refunds"
+    gateway = _BindingEngine(
+        [("sales_db.public.refunds", ("refund_id", "customer_email"))]
+    )
+    monkeypatch.setattr("app.sql_frontend.engine.current_engine", lambda: gateway)
     outcome = run(sql)
     assert outcome.ok is True
+    # The gateway bound it on the caller's own session, under the asking role.
+    assert gateway.opened == [("ana", "", "SALES_READ")]
+    assert gateway.asked == [(sql, True, True)]
     call = engine.calls[0]
     assert call["role"] == "SALES_READ" and call["username"] == "ana"
     assert call["max_rows"] == table_query.ASSISTANT_MAX_ROWS

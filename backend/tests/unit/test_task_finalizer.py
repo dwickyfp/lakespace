@@ -22,8 +22,11 @@ from app.modules.task_orchestration.dag import (
     graph_from_task_rows,
 )
 from app.modules.task_orchestration.worker import GraphRunJob, GraphRunWorker
-from tests.unit.single_engine import starrocks_path
-from tests.unit.test_task_orchestration_worker import FakeRepository, RecordingExecutor
+from tests.unit.test_task_orchestration_worker import (  # noqa: F401 - autouse fixture
+    FakeRepository,
+    RecordingExecutor,
+    script_runs_on_the_executor,
+)
 
 
 @pytest.fixture
@@ -88,7 +91,6 @@ class TestFinalizerIsNotADependency:
 
 
 class TestFinalizerExecution:
-    @starrocks_path
     async def test_finalizer_runs_last_not_as_a_child(self, audit) -> None:
         repo = FakeRepository()
         for name in ("A", "B", "F"):
@@ -106,7 +108,6 @@ class TestFinalizerExecution:
         assert order[-1] == "F"
         assert order.index("B") < order.index("F")
 
-    @starrocks_path
     async def test_finalizer_does_not_run_concurrently_with_a_dependency(
         self, audit
     ) -> None:
@@ -140,7 +141,6 @@ class TestFinalizerExecution:
         states = {r["task_id"]: r["state"] for r in repo.task_runs.values()}
         assert states["id_F"] == NodeState.SKIPPED.value
 
-    @starrocks_path
     async def test_finalizer_failure_fails_the_graph(self, audit) -> None:
         repo = FakeRepository()
         for name in ("A", "F"):
@@ -156,7 +156,6 @@ class TestFinalizerExecution:
         assert states["id_A"] == NodeState.SUCCESS.value
         assert states["id_F"] == NodeState.FAILED.value
 
-    @starrocks_path
     async def test_finalizer_honours_its_own_when_expression(self, audit) -> None:
         repo = FakeRepository()
         for name in ("A", "F"):
@@ -175,7 +174,6 @@ class TestFinalizerExecution:
         states = {r["task_id"]: r["state"] for r in repo.task_runs.values()}
         assert states["id_F"] == NodeState.SKIPPED.value
 
-    @starrocks_path
     async def test_finalizer_only_graph_runs_after_its_target(self, audit) -> None:
         repo = FakeRepository()
         repo.add_task("A")

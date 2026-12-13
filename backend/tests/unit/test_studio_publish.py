@@ -30,7 +30,6 @@ from app.modules.viz.openui_nodes import data_nodes
 from app.modules.viz.operations import apply_operation
 from app.modules.viz.studio_publish import PublishError, Target
 from app.modules.viz.studio_results import Locator, PreviewError
-from tests.unit.single_engine import starrocks_path
 
 ALICE = {
     "username": "alice",
@@ -319,6 +318,7 @@ class FakeDocuments:
         self.editable = True
         self.conflicts = 0
         self.calls: list[str] = []
+        self.analysed: list[tuple[str, str]] = []
 
     async def read(self, user, identity, *, draft=False, revision=None):
         if identity not in self.docs:
@@ -439,6 +439,18 @@ def docs(monkeypatch) -> FakeDocuments:
     monkeypatch.setattr(native, "_documents", lambda: fake)
     monkeypatch.setattr(studio_publish, "_documents", lambda: fake)
     monkeypatch.setattr(studio_publish, "_datasets", lambda: datasets)
+    real_source_database = studio_publish.source_database
+
+    async def source_database(sql, user):
+        # The caller's engine session reads SQL's tables as sales.public.orders
+        # (``test_result_database_uses_gateway_sources`` covers the reading);
+        # any other query goes to the real lookup, which finds no database here.
+        fake.analysed.append((sql, user["username"]))
+        if sql == SQL:
+            return "sales"
+        return await real_source_database(sql, user)
+
+    monkeypatch.setattr(studio_publish, "source_database", source_database)
 
     async def visible(user):
         return [Space("personal-ws", True), Space("shared-ws", True), Space("read-ws", False)]
@@ -478,7 +490,6 @@ async def _ref(locator: Locator) -> str:
     return studio_results.sign(locator, ALICE)
 
 
-@starrocks_path
 async def test_adding_a_table_to_an_existing_dashboard_places_one_widget(docs):
     ref = await _ref(Locator("t1", "m1", "content-1"))
     out = await studio_publish.publish(ALICE, ref=ref, idempotency_key=KEY,
@@ -488,6 +499,8 @@ async def test_adding_a_table_to_an_existing_dashboard_places_one_widget(docs):
     assert out["concepts"][0]["qualified_name"] == "Sales.Units"
     request = docs.datasets.inspected[0]
     assert request.source.database == "sales" and request.source.sql == SQL
+    # The database came from the query, read as the caller.
+    assert docs.analysed == [(SQL, "alice")]
     dashboard = docs.docs[EXISTING][-1]
     assert [item.dataset_id for item in dashboard.datasets] == [
         docs.docs[UUID(out["chart_id"])][0].dataset_id]
@@ -501,7 +514,6 @@ async def test_adding_a_table_to_an_existing_dashboard_places_one_widget(docs):
     assert docs.workspaces[UUID(out["chart_id"])] == "abc"
 
 
-@starrocks_path
 async def test_a_replayed_request_returns_its_first_outcome_and_changes_nothing(docs):
     ref = await _ref(Locator("t1", "m1", "content-2", BAR_NODE))
     first = await studio_publish.publish(ALICE, ref=ref, idempotency_key=KEY,
@@ -516,7 +528,6 @@ async def test_a_replayed_request_returns_its_first_outcome_and_changes_nothing(
     assert chart.sort[0].field_id == "units" and chart.sort[0].direction == "desc"
 
 
-@starrocks_path
 async def test_a_new_dashboard_is_created_in_the_personal_workspace(docs):
     ref = await _ref(Locator("t1", "m1", "content-1"))
     out = await studio_publish.publish(ALICE, ref=ref, idempotency_key=KEY,
@@ -527,7 +538,6 @@ async def test_a_new_dashboard_is_created_in_the_personal_workspace(docs):
     assert dashboard.title == "Brand units" and len(_widgets(dashboard)) == 1
 
 
-@starrocks_path
 async def test_a_conflict_is_read_again_and_retried_once(docs):
     docs.conflicts = 1
     ref = await _ref(Locator("t1", "m1", "content-1"))
@@ -541,7 +551,6 @@ async def test_a_conflict_is_read_again_and_retried_once(docs):
     assert caught.value.status == 409
 
 
-@starrocks_path
 async def test_refusals_are_plain_and_change_nothing(docs, monkeypatch):
     revisions = len(docs.docs[EXISTING])
     # A tampered reference.
@@ -632,7 +641,6 @@ def client(docs):
     return TestClient(app)
 
 
-@starrocks_path
 def test_the_routes_keep_their_paths_and_shapes(client):
     base = "/api/v1/agents/studio/dataviz"
     checked = client.post(f"{base}/capabilities/check", json={"items": [
@@ -691,7 +699,6 @@ def test_http_errors_carry_only_a_code_and_a_message():
     assert error.detail == {"code": "NOT_PERMITTED", "message": "Nothing was changed."}
 
 
-@starrocks_path
 async def test_adding_the_same_answer_again_reuses_its_chart_and_dataset(docs):
     # 2026-11-16 walkthrough: a second click added a duplicate chart and dataset.
     ref = await _ref(Locator("t1", "m1", "content-2", BAR_NODE))
@@ -706,7 +713,6 @@ async def test_adding_the_same_answer_again_reuses_its_chart_and_dataset(docs):
     assert len(docs.docs[EXISTING][-1].datasets) == 1
 
 
-@starrocks_path
 async def test_a_different_chart_of_the_same_query_shares_its_dataset(docs):
     ref = await _ref(Locator("t1", "m1", "content-2", BAR_NODE))
     first = await studio_publish.publish(ALICE, ref=ref, idempotency_key=KEY,

@@ -1,7 +1,7 @@
 """Curated LakeSpace assistant skills, loaded from ``skill_library/*.md``.
 
 A **skill** is a self-contained, validated playbook for one kind of task —
-"create a table", "debug this SQL", "write a CREATE ML_MODEL". Each file is
+"create a table", "debug this SQL", "write a CREATE MODEL". Each file is
 authored from ``docs/sql_docs/`` and carries only rules and templates that match
 the running implementation, so a loaded skill is *valid by construction*.
 

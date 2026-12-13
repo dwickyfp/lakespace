@@ -24,7 +24,6 @@ from app.modules.catalog.metadata_repository import CatalogMetadataRepository
 from app.modules.catalog.repository import row_id
 from app.modules.catalog.router import router
 from app.modules.catalog.sync import Harvest, Relation
-from tests.unit.single_engine import starrocks_path
 
 ADMIN = {
     "username": "lakespace_admin",
@@ -1289,28 +1288,36 @@ async def test_a_failing_source_does_not_uncache_the_others(monkeypatch):
     assert asked.count("sf") == 2
 
 
-@starrocks_path
 async def test_a_refusal_is_a_real_answer_and_an_outage_is_not():
-    from app.modules.explorer.repository import CallerMetadata
+    """On the caller's gateway session a refused ``SHOW`` lists nothing and is
+    cached as the answer; a listing the gateway cannot serve is an outage."""
+    from app.core.exceptions import EngineQueryError
+    from app.modules.explorer.repository import GatewayCallerMetadata
 
-    class Cursor:
-        def __init__(self, error):
-            self.error = error
+    class Session:
+        def __init__(self, listing_error=None):
+            self.listing_error = listing_error
 
-        async def execute(self, sql):
-            raise self.error
-
-        async def fetchall(self):
+        async def _tables(self, *_args):
+            if self.listing_error is not None:
+                raise self.listing_error
             return []
 
-    refused = CallerMetadata(Cursor(RuntimeError("(5203) Access denied; you need USAGE")))
+        @contextlib.asynccontextmanager
+        async def cursor(self, dicts=False):
+            class Cursor:
+                async def execute(self, sql):
+                    raise RuntimeError("LAKESPACE_PERMISSION_DENIED: the role may not use sf")
+
+                async def fetchall(self):
+                    return []
+
+            yield Cursor()
+
+    refused = GatewayCallerMetadata(Session())
     assert await refused.databases("sf") == [] and refused.unreachable is False
 
-    down = CallerMetadata(
-        Cursor(
-            RuntimeError(
-                "list db names for JDBC catalog fail! HikariPool-2 - Connection is not available"
-            )
-        )
+    down = GatewayCallerMetadata(
+        Session(EngineQueryError("SQL error: failed to connect to all addresses"))
     )
     assert await down.databases("sf") == [] and down.unreachable is True

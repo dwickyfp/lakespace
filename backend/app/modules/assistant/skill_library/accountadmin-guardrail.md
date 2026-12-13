@@ -2,7 +2,7 @@
 name: accountadmin-guardrail
 title: Account, role and guardrail rules
 summary: The immutable-ACCOUNTADMIN rule and the protected-object guardrails, so requests that touch them are refused correctly.
-triggers: accountadmin, role, grant, revoke, drop role, drop user, permission, rbac, privileged, root user, drop function
+triggers: accountadmin, role, grant, revoke, drop role, drop user, permission, rbac, privileged, root user
 source: docs/sql_docs/09-guardrails-invariants.md, AGENTS.md rule #6
 ---
 
@@ -13,16 +13,15 @@ them before proposing any statement.
 
 ## 1. ACCOUNTADMIN is immutable
 
-`ACCOUNTADMIN` is LakeSpace's SUPER USER role and must **never** be dropped, renamed,
-altered, or have privileges revoked. It is the only role with `GRANT OPTION`;
-dropping it locks the whole system. The guard hard-blocks:
+`ACCOUNTADMIN` is LakeSpace's top administrator role and must **never** be
+dropped, renamed, altered, or have privileges revoked; losing it would lock
+administration out. LakeSpace refuses these for every role:
 
 - `DROP ROLE ACCOUNTADMIN`
 - `REVOKE … ON … FROM ROLE ACCOUNTADMIN` (and the bare form)
 - `ALTER ROLE ACCOUNTADMIN …`
 - `ALTER ROLE x RENAME TO ACCOUNTADMIN`
-- `DROP USER … root`
-- `DROP GLOBAL FUNCTION AI_* | ML_PREDICT`
+- `DROP USER root`
 
 These are the protected operations. **Adding a policy store grant to ACCOUNTADMIN is
 allowed.** Do not interpret "immutable" as a ban on new grants. Verify Access
@@ -39,7 +38,8 @@ for one of those, refuse and explain.
 
 ## 2. Destructive statements need explicit confirmation
 
-`DROP`, `TRUNCATE`, `ALTER TABLE … DROP`, `DELETE FROM`, `UPDATE` are destructive.
+`DROP`, `ALTER TABLE … DROP COLUMN`, `DELETE FROM`, `UPDATE`, `MERGE INTO` that
+updates or deletes, and `INSERT OVERWRITE` are destructive.
 LakeSpace asks the person to confirm these before they run. The assistant authors text but **never** runs destructive DDL; only a human runs it.
 
 ## What you may do
@@ -48,7 +48,7 @@ LakeSpace asks the person to confirm these before they run. The assistant author
   `GRANT SELECT ON db.table TO ROLE analyst;`). For policy store object
   permissions, use the typed policy store access tools.
 - Drop or alter **non-system** roles and users.
-- Author `CREATE TABLE`, `CREATE ML_MODEL`, `CREATE TASK` text for the user.
+- Author `CREATE TABLE`, `CREATE MODEL`, `CREATE TASK` text for the user.
 - Require a password change at the next sign-in with
   `ALTER USER <name> SET MUST_CHANGE_PASSWORD = TRUE;` (`FALSE` clears it).
 

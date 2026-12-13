@@ -10,7 +10,6 @@ from fastapi import HTTPException
 
 from app.modules.agents.semantic.plan_contract import semantic_plan_schema, validate_generated_plan
 from app.modules.agents.semantic.planning import SemanticPlanError
-from tests.unit.single_engine import starrocks_path
 from tests.unit.test_semantic_intelligence import sales_model
 
 
@@ -124,12 +123,19 @@ async def test_verified_query_view_rejects_contradiction_before_new_version(monk
     audit.assert_not_awaited()
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
 async def test_verified_query_view_saves_owner_and_new_version_fingerprint(monkeypatch):
     from app.modules.agents.semantic.ir import SemanticModelIR
+    from app.modules.intelligence import semantic_views
     from app.modules.intelligence.semantic_views import SemanticViewVerifiedQueryCreate
 
     service, user, insert_version, audit = _verified_query_view(monkeypatch)
+    # The caller's gateway session confirms the SQL is one read and that it
+    # answers what the compiled plan answers; both run as the caller.
+    single_read = AsyncMock(return_value=object())
+    verified_as_caller = AsyncMock(return_value=None)
+    monkeypatch.setattr(semantic_views.policy, "single_read_as_caller", single_read)
+    monkeypatch.setattr(semantic_views, "verify_as_caller", verified_as_caller)
     body = SemanticViewVerifiedQueryCreate(
         question="Revenue",
         semantic_plan={"metrics": ["total_revenue"]},
@@ -147,6 +153,15 @@ async def test_verified_query_view_saves_owner_and_new_version_fingerprint(monke
     assert verified[0]["verified_sql"] == body.verified_sql
     assert fingerprint == SemanticModelIR.from_ossie(definition).fingerprint
     audit.assert_awaited_once_with("ALTER", "sales", user)
+    single_read.assert_awaited_once_with(body.verified_sql, user=user, database=None)
+    compiled_sql, supplied, verified_user, database = verified_as_caller.await_args.args
+    from app.modules.agents.semantic.compiler import SemanticCompiler
+    from app.modules.agents.semantic.planning import SemanticPlan
+
+    assert compiled_sql == SemanticCompiler().compile(
+        sales_model(), SemanticPlan.from_dict(body.semantic_plan)
+    ).sql
+    assert (supplied, verified_user, database) == (body.verified_sql, user, None)
 
 
 async def test_legacy_verified_query_endpoint_points_to_semantic_view_draft():

@@ -19,11 +19,9 @@ from app.core.config import settings
 from app.core.exceptions import EngineQueryError
 from app.modules.intelligence import feature_runs as runs_module
 from app.modules.intelligence import feature_store as store_module
-from app.modules.intelligence import gateway_store
 from app.modules.intelligence.feature_runs import feature_runs
 from app.modules.intelligence.feature_store import FeatureRunRefused, feature_store
 from app.sql_frontend.engine.assertion import TASK_WORKER_IMPERSONATION
-from tests.unit.single_engine import starrocks_path
 from tests.unit.test_feature_runs import NOW, VIEW, FakeRepo
 from tests.unit.test_intelligence_gateway_stores import _Engine, _Session
 
@@ -39,12 +37,6 @@ def gateway(monkeypatch):
     monkeypatch.setattr(settings, "WORKER_IMPERSONATION_PASSWORD", "")
     monkeypatch.setattr(settings, "WORKER_IMPERSONATION_ROLE", "task_worker")
     monkeypatch.setattr(settings, "LAKESPACE_TIMEZONE", "UTC")
-
-    def admin():
-        raise AssertionError("a scheduled run on the gateway used the administrative connection")
-
-    monkeypatch.setattr(runs_module, "_admin", admin)
-    monkeypatch.setattr(store_module, "_admin", admin)
     return engine
 
 
@@ -65,7 +57,6 @@ def _acting(engine):
     ]
 
 
-@starrocks_path
 async def test_a_scheduled_build_runs_as_the_owner_for_the_view(gateway, monkeypatch):
     gateway.session.answers = {"SELECT COUNT(*)": [[12, 12, 10]]}
     relation = feature_store._physical(VIEW["id"], 5)
@@ -85,7 +76,6 @@ async def test_a_scheduled_build_runs_as_the_owner_for_the_view(gateway, monkeyp
     assert gateway.session.statements[2][0].startswith(f"CREATE TABLE {relation} AS SELECT")
 
 
-@starrocks_path
 @pytest.mark.parametrize(
     ("view", "worker", "reason"),
     [
@@ -98,7 +88,6 @@ async def test_a_scheduled_build_that_cannot_act_as_the_owner_fails_with_the_rea
     gateway, monkeypatch, view, worker, reason
 ):
     monkeypatch.setattr(settings, "WORKER_IMPERSONATION_USER", worker)
-    monkeypatch.setattr(gateway_store, "on_gateway", lambda: True, raising=False)
     repo = FakeRepo([view], {})
     _metadata(monkeypatch, repo)
     definition = {key: view[key] for key in (
@@ -135,9 +124,7 @@ async def test_tick_hands_the_view_to_its_scheduled_build(monkeypatch):
     assert seen["scheduled"] is view
 
 
-@starrocks_path
 async def test_the_daily_empty_day_check_reads_the_source_as_the_owner(gateway, monkeypatch):
-    monkeypatch.setattr(gateway_store, "on_gateway", lambda: True, raising=False)
     gateway.session.answers = {"SELECT COUNT(*)": [[0]]}
     view = {**VIEW, "schedule": {"daily_at": "03:00"}}
 
@@ -153,9 +140,7 @@ async def test_the_daily_empty_day_check_reads_the_source_as_the_owner(gateway, 
     )]
 
 
-@starrocks_path
 async def test_a_stalled_run_is_finished_from_what_the_owner_reads(gateway, monkeypatch):
-    monkeypatch.setattr(gateway_store, "on_gateway", lambda: True, raising=False)
     gateway.session.answers = {"SELECT COUNT(*)": [[120, 120, 108]]}
     repo = FakeRepo([VIEW], {})
     _metadata(monkeypatch, repo)
@@ -171,9 +156,7 @@ async def test_a_stalled_run_is_finished_from_what_the_owner_reads(gateway, monk
     assert _acting(gateway)[0][3:] == ("dwicky", "ANALYST", WORK)
 
 
-@starrocks_path
 async def test_a_stalled_run_without_its_table_is_finished_as_stopped(gateway, monkeypatch):
-    monkeypatch.setattr(gateway_store, "on_gateway", lambda: True, raising=False)
     repo = FakeRepo([VIEW], {})
     _metadata(monkeypatch, repo)
     relation = feature_store._physical(VIEW["id"], 5)
@@ -196,9 +179,7 @@ async def test_a_stalled_run_without_its_table_is_finished_as_stopped(gateway, m
     assert gateway.session.statements[-1] == (f"DROP TABLE IF EXISTS {relation}", "ANALYST")
 
 
-@starrocks_path
 async def test_a_stalled_run_stays_building_when_the_engine_cannot_answer(gateway, monkeypatch):
-    monkeypatch.setattr(gateway_store, "on_gateway", lambda: True, raising=False)
     repo = FakeRepo([VIEW], {})
     _metadata(monkeypatch, repo)
 

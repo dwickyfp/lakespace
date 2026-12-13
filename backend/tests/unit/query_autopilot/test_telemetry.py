@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.modules.query_autopilot.telemetry import EXECUTION, Collector, ExecutionIdentity, purpose
-from tests.unit.single_engine import starrocks_path
 
 
 @pytest.mark.asyncio
@@ -70,21 +69,30 @@ async def test_audit_metadata_failure_does_not_fallback_or_claim_durable_telemet
         EXECUTION.reset(token)
 
 
-@starrocks_path
-def test_policy_epoch_is_frozen_at_query_start_and_isolates_cohorts():
+async def test_policy_epoch_is_frozen_at_query_start_and_isolates_cohorts(monkeypatch):
+    """A query keeps the policy epoch it started under, even if it changes
+    while the query runs; the next query starts a new cohort."""
+    from app.modules.query import service as query_module
+    from app.modules.query.repository import QueryResult
+    from app.modules.query_autopilot import telemetry
+    from app.modules.query_autopilot.telemetry import QueryShape
+
     c = Collector()
+    monkeypatch.setattr(telemetry, "collector", c)
+    shape = QueryShape("family-orders", "SELECT id FROM orders", True, False, None)
+
+    async def execute(*, sql, username, role, database, next_epoch):
+        # The gateway classified the statement while it ran (analyze_workload).
+        EXECUTION.get().gateway_shape = shape
+        c.policy_revision = next_epoch
+        return QueryResult(columns=["id"], rows=[[1]], row_count=1)
+
+    observed = query_module._observe_sql_execution(execute)
     kwargs = {"username": "alice", "role": "analyst", "database": "analytics"}
-    first = ExecutionIdentity()
     c.policy_revision = "3:58:2"
-    assert not c.request_profile(first, "SELECT id FROM orders", kwargs)
-    c.policy_revision = "3:59:2"
-    c.observe(identity=first, sql="SELECT id FROM orders", source="web", status="success",
-              elapsed_ms=1, kwargs=kwargs)
+    await observed(sql="SELECT id FROM orders", next_epoch="3:59:2", **kwargs)
     earlier = c.queue.get_nowait()
-    second = ExecutionIdentity()
-    c.request_profile(second, "SELECT id FROM orders", kwargs)
-    c.observe(identity=second, sql="SELECT id FROM orders", source="web", status="success",
-              elapsed_ms=1, kwargs=kwargs)
+    await observed(sql="SELECT id FROM orders", next_epoch="3:59:2", **kwargs)
     later = c.queue.get_nowait()
     assert earlier.scope.policy_revision == "3:58:2"
     assert later.scope.policy_revision == "3:59:2"

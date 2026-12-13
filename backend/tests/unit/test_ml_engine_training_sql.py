@@ -20,7 +20,6 @@ from app.core.exceptions import ForbiddenSQLError
 from app.modules.ml_engine.artifacts.store import MemoryArtifactStore
 from app.modules.ml_engine.execution.job_runner import InlineJobRunner
 from app.modules.ml_engine.service import MLEngineService
-from tests.unit.single_engine import starrocks_path
 
 ACCESS_KEY = "AKIA_TRAINING_ACCESS"
 SECRET_KEY = "TRAINING_SECRET"
@@ -130,38 +129,6 @@ class TestTrainingSqlIsGuarded:
             )
 
 
-class TestTrainingSqlStageTranslation:
-    """`@stage` in training SQL must be rewritten before the engine sees it."""
-
-    @starrocks_path
-    async def test_stage_reference_is_rewritten_not_sent_raw(self, service, monkeypatch):
-        async def stage_configs(parsed, **kwargs):
-            return parsed, {
-                ref.start: _stage_configs()[ref.stage_name] for ref in parsed.stage_refs
-            }
-
-
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT * FROM @stage1.data.csv", database_name=None, what="training"
-        )
-
-        # Translated to FILES() and credential-bearing. The translator injects
-        # the credentials from the stage config itself, so the assertion is on
-        # those values (`k`/`s`) rather than the pipeline's fallback pair.
-        assert "@stage1" not in engine_sql
-        assert "FILES(" in engine_sql
-        assert f"'{STAGE_ACCESS_KEY}'" in engine_sql
-        assert f"'{STAGE_SECRET_KEY}'" in engine_sql
-
-    @starrocks_path
-    async def test_plain_select_passes_through_unchanged(self, service):
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT age, churned FROM customers", database_name=None, what="training"
-        )
-        assert engine_sql == "SELECT age, churned FROM customers"
-        assert "aws.s3.access_key" not in engine_sql
-
-
 class TestNoCredentialMaterialEscapes:
     """The LakeSpace hard invariant: credentials never reach logs, storage, or errors.
 
@@ -169,26 +136,24 @@ class TestNoCredentialMaterialEscapes:
     than on the secret value, per STANDARD SS10 rule 4.
     """
 
-    @starrocks_path
-    async def test_redacted_form_is_credential_free(self, service, monkeypatch):
-        async def stage_configs(parsed, **kwargs):
-            return parsed, {
-                ref.start: _stage_configs()[ref.stage_name] for ref in parsed.stage_refs
-            }
+    async def test_redacted_form_is_credential_free(self, service):
+        """The form kept in metadata and logs drops credentials the user typed.
 
-
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT * FROM @stage1.data.csv", database_name=None, what="training"
+        On LakeSpace the app no longer injects stage credentials (the engine
+        resolves ``@stage``), so the only credential material is what the
+        caller wrote into the statement itself.
+        """
+        user_sql = (
+            "SELECT age, churned FROM customers "
+            f"WHERE 'aws.s3.access_key'='{ACCESS_KEY}' AND 'aws.s3.secret_key'='{SECRET_KEY}'"
         )
-        redacted = service._redacted_user_sql(engine_sql)
+        redacted = service._redacted_user_sql(user_sql)
 
-        # The engine form carries the credentials @stage needs...
-        assert STAGE_ACCESS_KEY in engine_sql
-        assert STAGE_SECRET_KEY in engine_sql
-        # ...and the persisted/logged form carries none of them.
-        assert STAGE_ACCESS_KEY not in redacted
-        assert STAGE_SECRET_KEY not in redacted
+        assert SECRET_KEY not in redacted
+        assert ACCESS_KEY not in redacted
         assert _no_populated_credential(redacted)
+        # Redaction keeps the statement readable for the operator.
+        assert redacted.startswith("SELECT age, churned FROM customers WHERE")
 
     @pytest.mark.requires_gateway
     async def test_persistence_stores_the_redacted_form(self, monkeypatch):

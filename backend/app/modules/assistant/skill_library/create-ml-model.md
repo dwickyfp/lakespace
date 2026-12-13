@@ -1,99 +1,81 @@
 ---
 name: create-ml-model
-title: Train an ML model with CREATE ML_MODEL
-summary: Author a valid persistent CREATE ML_MODEL worksheet statement for LakeSpace's native ML runtime.
-triggers: create, ml_model, ddl, worksheet, train, latih
-source: docs/28-native-ml-runtime.md
+title: Train an ML model with CREATE MODEL
+summary: Author a valid CREATE MODEL worksheet statement, then score with PREDICT or look ahead with FORECAST.
+triggers: create, model, ddl, worksheet, train, latih
+source: docs ai-ml/10-machine-learning-sql.md
 ---
 
 # Skill: create-ml-model
 
-Author a `CREATE ML_MODEL` worksheet statement. LakeSpace intercepts the statement
-and runs its bounded native ML runtime.
-Do not claim that a drafted statement has trained a model.
+Author a `CREATE MODEL` statement for the user to run in a SQL file or a MySQL
+client. The training query runs with the caller's active role. Do not claim
+that a drafted statement has trained a model.
 
 ## Grammar
 
 ```
-CREATE ML_MODEL <model_name>
-  TYPE = CLASSIFICATION | REGRESSION | FORECAST
-       | ANOMALY_DETECTION | CLUSTERING
-  [TARGET = <target_column>]
-  [TIMESTAMP = <timestamp_column>]
-  [SERIES = <series_column>]
-  [HORIZON = <positive_integer>]
-  [FREQUENCY = '<frequency>']
-  [MODE = INTERACTIVE | BALANCED | BEST]
-  [ALGORITHM = <supported_algorithm>]
-  [TEST_SIZE = <0 ≤ x < 1>]
-  [FEATURES = (<col>, <col>, …)]
-  [HYPERPARAMETERS = JSON '{"n_estimators": 100}']
-  AS SELECT …
+CREATE [OR REPLACE] MODEL [IF NOT EXISTS] <model_name>
+  TYPE = CLASSIFICATION | REGRESSION | FORECAST | ANOMALY | CLUSTERING
+  [TARGET = <column>]
+  [TIMESTAMP_COLUMN = <column>]
+  [SERIES = (<column>)]
+  [OPTIONS = (ALGORITHM = <name> FEATURES = (<col>, …)
+              HYPERPARAMETERS = '<json object>' TEST_SIZE = <n>
+              HORIZON = <n> FREQUENCY = '<f>' MODE = FAST | BALANCED | BEST)]
+AS <query>
 ```
 
-- `TYPE` is always required.
-- Classification, regression, and forecast require `TARGET`.
-- Forecast also requires `TIMESTAMP` and `HORIZON`; `SERIES` and `FREQUENCY`
-  are optional.
-- Anomaly detection and clustering are unsupervised and do not require
-  `TARGET`.
-- The training query must start with `SELECT`.
-- `TEST_SIZE` default `0.2`; must satisfy `0 ≤ x < 1`.
-- `HYPERPARAMETERS` must be a JSON **object**.
-- `FEATURES` must list at least one column.
-- Estimator hyperparameters for classification or regression require an
-  explicit algorithm; they cannot be combined with `ALGORITHM = auto`.
+- Classification, regression and forecast need `TARGET`; a forecast also
+  needs `TIMESTAMP_COLUMN`. Anomaly and clustering take no target.
+- Every column named in `TARGET`, `TIMESTAMP_COLUMN`, `SERIES` or `FEATURES`
+  must be in the query's `SELECT` list.
+- A model name has one part; the model is kept in the current database.
+- `CREATE MODEL` refuses an existing name; `OR REPLACE` trains a new version;
+  `IF NOT EXISTS` keeps the existing model.
+- Without `ALGORITHM`, LakeSpace picks one. Keep row identifiers out of the
+  training columns.
 
-## Minimal template
+## Templates
 
 ```sql
-CREATE ML_MODEL <name>
+CREATE MODEL loyalty
   TYPE = CLASSIFICATION
-  TARGET = <target_column>
-  AS SELECT <feature_cols...>, <target_column> FROM <db>.<table>
-```
+  TARGET = loyal
+  OPTIONS = (ALGORITHM = random_forest FEATURES = (visits, spend))
+AS SELECT visits, spend, loyal FROM training_examples;
 
-## Forecast template
-
-```sql
-CREATE ML_MODEL `revenue_forecast`
+CREATE MODEL daily_spend
   TYPE = FORECAST
-  TARGET = `revenue`
-  TIMESTAMP = `sale_date`
-  SERIES = `store_id`
-  HORIZON = 30
-  FREQUENCY = 'D'
-  MODE = BALANCED
-  AS SELECT sale_date, store_id, revenue FROM analytics.daily_revenue
+  TARGET = spend
+  TIMESTAMP_COLUMN = sale_date
+  OPTIONS = (HORIZON = 3 FREQUENCY = 'D')
+AS SELECT sale_date, spend FROM training_examples;
 ```
 
-## Training from a stage file
-
-`@stage` is allowed in the training query; it is translated and credentials are
-injected before the engine sees it. The stored `training_sql` is redacted.
+## Use the model
 
 ```sql
-CREATE ML_MODEL sentiment_model
-  TYPE = CLASSIFICATION
-  TARGET = label
-  AS SELECT review_text, label FROM @reviews.training.csv
+SELECT sample_id, prediction
+FROM TABLE(PREDICT(MODEL => loyalty,
+                   INPUT => (SELECT sample_id, visits, spend FROM training_examples)));
+
+SELECT "timestamp", prediction, lower, upper
+FROM TABLE(FORECAST(MODEL => daily_spend, HORIZON => 3, LEVEL => 80));
 ```
 
-## Result and lifecycle
+`PREDICT` returns the `INPUT` rows plus `prediction`. `FORECAST` returns
+`timestamp`, `series`, `prediction`, `lower` and `upper`; pick one series of a
+`SERIES` model with `SERIES => 'north'`. `MODEL` may name an alias set in
+**ML Models → Aliases**.
 
-- Response columns: `model_id, model_name, model_type, algorithm, version,
-  status, training_rows, feature_columns, metrics`.
-- Persistence reserves a `TRAINING` version, promotes a checksummed artifact,
-  and then marks the version `READY`. A failed run must not replace the previous
-  ready version.
-- Use `ML_PREDICT` for classification or regression inference. Use the
-  table-style `ML_FORECAST` statement for persisted forecast inference.
+`CREATE ML_MODEL`, `ML_PREDICT` and `ML_FORECAST` are not LakeSpace SQL. Never
+write them.
 
 ## Caveats
 
-- Classification and regression need at least 10 valid target rows. Forecast
-  needs at least `max(10, horizon + 2)` observations per series. Anomaly
-  detection needs 10 rows; clustering needs 6.
-- Draft and explain SQL when requested. For explicit execution use query_mutate
-  with approval, or ml_execute for an analysis workflow. Claim a trained model
-  only after a successful runtime result.
+- Training needs enough usable rows, enough rows of each class for
+  classification, a numeric target for regression and a regular time step
+  for a forecast.
+- Draft and explain SQL when asked. For an assistant-run analysis use
+  ml_execute. Claim a trained model only after a successful result.

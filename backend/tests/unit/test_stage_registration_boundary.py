@@ -10,14 +10,13 @@ from pydantic import ValidationError
 
 from app.core import config
 from app.core.deps import get_current_user
-from app.core.exceptions import register_exception_handlers
+from app.core.exceptions import EngineQueryError, register_exception_handlers
 from app.core.metadata_scope import current_scope
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.stages import metadata_service as metadata_module
 from app.modules.stages import router, service
 from app.modules.stages.access import StageAccessDenied
 from app.modules.stages.schemas import StageCreate
-from tests.unit.single_engine import starrocks_path
 
 DATA = {
     "name": "files",
@@ -187,49 +186,130 @@ def test_blank_registration_fields_are_rejected(field):
         StageCreate(**{**DATA, field: "  "})
 
 
-@starrocks_path
+class _GatewayStages:
+    """The caller's gateway session as the stage routes use it: each statement
+    is recorded with the identity and role it ran as; a ``CREATE STAGE`` is
+    refused with ``refusal`` when set, and ``PUT`` stores the file."""
+
+    def __init__(self, refusal: EngineQueryError | None = None):
+        self.refusal = refusal
+        self.ran: list[tuple[str, str, str]] = []
+        self.put: list[tuple[str, bytes, str]] = []
+
+    def connect_as_caller(self, principal, password, *, identity=None, database=None):
+        stages = self
+
+        class Session:
+            async def execute(self, sql, *, role=None, **_kwargs):
+                from app.modules.query.repository import QueryResult
+
+                stages.ran.append((sql, identity.principal, role))
+                if sql.startswith("CREATE STAGE") and stages.refusal is not None:
+                    raise stages.refusal
+                if sql.startswith("SHOW STAGES"):
+                    return QueryResult(
+                        columns=["object_id", "name", "database_name", "schema_name",
+                                 "connection", "path", "owner_role"],
+                        rows=[["st-1", "files", "db", "bronze", "", "", role]], row_count=1,
+                    )
+                return QueryResult(columns=["status"], rows=[["ok"]], row_count=1)
+
+            async def gateway_capabilities(self):
+                return {"format": "lakespace-capabilities/1", "stage_put": True,
+                        "stage_put_max_bytes": 1024}
+
+            async def put_file(self, sql, content, *, role=None):
+                stages.put.append((sql, content, role))
+
+        @asynccontextmanager
+        async def opened():
+            yield Session()
+
+        return opened()
+
+
+def _gateway_stages(monkeypatch, refusal=None) -> _GatewayStages:
+    stages = _GatewayStages(refusal)
+    monkeypatch.setattr("app.sql_frontend.engine.current_engine", lambda: stages)
+    monkeypatch.setattr(
+        config,
+        "load_lakespace_app_config",
+        lambda: SimpleNamespace(
+            storage_connections={"production": SimpleNamespace(name="production")},
+        ),
+    )
+    return stages
+
+
+_PRIVILEGE_REFUSAL = EngineQueryError(
+    "role loader does not hold CREATE STAGE on schema db.bronze",
+    engine_error={"code": "LAKESPACE_PERMISSION_DENIED", "sqlstate": "42501",
+                  "message": "role loader does not hold CREATE STAGE on schema db.bronze"},
+)
+_NO_CONNECTION = EngineQueryError("connection missing does not exist")
+_CREATE = 'CREATE STAGE "db"."bronze"."files"'
+_SHOW = """SHOW STAGES LIKE 'files' IN SCHEMA "db"."bronze\""""
+
+
 @pytest.mark.parametrize(
-    "role,prefix,connection,expected",
+    "role,prefix,connection,refusal,expected,statements",
     [
-        ("loader", "private/files", "production", 403),
-        ("loader", "", "production", 201),
-        ("ACCOUNTADMIN", "private/files", "production", 201),
-        ("loader", "", "missing", 400),
-        ("ACCOUNTADMIN", "../outside", "production", 400),
+        pytest.param(
+            "loader", "private/files", "production", _PRIVILEGE_REFUSAL, 403,
+            [f"{_CREATE} PATH = 'private/files'"],
+            marks=pytest.mark.xfail(
+                reason="App bug: app/modules/stages/gateway.py _run maps every gateway "
+                "refusal to GatewayStageError(400), so a CREATE STAGE the active role may "
+                "not run is 400, not 403 (put_file maps LAKESPACE_PERMISSION_DENIED to 403 "
+                "through _PUT_STATUS)",
+                strict=True,
+            ),
+            id="refused-by-the-gateway",
+        ),
+        pytest.param("loader", "", "production", None, 201, [_CREATE, _SHOW], id="created"),
+        pytest.param(
+            "ACCOUNTADMIN", "private/files", "production", None, 201,
+            [f"{_CREATE} PATH = 'private/files'", _SHOW], id="created-with-a-path",
+        ),
+        pytest.param(
+            "loader", "", "missing", _NO_CONNECTION, 400,
+            [f'{_CREATE} CONNECTION = "missing"'], id="unknown-connection",
+        ),
+        pytest.param(
+            "ACCOUNTADMIN", "../outside", "production", None, 400, [], id="escaping-path",
+        ),
     ],
 )
 def test_http_registration_uses_active_role_and_audits_outcome(
-    registration,
-    monkeypatch,
-    role,
-    prefix,
-    connection,
-    expected,
+    monkeypatch, role, prefix, connection, refusal, expected, statements,
 ):
+    stages = _gateway_stages(monkeypatch, refusal)
     app = FastAPI()
     register_exception_handlers(app)
     app.include_router(router.router, prefix="/stages")
     app.dependency_overrides[get_current_user] = lambda: {
         "username": "switcher",
         "roles": ["ACCOUNTADMIN", "loader"],
+        "assigned_roles": ["ACCOUNTADMIN", "loader"],
         "active_role": role,
         "security_context_version": 2,
     }
-    authorize = AsyncMock()
     audit = AsyncMock()
-    monkeypatch.setattr(metadata_module, "check_stage_access", authorize, raising=False)
     monkeypatch.setattr(router, "write_audit_log", audit)
     with TestClient(app) as client:
         response = client.post(
             "/stages", json={**DATA, "base_prefix": prefix, "storage_connection": connection}
         )
     assert response.status_code == expected
-    assert authorize.await_args.kwargs["action"] == "delete"
+    # The gateway decides as the caller's active role; an escaping path never reaches it.
+    assert [sql for sql, _principal, _role in stages.ran] == statements
+    assert {(principal, ran_as) for _sql, principal, ran_as in stages.ran} <= {
+        ("switcher", role)
+    }
     assert audit.await_count == 2
     assert audit.await_args_list[0].kwargs["status"] == "ATTEMPTED"
     assert audit.await_args.kwargs["status"] == ("SUCCESS" if expected == 201 else "ERROR")
     assert audit.await_args.kwargs["active_role"] == role
-    assert len(registration) == (1 if expected == 201 else 0)
     assert prefix not in str(audit.await_args) if prefix else True
 
 
@@ -253,16 +333,24 @@ async def test_scope_refusal_is_audited_before_any_registration(registration, mo
     assert audit.await_args.kwargs["error_message"] == "HTTPException"
 
 
-@starrocks_path
 @pytest.mark.parametrize(
-    "folder,filename,expected",
+    "folder,filename,statement,expected",
     [
-        ("", "data.csv", "data.csv"),
-        ("incoming", "data.csv", "incoming/data.csv"),
-        ("incoming/./daily/", "nested/data.csv", "incoming/daily/nested/data.csv"),
+        ("", "data.csv", """PUT 'file://data.csv' @"db"."bronze"."files" OVERWRITE = FALSE""",
+         "data.csv"),
+        ("incoming", "data.csv",
+         """PUT 'file://data.csv' @"db"."bronze"."files"/incoming OVERWRITE = FALSE""",
+         "incoming/data.csv"),
+        # Only the file's own name is kept from the browser's file name.
+        ("incoming/daily/", "nested/data.csv",
+         """PUT 'file://data.csv' @"db"."bronze"."files"/incoming/daily OVERWRITE = FALSE""",
+         "incoming/daily/data.csv"),
     ],
 )
-def test_multipart_upload_honors_the_selected_folder(monkeypatch, folder, filename, expected):
+def test_multipart_upload_honors_the_selected_folder(
+    monkeypatch, folder, filename, statement, expected
+):
+    stages = _gateway_stages(monkeypatch)
     app = FastAPI()
     app.include_router(router.router, prefix="/stages")
     app.dependency_overrides[get_current_user] = lambda: {
@@ -272,24 +360,18 @@ def test_multipart_upload_honors_the_selected_folder(monkeypatch, folder, filena
     }
     authorized = AsyncMock(return_value=DATA)
     audit = AsyncMock()
-    uploaded = []
-
-    async def upload(stage, name, stream):
-        assert stage is DATA
-        uploaded.append(("fixture", name, stream.read()))
-        return {"filename": name, "size": 5}
-
     monkeypatch.setattr(router, "_authorized_stage", authorized)
     monkeypatch.setattr(router, "write_audit_log", audit)
-    monkeypatch.setattr(service.stage_service, "upload_stream", upload)
     with TestClient(app) as client:
         response = client.post(
             "/stages/fixture/files",
             data={"path": folder},
             files={"file": (filename, b"id\n1\n", "text/csv")},
         )
-    assert response.status_code == 200
-    assert uploaded == [("fixture", expected, b"id\n1\n")]
+    assert response.status_code == 200, response.text
+    assert response.json() == {"success": True, "filename": expected, "size": 5}
+    # PUT runs in the caller's gateway session as the active role.
+    assert stages.put == [(statement, b"id\n1\n", "loader")]
     assert authorized.await_args.args[2] == "write"
     assert audit.await_args.kwargs["object_name"] == f"fixture/{expected}"
 

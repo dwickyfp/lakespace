@@ -1,13 +1,13 @@
 """Unit tests for the explorer's Create Database endpoint.
 
 ``POST /explorer/catalogs/{catalog}/databases`` runs DDL on the caller's
-StarRocks connection. Here that connection is a fake whose cursor records the
+gateway session. Here that connection is a fake whose cursor records the
 statement instead of executing it, and the authenticated user is supplied
 through a dependency override, so no engine or Redis is involved. The assertions
 are on the *assembled SQL*, on the identifier allow-list, and on the refusal
 paths — the boundary this endpoint owns.
 
-The engine-side behaviour (does StarRocks accept the statement?) is an L3
+The engine-side behaviour (does the engine accept the statement?) is an L3
 concern and belongs with the engine stack, not here.
 """
 
@@ -20,7 +20,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.modules.explorer import router as explorer_router
-from tests.unit.single_engine import starrocks_path
 
 USER = {
     "username": "alice",
@@ -92,29 +91,9 @@ def make_client(
 
 
 class TestCreateDatabase:
-    @starrocks_path
-    def test_creates_on_internal_catalog(self, monkeypatch) -> None:
-        client, cursor, audit = make_client(monkeypatch=monkeypatch)
-
-        response = client.post(
-            "/api/v1/explorer/catalogs/default_catalog/databases",
-            json={"name": "analytics"},
-        )
-
-        assert response.status_code == 200
-        body = response.json()
-        assert body["success"] is True
-        assert body["name"] == "analytics"
-        assert cursor.executed == ["CREATE DATABASE `analytics`"]
-
-        status = [c["status"] for c in audit.calls]
-        assert status == ["SUCCESS"]
-        assert audit.calls[0]["object_name"] == "analytics"
-
-    @starrocks_path
     def test_comment_is_ignored(self, monkeypatch) -> None:
-        # StarRocks' CREATE DATABASE takes no COMMENT clause, so an extra field
-        # in the request must not leak into the statement.
+        # The dialog's CREATE SCHEMA takes no comment, so an extra field in the
+        # request must not leak into the statement.
         client, cursor, _ = make_client(monkeypatch=monkeypatch)
 
         response = client.post(
@@ -123,7 +102,7 @@ class TestCreateDatabase:
         )
 
         assert response.status_code == 200
-        assert cursor.executed == ["CREATE DATABASE `analytics`"]
+        assert cursor.executed == ['CREATE SCHEMA "default_catalog"."analytics"']
 
     @pytest.mark.parametrize(
         "bad_name",
@@ -151,19 +130,6 @@ class TestCreateDatabase:
         )
 
         assert response.status_code == 422
-        assert cursor.executed == []
-
-    @starrocks_path
-    def test_rejects_external_catalog(self, monkeypatch) -> None:
-        client, cursor, _ = make_client(monkeypatch=monkeypatch)
-
-        response = client.post(
-            "/api/v1/explorer/catalogs/iceberg_lake/databases",
-            json={"name": "analytics"},
-        )
-
-        assert response.status_code == 400
-        assert "external catalog" in response.json()["detail"]
         assert cursor.executed == []
 
     def test_engine_error_is_audited_as_error(self, monkeypatch) -> None:

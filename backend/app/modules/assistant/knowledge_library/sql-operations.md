@@ -1,50 +1,56 @@
 # SQL operations, diagnostics and administration
 
-Keywords: sql-operations, show, describe, explain, analyze, statistics, monitoring, query timeout, session, variable, task, schedule, load, pipe, backup, restore, kill.
+Keywords: sql-operations, show, describe, explain, session, setting, variable, query timeout, statement timeout, timezone, query history, cancel, task, schedule, load, pipe, table health, optimize, undrop.
 
-Read inspection: SHOW DATABASES; SHOW TABLES FROM analytics; DESCRIBE
-analytics.orders; SHOW CREATE TABLE analytics.orders; SHOW PROCESSLIST;
-SHOW VARIABLES LIKE 'query_timeout'; SELECT CURRENT_USER(), CURRENT_ROLE();
-EXPLAIN SELECT * FROM analytics.orders WHERE order_id = 1;
+Read inspection: SHOW DATABASES; SHOW SCHEMAS IN DATABASE analytics; SHOW TABLES
+IN analytics.sales; SHOW COLUMNS IN TABLE analytics.sales.orders; DESCRIBE
+TABLE analytics.sales.orders; DESCRIBE VIEW analytics.sales.order_totals;
+DESCRIBE SESSION; SELECT CURRENT_USER(), CURRENT_ROLE();
+EXPLAIN SELECT * FROM analytics.sales.orders WHERE order_id = 1;
+`SHOW` returns the same rows as the matching `information_schema` view, for
+example `analytics.information_schema.tables`. `DESC` and `SHOW CREATE ...`
+are not LakeSpace SQL; use `DESCRIBE <kind> <name>`.
 
-Function discovery: SHOW FULL BUILTIN FUNCTIONS LIKE 'date_trunc';
-SHOW FULL GLOBAL FUNCTIONS LIKE 'AI_%'; SHOW FULL FUNCTIONS FROM analytics;
-These expose registered signatures when run with appropriate visibility. A
-grammar-valid function call is not proof that the function is installed or
-accepts the supplied types. Use the function's specific reference and confirm
-actual signatures before execution; never invent an overload from its name.
+Function discovery: SHOW FUNCTIONS LIKE 'date%'; lists built-in functions, and
+SHOW USER FUNCTIONS IN SCHEMA analytics.sales; lists functions made with
+CREATE FUNCTION that the active role may call. A grammar-valid function call is
+not proof that the function accepts the supplied types. Each function has one
+name: a spelling from another database is refused and the hint names the
+LakeSpace one. Never invent an overload from a name.
 
-EXPLAIN shows a plan, not measured latency. EXPLAIN ANALYZE executes a query
-and must not be used as a harmless substitute for a destructive statement.
-Inspect filters, estimates, scanned partitions, join distribution and query
-profile before attributing a slowdown to one cause. Syntax repair is unverified
-until a correlated rerun succeeds. Errors can contain secrets; redact them.
+EXPLAIN shows a plan without running the query, and only for queries.
+EXPLAIN LOGICAL is the same; EXPLAIN PHYSICAL, EXPLAIN DISTRIBUTED and
+EXPLAIN ANALYZE are not available yet. A plan is not measured latency. Inspect
+filters, joins and the tables read, and compare with past runs in Monitor →
+Queries, before attributing a slowdown to one cause. A syntax repair is
+unverified until a correlated rerun succeeds. Redact secrets in errors.
 
-ANALYZE TABLE analytics.orders; collects statistics (a write operation).
-SET query_timeout = 60; affects a session. SET GLOBAL ... affects the cluster
-and requires elevated privilege. LakeSpace may use separate database connections
-for statements; do not promise arbitrary SET variables persist between separate
-runs. USE ROLE analyst or SET ROLE analyst is a standalone LakeSpace session
-role switch; the role must be granted. Never send it mixed with unrelated SQL.
+SHOW QUERIES LIMIT 10; lists the caller's recent statements with state and
+error code, never their text. DESCRIBE QUERY '<query ID>' shows one and
+CANCEL QUERY '<query ID>' stops one.
 
-LakeSpace CREATE TASK is intercepted and stored as task metadata; load create-task
-for the exact supported SCHEDULE, AFTER, FINALIZE, WHEN and OVERLAP_POLICY
-clauses. It is different from native SUBMIT TASK, which runs supported engine
-work. Do not invent Snowflake task RESUME/EXECUTE forms for LakeSpace metadata.
-Use a supplied typed task service tool or the Tasks page when no SQL is provided.
+ALTER SESSION SET STATEMENT_TIMEOUT = 60 SECONDS; and ALTER SESSION SET
+TIMEZONE = 'Asia/Jakarta'; change settings for the rest of one run; each run
+starts a new session, so put them at the top of the statements that need them.
+ALTER SESSION UNSET TIMEZONE; returns to the default. ALTER ACCOUNT SET is for
+ACCOUNTADMIN. `SET name = value` and user variables such as `@total` are not
+LakeSpace SQL. USE ROLE analyst is a standalone session role switch; the role
+must be granted. Never send it mixed with unrelated SQL.
 
-Native loading families include INSERT SELECT and BROKER LOAD; routine load
-is retired, and a pipe loads new files from a stage as they arrive.
-Source-specific properties require official reference and deployment checks.
-Stream Load ingestion uses a protocol; SHOW STREAM LOAD is a native inspection
-statement. Load data with SQL statements like these.
-Storage/provider setup belongs to protected configuration.
-SHOW LOAD FROM analytics is job inspection; submitted
-jobs are not completed until their state says so.
+For CREATE TASK, ALTER TASK ... RESUME or SUSPEND and EXECUTE TASK, load
+create-task. Use a supplied typed task tool or the Tasks page when no SQL is
+provided.
 
-BACKUP, RESTORE, CREATE REPOSITORY, resource groups, storage volumes, SQL
-blacklists, cluster/node changes, and plugin/UDF installation are native admin
-families with deployment prerequisites. Do not invent definitions or run them
-as query troubleshooting. In particular, LakeSpace built-in global functions and
-ACCOUNTADMIN are protected. Explain missing typed capabilities concretely.
+Loading uses COPY INTO table FROM @stage/path, INSERT ... SELECT from a stage,
+or a pipe that loads new files from a stage as they arrive. SHOW LOADS lists
+load results; SHOW PIPES lists pipes. Routine Load, Broker Load (LOAD LABEL)
+and Stream Load are not LakeSpace SQL. Storage and connection setup belongs to
+protected configuration.
 
+Table upkeep: SHOW TABLE HEALTH IN SCHEMA analytics.sales; then ALTER TABLE
+analytics.sales.orders OPTIMIZE; merges small files. EXPIRE SNAPSHOTS and
+REMOVE ORPHAN FILES delete history and ask for confirmation. UNDROP TABLE,
+UNDROP SCHEMA and UNDROP DATABASE bring back a dropped object within its
+retention. BACKUP, RESTORE, CREATE REPOSITORY, ANALYZE TABLE, resource groups
+and plugin installation are not LakeSpace SQL. ACCOUNTADMIN is protected.
+Explain missing typed capabilities concretely.

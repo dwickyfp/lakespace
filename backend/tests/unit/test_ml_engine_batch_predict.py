@@ -2,58 +2,20 @@
 
 ``MLEngineService.batch_predict`` executed the caller's ``prediction_sql`` raw
 on a connection carrying real storage credentials — same root cause as the
-``training_sql`` defect, and now routed through the same
-``sql_pipeline`` preparation (NOVA-28).
-
-These are L1: the service is driven with a fake connection and a recording
-cursor, so no engine is involved. The credential invariant is asserted on
-structure rather than on the secret value (STANDARD SS10 rule 4).
+``training_sql`` defect, and now routed through the same guarded preparation
+(NOVA-28). On LakeSpace the gateway checks the query as the caller
+(``test_ml_gateway_read.py``); these L1 tests pin the guard that runs first.
 """
 
 import pytest
 
-from app.common.sql_guard import _POPULATED_CREDENTIAL, _normalized_value
 from app.core.exceptions import ForbiddenSQLError
 from app.modules.ml_engine.service import MLEngineService
-from tests.unit.single_engine import starrocks_path
-
-STAGE_ACCESS_KEY = "STAGE_CFG_ACCESS"
-STAGE_SECRET_KEY = "STAGE_CFG_SECRET"
-
-
-def _stage_configs(stage_name: str = "stage1"):
-    from app.modules.query.dialect.translator import StorageConfig
-
-    return {
-        stage_name: StorageConfig(
-            storage_type="s3",
-            endpoint="http://minio:9000",
-            bucket="bucket",
-            base_prefix="db/schema/stage1",
-            access_key=STAGE_ACCESS_KEY,
-            secret_key=STAGE_SECRET_KEY,
-            region="us-east-1",
-        )
-    }
 
 
 @pytest.fixture
-def service(monkeypatch):
-    async def stage_configs(parsed, **kwargs):
-        configs = _stage_configs()
-        if any(ref.stage_name not in configs for ref in parsed.stage_refs):
-            raise ValueError("Stage not found")
-        return parsed, {ref.start: configs[ref.stage_name] for ref in parsed.stage_refs}
-
+def service():
     return MLEngineService()
-
-
-def _no_populated_credential(sql: str) -> bool:
-    for match in _POPULATED_CREDENTIAL.finditer(sql):
-        value = _normalized_value(match.group("value"))
-        if value and value != "***":
-            return False
-    return True
 
 
 class TestPredictionSqlIsGuarded:
@@ -87,59 +49,3 @@ class TestPredictionSqlIsGuarded:
     async def test_every_accountadmin_form_is_blocked(self, service, sql):
         with pytest.raises(ForbiddenSQLError):
             await service.batch_predict(model_alias="m", prediction_sql=sql, database_name=None)
-
-
-class TestPredictionSqlTranslation:
-    """`@stage` in prediction SQL is rewritten and credential-injected."""
-
-    @starrocks_path
-    async def test_stage_reference_is_translated(self, service):
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT * FROM @stage1.data.csv",
-            database_name=None,
-            what="prediction",
-        )
-        assert "@stage1" not in engine_sql
-        assert "FILES(" in engine_sql
-        assert f"'{STAGE_ACCESS_KEY}'" in engine_sql
-
-    @starrocks_path
-    async def test_plain_select_passes_through_unchanged(self, service):
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT age FROM customers",
-            database_name=None,
-            what="prediction",
-        )
-        assert engine_sql == "SELECT age FROM customers"
-        assert "aws.s3.access_key" not in engine_sql
-
-    @starrocks_path
-    async def test_translation_error_names_the_stage(self, service):
-        """An unresolvable stage fails as a ValueError, not a raw dialect error."""
-        with pytest.raises(ValueError, match="not found|unknown|stage"):
-            await service._prepare_user_sql(
-                sql="SELECT * FROM @nosuchstage.data.csv",
-                database_name=None,
-                what="prediction",
-            )
-
-
-class TestPredictionSqlCredentialInvariant:
-    """No credential may survive into the redacted form of prediction SQL."""
-
-    @starrocks_path
-    async def test_redacted_form_is_credential_free(self, service):
-        engine_sql = await service._prepare_user_sql(
-            sql="SELECT * FROM @stage1.data.csv",
-            database_name=None,
-            what="prediction",
-        )
-        redacted = service._redacted_user_sql(engine_sql)
-
-        # The engine form carries what @stage needs...
-        assert STAGE_ACCESS_KEY in engine_sql
-        assert STAGE_SECRET_KEY in engine_sql
-        # ...and the form that may leave the process carries none of it.
-        assert STAGE_ACCESS_KEY not in redacted
-        assert STAGE_SECRET_KEY not in redacted
-        assert _no_populated_credential(redacted)

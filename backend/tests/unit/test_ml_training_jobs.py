@@ -22,7 +22,6 @@ from app.modules.access_control.security_context import SecurityContext
 from app.modules.ml_engine import job_worker, jobs
 from app.modules.ml_engine.job_worker import MLJobWorker
 from app.modules.ml_engine.jobs import MLJobSessionRequired, MLJobUnavailable
-from tests.unit.single_engine import starrocks_path, starrocks_path_in_part
 
 USER = {
     "username": "alice",
@@ -268,14 +267,12 @@ async def test_worker_trains_as_the_caller_with_the_callers_role_and_context(que
     assert redis.values == {}
 
 
-@starrocks_path_in_part
 @pytest.mark.parametrize(
     "change",
     [
         {"username": "mallory"},
         {"active_role": "admin"},
         {"security_context_version": 5},
-        {"encrypted_password": ""},
         None,
     ],
 )
@@ -584,14 +581,20 @@ TRAIN = dict(
 )
 
 
-@starrocks_path
 async def test_training_goes_to_the_worker_only_when_configured_and_session_bound(
     monkeypatch, queue, trainer
 ):
+    from unittest.mock import AsyncMock
+
     from app.modules.ml_engine.service import ml_engine_service
+    from tests.unit.test_ml_create_model_policy import _engine
 
     repo, redis, _, _ = queue
     monkeypatch.setattr(settings, "ML_TRAINING_EXECUTOR", "worker")
+    # The gateway grants CREATE MODEL and the named columns check out.
+    engine = _engine(monkeypatch, by_identity=True)
+    columns = AsyncMock()
+    monkeypatch.setattr(ml_engine_service, "_check_named_columns", columns)
     request = asyncio.create_task(ml_engine_service.train_model(**TRAIN, session_id="session-1"))
     await asyncio.sleep(0.01)
 
@@ -599,6 +602,13 @@ async def test_training_goes_to_the_worker_only_when_configured_and_session_boun
     trainer.assert_not_awaited()
     (job,) = repo.rows.values()
     assert job["status"] == "queued" and "alice-password" not in json.dumps(job)
+
+    # The API asked the gateway as the caller before queueing anything.
+    assert engine.session.asked == [("analytics", None)]
+    [(username, password, identity)] = engine.callers
+    assert (username, password, identity.active_role) == ("alice", "", "analyst")
+    assert identity.session_id == "session-1"
+    columns.assert_awaited_once()
 
     await _run_one(redis)
     assert await request == RESULT

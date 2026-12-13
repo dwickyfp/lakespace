@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from tests.unit.single_engine import starrocks_path
+from app.sql_frontend.analysis.effects import PlanEffects
+from app.sql_frontend.engine.analysis import AnalyzedObject, AnalyzedStatement, StatementAnalysis
 from tests.unit.test_task_orchestration_api import (  # noqa: F401 - autouse fixtures
     FakeRepository,
     alice,
@@ -33,12 +35,58 @@ def _repo() -> FakeRepository:
     return repo
 
 
-@starrocks_path
-def test_graph_insights_name_tables_and_next_run_without_sql() -> None:
-    client = make_client(_repo(), alice())
+class _AnalysingEngine:
+    """The caller's gateway session: it answers each statement's analysis."""
+
+    def __init__(self) -> None:
+        self.opened: list[tuple[str, str, str | None]] = []
+        self.analysed: list[str] = []
+
+    def connect_as_caller(self, username, password, *, identity=None, database=None):
+        engine = self
+
+        @asynccontextmanager
+        async def session():
+            engine.opened.append((username, identity.active_role, database))
+
+            class Session:
+                async def analyze(self, sql):
+                    engine.analysed.append(sql)
+                    return StatementAnalysis(database, "public", (_insert_select(sql),), None)
+
+            yield Session()
+
+        return session()
+
+
+def _insert_select(sql: str) -> AnalyzedStatement:
+    target = AnalyzedObject("table", "finance.daily", ("finance", "public", "daily"), "write")
+    return AnalyzedStatement(
+        index=0, start=0, end=len(sql.encode()), line=1, column=1, kind="insert",
+        effects=PlanEffects(reads_data=True, writes_data=True), read_only=False,
+        transaction_control=False, session_state=False, allowed_in_transaction=True,
+        carries_secret=False,
+        objects=(
+            AnalyzedObject("relation", "db1.orders", ("db1", "public", "orders"), "read"),
+            target,
+        ),
+        target=target, positional_parameters=0, named_parameters=(), columns=None, error=None,
+    )
+
+
+def test_graph_insights_name_tables_and_next_run_without_sql(monkeypatch) -> None:
+    from app.sql_frontend import engine as engine_package
+
+    engine = _AnalysingEngine()
+    monkeypatch.setattr(engine_package, "current_engine", lambda: engine)
+    repo = _repo()
+    client = make_client(repo, alice())
     body = client.get("/api/v1/task-orchestration/graphs/db1.default.rollup/insights").json()
-    assert [item["name"] for item in body["reads"]] == ["db1.orders"]
-    assert [item["name"] for item in body["writes"]] == ["finance.daily"]
+    # The gateway analysed the stored SQL on the caller's own session and role.
+    assert engine.analysed == [repo.tasks["rollup"]["definition"]]
+    assert {(user, role) for user, role, _db in engine.opened} == {("alice", "analyst")}
+    assert [item["name"] for item in body["reads"]] == ["db1.public.orders"]
+    assert [item["name"] for item in body["writes"]] == ["finance.public.daily"]
     assert body["next_run_at"] is not None
     assert "SELECT" not in json.dumps(body)
 

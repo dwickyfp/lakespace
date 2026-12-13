@@ -270,8 +270,9 @@ def test_native_ml_skill_is_packaged_and_covers_the_runtime_contract():
         "anomaly_detection",
         "clustering",
         "ml_execute",
-        "ML_PREDICT",
-        "ML_FORECAST",
+        "CREATE MODEL",
+        "TABLE(PREDICT(",
+        "TABLE(FORECAST(",
         "persist=false",
         "persist=true",
     ):

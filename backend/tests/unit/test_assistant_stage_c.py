@@ -39,7 +39,6 @@ from app.modules.assistant.tools.redaction import (
     is_credential_value,
     redact_rows,
 )
-from tests.unit.single_engine import starrocks_path
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
@@ -591,7 +590,8 @@ async def test_deny_decision_blocks_execution(fakes):
     assert service.calls == []
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_engine_privilege_error_terminates_without_elevated_retry(fakes):
     service, audit = fakes
     service._exc = RuntimeError("Access denied; you need SELECT privilege (5203)")
@@ -606,7 +606,8 @@ async def test_engine_privilege_error_terminates_without_elevated_retry(fakes):
     assert audit.rows and audit.rows[0]["status"] == "ERROR"
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_engine_privilege_error_in_result_terminates(fakes):
     service, audit = fakes
     service._results = [FakeResult(error="SQL error: (5203) Access denied")]
@@ -621,7 +622,8 @@ async def test_engine_privilege_error_in_result_terminates(fakes):
 # ── 5. Audit correlation and redaction ──────────────────────────────────────
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_audit_row_is_correlated_by_conversation_id(fakes):
     service, audit = fakes
     service._results = [FakeResult(columns=["n"], rows=[[1]])]
@@ -635,7 +637,8 @@ async def test_audit_row_is_correlated_by_conversation_id(fakes):
     assert audit.rows[0]["session_id"] == "conv-42"
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_auth_session_id_is_used_when_no_conversation_is_present(fakes):
     service, audit = fakes
     service._results = [FakeResult(columns=["n"], rows=[[1]])]
@@ -720,7 +723,8 @@ async def test_result_error_is_redacted_for_both_sinks(fakes):
     assert CREDENTIAL_VALUE not in (audit.rows[0]["error_message"] or "")
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_result_error_never_reaches_the_sse_frame(monkeypatch, fakes):
     """End-to-end through the loop: the emitted ``tool_failed`` frame is clean."""
     service, _audit = fakes
@@ -794,7 +798,8 @@ async def test_result_warning_is_redacted_in_the_model_summary(fakes):
     assert "aws.s3.access_key" in outcome.summary
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_result_warning_uses_the_shared_redactor(monkeypatch, fakes):
     """No second redactor (spec §8): the warning goes through the shared one."""
     from app.modules.assistant.tools import query_execute as qe
@@ -999,7 +1004,8 @@ async def test_camel_case_password_columns_are_redacted_before_the_model(fakes):
 # ── 7. Row cap at fetch time ────────────────────────────────────────────────
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_max_rows_is_passed_to_the_service_for_every_call(fakes):
     service, _audit = fakes
     service._results = [FakeResult(columns=["n"], rows=[[1]])]
