@@ -91,6 +91,24 @@ def memory() -> dict[str, float]:
     return found
 
 
+def engine_connections() -> int | None:
+    """The gateway's open connections to the engine database.
+
+    A database the suite creates and drops must give its connections back,
+    so this count returns to where it started between rounds.
+    """
+    script = (
+        "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done"
+        " | grep -c '^postgres: lakespace_engine_app '"
+    )
+    out = subprocess.run(
+        ["docker", "exec", "lakespace-lakespace-catalog-db-1", "sh", "-c", script],
+        capture_output=True,
+        text=True,
+    )
+    return int(out.stdout.strip()) if out.stdout.strip().isdigit() else None
+
+
 class Sampler(threading.Thread):
     """Samples container memory every few seconds and keeps each one's peak."""
 
@@ -735,6 +753,7 @@ def main() -> int:
 
     client = Client()
     rounds, memory_points = [], [{"at": "start", **memory()}]
+    connections = [{"at": "start", "count": engine_connections()}]
     for n in range(1, args.rounds + 1):
         stamp = f"r{n}_{dt.datetime.now():%H%M%S}"
         print(f"round {n} ({stamp})", flush=True)
@@ -753,6 +772,7 @@ def main() -> int:
             sampler.join()
         time.sleep(10)
         memory_points.append({"at": f"after round {n}", **memory()})
+        connections.append({"at": f"after round {n}", "count": engine_connections()})
         engine = [t["engine_ms"] for t in r.timings if t.get("engine_ms") is not None and t["ok"]]
         rounds.append(
             {
@@ -773,7 +793,7 @@ def main() -> int:
                 "peak_mib": sampler.peak,
             }
         )
-    results = {"rounds": rounds, "memory": memory_points}
+    results = {"rounds": rounds, "memory": memory_points, "engine_connections": connections}
     (args.out / "results.json").write_text(json.dumps(results, indent=2, default=str))
 
     lines = ["# SQL syntax suite on prod-local", ""]
@@ -804,6 +824,14 @@ def main() -> int:
         lines.append(
             f"| {name} | " + " | ".join(str(p.get(name, "")) for p in memory_points) + " |"
         )
+    lines += [
+        "",
+        "## Gateway connections to the engine database",
+        "",
+        "| " + " | ".join(c["at"] for c in connections) + " |",
+        "|" + " ---: |" * len(connections),
+        "| " + " | ".join(str(c["count"]) for c in connections) + " |",
+    ]
     (args.out / "report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     return 0 if all(not rd["failed"] for rd in rounds) else 1

@@ -48,6 +48,7 @@ impl IcebergDdl {
     /// The live stage object `stage` was read as, if it still is.
     async fn stage_object(&self, stage: &StageInfo) -> LakeSpaceResult<lakespace_objects::Object> {
         let (writer, _) = self.writer(&stage.name)?;
+        let writer = &*writer;
         writer
             .objects
             .get(&object_name(&stage.name))
@@ -72,6 +73,7 @@ impl StageCatalog for IcebergDdl {
         replace: Option<&StageInfo>,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(name)?;
+        let writer = &*writer;
         if !writer
             .catalog
             .namespace_exists(ident.namespace())
@@ -117,12 +119,14 @@ impl StageCatalog for IcebergDdl {
     async fn alter_stage(&self, stage: &StageInfo, change: &StageChange) -> LakeSpaceResult<()> {
         let old = self.stage_object(stage).await?;
         let (writer, _) = self.writer(&stage.name)?;
+        let writer = &*writer;
         writer.objects.alter_stage(&old, change).await
     }
 
     async fn drop_stage(&self, stage: &StageInfo) -> LakeSpaceResult<()> {
         let old = self.stage_object(stage).await?;
         let (writer, _) = self.writer(&stage.name)?;
+        let writer = &*writer;
         writer.objects.drop_stage(&old).await
     }
 
@@ -131,9 +135,10 @@ impl StageCatalog for IcebergDdl {
         database: &str,
         name: Option<&TableReference>,
     ) -> LakeSpaceResult<Vec<StageInfo>> {
-        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.as_ref()) else {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(vec![]);
         };
+        let writer = &*writer;
         Ok(writer
             .objects
             .stages_of(database, name.map(object_name).as_ref())

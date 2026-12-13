@@ -245,7 +245,7 @@ pub struct IcebergSource {
     profiles: Arc<StorageProfiles>,
     profile: String,
     readable: Arc<Readable>,
-    writer: Option<Writer>,
+    writer: Option<Arc<Writer>>,
     maintenance: Option<Arc<Maintenance>>,
 }
 
@@ -324,7 +324,7 @@ impl IcebergSource {
                     profile = profile.with_private_prop(k.clone(), v.clone());
                 }
                 let name = profile_name(&config.name);
-                Some(Writer {
+                Some(Arc::new(Writer {
                     catalog,
                     objects: Arc::new(objects),
                     lake_root: config.iceberg.lake_root.clone(),
@@ -335,7 +335,7 @@ impl IcebergSource {
                         profiles: StorageProfiles::new().with_profile(&name, profile),
                         profile: name,
                     },
-                })
+                }))
             }
             _ => None,
         };
@@ -1022,11 +1022,11 @@ impl IcebergTable {
 
 /// The served Iceberg databases: those configured, and the internal
 /// databases made while the process runs ([`crate::internal_databases`]).
-/// A source lives until the process ends, so a lookup hands out a reference
-/// that outlives the lock; only a dropped internal database stops being
-/// served ([`Sources::remove`]), and its source stays allocated.
+/// A lookup hands out its own `Arc`, so a dropped internal database
+/// ([`Sources::remove`]) is freed, with its engine database connections,
+/// once the last statement that holds it ends.
 #[derive(Clone, Default)]
-pub struct Sources(Arc<std::sync::RwLock<BTreeMap<String, &'static Arc<IcebergSource>>>>);
+pub struct Sources(Arc<std::sync::RwLock<BTreeMap<String, Arc<IcebergSource>>>>);
 
 impl fmt::Debug for Sources {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1052,39 +1052,40 @@ impl Sources {
         if served.contains_key(&name) {
             return false;
         }
-        served.insert(name, Box::leak(Box::new(source)));
+        served.insert(name, source);
         true
     }
 
     /// Stops serving `name` (a dropped internal database): a new statement
     /// no longer finds it, and a database made later under the name is
     /// served from a source of its own. A statement that holds the source
-    /// already keeps it. `false` when `name` was not served.
+    /// already keeps it until it ends; then the source and its connections
+    /// are freed. `false` when `name` was not served.
     pub fn remove(&self, name: &str) -> bool {
         let mut served = self.0.write().unwrap_or_else(|e| e.into_inner());
         served.remove(name).is_some()
     }
 
-    pub fn get(&self, name: &str) -> Option<&'static Arc<IcebergSource>> {
+    pub fn get(&self, name: &str) -> Option<Arc<IcebergSource>> {
         self.0
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
-            .copied()
+            .cloned()
     }
 
     /// The databases served now, in name order.
-    pub fn iter(&self) -> std::vec::IntoIter<(String, &'static Arc<IcebergSource>)> {
+    pub fn iter(&self) -> std::vec::IntoIter<(String, Arc<IcebergSource>)> {
         self.0
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(name, source)| (name.clone(), *source))
+            .map(|(name, source)| (name.clone(), source.clone()))
             .collect::<Vec<_>>()
             .into_iter()
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &'static Arc<IcebergSource>> {
+    pub fn values(&self) -> impl Iterator<Item = Arc<IcebergSource>> {
         self.iter().map(|(_, source)| source)
     }
 
@@ -1117,6 +1118,7 @@ impl IcebergDdl {
         id: &str,
     ) -> LakeSpaceResult<lakespace_objects::Object> {
         let (writer, _) = self.writer(task)?;
+        let writer = &*writer;
         writer
             .objects
             .get(&object_name(task))
@@ -1139,10 +1141,10 @@ impl IcebergDdl {
             .collect()
     }
 
-    fn database_writer(&self, database: &str) -> LakeSpaceResult<&Writer> {
+    fn database_writer(&self, database: &str) -> LakeSpaceResult<Arc<Writer>> {
         self.sources
             .get(database)
-            .and_then(|s| s.writer.as_ref())
+            .and_then(|s| s.writer.clone())
             .ok_or_else(|| {
                 LakeSpaceError::new(
                     ErrorCode::FeatureUnsupported,
@@ -1151,7 +1153,7 @@ impl IcebergDdl {
             })
     }
 
-    fn writer(&self, table: &TableReference) -> LakeSpaceResult<(&Writer, TableIdent)> {
+    fn writer(&self, table: &TableReference) -> LakeSpaceResult<(Arc<Writer>, TableIdent)> {
         let (Some(database), Some(schema)) = (table.catalog(), table.schema()) else {
             return Err(LakeSpaceError::new(
                 ErrorCode::SyntaxError,
@@ -1161,7 +1163,7 @@ impl IcebergDdl {
         let writer = self
             .sources
             .get(database)
-            .and_then(|s| s.writer.as_ref())
+            .and_then(|s| s.writer.clone())
             .ok_or_else(|| {
                 LakeSpaceError::new(
                     ErrorCode::FeatureUnsupported,
@@ -1315,7 +1317,7 @@ impl IcebergMaintenance {
     fn service(
         &self,
         table: &TableReference,
-    ) -> LakeSpaceResult<(&'static Maintenance, String, TableIdent)> {
+    ) -> LakeSpaceResult<(Arc<Maintenance>, String, TableIdent)> {
         let (Some(database), Some(schema)) = (table.catalog(), table.schema()) else {
             return Err(LakeSpaceError::new(
                 ErrorCode::SyntaxError,
@@ -1325,7 +1327,7 @@ impl IcebergMaintenance {
         let m = self
             .sources
             .get(database)
-            .and_then(|s| s.maintenance.as_deref())
+            .and_then(|s| s.maintenance.clone())
             .ok_or_else(|| {
                 LakeSpaceError::new(
                     ErrorCode::FeatureUnsupported,
@@ -2070,7 +2072,7 @@ impl TableDdl for IcebergDdl {
         database: &str,
         name: Option<&TableReference>,
     ) -> LakeSpaceResult<Vec<lakespace_sql::plan::dynamic::DynamicStatus>> {
-        match self.sources.get(database).and_then(|s| s.writer.as_ref()) {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
             Some(w) => {
                 w.objects
                     .dynamic_status(database, name.map(object_name).as_ref())
@@ -2090,6 +2092,7 @@ impl TableDdl for IcebergDdl {
     ) -> LakeSpaceResult<()> {
         use lakespace_sql::plan::dynamic::DynamicChange;
         let (writer, ident) = self.writer(name)?;
+        let writer = &*writer;
         let o = writer
             .objects
             .get(&object_name(name))
@@ -2173,6 +2176,7 @@ impl TableDdl for IcebergDdl {
         definition: &NewTable,
     ) -> LakeSpaceResult<Created> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         not_reserved(writer, table).await?;
         let creation = creation(writer, &ident, ident.name(), definition)?;
         let object_id = crate::lineage::new_target("create_table").await?;
@@ -2203,6 +2207,7 @@ impl TableDdl for IcebergDdl {
         rows: SendableRecordBatchStream,
     ) -> LakeSpaceResult<(Created, u64)> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         not_reserved(writer, table).await?;
         // The table is made and filled under a name of its own, and takes
         // its name only once it holds every row: under the name there is
@@ -2270,6 +2275,7 @@ impl TableDdl for IcebergDdl {
         definition: &NewTable,
     ) -> LakeSpaceResult<Created> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let old = record(writer, table, &ident).await?;
         let old_location = match writer.catalog.load_table(&ident).await {
             Ok(t) => t
@@ -2386,6 +2392,7 @@ impl TableDdl for IcebergDdl {
         change: &TableChange,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         if let TableChange::SetProperties(PropertyChanges {
             comment,
             retention_days,
@@ -2465,6 +2472,7 @@ impl TableDdl for IcebergDdl {
 
     async fn drop_table(&self, table: &TableReference, cascade: bool) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let current = record(writer, table, &ident).await?;
         let location = match writer.catalog.load_table(&ident).await {
             Ok(t) => t.metadata_location().map(str::to_owned),
@@ -2516,6 +2524,7 @@ impl TableDdl for IcebergDdl {
         target: &TableReference,
     ) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(table)?;
+        let writer = &*writer;
         let (_, target_ident) = self.writer(target)?;
         let gone = || {
             LakeSpaceError::new(
@@ -2614,6 +2623,7 @@ impl TableDdl for IcebergDdl {
         let mut ids = vec![];
         for o in objects {
             let (writer, ident) = self.writer(o)?;
+            let writer = &*writer;
             match writer.objects.get(&object_name(o)).await? {
                 Some(v) if v.kind == Kind::View => ids.push(v.id),
                 _ => ids.push(record(writer, o, &ident).await?.id),
@@ -2624,6 +2634,7 @@ impl TableDdl for IcebergDdl {
 
     async fn create_view(&self, view: &TableReference, new: &NewView) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(view)?;
+        let writer = &*writer;
         // A table of the same name, recorded or not, holds the name.
         match writer.catalog.table_exists(&ident).await {
             Ok(false) => {}
@@ -2673,6 +2684,7 @@ impl TableDdl for IcebergDdl {
 
     async fn replace_view(&self, view: &TableReference, new: &NewView) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(view)?;
+        let writer = &*writer;
         let current = writer
             .objects
             .get(&object_name(view))
@@ -2712,9 +2724,10 @@ impl TableDdl for IcebergDdl {
         let (Some(database), Some(_)) = (name.catalog(), name.schema()) else {
             return Ok(None);
         };
-        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.as_ref()) else {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(None);
         };
+        let writer = &*writer;
         let Some(v) = writer.objects.get(&object_name(name)).await? else {
             return Ok(None);
         };
@@ -2759,6 +2772,7 @@ impl TableDdl for IcebergDdl {
 
     async fn drop_view(&self, view: &TableReference, cascade: bool) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(view)?;
+        let writer = &*writer;
         match writer.objects.get(&object_name(view)).await? {
             Some(v) if v.kind == Kind::View => writer
                 .objects
@@ -2799,6 +2813,7 @@ impl TableDdl for IcebergDdl {
         new: &NewSchema,
     ) -> LakeSpaceResult<Created> {
         let writer = self.database_writer(database)?;
+        let writer = &*writer;
         let ns = NamespaceIdent::new(schema.to_owned());
         let exists = || {
             LakeSpaceError::new(
@@ -2906,6 +2921,7 @@ impl TableDdl for IcebergDdl {
         cascade: bool,
     ) -> LakeSpaceResult<()> {
         let writer = self.database_writer(database)?;
+        let writer = &*writer;
         let ns = NamespaceIdent::new(schema.to_owned());
         let missing = || {
             LakeSpaceError::new(
@@ -2972,6 +2988,7 @@ impl TableDdl for IcebergDdl {
 
     async fn database_contents(&self, database: &str) -> LakeSpaceResult<Vec<String>> {
         let writer = self.database_writer(database)?;
+        let writer = &*writer;
         // Every live record but the schemas', of every kind.
         let mut held: std::collections::BTreeSet<String> = writer
             .objects
@@ -3005,9 +3022,10 @@ impl TableDdl for IcebergDdl {
     }
 
     async fn objects(&self, database: &str) -> LakeSpaceResult<Vec<ObjectInfo>> {
-        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.as_ref()) else {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(vec![]);
         };
+        let writer = &*writer;
         Ok(writer
             .objects
             .list(database, None)
@@ -3044,6 +3062,7 @@ impl TableDdl for IcebergDdl {
         replace: bool,
     ) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(stream)?;
+        let writer = &*writer;
         let (_, source_ident) = self.writer(&new.source)?;
         let source_table = format!(
             "{}.{}",
@@ -3167,6 +3186,7 @@ impl TableDdl for IcebergDdl {
         replace: Option<&str>,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(task)?;
+        let writer = &*writer;
         if !writer
             .catalog
             .namespace_exists(ident.namespace())
@@ -3213,7 +3233,7 @@ impl TableDdl for IcebergDdl {
         task: Option<&TableReference>,
         kind: lakespace_sql::plan::tasks::TaskKind,
     ) -> LakeSpaceResult<Vec<lakespace_sql::plan::tasks::TaskStatus>> {
-        match self.sources.get(database).and_then(|s| s.writer.as_ref()) {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
             Some(w) => {
                 w.objects
                     .task_status(database, task.map(object_name).as_ref(), kind)
@@ -3230,7 +3250,7 @@ impl TableDdl for IcebergDdl {
         kind: lakespace_sql::plan::tasks::TaskKind,
         limit: usize,
     ) -> LakeSpaceResult<Vec<lakespace_sql::plan::tasks::TaskRun>> {
-        match self.sources.get(database).and_then(|s| s.writer.as_ref()) {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
             Some(w) => w.objects.task_runs(database, tasks, kind, limit).await,
             None => Ok(vec![]),
         }
@@ -3242,7 +3262,7 @@ impl TableDdl for IcebergDdl {
         scope: lakespace_sql::plan::loads::LoadScope<'_>,
         limit: usize,
     ) -> LakeSpaceResult<Vec<lakespace_sql::plan::loads::LoadRecord>> {
-        match self.sources.get(database).and_then(|s| s.writer.as_ref()) {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
             Some(w) => w.objects.loads(database, scope, limit).await,
             None => Ok(vec![]),
         }
@@ -3255,6 +3275,7 @@ impl TableDdl for IcebergDdl {
         change: &lakespace_sql::plan::tasks::TaskChange,
     ) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(task)?;
+        let writer = &*writer;
         writer
             .objects
             .alter_task(&self.bound_task(task, id).await?, change)
@@ -3263,6 +3284,7 @@ impl TableDdl for IcebergDdl {
 
     async fn drop_task(&self, task: &TableReference, id: &str) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(task)?;
+        let writer = &*writer;
         writer
             .objects
             .drop_task(&self.bound_task(task, id).await?)
@@ -3276,6 +3298,7 @@ impl TableDdl for IcebergDdl {
         request: &lakespace_sql::plan::tasks::ManualRun,
     ) -> LakeSpaceResult<String> {
         let (writer, _) = self.writer(task)?;
+        let writer = &*writer;
         writer
             .objects
             .execute_task(&self.bound_task(task, id).await?, request)
@@ -3286,9 +3309,10 @@ impl TableDdl for IcebergDdl {
         let (Some(database), Some(_)) = (name.catalog(), name.schema()) else {
             return Ok(None);
         };
-        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.as_ref()) else {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(None);
         };
+        let writer = &*writer;
         let Some(o) = writer.objects.get(&object_name(name)).await? else {
             return Ok(None);
         };
@@ -3439,6 +3463,7 @@ impl TableDdl for IcebergDdl {
 
     async fn drop_stream(&self, stream: &TableReference) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(stream)?;
+        let writer = &*writer;
         match writer.objects.get(&object_name(stream)).await? {
             Some(o) if o.kind == Kind::Stream => writer
                 .objects
@@ -3458,6 +3483,7 @@ impl TableDdl for IcebergDdl {
         comment: Option<String>,
     ) -> LakeSpaceResult<()> {
         let (writer, _) = self.writer(stream)?;
+        let writer = &*writer;
         match writer.objects.get(&object_name(stream)).await? {
             Some(o) if o.kind == Kind::Stream => writer
                 .objects
@@ -3752,6 +3778,7 @@ impl IcebergDdl {
         kind: &str,
     ) -> LakeSpaceResult<String> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let object = record(writer, table, &ident).await?;
         if uuid.is_some() && object.table_uuid.as_deref() != uuid {
             return Err(LakeSpaceError::new(
@@ -3778,6 +3805,7 @@ impl IcebergDdl {
                 e
             }
         })?;
+        let writer = &*writer;
         let record = match record(writer, table, &ident).await {
             Ok(record) if record.kind == Kind::Table => record,
             Ok(_) => {
@@ -3875,7 +3903,7 @@ impl TableWrite for IcebergDdl {
         database: &str,
         load: &lakespace_sql::plan::loads::LoadRecord,
     ) -> LakeSpaceResult<()> {
-        match self.sources.get(database).and_then(|s| s.writer.as_ref()) {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
             Some(w) => w.objects.record_load(database, load).await,
             None => Ok(()),
         }
@@ -3913,6 +3941,7 @@ impl TableWrite for IcebergDdl {
         files: &LoadedFiles,
     ) -> LakeSpaceResult<u64> {
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let c = &writer.coordinator;
         let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         let mut txn = c
@@ -3994,6 +4023,7 @@ impl TableWrite for IcebergDdl {
     ) -> LakeSpaceResult<Option<lakespace_sql::plan::dml::VerifiedWrite>> {
         use lakespace_sql::plan::dml::VerifiedWrite;
         let writer = self.database_writer(catalog)?;
+        let writer = &*writer;
         let report = writer
             .coordinator
             .observe_append(table_uuid, txn_id)
@@ -4029,6 +4059,7 @@ impl TableWrite for IcebergDdl {
         self.bind_write_lineage(table, Some(&request.base.table_uuid), "merge")
             .await?;
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         let base = WriteBase {
             table_uuid: request.base.table_uuid,
@@ -4165,6 +4196,7 @@ impl TableWrite for IcebergDdl {
         )
         .await?;
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         let kind = if change.assign.is_some() {
             "UPDATE"
@@ -4232,6 +4264,7 @@ impl TableWrite for IcebergDdl {
     ) -> LakeSpaceResult<u64> {
         let bound_uuid = self.bind_write_lineage(table, None, "insert").await?;
         let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
         let c = &writer.coordinator;
         let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         if overwrite {

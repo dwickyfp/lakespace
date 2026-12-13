@@ -43,6 +43,7 @@ impl IcebergDdl {
         function: &FunctionInfo,
     ) -> LakeSpaceResult<lakespace_objects::Object> {
         let (writer, _) = self.writer(&function.name)?;
+        let writer = &*writer;
         writer
             .objects
             .get(&object_name(&function.name))
@@ -69,6 +70,7 @@ impl FunctionCatalog for IcebergDdl {
         replace: Option<&FunctionInfo>,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(name)?;
+        let writer = &*writer;
         if !writer
             .catalog
             .namespace_exists(ident.namespace())
@@ -114,6 +116,7 @@ impl FunctionCatalog for IcebergDdl {
     async fn drop_function(&self, function: &FunctionInfo) -> LakeSpaceResult<()> {
         let old = self.function_object(function).await?;
         let (writer, _) = self.writer(&function.name)?;
+        let writer = &*writer;
         writer.objects.drop_function(&old).await
     }
 
@@ -122,9 +125,10 @@ impl FunctionCatalog for IcebergDdl {
         database: &str,
         name: Option<&TableReference>,
     ) -> LakeSpaceResult<Vec<FunctionInfo>> {
-        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.as_ref()) else {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(vec![]);
         };
+        let writer = &*writer;
         writer
             .objects
             .functions_of(database, name.map(object_name).as_ref())

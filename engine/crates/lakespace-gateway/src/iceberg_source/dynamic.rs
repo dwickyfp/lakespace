@@ -163,6 +163,7 @@ impl IcebergDdl {
         let mut expected = BTreeMap::new();
         for (written, name) in names {
             let (writer, ident) = self.writer(name)?;
+            let writer = &*writer;
             let (object, uuid) = match writer.objects.get(&object_name(name)).await? {
                 Some(o) if o.kind == Kind::DynamicTable => {
                     let target = writer
@@ -202,6 +203,7 @@ impl IcebergDdl {
         if_absent: bool,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(target)?;
+        let writer = &*writer;
         if let Some(existing) = writer.objects.get(&object_name(target)).await? {
             if if_absent && existing.kind == Kind::DynamicTable {
                 return self.provision_dynamic(&existing).await;
@@ -297,6 +299,7 @@ impl IcebergDdl {
             name.schema.clone(),
             name.name.clone(),
         ))?;
+        let writer = &*writer;
         let attached = writer
             .objects
             .provision_target(object, |template| async {
@@ -363,6 +366,7 @@ impl IcebergDdl {
         );
         session.authorize_refresh_owner(&target).await?;
         let (writer, ident) = self.writer(&target)?;
+        let writer = &*writer;
         let definition = writer.objects.refresh_definition(claim).await?;
         let bindings = definition.sources;
         for id in bindings.values() {
@@ -579,6 +583,7 @@ impl IcebergDdl {
             n.schema.clone(),
             n.name.clone(),
         ))?;
+        let writer = &*writer;
         store.resolve_refresh(run, &writer.coordinator).await
     }
 }
