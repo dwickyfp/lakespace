@@ -661,8 +661,24 @@ findings. In particular:
   database's source and its connections stayed for the life of the process.
   The map now holds `Arc`s and hands each statement its own, so a dropped
   database is freed when its last statement ends. The suite reports the
-  connection count before and after every round. The live check after this
-  fix is still open.
+  connection count before and after every round.
+
+  v0.1.7 (13 December 2026, commit `ed72f8b18986`, upgraded in place)
+  passed 216 of 216 checks in each of two rounds, run right after the
+  upgrade. The gateway held 29 connections to the engine database before
+  round 1, after it and after round 2, which closes the live check of the
+  connection fix above (it shipped in v0.1.6). Engine time per statement:
+  median 14.8 and 14.4 ms, p95 96 ms, max 529 and 515 ms. Sampled peaks
+  over the two rounds: gateway 96 and 98 MiB, catalog database 125 and
+  136 MiB, Polaris 456 and 469 MiB. Two rounds cannot tell a plateau from
+  slow growth; these are peaks, not a leak finding.
+
+  The suite does not yet cover `CLONE` or `UNDROP`. A separate live check in
+  a `QA_CLONE_*` database (dropped afterwards) passed 7 of 7: a table clone
+  reads the source's rows; the clone and the source then change apart; a
+  schema clone carries its table and view; `UNDROP TABLE`, `UNDROP SCHEMA`
+  (table and view) and `UNDROP DATABASE` bring the data back. Adding these
+  cases to the suite is open.
 
 ## Existing validation to reuse only when applicable
 
