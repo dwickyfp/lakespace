@@ -1535,15 +1535,26 @@ fn nsql_ddl_013_add_column_default_is_one_constant() {
         assert!(e.message.contains("not a constant"), "{sql}: {e}");
         assert!(calls.is_empty(), "{sql}: {calls:?}");
     }
-    // A value the column's type cannot hold, and NOT NULL, are refused
-    // before the hook is asked.
+    // NSQL-DDL-028: a NOT NULL column is added with its default, which the
+    // rows already written read.
+    let call = added("alter table t add column m INT NOT NULL DEFAULT 1");
+    assert!(
+        call.contains("nullable: false") && call.contains("default: Some(Int32(1))"),
+        "{call}"
+    );
+    // A value the column's type cannot hold, and NOT NULL without a value
+    // for the rows already written, are refused before the hook is asked.
     for (sql, code) in [
         (
             "alter table t add column m INT DEFAULT 'many'",
             "LAKESPACE_INVALID_CAST",
         ),
         (
-            "alter table t add column m INT NOT NULL DEFAULT 1",
+            "alter table t add column m INT NOT NULL",
+            "LAKESPACE_FEATURE_UNSUPPORTED",
+        ),
+        (
+            "alter table t add column m INT NOT NULL DEFAULT NULL",
             "LAKESPACE_FEATURE_UNSUPPORTED",
         ),
     ] {

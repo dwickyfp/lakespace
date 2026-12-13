@@ -2444,6 +2444,7 @@ impl TableDdl for IcebergDdl {
                 SchemaChange::AddColumn {
                     name: c.name.clone(),
                     ty,
+                    required: !c.nullable,
                     doc: c.comment.clone(),
                     default,
                     declared: declared_type(&c.data_type)?,

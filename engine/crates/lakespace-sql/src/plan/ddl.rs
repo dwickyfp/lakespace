@@ -10,8 +10,8 @@
 //!   denies by default). A refused role gets `LAKESPACE_PERMISSION_DENIED` and
 //!   learns nothing about whether the object exists.
 //! - **Only what the hook can keep.** A clause it does not serve yet
-//!   (`DEFAULT`, `CLUSTER BY`, `VARCHAR(n)`, `VARIANT`, `OR REPLACE` with
-//!   `AS query`, `PRIMARY KEY` with `AS query`) is
+//!   (`CLUSTER BY`, `DEFAULT` or `PRIMARY KEY` with `AS query`, `ADD COLUMN
+//!   ... NOT NULL` without a default, `SET NOT NULL`) is
 //!   `LAKESPACE_FEATURE_UNSUPPORTED`; nothing is dropped silently.
 //! - **An informational `PRIMARY KEY`** is not enforced. Its columns become
 //!   `NOT NULL` and the table's Iceberg identifier fields, so readers such
@@ -597,6 +597,12 @@ pub(super) fn storable(t: &LakeSpaceType) -> Result<()> {
     }
 }
 
+/// `ADD COLUMN ... NOT NULL` without a value for the rows already written.
+pub(super) fn not_null_without_default() -> LakeSpaceError {
+    unsupported("adding a NOT NULL column without a DEFAULT")
+        .with_hint("give it a DEFAULT for the rows already written, or add it without NOT NULL")
+}
+
 /// A column of `CREATE TABLE` or `ADD COLUMN`. The session evaluates its
 /// `DEFAULT` into [`NewColumn::default`].
 fn column(c: &ColumnDef) -> Result<NewColumn> {
@@ -786,12 +792,11 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             if_not_exists: false,
             column: c,
         }) => {
-            let c = column(c)?;
-            if !c.nullable {
-                return Err(unsupported("adding a NOT NULL column")
-                    .with_hint("add the column without NOT NULL"));
+            // The session evaluates the DEFAULT and checks it gives a value.
+            if c.not_null && c.default.is_none() {
+                return Err(not_null_without_default());
             }
-            TableChange::AddColumn(c)
+            TableChange::AddColumn(column(c)?)
         }
         AlterAction::Table(TableAction::AddColumn { .. }) => {
             return Err(unsupported("ADD COLUMN IF NOT EXISTS"));

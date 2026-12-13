@@ -73,6 +73,11 @@ INSERT INTO orders VALUES
 Every table is an Iceberg table. There is no key type or distribution to
 choose: write the columns and, for a large table, its partitions.
 
+A `PRIMARY KEY` names the columns that identify a row, for people and tools
+that read the table. LakeSpace does not enforce it: it makes the key columns
+`NOT NULL`, but it does not refuse a second row with the same key. Write it
+as the last element, for example `PRIMARY KEY (order_id)`.
+
 ### Default values
 
 `DEFAULT` gives a column the value to write when an `INSERT` leaves the
@@ -215,14 +220,17 @@ ALTER TABLE customers RENAME COLUMN email TO contact_email;
 ALTER TABLE customers SET COMMENT = 'People who bought from us, with contacts';
 ```
 
-A new column must allow empty values. Existing rows have no value in it,
-unless you give the column a `DEFAULT`: then existing rows read the default,
-and new rows get it when an `INSERT` leaves the column out:
+Existing rows have no value in a new column, unless you give the column a
+`DEFAULT`: then existing rows read the default, and new rows get it when an
+`INSERT` leaves the column out. A new `NOT NULL` column needs a `DEFAULT`, so
+the rows already in the table have a value:
 
 ```sql
 ALTER TABLE customers ADD COLUMN tier VARCHAR(10) DEFAULT 'standard';
-SELECT customer_id, tier FROM customers WHERE customer_id = 1;
+ALTER TABLE customers ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE;
+SELECT customer_id, tier, active FROM customers WHERE customer_id = 1;
 ALTER TABLE customers DROP COLUMN tier;
+ALTER TABLE customers DROP COLUMN active;
 ```
 
 Removing a column asks you to confirm first:
@@ -289,7 +297,8 @@ To remove a whole database you created, with every schema in it, use
 | Message | What it means |
 | --- | --- |
 | `duplicate is not a LakeSpace table clause` | `DUPLICATE KEY`, `UNIQUE KEY`, `AGGREGATE KEY`, `DISTRIBUTED BY`, `BUCKETS` and `PROPERTIES (...)` are not LakeSpace SQL. Write the columns and `PARTITION BY (...)`. |
-| `PRIMARY KEY is not served yet` | Leave the key out; `UPDATE`, `DELETE` and `MERGE` work on every table. |
+| `adding a NOT NULL column without a DEFAULT` | Give the new column a `DEFAULT` for the rows already in the table, or add it without `NOT NULL`. |
+| `PRIMARY KEY with AS SELECT` | Create the table with its columns and `PRIMARY KEY`, then fill it with `INSERT INTO ... SELECT`. |
 | `DEFAULT ... is not a constant` | Use a value, or an expression of values, as the default. |
 | `datetime is not a LakeSpace type` | Use `TIMESTAMP`. The message names each type spelling LakeSpace does not use. |
 | `CREATE TABLE ... LIKE is not a LakeSpace form` | Write the columns, or use `CREATE TABLE ... AS` with a query. |

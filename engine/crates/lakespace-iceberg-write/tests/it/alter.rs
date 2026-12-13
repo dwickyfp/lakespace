@@ -212,6 +212,7 @@ async fn schema_and_partition_evolution_with_time_travel() {
             &table,
             &[
                 SchemaChange::AddColumn {
+                    required: false,
                     name: "note".into(),
                     ty: PrimitiveType::String,
                     doc: Some("free text".into()),
@@ -251,6 +252,7 @@ async fn schema_and_partition_evolution_with_time_travel() {
                 declared: None,
             },
             SchemaChange::AddColumn {
+                required: false,
                 name: "note".into(),
                 ty: PrimitiveType::Int,
                 doc: None,
@@ -367,6 +369,7 @@ async fn schema_and_partition_evolution_with_time_travel() {
         let pre_concurrent_schema = c.load(&ident).await.unwrap().metadata().current_schema_id();
         let add = |name: &str| {
             [SchemaChange::AddColumn {
+                required: false,
                 name: name.into(),
                 ty: PrimitiveType::Int,
                 doc: None,
@@ -499,6 +502,7 @@ async fn current_reads_use_the_current_schema() {
                     to: "quantity".into(),
                 },
                 SchemaChange::AddColumn {
+                    required: false,
                     name: "note".into(),
                     ty: PrimitiveType::String,
                     doc: None,
@@ -588,6 +592,7 @@ async fn current_reads_use_the_current_schema() {
         // has no column defaults, and a default of another type is refused.
         let add = |default| {
             [SchemaChange::AddColumn {
+                required: false,
                 name: "bonus".into(),
                 ty: PrimitiveType::Long,
                 doc: None,

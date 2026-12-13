@@ -64,6 +64,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-025 | v1 | `CREATE OR REPLACE FUNCTION` is used from the next statement; a dropped function fails the call; `IF NOT EXISTS` and `IF EXISTS` leave a notice |
 | NSQL-DDL-026 | v1 | `DEFAULT expr` in `CREATE TABLE` sets the column's `write-default`; `INSERT` gives it to a column left out or written `DEFAULT`, and `UPDATE ... SET c = DEFAULT` writes it; a non-constant default or one with `AS query` creates nothing |
 | NSQL-DDL-027 | v1 | `ALTER TABLE t RENAME TO u` keeps the table's object ID, owner, grants and data in its schema; it needs OWNERSHIP, and a taken name, another schema, a view or dynamic table that reads it, or an attached row access or masking policy changes nothing |
+| NSQL-DDL-028 | v1 | `ALTER TABLE ... ADD COLUMN c T NOT NULL DEFAULT v` adds a required column whose initial default the rows already written read; `NOT NULL` without a `DEFAULT` (or with `DEFAULT NULL`) is `LAKESPACE_FEATURE_UNSUPPORTED` |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 

@@ -1702,6 +1702,52 @@ mod iceberg_stack {
                 "{sql}"
             );
         }
+        // NSQL-DDL-028: a NOT NULL column added with a DEFAULT is a required
+        // field whose initial default the rows already written read; a NULL
+        // for it is refused, and NOT NULL without a DEFAULT adds nothing.
+        query(
+            cy,
+            &format!("alter table {defaults} add column tier VARCHAR NOT NULL DEFAULT 'basic'"),
+        )
+        .await
+        .unwrap();
+        let tier = writer
+            .load_table(&ident(&defaults))
+            .await
+            .unwrap()
+            .metadata()
+            .current_schema()
+            .field_by_name("tier")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (tier.required, tier.initial_default.clone()),
+            (true, Some(::iceberg::spec::Literal::string("basic")))
+        );
+        query(cy, &format!("insert into {defaults} (id) values (4)"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &format!("select id, tier from {defaults} order by id")).await,
+            Ok(vec![
+                "1|basic".into(),
+                "2|basic".into(),
+                "3|basic".into(),
+                "4|basic".into(),
+            ])
+        );
+        for (sql, code) in [
+            (
+                format!("insert into {defaults} (id, tier) values (5, NULL)"),
+                "LAKESPACE_CONSTRAINT_VIOLATION",
+            ),
+            (
+                format!("alter table {defaults} add column z INT NOT NULL"),
+                "LAKESPACE_FEATURE_UNSUPPORTED",
+            ),
+        ] {
+            assert_eq!(lakespace_code(cy, &sql).await, code, "{sql}");
+        }
         query(cy, &format!("drop table {defaults}")).await.unwrap();
         // NSQL-DDL-027: RENAME TO keeps the table in its schema with its rows; a
         // view that reads it, a taken name or another schema changes
@@ -4382,6 +4428,7 @@ mod iceberg_stack {
             &c,
             &table,
             &[SchemaChange::AddColumn {
+                required: false,
                 name: "note".into(),
                 ty: ::iceberg::spec::PrimitiveType::String,
                 doc: None,

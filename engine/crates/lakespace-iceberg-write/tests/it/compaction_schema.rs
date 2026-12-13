@@ -194,6 +194,7 @@ async fn compaction_rewrites_under_the_current_schema() {
             &table,
             &[
                 SchemaChange::AddColumn {
+                    required: false,
                     name: "note".into(),
                     ty: PrimitiveType::String,
                     doc: None,

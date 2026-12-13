@@ -191,14 +191,16 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   `RETENTION` takes whole days; another duration is
   `LAKESPACE_INVALID_PROPERTY`. A table without `RETENTION` can be restored for
   1 day after `DROP`. Each table is created at a location of its own, so a
-  new table never shares a dropped table's files. `ADD COLUMN` takes a nullable
-  column only. `ADD COLUMN ... DEFAULT expr` (NSQL-DDL-013) takes a constant:
+  new table never shares a dropped table's files. `ADD COLUMN ... NOT NULL`
+  needs a `DEFAULT` that gives a value (NSQL-DDL-028): the column is a required
+  field whose `initial-default` the rows already written read; without one, or
+  with `DEFAULT NULL`, it is `LAKESPACE_FEATURE_UNSUPPORTED`. `ADD COLUMN ... DEFAULT expr` (NSQL-DDL-013) takes a constant:
   a literal or an expression of literals and immutable functions, cast to the
   column type. It sets both the `initial-default`, which existing rows read,
   and the `write-default`. It needs table format version 3. A non-constant
   default such as `random()`, `current_timestamp`, a subquery or a column is
   `LAKESPACE_FEATURE_UNSUPPORTED`. A value that does not cast is
-  `LAKESPACE_INVALID_CAST`. `NOT NULL DEFAULT` is `LAKESPACE_FEATURE_UNSUPPORTED`.
+  `LAKESPACE_INVALID_CAST`.
   `DEFAULT expr` in `CREATE TABLE` (NSQL-DDL-026) takes the same constants and
   sets the field's `write-default` only, on `NOT NULL` columns too; with
   `AS query` it is `LAKESPACE_FEATURE_UNSUPPORTED`. `DATE` to `TIMESTAMP` is `LAKESPACE_FEATURE_UNSUPPORTED` until the

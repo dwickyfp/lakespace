@@ -354,6 +354,19 @@ class Round:
 
         B("NSQL-DDL-026 column DEFAULT in CREATE TABLE, INSERT and UPDATE", column_default)
 
+        def add_required_column():
+            self.x(f"CREATE TABLE {fq}.grows (id INT NOT NULL)")
+            self.x(f"INSERT INTO {fq}.grows VALUES (1), (2)")
+            self.x(f"ALTER TABLE {fq}.grows ADD COLUMN tier VARCHAR(10) NOT NULL DEFAULT 'basic'")
+            self.x(f"INSERT INTO {fq}.grows (id) VALUES (3)")
+            rows = [list(r) for r in self.q(f"SELECT id, tier FROM {fq}.grows ORDER BY id")]
+            assert rows == [[1, "basic"], [2, "basic"], [3, "basic"]], rows
+            self.refused(f"ALTER TABLE {fq}.grows ADD COLUMN z INT NOT NULL", "DEFAULT")
+            self.x(f"DROP TABLE {fq}.grows")
+            return "old and new rows read the default; NOT NULL without DEFAULT refused"
+
+        B("NSQL-DDL-028 ADD COLUMN NOT NULL DEFAULT", add_required_column)
+
         def insert_one_snapshot():
             before = self.snapshots(fq, "t")
             self.x(f"INSERT INTO {fq}.t (id, name, amount) VALUES (1,'a',10),(2,'b',20),(3,'c',30)")

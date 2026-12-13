@@ -2539,6 +2539,9 @@ impl LakeSpaceSession {
             && let Some(default) = &column.default
         {
             added.default = self.constant_default(default, &column.data_type).await?;
+            if !added.nullable && added.default.is_none() {
+                return Err(ddl::not_null_without_default());
+            }
         }
         self.run_table_ddl(&a.name, planned).await
     }
