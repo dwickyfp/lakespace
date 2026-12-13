@@ -1493,8 +1493,14 @@ async fn check_store_owned_source() {
     #[async_trait::async_trait]
     impl OwnerLookup for Owners {
         async fn owner(&self, object: &Securable) -> lakespace_sql::error::Result<Option<String>> {
-            Ok(matches!(object, Securable::Table(t) if t.table() == "pay")
-                .then(|| "builder".to_owned()))
+            // The store owns the plain table and the dynamic tables; the
+            // provider itself grants nothing.
+            Ok(match object {
+                Securable::Table(t) => t.table() == "pay",
+                Securable::DynamicTable(t) => matches!(t.table(), "totals" | "daily"),
+                _ => false,
+            }
+            .then(|| "builder".to_owned()))
         }
     }
     #[derive(Debug)]
@@ -1519,10 +1525,13 @@ async fn check_store_owned_source() {
         }
         fn dynamic_table_policy(
             &self,
-            _: &TableReference,
-            _: &str,
+            table: &TableReference,
+            role: &str,
         ) -> lakespace_sql::error::Result<TablePolicy> {
-            Ok(TablePolicy::default())
+            Err(LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                format!("role {role} cannot read dynamic table {table}"),
+            ))
         }
         fn may_activate(&self, _: &str, _: &str) -> lakespace_sql::error::Result<bool> {
             Ok(true)
@@ -1564,6 +1573,12 @@ async fn check_store_owned_source() {
         .unwrap();
     let rows = session.execute("SELECT amount FROM totals").await.unwrap();
     assert_eq!(rows[0].num_rows(), 1);
+    // A dynamic table the store says the role owns feeds another one.
+    let daily = TableReference::full("lakespace", "public", "daily");
+    session
+        .source_policy_digest(&daily, &schema, true)
+        .await
+        .expect("the store's owner takes a dynamic source's digest");
 
     session.set_role("analyst");
     assert_eq!(
@@ -1577,6 +1592,14 @@ async fn check_store_owned_source() {
     assert_eq!(
         session
             .execute("SELECT amount FROM totals")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        session
+            .source_policy_digest(&daily, &schema, true)
             .await
             .unwrap_err()
             .code,
