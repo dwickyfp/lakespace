@@ -384,6 +384,32 @@ Anonymous-route refusal does not establish cross-user or role isolation.
 The [risk register](RISK_REGISTER.md) remains authoritative for individual
 findings. In particular:
 
+- CI timing gates (13 December 2026). Two gates failed on changes that do
+  not touch them; measured before changing anything:
+  - `vended_cache_contention` (engine stack gates) checked that 8 concurrent
+    vended-credential loads take under 0.6 of the serial time against
+    Polaris; CI measured 0.61 and 0.69. Against a loopback catalog that
+    answers each load after a fixed 150 ms, all 8 loads were at the catalog
+    at once and took 155-158 ms against 1236-1243 ms serial (3 runs), so
+    LakeSpace's cache does not make tables wait for each other and the CI
+    ratio is Polaris' capacity on a 4-core runner. That property is now
+    checked against the loopback catalog (`lakespace-iceberg`
+    `vended_overlap::`, runs in `cargo test` without a stack; a global lock
+    added to the cache fails it). The stack test reports the Polaris ratio
+    and still checks one load per table and one reload on expiry.
+  - The BR0 proxy throughput gate (`backend/scripts/benchmark_front_door.py`,
+    ratio at least 0.95) is not noise around a passing value: 30 CI
+    measurements on unchanged proxy code have mean 0.9494, sd 0.0114, range
+    0.908-0.967, and 37% fail; CPU placement makes no difference (0.9492 and
+    0.9497). Locally the app spent 5.5% more CPU per request through the
+    proxy (2110 against 1985 ms per 19,200 requests) while the proxy's own
+    CPU was on another core; the forwarded request differs only by
+    `x-forwarded-for` and `x-forwarded-proto`, and those two headers sent
+    directly cost the app about 3% (uvicorn's proxy-header handling). The
+    fixture is the cheapest possible endpoint, so the relative cost is at
+    its largest there. Unchanged and open: meeting 0.95 reliably needs the
+    overhead reduced or an owner decision on the limit or fixture.
+
 - The earlier two-login approval probe failed and remains in the
   [baseline](../../reports/production-refactor/proposal-identity/pending-context-baseline.json).
   The integrated broker now binds principal/login/role/version; controlled

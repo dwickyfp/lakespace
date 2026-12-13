@@ -4,3 +4,4 @@
 mod g2_lite;
 mod plan_safety;
 mod pruning;
+mod vended_overlap;

@@ -31,6 +31,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "for
 [dev-dependencies]
 # Integration tests (tests/): fixtures, canonical rows and in-process clusters.
 lakespace-testkit = { path = "../lakespace-testkit" }
+# The loopback catalog in tests/it/vended_overlap.rs.
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true
