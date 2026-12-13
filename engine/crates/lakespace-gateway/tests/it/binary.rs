@@ -4199,7 +4199,7 @@ mod iceberg_stack {
                 {"name": "builder", "grants": [{"table": m}, {"table": q}, {"table": v},
                                                {"table": v2}, {"table": w}, {"table": r},
                                                {"table": vt}, {"table": sa}, {"table": sv}, {"table": rv},
-                                               {"table": keyed}],
+                                               {"table": keyed}, {"table": format!("{m}_defaults")}],
                  "privileges": [{"privilege": "create", "on": format!("lake.{WRITE_NS}")},
                                 {"privilege": "create", "on": "lake"},
                                 {"privilege": "create", "on": format!("lake.{sch}")},
