@@ -55,7 +55,8 @@ UNDROP TABLE customers_copy;
 ```
 
 - When another table has taken the name since, restore under a new name:
-  `UNDROP TABLE customers_copy RENAME TO customers_restored`.
+  `UNDROP TABLE customers_copy RENAME TO customers_restored`. The new name
+  stays in the table's schema.
 - `UNDROP TABLE` restores the table only; create its views again, or
   restore the whole schema with `UNDROP SCHEMA`.
 

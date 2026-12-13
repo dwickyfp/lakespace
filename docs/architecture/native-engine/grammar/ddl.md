@@ -265,7 +265,8 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   and `PARTITION BY` forms of `CREATE TABLE` with the `COMMENT` and
   `RETENTION` properties, the column actions of `ALTER TABLE`,
   `ALTER TABLE ... SET | UNSET` of `COMMENT` and `RETENTION`, and
-  `DROP TABLE`, `UNDROP TABLE [RENAME TO]` in the table's own schema,
+  `DROP TABLE`, `UNDROP TABLE [RENAME TO]` in the table's own schema (a
+  one-part new name stays in it, as with `ALTER TABLE ... RENAME TO`),
   `CREATE OR REPLACE TABLE`, and `CREATE TABLE ... AS query`.
   `RETENTION` takes whole days; another duration is
   `LAKESPACE_INVALID_PROPERTY`. A table without `RETENTION` can be restored for

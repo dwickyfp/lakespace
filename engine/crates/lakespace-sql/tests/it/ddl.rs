@@ -1215,6 +1215,12 @@ fn undrop_needs_create_on_its_schema_and_stays_in_it() {
         calls,
         ["undrop lakespace.public.gone as lakespace.public.back"]
     );
+    // A one-part new name stays in the table's own schema, not the
+    // session's: `other.gone` is restored as `other.back`, so the check is
+    // CREATE on `other` (which builder lacks), not a cross-schema refusal.
+    let (out, _, calls) = run("builder", "undrop table other.gone rename to back");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
     // A role without CREATE learns nothing.
     let (out, _, calls) = run("reader", "undrop table gone");
     assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));

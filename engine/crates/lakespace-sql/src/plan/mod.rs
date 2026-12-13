@@ -3035,8 +3035,17 @@ impl LakeSpaceSession {
             ));
         }
         let table = self.full_name(&u.name)?;
-        let target = match &u.rename_to {
-            Some(n) => self.full_name(n)?,
+        // A one-part name stays in the table's schema, as ALTER TABLE ...
+        // RENAME TO keeps it.
+        let target = match u.rename_to.as_ref().map(|n| n.0.as_slice()) {
+            Some([sqlparser::ast::ObjectNamePart::Identifier(name)]) => {
+                datafusion::common::TableReference::full(
+                    table.catalog().unwrap_or_default().to_owned(),
+                    table.schema().unwrap_or_default().to_owned(),
+                    ddl::column_name(name),
+                )
+            }
+            Some(_) => self.full_name(u.rename_to.as_ref().expect("matched Some"))?,
             None => table.clone(),
         };
         if (target.catalog(), target.schema()) != (table.catalog(), table.schema()) {

@@ -673,12 +673,24 @@ findings. In particular:
   136 MiB, Polaris 456 and 469 MiB. Two rounds cannot tell a plateau from
   slow growth; these are peaks, not a leak finding.
 
-  The suite does not yet cover `CLONE` or `UNDROP`. A separate live check in
-  a `QA_CLONE_*` database (dropped afterwards) passed 7 of 7: a table clone
+  The suite replayed the `CLONE` and `UNDROP` examples of the backup page
+  (Part A) but checked only that they ran. A separate live check in a
+  `QA_CLONE_*` database (dropped afterwards) passed 7 of 7: a table clone
   reads the source's rows; the clone and the source then change apart; a
   schema clone carries its table and view; `UNDROP TABLE`, `UNDROP SCHEMA`
-  (table and view) and `UNDROP DATABASE` bring the data back. Adding these
-  cases to the suite is open.
+  (table and view) and `UNDROP DATABASE` bring the data back.
+
+  Part B now has eight checks with the rows each must give: table clone and
+  independence, clone `AT`, a clone of a clone, `IF NOT EXISTS` and
+  `OR REPLACE`; a clone read after its source is dropped; `UNDROP TABLE` on
+  a name taken again (`LAKESPACE_OBJECT_EXISTS`) and with `RENAME TO`; a
+  schema clone whose view reads the cloned table; `UNDROP SCHEMA` with
+  tables and views; `UNDROP DATABASE`, with `CREATE DATABASE ... CLONE`
+  refused. On v0.1.7, seven pass. `UNDROP TABLE s.t RENAME TO u` failed:
+  the one-part new name was resolved in the session's schema, not the
+  table's, and refused as a move to another schema. It now stays in the
+  table's schema, as `ALTER TABLE ... RENAME TO` does; the live check of
+  that fix is open until the next release.
 
 ## Existing validation to reuse only when applicable
 
