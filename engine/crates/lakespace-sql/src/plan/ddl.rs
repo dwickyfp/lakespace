@@ -95,6 +95,19 @@ pub struct NewTable {
     pub primary_key: Vec<String>,
 }
 
+/// What `CREATE TABLE ... CLONE` makes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewClone {
+    /// The source's snapshot current at the point (with `true`, the one
+    /// before it); `None` for its current state.
+    pub point: Option<(super::travel::TravelPoint, bool)>,
+    /// The creating role, which owns the clone.
+    pub owner_role: Option<String>,
+    /// `CREATE OR REPLACE`: a live table of the target name is dropped (and
+    /// can be restored with `UNDROP TABLE`) once the clone is made.
+    pub replace: bool,
+}
+
 /// `ALTER TABLE ... SET | UNSET` of object properties; `None` leaves one
 /// as it is, `Some(None)` unsets it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -270,6 +283,31 @@ pub trait TableDdl: Debug + Send + Sync {
     async fn undrop_table(&self, table: &TableReference, target: &TableReference) -> Result<()> {
         let _ = (table, target);
         Err(unsupported("UNDROP TABLE"))
+    }
+
+    /// Creates `target` as a zero-copy clone of the table `source`
+    /// (grammar/ddl.md §3): the source's data files as of `new.point`,
+    /// shared, not copied. `LAKESPACE_OBJECT_EXISTS` when `target` is taken
+    /// (without `new.replace`); `LAKESPACE_SNAPSHOT_EXPIRED` for a point the
+    /// source no longer holds.
+    async fn clone_table(
+        &self,
+        source: &TableReference,
+        target: &TableReference,
+        new: &NewClone,
+    ) -> Result<Created> {
+        let _ = (source, target, new);
+        Err(unsupported("CREATE TABLE ... CLONE"))
+    }
+
+    /// Restores the most recently dropped schema `schema` of `database`,
+    /// with the tables and views dropped with it, while it is inside its
+    /// retention. `LAKESPACE_OBJECT_NOT_FOUND` when no dropped schema of
+    /// that name can be restored; `LAKESPACE_OBJECT_EXISTS` when a live
+    /// schema holds the name.
+    async fn undrop_schema(&self, database: &str, schema: &str) -> Result<()> {
+        let _ = (database, schema);
+        Err(unsupported("UNDROP SCHEMA"))
     }
 
     /// Creates schema `schema` of `database`; `LAKESPACE_OBJECT_EXISTS` if it

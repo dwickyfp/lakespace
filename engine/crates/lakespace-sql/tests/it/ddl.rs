@@ -6,6 +6,7 @@
 //! gateway's catalog-stack test checks). Discovery reads the owner,
 //! creation time and comment the hook records.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -22,8 +23,8 @@ use futures::TryStreamExt;
 use lakespace_sql::ErrorCode;
 use lakespace_sql::error::{LakeSpaceError, Result};
 use lakespace_sql::plan::ddl::{
-    Created, NewColumn, NewTable, ObjectInfo, Partition, PropertyChanges, RecordKind, TableChange,
-    TableDdl,
+    Created, NewClone, NewColumn, NewSchema, NewTable, ObjectInfo, Partition, PropertyChanges,
+    RecordKind, TableChange, TableDdl,
 };
 use lakespace_sql::plan::maintenance::{
     HEALTH_COLUMNS, HealthRow, MaintenanceAction, MaintenanceOutcome, OptimizeStrategy,
@@ -34,6 +35,7 @@ use lakespace_sql::plan::policy::{
     Privilege, PrivilegeChange, RoleChange, RoleDefined, RoleDefinition, RoleGrantee, RoleRow,
     Securable, TablePolicy,
 };
+use lakespace_sql::plan::views::{NewView, ViewDefinition, source_name};
 use lakespace_sql::plan::{LakeSpaceSession, Output, engine_error};
 use lakespace_sql::types::LakeSpaceType;
 
@@ -42,7 +44,7 @@ use lakespace_sql::types::LakeSpaceType;
 /// create in `lakespace.public`;
 /// `janitor` may drop `lakespace.public.t`; `operator` holds `ALTER` and
 /// `OPERATE` on the tables of `lakespace.public`, `tuner` only `ALTER`; `reader`
-/// holds no DDL privilege.
+/// holds no DDL privilege; `steward` clones and restores (below).
 #[derive(Debug)]
 struct Grants;
 
@@ -73,6 +75,14 @@ impl PolicyProvider for Grants {
                     || object == &Securable::Table(TableReference::full("lakespace", "public", "g"))
             }
             ("janitor", Privilege::Drop) => object == &t,
+            // `steward` clones and restores: CREATE on the database and on
+            // lakespace.public, SELECT on every table, OWNERSHIP of t.
+            ("steward", Privilege::Create) => {
+                object == &schema || object == &Securable::Database("lakespace".into())
+            }
+            ("steward", Privilege::Select) => matches!(object, Securable::Table(_)),
+            ("steward", Privilege::Ownership) => object == &t,
+            ("steward", Privilege::CreateDatabase) => object == &Securable::Account,
             ("operator", Privilege::Alter | Privilege::Operate) | ("tuner", Privilege::Alter) => {
                 matches!(object, Securable::Table(r) if r.schema() == Some("public"))
             }
@@ -93,6 +103,24 @@ impl PolicyProvider for Grants {
 #[derive(Debug, Default)]
 struct Recorder {
     calls: Mutex<Vec<String>>,
+    /// Records a schema `lakespace.src` too: tables `a` and `bad` (whose
+    /// clone fails), view `v` reading `a`, and stream `st`.
+    with_src: bool,
+}
+
+impl Recorder {
+    fn record(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+/// The object ID of `r` in the [`Recorder`]: `id-<table>` in `public`,
+/// `id-<schema>-<table>` elsewhere.
+fn recorded_id(r: &TableReference) -> String {
+    match r.schema() {
+        Some("public") | None => format!("id-{}", r.table()),
+        Some(s) => format!("id-{s}-{}", r.table()),
+    }
 }
 
 #[async_trait]
@@ -169,14 +197,90 @@ impl TableDdl for Recorder {
 
     async fn objects(&self, database: &str) -> Result<Vec<ObjectInfo>> {
         assert_eq!(database, "lakespace");
-        Ok(vec![ObjectInfo {
-            schema: "public".into(),
-            name: "t".into(),
+        let info = |schema: &str, name: &str, kind| ObjectInfo {
+            schema: schema.into(),
+            name: name.into(),
             owner_role: Some("builder".into()),
             created_at: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             comment: Some("one row".into()),
-            kind: RecordKind::Table,
-        }])
+            kind,
+        };
+        let mut all = vec![info("public", "t", RecordKind::Table)];
+        if self.with_src {
+            all.extend([
+                info("src", "src", RecordKind::Schema),
+                info("src", "a", RecordKind::Table),
+                info("src", "v", RecordKind::View),
+                info("src", "st", RecordKind::Stream),
+            ]);
+        }
+        Ok(all)
+    }
+
+    async fn clone_table(
+        &self,
+        source: &TableReference,
+        target: &TableReference,
+        new: &NewClone,
+    ) -> Result<Created> {
+        self.record(format!("clone {source} to {target} {new:?}"));
+        if target.table() == "t" && !new.replace {
+            return Err(LakeSpaceError::new(ErrorCode::ObjectExists, "exists"));
+        }
+        if source.table() == "bad" {
+            return Err(LakeSpaceError::new(ErrorCode::StorageUnavailable, "down"));
+        }
+        Ok(Created { warning: None })
+    }
+
+    async fn undrop_schema(&self, database: &str, schema: &str) -> Result<()> {
+        self.record(format!("undrop schema {database}.{schema}"));
+        if schema == "taken" {
+            return Err(LakeSpaceError::new(ErrorCode::ObjectExists, "exists"));
+        }
+        Ok(())
+    }
+
+    async fn create_schema(
+        &self,
+        database: &str,
+        schema: &str,
+        new: &NewSchema,
+    ) -> Result<Created> {
+        self.record(format!("create schema {database}.{schema} {new:?}"));
+        Ok(Created { warning: None })
+    }
+
+    async fn drop_schema(&self, database: &str, schema: &str, cascade: bool) -> Result<()> {
+        self.record(format!("drop schema {database}.{schema} cascade={cascade}"));
+        Ok(())
+    }
+
+    async fn view(&self, name: &TableReference) -> Result<Option<ViewDefinition>> {
+        if !(self.with_src && name.schema() == Some("src") && name.table() == "v") {
+            return Ok(None);
+        }
+        let a = TableReference::full("lakespace", "src", "a");
+        let read = source_name(&recorded_id(&a));
+        Ok(Some(ViewDefinition {
+            id: recorded_id(name),
+            definition: format!("SELECT n FROM {read}"),
+            columns: vec![],
+            sources: HashMap::from([(recorded_id(&a), a)]),
+            invalid_reason: None,
+        }))
+    }
+
+    async fn object_ids(&self, objects: &[TableReference]) -> Result<Vec<String>> {
+        Ok(objects.iter().map(recorded_id).collect())
+    }
+
+    async fn create_view(&self, view: &TableReference, new: &NewView) -> Result<()> {
+        self.record(format!(
+            "create view {view} {} {:?} {:?}",
+            new.definition, new.sources, new.owner_role
+        ));
+        Ok(())
     }
 }
 
@@ -1107,11 +1211,7 @@ fn undrop_needs_create_on_its_schema_and_stays_in_it() {
     let (out, _, calls) = run("reader", "undrop table gone");
     assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
     assert!(calls.is_empty());
-    for sql in [
-        "undrop table gone rename to other.back",
-        "undrop view gone",
-        "undrop schema gone",
-    ] {
+    for sql in ["undrop table gone rename to other.back", "undrop view gone"] {
         let (out, _, calls) = run("builder", sql);
         assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported), "{sql}");
         assert!(calls.is_empty(), "{sql}");
@@ -2651,4 +2751,323 @@ fn policy_statements_need_the_policy_store() {
     let policy: Arc<dyn PolicyProvider> = Arc::new(GrantedElsewhere(Arc::default()));
     let e = grant_as(policy, "securityadmin", "drop masking policy m").unwrap_err();
     assert_eq!(e.code, ErrorCode::FeatureUnsupported);
+}
+
+/// Runs `sql` as `role` in a session that also holds schema `lakespace.src`
+/// (tables `a` and `bad`) and the given internal databases; returns the
+/// outcome, the notice and the hook calls.
+fn run_with_src(
+    role: &str,
+    sql: &str,
+    internal: Option<Arc<dyn lakespace_sql::plan::internal::InternalDatabases>>,
+) -> (Result<()>, Option<String>, Vec<String>) {
+    run_with_src_tables(role, sql, internal, &["a", "bad"])
+}
+
+/// [`run_with_src`] with the tables `src` in `lakespace.src`.
+fn run_with_src_tables(
+    role: &str,
+    sql: &str,
+    internal: Option<Arc<dyn lakespace_sql::plan::internal::InternalDatabases>>,
+    src: &'static [&'static str],
+) -> (Result<()>, Option<String>, Vec<String>) {
+    let (role, sql) = (role.to_owned(), sql.to_owned());
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let hook = Arc::new(Recorder {
+                with_src: true,
+                ..Default::default()
+            });
+            let mut s = session_with(Arc::new(Grants), &role, hook.clone(), &["t"]);
+            let catalog = s.context().catalog("lakespace").unwrap();
+            let tables = Arc::new(datafusion::catalog::MemorySchemaProvider::new());
+            let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int32, true)]));
+            for name in src {
+                datafusion::catalog::SchemaProvider::register_table(
+                    &*tables,
+                    (*name).into(),
+                    Arc::new(MemTable::try_new(schema.clone(), vec![vec![]]).unwrap()),
+                )
+                .unwrap();
+            }
+            catalog.register_schema("src", tables).unwrap();
+            if let Some(internal) = internal {
+                s.set_internal_databases(internal);
+            }
+            let out = rt.block_on(s.execute_stream(&sql)).map(|o| match o {
+                Output::Done => (),
+                Output::Rows { .. } => panic!("DDL returns no rows"),
+            });
+            let calls = hook.calls.lock().unwrap().clone();
+            (out, s.notice(), calls)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// NSQL-DDL-029: `CREATE TABLE ... CLONE` reaches the hook with the creating
+/// role as owner after SELECT on the source and CREATE on the target schema.
+#[test]
+fn nsql_ddl_029_clone_table_needs_select_and_create() {
+    let (out, notice, calls) = run("steward", "create table t2 clone t");
+    out.unwrap();
+    assert_eq!(notice, None);
+    assert_eq!(
+        calls,
+        [format!(
+            "clone lakespace.public.t to lakespace.public.t2 {:?}",
+            NewClone {
+                point: None,
+                owner_role: Some("steward".into()),
+                replace: false,
+            }
+        )]
+    );
+    // maker may create in the schema but not read t: nothing reaches the hook.
+    let (out, _, calls) = run("maker", "create table t2 clone t");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
+    // reader may not create in the schema.
+    let (out, _, calls) = run("reader", "create table t2 clone t");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
+}
+
+/// A table a row access or masking policy governs is not cloned: its clone
+/// would be read without the policy.
+#[test]
+fn nsql_ddl_029_a_governed_table_is_not_cloned() {
+    let (out, _, calls) = run("steward", "create table g2 clone g");
+    let e = out.unwrap_err();
+    assert_eq!(e.code, ErrorCode::DependentObjects);
+    assert!(e.hint.unwrap_or_default().contains("AS SELECT"));
+    assert!(calls.is_empty());
+}
+
+/// `IF NOT EXISTS` leaves a notice for a taken name; `OR REPLACE` needs
+/// OWNERSHIP of the table it replaces; a clone takes no properties.
+#[test]
+fn nsql_ddl_029_clone_names_and_replacement() {
+    let (out, _, _) = run("steward", "create table t clone t9");
+    assert_eq!(code(&out), Some(ErrorCode::ObjectExists));
+    let (out, notice, _) = run("steward", "create table if not exists t clone t9");
+    out.unwrap();
+    assert!(notice.unwrap_or_default().contains("already exists"));
+    let (out, _, calls) = run("steward", "create or replace table t clone t9");
+    out.unwrap();
+    assert!(calls[0].contains("replace: true"), "{calls:?}");
+    let (out, _, calls) = run("steward", "create table t2 clone t comment = 'x'");
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+    assert!(calls.is_empty());
+    // A view is cloned with its schema, not on its own.
+    let (out, _, calls) = run_with_src(
+        "steward",
+        "create table lakespace.public.v2 clone src.v",
+        None,
+    );
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+    assert!(calls.is_empty());
+}
+
+/// `CLONE ... AT | BEFORE` passes the point and whether it is the snapshot
+/// before it; a schema clone refuses a snapshot ID, which names one table.
+#[test]
+fn nsql_ddl_029_clone_at_and_before_a_point() {
+    let (out, _, calls) = run("steward", "create table t2 clone t at (snapshot => 42)");
+    out.unwrap();
+    assert!(
+        calls[0].contains("point: Some((Snapshot(42), false))"),
+        "{calls:?}"
+    );
+    let (out, _, calls) = run(
+        "steward",
+        "create table t2 clone t before (timestamp => timestamptz '2026-01-02 03:04:05+00')",
+    );
+    out.unwrap();
+    assert!(
+        calls[0].contains("point: Some((Instant(1767323045000), true))"),
+        "{calls:?}"
+    );
+    let (out, _, calls) = run_with_src(
+        "steward",
+        "create schema src2 clone src at (snapshot => 42)",
+        None,
+    );
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+    assert!(calls.is_empty());
+}
+
+/// NSQL-DDL-030: `CREATE SCHEMA ... CLONE` makes the schema, clones each table, and makes
+/// each view again reading the clones; it names what it did not clone.
+#[test]
+fn nsql_ddl_030_clone_schema_clones_tables_and_views() {
+    // `bad` fails: everything made is dropped again.
+    let (out, _, calls) = run_with_src("steward", "create schema src2 clone src", None);
+    assert_eq!(code(&out), Some(ErrorCode::StorageUnavailable));
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("drop schema lakespace.src2 cascade=true"),
+        "{calls:?}"
+    );
+    assert!(
+        calls[0].starts_with("create schema lakespace.src2 "),
+        "{calls:?}"
+    );
+    assert!(
+        calls[0].contains("owner_role: Some(\"steward\")"),
+        "{calls:?}"
+    );
+    assert!(
+        calls[1].starts_with("clone lakespace.src.a to lakespace.src2.a "),
+        "{calls:?}"
+    );
+    // Without SELECT nothing is made.
+    let (out, _, calls) = run_with_src("builder", "create schema src2 clone src", None);
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
+    // Into another database: refused.
+    let (out, _, calls) = run_with_src("steward", "create schema other.src2 clone src", None);
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+    assert!(calls.is_empty());
+}
+
+/// NSQL-DDL-016: `CREATE DATABASE ... CLONE` is refused before anything is
+/// made; a schema is cloned within its database instead.
+#[test]
+fn nsql_ddl_016_a_database_is_not_cloned() {
+    let (out, _, calls) = run_with_src("steward", "create database d2 clone lakespace", None);
+    let e = out.unwrap_err();
+    assert_eq!(e.code, ErrorCode::FeatureUnsupported);
+    assert!(
+        e.hint.unwrap_or_default().contains("CREATE SCHEMA"),
+        "{}",
+        e.message
+    );
+    assert!(calls.is_empty());
+}
+
+/// The view of a cloned schema reads the clone of its source, by object ID;
+/// the stream is named as not cloned.
+#[test]
+fn nsql_ddl_030_cloned_views_read_the_clones() {
+    let (out, notice, calls) =
+        run_with_src_tables("steward", "create schema src2 clone src", None, &["a"]);
+    out.unwrap();
+    let clone = TableReference::full("lakespace", "src2", "a");
+    let read = source_name(&recorded_id(&clone));
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(
+        calls[1].starts_with("clone lakespace.src.a to lakespace.src2.a "),
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls[2],
+        format!(
+            "create view lakespace.src2.v SELECT n FROM {read} [\"id-src2-a\"] Some(\"steward\")"
+        )
+    );
+    assert!(notice.unwrap_or_default().contains("not cloned: st"));
+}
+
+/// NSQL-DDL-032 (session half): UNDROP SCHEMA needs CREATE on the database.
+#[test]
+fn nsql_ddl_032_undrop_schema_needs_create_on_its_database() {
+    let (out, _, calls) = run("steward", "undrop schema gone");
+    out.unwrap();
+    assert_eq!(calls, ["undrop schema lakespace.gone"]);
+    let (out, _, calls) = run("builder", "undrop schema gone");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
+    let (out, _, calls) = run("steward", "undrop schema gone rename to back");
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+    assert!(calls.is_empty());
+}
+
+/// Internal databases where `old` was dropped with schemas `public`, `s2`
+/// and `taken` (made again since).
+struct Dropped;
+
+#[async_trait]
+impl lakespace_sql::plan::internal::InternalDatabases for Dropped {
+    async fn create(&self, _: &str, _: &str) -> Result<()> {
+        unreachable!("UNDROP does not create")
+    }
+
+    fn served(&self) -> Vec<(String, Arc<dyn datafusion::catalog::CatalogProvider>)> {
+        vec![]
+    }
+
+    async fn undrop(
+        &self,
+        database: &str,
+    ) -> Result<lakespace_sql::plan::internal::UndroppedDatabase> {
+        if database != "old" {
+            return Err(LakeSpaceError::new(ErrorCode::ObjectNotFound, "gone"));
+        }
+        Ok(lakespace_sql::plan::internal::UndroppedDatabase {
+            owner_role: "builder".into(),
+            schemas: vec!["public".into(), "s2".into(), "taken".into()],
+        })
+    }
+}
+
+/// NSQL-DDL-031 (session half): UNDROP DATABASE needs CREATE DATABASE on the account; the database is made again,
+/// then each schema its drop removed restored; one that cannot be is named.
+#[test]
+fn nsql_ddl_031_undrop_database_restores_its_schemas() {
+    let (out, notice, calls) =
+        run_with_src("steward", "undrop database old", Some(Arc::new(Dropped)));
+    out.unwrap();
+    assert_eq!(
+        calls,
+        [
+            "undrop schema old.public",
+            "undrop schema old.s2",
+            "undrop schema old.taken"
+        ]
+    );
+    assert!(notice.unwrap_or_default().contains("taken"));
+    let (out, _, calls) = run_with_src("builder", "undrop database old", Some(Arc::new(Dropped)));
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
+    let (out, _, _) = run_with_src("steward", "undrop database never", Some(Arc::new(Dropped)));
+    assert_eq!(code(&out), Some(ErrorCode::ObjectNotFound));
+    // The name is taken by a database served now.
+    let (out, _, calls) = run_with_src(
+        "steward",
+        "undrop database lakespace",
+        Some(Arc::new(Dropped)),
+    );
+    assert_eq!(code(&out), Some(ErrorCode::ObjectExists));
+    assert!(calls.is_empty());
+    // Without an internal catalog it is not served.
+    let (out, _, _) = run_with_src("steward", "undrop database old", None);
+    assert_eq!(code(&out), Some(ErrorCode::FeatureUnsupported));
+}
+
+/// A clone's TIMESTAMP point is checked as a query's is: a type LakeSpace
+/// does not have is refused by name, before anything runs.
+#[test]
+fn nsql_ddl_029_a_clone_point_takes_lakespace_types() {
+    let (out, _, calls) = run(
+        "steward",
+        "create table t2 clone t at (timestamp => '2026-01-02 03:04:05'::timestamp_ltz)",
+    );
+    assert_eq!(code(&out), Some(ErrorCode::SynonymNotAllowed));
+    assert!(calls.is_empty());
+    let (out, _, calls) = run(
+        "steward",
+        "create table t2 clone t at (timestamp => '2026-01-02 03:04:05'::timestamptz)",
+    );
+    out.unwrap();
+    assert!(
+        calls[0].contains("Instant(1767323045000), false"),
+        "{calls:?}"
+    );
 }

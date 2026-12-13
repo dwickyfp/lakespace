@@ -268,6 +268,12 @@ DROP TABLE big_orders;
 UNDROP TABLE big_orders;
 ```
 
+A schema dropped with `DROP SCHEMA ... CASCADE` comes back with its tables
+and views with `UNDROP SCHEMA`, and a database you created with
+`UNDROP DATABASE`. To copy a table or schema in seconds without copying its
+data, use `CREATE TABLE ... CLONE` or `CREATE SCHEMA ... CLONE`. See
+[Protect and restore data](/docs/administration/backup-and-restore).
+
 With `IF EXISTS`, dropping something that is not there does nothing and
 reports that nothing was dropped, if your role may use the schema. This holds
 for every kind of object: `DROP TABLE`, `VIEW`, `STREAM`, `TASK`, `PIPE`,

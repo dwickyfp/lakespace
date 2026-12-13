@@ -314,10 +314,6 @@ fn what_a_schema_cannot_do_yet_is_refused() {
             "create or replace schema sales",
             ErrorCode::FeatureUnsupported,
         ),
-        (
-            "create schema sales clone staging",
-            ErrorCode::FeatureUnsupported,
-        ),
         ("create schema sales tag = 'x'", ErrorCode::InvalidProperty),
         (
             "create schema sales retention = 3 hours",

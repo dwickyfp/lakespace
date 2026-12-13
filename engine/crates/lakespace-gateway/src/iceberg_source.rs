@@ -87,8 +87,8 @@ use lakespace_policy::ownership::{
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result as LakeSpaceResult};
 use lakespace_sql::plan::copy::{CopyTarget, LoadedFiles};
 use lakespace_sql::plan::ddl::{
-    Created, NewColumn, NewSchema, NewTable, ObjectInfo, Partition, PropertyChanges, RecordKind,
-    TableChange, TableDdl,
+    Created, NewClone, NewColumn, NewSchema, NewTable, ObjectInfo, Partition, PropertyChanges,
+    RecordKind, TableChange, TableDdl,
 };
 use lakespace_sql::plan::dml::{InsertColumn, MergeOutcome, TableWrite};
 use lakespace_sql::plan::engine_error;
@@ -1287,6 +1287,11 @@ async fn maintenance_service(
         pool,
         streams: Some(Arc::new(
             ObjectCatalog::connect(db).await.map_err(|_| engine_db())?,
+        )),
+        shared: Some(Arc::new(
+            crate::clones::CloneShares::connect(db, &config.name)
+                .await
+                .map_err(|_| engine_db())?,
         )),
     })
 }
@@ -2610,6 +2615,200 @@ impl TableDdl for IcebergDdl {
         }
     }
 
+    async fn clone_table(
+        &self,
+        source: &TableReference,
+        target: &TableReference,
+        new: &NewClone,
+    ) -> LakeSpaceResult<Created> {
+        let (writer, source_ident) = self.writer(source)?;
+        let (into, ident) = self.writer(target)?;
+        if !Arc::ptr_eq(&writer, &into) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "CREATE TABLE ... CLONE into another database is not served",
+            )
+            .with_hint("clone the table within its database, or clone the whole database"));
+        }
+        let writer = &*writer;
+        not_reserved(writer, target).await?;
+        // The source's record gives the clone its comment and retention
+        // (and refuses a dynamic table, which is read-only).
+        let source_record = record(writer, source, &source_ident).await?;
+        let loaded = writer
+            .catalog
+            .load_table(&source_ident)
+            .await
+            .map_err(|_| unavailable("load the table"))?;
+        if loaded.metadata().uuid().to_string()
+            != source_record.table_uuid.clone().unwrap_or_default()
+        {
+            return Err(LakeSpaceError::new(
+                ErrorCode::CatalogConflict,
+                format!("table {source} changed while it was being cloned"),
+            )
+            .with_hint("run the statement again"));
+        }
+        let snapshot_id = match new.point {
+            Some((point, before)) => Some(snapshot_at(loaded.metadata(), point, before)?),
+            None => None,
+        };
+        let exists = match writer.catalog.table_exists(&ident).await {
+            Ok(e) => e,
+            Err(_) => return Err(unavailable("load the table")),
+        };
+        if exists && !new.replace {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ObjectExists,
+                format!("table {target} already exists"),
+            ));
+        }
+        let suffix = uuid::Uuid::now_v7().simple();
+        let staged = TableIdent::new(
+            ident.namespace().clone(),
+            format!("{}_lakespace_cloning_{suffix}", ident.name()),
+        );
+        let location = format!(
+            "{}/{}/{}_{suffix}",
+            writer.lake_root.trim_end_matches('/'),
+            ident.namespace().join("/"),
+            ident.name(),
+        );
+        let home = lakespace_iceberg_write::clone::data_home(loaded.metadata());
+        // A placeholder table at the clone's location: the catalog vends
+        // it credentials for that location and the shared data folder,
+        // which write the clone's metadata. It is dropped (its files kept)
+        // before the clone is registered there.
+        let placeholder = TableCreation::builder()
+            .name(staged.name().to_owned())
+            .location(location.clone())
+            .schema(
+                Schema::builder()
+                    .with_fields(vec![
+                        NestedField::optional(1, "x", Type::Primitive(PrimitiveType::Long)).into(),
+                    ])
+                    .build()
+                    .map_err(|_| unavailable("create the table"))?,
+            )
+            .properties(HashMap::from([(
+                lakespace_iceberg_write::clone::DATA_PATH.to_owned(),
+                home.clone(),
+            )]))
+            .build();
+        writer
+            .catalog
+            .create_table(ident.namespace(), placeholder)
+            .await
+            .map_err(|e| create_failed(target, &e))?;
+        // The placeholder's vended credentials cover its location and the
+        // shared data folder.
+        let staged_name = format!("{}.{}", staged.namespace().join("."), staged.name());
+        let io = match writer.coordinator.file_io(&staged_name, &location).await {
+            Ok(io) => io,
+            Err(_) => {
+                let _ = writer.catalog.drop_table(&staged).await;
+                return Err(unavailable("write the clone"));
+            }
+        };
+        let mut properties = BTreeMap::new();
+        properties.insert(OWNER_PROPERTY.to_owned(), new.owner_role.clone());
+        let spec = lakespace_iceberg_write::clone::CloneSpec {
+            snapshot_id,
+            snapshot_schema: new.point.is_some(),
+            location,
+            properties,
+        };
+        let written = lakespace_iceberg_write::clone::write_clone(&loaded, &io, &spec).await;
+        let dropped = writer.catalog.drop_table(&staged).await;
+        let written = match (written, dropped) {
+            (Ok(w), Ok(())) => w,
+            (Ok(w), Err(_)) => {
+                lakespace_iceberg_write::clone::remove_written(&io, &w.written).await;
+                return Err(unavailable("create the table"));
+            }
+            (Err(e), _) => {
+                return Err(match e.kind() {
+                    iceberg::ErrorKind::FeatureUnsupported => {
+                        LakeSpaceError::new(ErrorCode::FeatureUnsupported, e.message().to_owned())
+                    }
+                    _ => unavailable("write the clone"),
+                });
+            }
+        };
+        let uuid = written.table_uuid.to_string();
+        let forget = || async {
+            lakespace_iceberg_write::clone::remove_written(&io, &written.written).await;
+            if writer.objects.forget_clone(&uuid).await.is_err() {
+                log::warn!(
+                    "table {target}: the record of a clone that was not made could not be removed"
+                );
+            }
+        };
+        // The clone's record comes first: the orphan sweep of the source
+        // keeps what a recorded clone references.
+        if let Err(e) = writer
+            .objects
+            .record_clone(&lakespace_objects::CloneRecord {
+                table_uuid: uuid.clone(),
+                source_uuid: loaded.metadata().uuid().to_string(),
+                data_home: home,
+                name: object_name(target),
+            })
+            .await
+        {
+            lakespace_iceberg_write::clone::remove_written(&io, &written.written).await;
+            return Err(e);
+        }
+        let registered_as = if exists { &staged } else { &ident };
+        match writer
+            .catalog
+            .register_table(registered_as, written.metadata_location.clone())
+            .await
+        {
+            Ok(t) if t.metadata().uuid().to_string() == uuid => {}
+            Ok(_) => {
+                let _ = writer.catalog.drop_table(registered_as).await;
+                forget().await;
+                return Err(unavailable("register the clone"));
+            }
+            Err(e) => {
+                forget().await;
+                return Err(create_failed(target, &e));
+            }
+        }
+        if exists {
+            // OR REPLACE: the old table is dropped as DROP TABLE drops it,
+            // so UNDROP TABLE restores it; then the clone takes its name.
+            if let Err(e) = self.drop_table(target, false).await {
+                let _ = writer.catalog.drop_table(&staged).await;
+                forget().await;
+                return Err(e);
+            }
+            if writer.catalog.rename_table(&staged, &ident).await.is_err() {
+                let _ = writer.catalog.drop_table(&staged).await;
+                forget().await;
+                if self.undrop_table(target, target).await.is_err() {
+                    log::warn!(
+                        "table {target}: the replaced table could not be restored; UNDROP TABLE restores it"
+                    );
+                }
+                return Err(unavailable("replace the table"));
+            }
+        }
+        let definition = NewTable {
+            columns: vec![],
+            partition_by: vec![],
+            owner_role: new.owner_role.clone(),
+            comment: source_record.comment.clone(),
+            retention_days: source_record
+                .retention_days
+                .and_then(|d| u32::try_from(d).ok()),
+            primary_key: vec![],
+        };
+        let object_id = crate::lineage::new_target("create_table_clone").await?;
+        record_created(writer, target, &ident, &uuid, &definition, object_id).await
+    }
+
     async fn undrop_table(
         &self,
         table: &TableReference,
@@ -2634,29 +2833,15 @@ impl TableDdl for IcebergDdl {
         else {
             return Err(gone());
         };
-        let (Some(dropped_at), Some(location), Some(uuid)) = (
-            last.dropped_at,
-            last.metadata_location.clone(),
-            last.table_uuid.clone(),
-        ) else {
+        let (Some(location), Some(uuid)) =
+            (last.metadata_location.clone(), last.table_uuid.clone())
+        else {
             return Err(gone());
         };
         // A table without its own RETENTION keeps its schema's.
-        let retention = match last.retention_days {
-            Some(d) => Some(d),
-            None => match (table.catalog(), table.schema()) {
-                (Some(d), Some(s)) => writer
-                    .objects
-                    .schema(d, s)
-                    .await?
-                    .and_then(|s| s.retention_days),
-                _ => None,
-            },
-        };
-        let days = retention.map_or(DEFAULT_RETENTION_DAYS, |d| d.max(0) as u64);
-        let until = dropped_at + std::time::Duration::from_secs(days * 86_400);
-        if std::time::SystemTime::now() >= until {
-            return Err(gone());
+        match crate::clones::restorable_until(&writer.objects, &last).await? {
+            Some(until) if std::time::SystemTime::now() < until => {}
+            _ => return Err(gone()),
         }
         let taken = || {
             LakeSpaceError::new(
@@ -3004,6 +3189,171 @@ impl TableDdl for IcebergDdl {
         Ok(writer
             .grant_on_create(&recorded.id, new.owner_role.as_deref())
             .await)
+    }
+
+    async fn undrop_schema(&self, database: &str, schema: &str) -> LakeSpaceResult<()> {
+        let writer = self.database_writer(database)?;
+        let writer = &*writer;
+        let gone = || {
+            LakeSpaceError::new(
+                ErrorCode::ObjectNotFound,
+                format!("no dropped schema {database}.{schema} can be restored"),
+            )
+            .with_hint("a schema can be restored only within its RETENTION after DROP SCHEMA")
+        };
+        let taken = || {
+            LakeSpaceError::new(
+                ErrorCode::ObjectExists,
+                format!("schema {database}.{schema} already exists"),
+            )
+            .with_hint("drop or rename the schema that holds the name first")
+        };
+        let Some((record, members)) = writer.objects.dropped_schema(database, schema).await? else {
+            return Err(gone());
+        };
+        match crate::clones::restorable_until(&writer.objects, &record).await? {
+            Some(until) if std::time::SystemTime::now() < until => {}
+            _ => return Err(gone()),
+        }
+        let ns = NamespaceIdent::new(schema.to_owned());
+        match writer.catalog.namespace_exists(&ns).await {
+            Ok(false) => {}
+            Ok(true) => return Err(taken()),
+            Err(_) => return Err(unavailable("read the schema")),
+        }
+        // The schema's record first: it holds the name.
+        let restored = match writer
+            .objects
+            .undrop(&record.id, record.revision, None)
+            .await
+        {
+            Err(e) if e.code == ErrorCode::ObjectExists => return Err(taken()),
+            other => other?,
+        };
+        let mut properties = HashMap::new();
+        if let Some(owner) = &record.owner_role {
+            properties.insert(OWNER_PROPERTY.to_owned(), owner.clone());
+        }
+        if let Some(comment) = &record.comment {
+            properties.insert(COMMENT_PROPERTY.to_owned(), comment.clone());
+        }
+        if let Some(days) = record.retention_days {
+            properties.insert(RETENTION_PROPERTY.to_owned(), days.to_string());
+        }
+        let undo_schema = || async {
+            if writer
+                .objects
+                .drop_object(&restored.id, restored.revision, false, None)
+                .await
+                .is_err()
+            {
+                log::warn!("schema {database}.{schema}: a failed restore left its record live");
+            }
+        };
+        if writer
+            .catalog
+            .create_namespace(&ns, properties)
+            .await
+            .is_err()
+        {
+            undo_schema().await;
+            return Err(unavailable("restore the schema"));
+        }
+        // Each table: its record, then its last metadata file registered
+        // again. What was restored is taken out again when one fails.
+        let mut done: Vec<(lakespace_objects::Object, Option<TableIdent>)> = vec![];
+        let mut failed = None;
+        for o in members.iter().filter(|o| o.kind == Kind::Table) {
+            let (Some(location), Some(uuid)) = (o.metadata_location.clone(), o.table_uuid.clone())
+            else {
+                continue;
+            };
+            let ident = TableIdent::new(ns.clone(), o.name.name.clone());
+            let back = match writer.objects.undrop(&o.id, o.revision, None).await {
+                Ok(back) => back,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
+            match writer
+                .catalog
+                .register_table(&ident, location.clone())
+                .await
+            {
+                Ok(t) if t.metadata().uuid().to_string() == uuid => {
+                    done.push((back, Some(ident)));
+                }
+                other => {
+                    if other.is_ok() {
+                        let _ = writer.catalog.drop_table(&ident).await;
+                    }
+                    let _ = writer
+                        .objects
+                        .drop_object(&back.id, back.revision, false, Some(&location))
+                        .await;
+                    failed = Some(unavailable("restore the schema's tables"));
+                    break;
+                }
+            }
+        }
+        // Views read views: restore until no more can be.
+        if failed.is_none() {
+            let mut views: Vec<&lakespace_objects::Object> =
+                members.iter().filter(|o| o.kind == Kind::View).collect();
+            loop {
+                let mut left = vec![];
+                for v in views.iter().copied() {
+                    let ready = writer
+                        .objects
+                        .sources(&v.id)
+                        .await?
+                        .iter()
+                        .all(|s| s.dropped_at.is_none());
+                    if !ready {
+                        left.push(v);
+                        continue;
+                    }
+                    match writer.objects.undrop(&v.id, v.revision, None).await {
+                        Ok(back) => done.push((back, None)),
+                        // A view elsewhere whose name was taken since: it
+                        // stays dropped, as UNDROP VIEW would refuse it.
+                        Err(e) if e.code == ErrorCode::ObjectExists => {}
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if failed.is_some() || left.len() == views.len() {
+                    break;
+                }
+                views = left;
+            }
+        }
+        let Some(e) = failed else {
+            return Ok(());
+        };
+        for (o, ident) in done.iter().rev() {
+            if let Some(ident) = ident {
+                let _ = writer.catalog.drop_table(ident).await;
+            }
+            let location = members
+                .iter()
+                .find(|m| m.id == o.id)
+                .and_then(|m| m.metadata_location.clone());
+            if writer
+                .objects
+                .drop_object(&o.id, o.revision, false, location.as_deref())
+                .await
+                .is_err()
+            {
+                log::warn!("{}: a failed schema restore left its record live", o.name);
+            }
+        }
+        let _ = writer.catalog.drop_namespace(&ns).await;
+        undo_schema().await;
+        Err(e)
     }
 
     async fn drop_schema(

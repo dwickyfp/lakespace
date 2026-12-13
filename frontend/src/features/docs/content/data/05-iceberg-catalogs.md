@@ -51,7 +51,8 @@ SHOW DATABASES LIKE 'iceberg_demo';
 
 `DROP DATABASE` removes a database made with `CREATE DATABASE`, with its
 catalog. The role that created it can drop it. The worksheet asks you to
-confirm, and it cannot be undone.
+confirm. Within the retention of its schemas, `UNDROP DATABASE` brings it
+back; see [Protect and restore data](/docs/administration/backup-and-restore#bring-back-a-dropped-schema-or-database).
 
 ```sql no-run
 DROP DATABASE iceberg_demo CASCADE;
@@ -61,8 +62,9 @@ DROP DATABASE iceberg_demo CASCADE;
   view or other object is not dropped, and the message lists what it holds.
   A database with only empty schemas is dropped.
 - `CASCADE` drops every schema in it and everything in them, as
-  `DROP SCHEMA ... CASCADE` does. Dropped tables cannot be restored with
-  `UNDROP TABLE` after their database is gone.
+  `DROP SCHEMA ... CASCADE` does. `UNDROP DATABASE` restores them with the
+  database; `UNDROP TABLE` cannot restore a table while its database is
+  gone.
 - Permissions given on the database go with it. A database created later
   with the same name starts without them.
 - A database with a row access or masking policy defined in it, or attached

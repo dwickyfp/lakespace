@@ -36,7 +36,7 @@ drop_stmt    ::= DROP kind [ IF EXISTS ] object_name [ CASCADE | RESTRICT ]   --
 -- Default is RESTRICT for every kind: the drop fails while another object
 -- depends on it. CASCADE drops the dependents in the same metadata commit.
 
-undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- [v1] TABLE; other kinds [v1.x]
+undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- [v1] TABLE, SCHEMA, DATABASE; other kinds [v1.x]
 -- Restores the most recently dropped object of that name while it is inside
 -- its RETENTION window. The target name must be free.
 
@@ -62,12 +62,13 @@ There is no `OWNER` property. Ownership moves with `GRANT OWNERSHIP`
 -- [v1]
 create_database ::= CREATE [ OR REPLACE ] DATABASE [ IF NOT EXISTS ] database_name
                     [ FROM CONNECTION object_name ]      -- [v1.x] linked database
+                    [ CLONE database_name ]              -- refused in v1 (NSQL-DDL-016)
                     property*
 -- properties: COMMENT, RETENTION
 database_action ::= REFRESH [ SCHEMA identifier ]        -- [v1.x] linked database only
 
 create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
-                    [ CLONE schema_name [ time_travel ] ]  -- [P2]
+                    [ CLONE schema_name [ time_travel ] ]  -- [v1] (NSQL-DDL-030)
                     property*
 -- properties: COMMENT, RETENTION
 ```
@@ -103,16 +104,51 @@ create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
   `internal_catalog` it is `LAKESPACE_FEATURE_UNSUPPORTED` with a message
   that says so. `OR REPLACE` and properties are refused, and a new database
   holds schema `public`, owned by the creating role (NSQL-NAME-003; if it
-  cannot be made the statement leaves a notice and `CREATE SCHEMA` adds it). `DROP DATABASE` of a configured or internal database is
-  `LAKESPACE_FEATURE_UNSUPPORTED`; drop its schemas instead. `SHOW SCHEMAS`
+  cannot be made the statement leaves a notice and `CREATE SCHEMA` adds it).
+  `DROP DATABASE d [RESTRICT | CASCADE]` drops an internal database
+  (migration `0039_internal_database_drop.sql`); a configured database is
+  `LAKESPACE_FEATURE_UNSUPPORTED`. `SHOW SCHEMAS`
   lists a recorded schema to a role that owns it or holds `USAGE` on it,
   even while it holds no table.
-  `OR REPLACE`, `CLONE` and other properties on a schema are
+  `OR REPLACE` and other properties on a schema are
   `LAKESPACE_FEATURE_UNSUPPORTED`.
-- Known limits: `UNDROP SCHEMA` is a follow-up. After `DROP SCHEMA ...
-  CASCADE`, create the schema again, then `UNDROP TABLE` restores each
-  table within its retention; views dropped with them must be created
-  again.
+- `UNDROP SCHEMA s` (NSQL-DDL-032) restores the schema dropped last under
+  the name while it is inside its `RETENTION` (1 day without one), with its
+  owner, comment and retention, the tables its `DROP SCHEMA` dropped, and
+  the views (in it or elsewhere) that the drop removed with them. It needs
+  `CREATE` on the database. The schema's record comes back first, then its
+  namespace, then each table's record and last metadata file, then the
+  views in the order they read each other. If a step fails, what was
+  restored is dropped again. A live schema of the name is
+  `LAKESPACE_OBJECT_EXISTS`; `RENAME TO` is `LAKESPACE_FEATURE_UNSUPPORTED`.
+- `UNDROP DATABASE d` (NSQL-DDL-031) restores the internal database
+  dropped last under the name. `DROP DATABASE` notes when it began and its
+  last step moves the database's row to
+  `lakespace_engine.dropped_internal_databases` (migration
+  `0041_internal_database_undrop.sql`) instead of deleting it. `UNDROP`
+  makes the Polaris catalog again at the same folder, owned by the role
+  that created the database, grants that role `USAGE` and `CREATE SCHEMA`
+  again, and restores, as `UNDROP SCHEMA` does, each schema the drop
+  removed. It is restorable while one of those schemas is inside its
+  `RETENTION` (1 day for a database without schemas). It needs
+  `CREATE DATABASE` on the account. A served database of the name is
+  `LAKESPACE_OBJECT_EXISTS`; a schema made again since stays as it is and
+  is named in a notice. Grants other roles held on the database or its
+  objects by name are not restored.
+- `CREATE SCHEMA s2 CLONE s [AT | BEFORE (TIMESTAMP | OFFSET => ...)]`
+  (NSQL-DDL-030) clones every table of `s` as `CREATE TABLE ... CLONE`
+  does (§3), all as of the same instant, and makes each view of `s` again
+  in `s2` reading the clones of the tables and views it read in `s` (and
+  what it read elsewhere, unchanged). It needs `CREATE` on the database
+  and `SELECT` on each table and view. Streams, tasks and dynamic tables
+  are not cloned; a notice names them. `SNAPSHOT =>` names one table's
+  history and is `LAKESPACE_FEATURE_UNSUPPORTED`, as are a source in
+  another database and `OR REPLACE`. If any table cannot be cloned, `s2`
+  is dropped again.
+- `CREATE DATABASE ... CLONE` is `LAKESPACE_FEATURE_UNSUPPORTED`
+  (NSQL-DDL-016): a clone in another database would share the source's
+  folder across two catalogs, and the source's orphan sweep would stop
+  for as long as the clone lives. Clone its schemas instead.
 
 ## 3. Table `[v1]`
 
@@ -120,7 +156,7 @@ create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
 create_table ::= CREATE [ OR REPLACE ] TABLE [ IF NOT EXISTS ] object_name
                  ( '(' list(table_element) ')' [ table_clause* ] property* [ AS query ]
                  | table_clause* property* AS query
-                 | CLONE object_name [ time_travel ] property* )     -- CLONE: [P2]
+                 | CLONE object_name [ time_travel ] )               -- CLONE: [v1] (NSQL-DDL-029)
 
 table_element ::= column_def | table_constraint
 column_def    ::= column_name data_type [ column_option* ]
@@ -178,9 +214,50 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   length replaces the declaration in the same commit (every stored value
   fits); narrowing a column is `LAKESPACE_TYPE_MISMATCH`. Reads still
   return these columns as `INT` and `VARCHAR`.
-- `CLONE` is parsed and rejected with `LAKESPACE_FEATURE_UNSUPPORTED` and the hint
-  `use CREATE TABLE ... AS SELECT` until the object lifecycle gate OBJ-004
-  passes.
+- `CREATE [OR REPLACE] TABLE [IF NOT EXISTS] t CLONE s [AT | BEFORE (...)]`
+  (NSQL-DDL-029) is a zero-copy clone: `t` gets new metadata and no new
+  data. The manifests of the source snapshot (the current one, or the one
+  `AT` or `BEFORE` names, read with that snapshot's schema) are copied
+  under `t`'s own location with a new manifest list and metadata file;
+  the data files stay where they are. `t` records the source's data
+  folder as its `write.data.path`, so the catalog vends `t` credentials
+  for it and `t`'s own writes land there too. After the clone, `t` and `s`
+  change independently: neither sees the other's writes, and `t` keeps
+  reading after `DROP TABLE s`. `t` starts without history: one snapshot,
+  which keeps the source snapshot's ID and time, without a parent, and an
+  empty metadata log, statistics and change records; time travel on `t`
+  to before that snapshot is `LAKESPACE_SNAPSHOT_EXPIRED`.
+  - Who: `SELECT` on `s` and `CREATE` on `t`'s schema; `OR REPLACE` also
+    needs `OWNERSHIP` of the table it replaces, which is dropped as
+    `DROP TABLE` drops it (restorable with `UNDROP TABLE`). `t` is owned
+    by the creating role and copies `s`'s comment and retention; grants on
+    `s` are not copied.
+  - Refused, creating nothing: a table with a row access or masking
+    policy (the policies follow the table's name, so `t` would be read
+    without them; use `CREATE TABLE ... AS SELECT`), a view (clone its
+    schema), a property list, a target in another database, a dynamic
+    table, and a source with a live file outside its data folder.
+  - Files: the tables sharing a data folder are one share group, recorded
+    in `lakespace_engine.table_clones` (migration `0040_table_clones.sql`)
+    before the clone is registered. Snapshot expiry removes metadata only,
+    and the orphan sweep of the table that owns the folder keeps every
+    file any live member references, with its pins and in-flight writes. A
+    member in another database, a member the sweep cannot read, and a
+    dropped member still inside its retention stop the sweep before it
+    deletes anything. A member past its retention no longer counts.
+  - Catalog: Polaris allows a table location outside the namespace
+    folder and a data folder another table owns only with
+    `polaris.config.allow.unstructured.table.location` and
+    `polaris.config.allow.overlapping.table.location` set on the catalog.
+    The bootstraps set both on the lake catalog and every internal
+    database's catalog (an existing catalog is updated in place). Only the
+    gateway's writer principal creates tables and sets their locations,
+    always at a folder of their own (`<name>_<uuid>`).
+  - The clone is made through a placeholder table at the clone's
+    location, whose `write.data.path` is the source's folder: its vended
+    credentials write the clone's metadata. The placeholder is dropped
+    (its files kept) and the clone registered from its metadata file. A
+    failure removes what was written and the lineage row.
 - There is no `TRANSIENT`, `TEMPORARY` or `ICEBERG` table kind in v1.
 - Implemented now (ADR-002 "Table DDL"): the column, `NOT NULL`, `COMMENT`
   and `PARTITION BY` forms of `CREATE TABLE` with the `COMMENT` and

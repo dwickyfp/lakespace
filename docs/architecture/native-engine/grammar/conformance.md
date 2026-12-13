@@ -52,7 +52,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-013 | v1 | `ADD COLUMN ... DEFAULT` sets `initial-default`; old rows read the default |
 | NSQL-DDL-014 | v1 | `RENAME COLUMN` keeps the field ID and existing data |
 | NSQL-DDL-015 | v1 | `CREATE TABLE ... AS SELECT` commits table and data together |
-| NSQL-DDL-016 | v1 | `CLONE` is parsed and rejected with `LAKESPACE_FEATURE_UNSUPPORTED` and the CTAS hint |
+| NSQL-DDL-016 | v1 | `CREATE DATABASE ... CLONE` is parsed and refused with `LAKESPACE_FEATURE_UNSUPPORTED` before anything is made; the hint names schema and table clones |
 | NSQL-DDL-017 | v1 | `CREATE OR ALTER` is rejected, never run as a plain `CREATE` |
 | NSQL-DDL-018 | v1 | `COMMENT ON` is a syntax error with the hint `use SET COMMENT =` |
 | NSQL-DDL-019 | v1 | A view whose source changes type is marked invalid, not silently retyped |
@@ -65,6 +65,10 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-026 | v1 | `DEFAULT expr` in `CREATE TABLE` sets the column's `write-default`; `INSERT` gives it to a column left out or written `DEFAULT`, and `UPDATE ... SET c = DEFAULT` writes it; a non-constant default or one with `AS query` creates nothing |
 | NSQL-DDL-027 | v1 | `ALTER TABLE t RENAME TO u` keeps the table's object ID, owner, grants and data in its schema; it needs OWNERSHIP, and a taken name, another schema, a view or dynamic table that reads it, or an attached row access or masking policy changes nothing |
 | NSQL-DDL-028 | v1 | `ALTER TABLE ... ADD COLUMN c T NOT NULL DEFAULT v` adds a required column whose initial default the rows already written read; `NOT NULL` without a `DEFAULT` (or with `DEFAULT NULL`) is `LAKESPACE_FEATURE_UNSUPPORTED` |
+| NSQL-DDL-029 | v1 | `CREATE [OR REPLACE] TABLE t CLONE s [AT \| BEFORE (...)]` makes `t` from the data files of `s` (as of the point) without copying them: `t` reads what `s` read, then the two change independently; `t` survives `DROP TABLE s`, and expiring or sweeping `s` keeps every file `t` references. It needs SELECT on `s` and CREATE on the schema; the creating role owns `t`; a table with a row access or masking policy, a view, a properties list and another database are refused, creating nothing |
+| NSQL-DDL-030 | v1 | `CREATE SCHEMA s2 CLONE s [AT \| BEFORE (TIMESTAMP \| OFFSET => ...)]` clones every table of `s` and makes each view again reading the clones of its sources; streams, tasks, dynamic tables and other objects are named in a notice; a failure drops `s2` again; `SNAPSHOT =>` is refused |
+| NSQL-DDL-031 | v1 | `UNDROP DATABASE d` makes the internal database dropped last under the name again, owned by the role that created it, with the schemas, tables and views its drop removed, while one of its schemas is inside its retention; a taken name or a database past retention restores nothing |
+| NSQL-DDL-032 | v1 | `UNDROP SCHEMA s` restores the schema dropped last under the name with the tables and views its `DROP SCHEMA` removed, within the schema's retention; a taken name restores nothing, and a failure part way takes back what it restored |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 

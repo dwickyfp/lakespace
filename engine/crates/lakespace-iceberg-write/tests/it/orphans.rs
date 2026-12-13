@@ -281,7 +281,7 @@ async fn orphan_sweep_deletes_only_unreferenced_files() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     // Default grace: everything is young.
-    let r = remove_orphans(&m, &pins, &table, &OrphanOptions::default())
+    let r = remove_orphans(&m, &pins, None, &table, &OrphanOptions::default())
         .await
         .unwrap();
     assert!(r.candidates.is_empty() && r.too_young > 0, "{r:?}");
@@ -294,6 +294,7 @@ async fn orphan_sweep_deletes_only_unreferenced_files() {
     let dry = remove_orphans(
         &m,
         &pins,
+        None,
         &table,
         &OrphanOptions {
             dry_run: true,
@@ -314,6 +315,7 @@ async fn orphan_sweep_deletes_only_unreferenced_files() {
     let e = remove_orphans(
         &m,
         &pins,
+        None,
         &table,
         &OrphanOptions {
             max_delete_files: 1,
@@ -327,7 +329,7 @@ async fn orphan_sweep_deletes_only_unreferenced_files() {
 
     // The sweep.
     let refs_before = referenced(&c.load(&ident).await.unwrap()).await;
-    let r = remove_orphans(&m, &pins, &table, &now).await.unwrap();
+    let r = remove_orphans(&m, &pins, None, &table, &now).await.unwrap();
     assert!(r.failed.is_empty(), "{r:?}");
     let deleted: BTreeSet<String> = r.deleted.iter().cloned().collect();
     assert_eq!(deleted, dry.candidates.iter().cloned().collect(), "{r:?}");
@@ -383,7 +385,7 @@ async fn orphan_sweep_deletes_only_unreferenced_files() {
     .unwrap();
     assert!(re.expired.contains(&s[1]), "{re:?}");
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let r2 = remove_orphans(&m, &pins, &table, &now).await.unwrap();
+    let r2 = remove_orphans(&m, &pins, None, &table, &now).await.unwrap();
     assert!(r2.deleted.contains(&rewritten[0]), "{r2:?}");
     assert!(r2.deleted.contains(&s2_list), "{r2:?}");
     assert!(!exists(&m, &table, &rewritten[0]).await);
@@ -524,7 +526,7 @@ async fn orphan_sweep_stays_inside_its_own_table_location() {
         grace: Duration::ZERO,
         ..Default::default()
     };
-    let r = remove_orphans(&m, &pins, &table, &now).await.unwrap();
+    let r = remove_orphans(&m, &pins, None, &table, &now).await.unwrap();
     // The listing holds this table's objects only: its files and its orphan.
     assert_eq!(r.listed_files, ours.len() + 1, "{r:?}");
     let twin_dir = format!("{there}/");

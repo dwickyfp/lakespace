@@ -17,6 +17,7 @@
 
 pub mod ai_functions;
 mod asof;
+mod clones;
 pub mod cluster;
 pub mod connections;
 mod context;
@@ -1686,6 +1687,12 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
+            Statement::Create(c) if clones::clone_of(&c.body).is_some() => {
+                self.create_clone(c, params)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(Output::Done)
+            }
             Statement::Create(c)
                 if matches!(
                     c.body,
@@ -3015,6 +3022,12 @@ impl LakeSpaceSession {
     /// `UNDROP TABLE t [RENAME TO u]`, after a `CREATE` privilege check on
     /// the schema it restores into.
     async fn undrop(&self, u: &crate::ast::Undrop) -> Result<()> {
+        if u.kind == crate::ast::ObjectKind::Schema {
+            return self.undrop_schema(u).await;
+        }
+        if u.kind == crate::ast::ObjectKind::Database {
+            return self.undrop_database(u).await;
+        }
         if u.kind != crate::ast::ObjectKind::Table {
             return Err(LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,

@@ -129,6 +129,7 @@ async fn maintenance_service_end_to_end() {
             scheduler: scheduler.clone(),
             pool: pool.clone(),
             streams: None,
+            shared: None,
         }
     };
     let m = service(vec![]).await;

@@ -315,6 +315,25 @@ def update_lake_endpoints(catalog: dict, put) -> None:
             print(f"polaris: updated {field} from {OLD_LAKE_ENDPOINT} to {LAKE_ENDPOINT}")
 
 
+# Zero-copy clones (grammar/ddl.md §3): a clone's table location is its own
+# and its data folder is its source's. Polaris allows that only with these
+# catalog settings. Only the gateway's writer principal creates tables and
+# sets their locations, which is the isolation Polaris asks for outside it.
+CLONE_PROPERTIES = {
+    "polaris.config.allow.unstructured.table.location": "true",
+    "polaris.config.allow.overlapping.table.location": "true",
+}
+
+
+def update_clone_properties(catalog: dict, put) -> None:
+    properties = catalog.get("properties") or {}
+    if all(properties.get(k) == v for k, v in CLONE_PROPERTIES.items()):
+        return
+    put({"currentEntityVersion": catalog["entityVersion"],
+         "properties": properties | CLONE_PROPERTIES})
+    print("polaris: the catalog allows zero-copy clones")
+
+
 def polaris(api: str, warehouse: str, lake_endpoint: str) -> tuple[str, dict[str, str]]:
     """The catalog and the engine principals: the catalog's name and
     ``client_id:client_secret`` by principal name."""
@@ -352,12 +371,14 @@ def polaris(api: str, warehouse: str, lake_endpoint: str) -> tuple[str, dict[str
     if status == 404:
         call("POST", f"{management}/catalogs", token=bearer, body={"catalog": {
             "name": catalog, "type": "INTERNAL",
-            "properties": {"default-base-location": warehouse},
+            "properties": {"default-base-location": warehouse, **CLONE_PROPERTIES},
             "storageConfigInfo": {**storage_config(lake_endpoint),
                                   "allowedLocations": [warehouse]}}})
 
     else:
-        update_lake_endpoints(existing, lambda body: call("PUT", catalog_path, body, token=bearer))
+        put = lambda body: call("PUT", catalog_path, body, token=bearer)  # noqa: E731
+        update_lake_endpoints(existing, put)
+        update_clone_properties(call("GET", catalog_path, token=bearer)[1], put)
 
     saved_path = STATE / "principals.json"
     saved: dict[str, str] = json.loads(saved_path.read_text()) if saved_path.exists() else {}

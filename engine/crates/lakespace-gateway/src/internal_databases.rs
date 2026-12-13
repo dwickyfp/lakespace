@@ -35,7 +35,7 @@ use datafusion::catalog::CatalogProvider;
 use lakespace_iceberg::{AddedProfiles, StorageProfiles};
 use lakespace_policy::ownership::OwnershipStore;
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
-use lakespace_sql::plan::internal::InternalDatabases;
+use lakespace_sql::plan::internal::{InternalDatabases, UndroppedDatabase};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
@@ -74,6 +74,10 @@ pub struct InternalCatalog {
     template: Template,
     client: Mutex<Client>,
     table: String,
+    /// Dropped internal databases, which UNDROP DATABASE restores.
+    dropped_table: String,
+    /// The object records, which say what a database's drop removed.
+    objects_table: String,
     served: Sources,
     names: std::sync::RwLock<Vec<String>>,
     /// Internal databases this process stopped serving and serves no more.
@@ -185,6 +189,8 @@ impl InternalCatalog {
             },
             client: Mutex::new(client),
             table: "lakespace_engine.internal_databases".to_owned(),
+            dropped_table: "lakespace_engine.dropped_internal_databases".to_owned(),
+            objects_table: "lakespace_engine.engine_objects".to_owned(),
             served,
             names: std::sync::RwLock::new(vec![]),
             dropped: std::sync::RwLock::new(std::collections::BTreeSet::new()),
@@ -247,6 +253,10 @@ impl InternalCatalog {
             }
             if self.serve(&name, &warehouse).await.is_err() {
                 log::warn!("internal database {name} cannot be served yet");
+            } else if self.allow_clones(&warehouse).await.is_err() {
+                // A catalog made before clones: CREATE ... CLONE in it is
+                // refused until this succeeds at a later start.
+                log::warn!("internal database {name}: its catalog does not take clones yet");
             }
         }
         let served = self.names.read().map(|n| n.clone()).unwrap_or_default();
@@ -379,7 +389,7 @@ impl InternalCatalog {
             json!({"catalog": {
                 "name": warehouse,
                 "type": "INTERNAL",
-                "properties": {"default-base-location": location},
+                "properties": clone_properties(json!({"default-base-location": location})),
                 "storageConfigInfo": storage,
             }}),
             &token,
@@ -415,6 +425,39 @@ impl InternalCatalog {
             .await?;
         }
         Ok(())
+    }
+
+    /// Sets [`CLONE_PROPERTIES`] on the catalog `warehouse` when one is
+    /// missing (a catalog made before clones).
+    async fn allow_clones(&self, warehouse: &str) -> Result<()> {
+        let token = self.admin_token().await?;
+        let path = format!("/catalogs/{warehouse}");
+        let url = format!("{}{path}", self.settings.management_uri);
+        let current: Value = self
+            .request(reqwest::Method::GET, &url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| unavailable("read the database's catalog"))?
+            .json()
+            .await
+            .map_err(|_| unavailable("read the database's catalog"))?;
+        let properties = current
+            .get("properties")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let wanted = clone_properties(properties.clone());
+        if wanted == properties {
+            return Ok(());
+        }
+        self.management(
+            reqwest::Method::PUT,
+            &path,
+            json!({"currentEntityVersion": current.get("entityVersion"), "properties": wanted}),
+            &token,
+        )
+        .await
     }
 
     fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
@@ -522,6 +565,25 @@ impl InternalCatalog {
 }
 
 /// `application/x-www-form-urlencoded` encoding of one value.
+/// The catalog settings zero-copy clones need (grammar/ddl.md §3): a
+/// clone's location is its own and its data folder its source's. Only the
+/// gateway's writer principal creates tables and sets their locations, the
+/// isolation Polaris asks for outside it.
+const CLONE_PROPERTIES: [(&str, &str); 2] = [
+    ("polaris.config.allow.unstructured.table.location", "true"),
+    ("polaris.config.allow.overlapping.table.location", "true"),
+];
+
+/// `properties` with [`CLONE_PROPERTIES`] set.
+fn clone_properties(mut properties: Value) -> Value {
+    if let Some(map) = properties.as_object_mut() {
+        for (k, v) in CLONE_PROPERTIES {
+            map.insert(k.to_owned(), json!(v));
+        }
+    }
+    properties
+}
+
 fn form_value(value: &str) -> String {
     value
         .bytes()
@@ -592,8 +654,8 @@ impl InternalDatabases for InternalCatalog {
     async fn begin_drop(&self, database: &str) -> Result<()> {
         let _one = self.creating.lock().await;
         let sql = format!(
-            "UPDATE {} SET state = 'dropping' WHERE database_name = $1 \
-             AND state IN ('ready', 'dropping') RETURNING state",
+            "UPDATE {} SET state = 'dropping', drop_started_at = coalesce(drop_started_at, now()) \
+             WHERE database_name = $1 AND state IN ('ready', 'dropping') RETURNING state",
             self.table
         );
         let marked = self
@@ -614,6 +676,107 @@ impl InternalDatabases for InternalCatalog {
         ))
     }
 
+    async fn undrop(&self, database: &str) -> Result<UndroppedDatabase> {
+        let _one = self.creating.lock().await;
+        let gone = || {
+            LakeSpaceError::new(
+                ErrorCode::ObjectNotFound,
+                format!("no dropped database {database} can be restored"),
+            )
+            .with_hint(
+                "a database can be restored only within its schemas' RETENTION after DROP DATABASE",
+            )
+        };
+        if self.is_internal(database) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ObjectExists,
+                format!("database {database} already exists"),
+            ));
+        }
+        // The drop last finished under the name, and the schemas it dropped:
+        // the latest schema record of each name dropped while it ran.
+        let last = format!(
+            "SELECT drop_id::text, owner_role, drop_started_at, dropped_at FROM {} \
+             WHERE database_name = $1 ORDER BY dropped_at DESC LIMIT 1",
+            self.dropped_table
+        );
+        let schemas = format!(
+            "SELECT DISTINCT ON (schema_name) schema_name, \
+             dropped_at + make_interval(days => coalesce(retention_days, $4)) > now() \
+             FROM {} WHERE database_name = $1 AND kind = 'schema' AND object_name = schema_name \
+             AND dropped_at BETWEEN $2 AND $3 ORDER BY schema_name, dropped_at DESC",
+            self.objects_table
+        );
+        let default_days = crate::iceberg_source::DEFAULT_RETENTION_DAYS as i32;
+        let (drop_id, owner, restorable) = {
+            let client = self.client.lock().await;
+            let Some(row) = client
+                .query_opt(&last, &[&database])
+                .await
+                .map_err(|_| unavailable("read the dropped databases"))?
+            else {
+                return Err(gone());
+            };
+            let drop_id: String = row.get(0);
+            let owner: String = row.get(1);
+            let (from, to): (std::time::SystemTime, std::time::SystemTime) =
+                (row.get(2), row.get(3));
+            let rows = client
+                .query(&schemas, &[&database, &from, &to, &default_days])
+                .await
+                .map_err(|_| unavailable("read the dropped schemas"))?;
+            let restorable: Vec<(String, bool)> =
+                rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+            // A database without schemas keeps the default retention.
+            let keeps = if restorable.is_empty() {
+                to + Duration::from_secs(crate::iceberg_source::DEFAULT_RETENTION_DAYS * 86_400)
+                    > std::time::SystemTime::now()
+            } else {
+                restorable.iter().any(|(_, r)| *r)
+            };
+            if !keeps {
+                return Err(gone());
+            }
+            (drop_id, owner, restorable)
+        };
+        let warehouse = format!("{}{database}", self.settings.catalog_prefix);
+        if let Err(e) = self.claim(database, &warehouse, &owner).await {
+            if e.code == ErrorCode::ObjectExists {
+                self.refresh().await;
+            }
+            return Err(e);
+        }
+        self.make_catalog(database, &warehouse).await?;
+        self.serve(database, &warehouse).await?;
+        self.ready(database).await?;
+        self.record_owner(database, &owner);
+        if let Ok(mut dropped) = self.dropped.write() {
+            dropped.remove(database);
+        }
+        let forget = format!(
+            "DELETE FROM {} WHERE drop_id = $1::text::uuid",
+            self.dropped_table
+        );
+        if self
+            .client
+            .lock()
+            .await
+            .execute(&forget, &[&drop_id])
+            .await
+            .is_err()
+        {
+            log::warn!("database {database}: restored, but its dropped record stays");
+        }
+        Ok(UndroppedDatabase {
+            owner_role: owner,
+            schemas: restorable
+                .into_iter()
+                .filter(|(_, r)| *r)
+                .map(|(s, _)| s)
+                .collect(),
+        })
+    }
+
     async fn finish_drop(&self, database: &str) -> Result<()> {
         let _one = self.creating.lock().await;
         let Some(warehouse) = self.dropping(database).await? else {
@@ -631,9 +794,14 @@ impl InternalDatabases for InternalCatalog {
         }
         self.remove(&format!("/catalogs/{warehouse}"), &token)
             .await?;
+        // The row moves to the dropped databases in one statement: UNDROP
+        // DATABASE restores it from there.
         let sql = format!(
-            "DELETE FROM {} WHERE database_name = $1 AND state = 'dropping'",
-            self.table
+            "WITH gone AS (DELETE FROM {} WHERE database_name = $1 AND state = 'dropping' \
+             RETURNING database_name, owner_role, created_at, drop_started_at) \
+             INSERT INTO {} (database_name, owner_role, created_at, drop_started_at) \
+             SELECT database_name, owner_role, created_at, coalesce(drop_started_at, now()) FROM gone",
+            self.table, self.dropped_table
         );
         self.client
             .lock()
@@ -649,6 +817,21 @@ impl InternalDatabases for InternalCatalog {
 #[cfg(test)]
 mod tests {
     use super::form_value;
+
+    #[test]
+    fn catalogs_allow_clones_and_keep_their_properties() {
+        let set = super::clone_properties(serde_json::json!({"default-base-location": "s3://b/d"}));
+        assert_eq!(set["default-base-location"], "s3://b/d");
+        assert_eq!(
+            set["polaris.config.allow.overlapping.table.location"],
+            "true"
+        );
+        assert_eq!(
+            set["polaris.config.allow.unstructured.table.location"],
+            "true"
+        );
+        assert_eq!(super::clone_properties(set.clone()), set);
+    }
 
     #[test]
     fn form_values_are_percent_encoded() {

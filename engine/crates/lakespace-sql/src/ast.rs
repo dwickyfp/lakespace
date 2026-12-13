@@ -479,10 +479,11 @@ impl Create {
 pub enum CreateBody {
     Database {
         from_connection: Option<ObjectName>,
+        clone: Option<CloneSource>,
         properties: Vec<Property>,
     },
     Schema {
-        clone: Option<ObjectName>,
+        clone: Option<CloneSource>,
         properties: Vec<Property>,
     },
     Table(CreateTable),
@@ -602,8 +603,27 @@ pub struct CreateTable {
     pub cluster_by: Vec<Ident>,
     pub properties: Vec<Property>,
     pub as_query: Option<Box<Query>>,
-    /// `CLONE source [AT (...)]`: phase 2, rejected by the validator.
-    pub clone: Option<(ObjectName, Option<Point>)>,
+    /// `CLONE source [AT | BEFORE (...)]` (NSQL-DDL-029).
+    pub clone: Option<CloneSource>,
+}
+
+/// `CLONE source [AT | BEFORE (point)]` of a `CREATE DATABASE | SCHEMA |
+/// TABLE`: a zero-copy copy of `source` as it is, or as it was at `point`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloneSource {
+    pub source: ObjectName,
+    /// The point, and whether it is `BEFORE` it.
+    pub at: Option<(bool, Point)>,
+}
+
+impl fmt::Display for CloneSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " CLONE {}", self.source)?;
+        if let Some((before, point)) = &self.at {
+            write!(f, " {} ({point})", if *before { "BEFORE" } else { "AT" })?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1453,25 +1473,26 @@ impl fmt::Display for Create {
         match &self.body {
             CreateBody::Database {
                 from_connection,
+                clone,
                 properties,
             } => {
                 if let Some(c) = from_connection {
                     write!(f, " FROM CONNECTION {c}")?;
                 }
+                if let Some(c) = clone {
+                    write!(f, "{c}")?;
+                }
                 props(f, properties)
             }
             CreateBody::Schema { clone, properties } => {
                 if let Some(c) = clone {
-                    write!(f, " CLONE {c}")?;
+                    write!(f, "{c}")?;
                 }
                 props(f, properties)
             }
             CreateBody::Table(t) => {
-                if let Some((source, point)) = &t.clone {
-                    write!(f, " CLONE {source}")?;
-                    if let Some(p) = point {
-                        write!(f, " AT ({p})")?;
-                    }
+                if let Some(c) = &t.clone {
+                    write!(f, "{c}")?;
                     return props(f, &t.properties);
                 }
                 if !t.columns.is_empty() || t.primary_key.is_some() {

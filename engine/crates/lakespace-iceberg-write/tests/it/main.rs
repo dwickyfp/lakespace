@@ -10,6 +10,7 @@ mod alter;
 mod ballista_scaling;
 mod changes;
 mod chaos;
+mod clones;
 mod clustering;
 mod commit_gate;
 mod commit_gate_contention;

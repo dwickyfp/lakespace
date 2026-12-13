@@ -247,6 +247,14 @@ impl Validator<'_> {
         }
     }
 
+    /// A `CLONE ... AT | BEFORE (TIMESTAMP => e)` checks `e` as a query does.
+    fn clone_point(&mut self, clone: Option<&crate::ast::CloneSource>) -> Result<()> {
+        match clone.and_then(|c| c.at.as_ref()) {
+            Some((_, Point::Timestamp(e))) => self.expr(e),
+            _ => Ok(()),
+        }
+    }
+
     fn create(&mut self, c: &Create) -> Result<()> {
         match &c.body {
             CreateBody::Table(t) => {
@@ -256,7 +264,12 @@ impl Validator<'_> {
                 if let Some(q) = &t.as_query {
                     self.query(q)?;
                 }
-                Ok(())
+                self.clone_point(t.clone.as_ref())
+            }
+            CreateBody::Database { clone, .. } | CreateBody::Schema { clone, .. }
+                if clone.is_some() =>
+            {
+                self.clone_point(clone.as_ref())
             }
             CreateBody::View { query, .. } | CreateBody::Model { query, .. } => self.query(query),
             CreateBody::DynamicTable(d) => self.query(&d.query),

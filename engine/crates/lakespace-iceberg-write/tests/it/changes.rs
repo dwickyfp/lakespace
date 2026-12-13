@@ -513,6 +513,7 @@ async fn tracked_tables_publish_exact_changes() {
     let orphans = remove_orphans(
         &m,
         &pins,
+        None,
         &table,
         &OrphanOptions {
             grace: Duration::ZERO,

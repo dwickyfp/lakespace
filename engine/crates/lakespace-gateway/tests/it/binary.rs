@@ -3850,7 +3850,8 @@ mod iceberg_stack {
     /// the namespace and records owner, comment and retention; DROP SCHEMA
     /// is RESTRICT by default, and CASCADE drops the schema's table and the
     /// view elsewhere that reads it in one commit, keeping the table's
-    /// metadata file so UNDROP TABLE restores it once the schema is back.
+    /// metadata file: UNDROP SCHEMA restores all three, and UNDROP TABLE
+    /// restores the table into a schema made again under the name.
     async fn schemas(
         cy: &mut FlightSqlServiceClient<Channel>,
         bob: &mut FlightSqlServiceClient<Channel>,
@@ -3961,18 +3962,303 @@ mod iceberg_stack {
             "LAKESPACE_OBJECT_NOT_FOUND"
         );
 
-        // UNDROP SCHEMA is not served: make the schema again, then restore
-        // the table within the schema's retention.
+        // NSQL-DDL-032: UNDROP SCHEMA restores the schema with its owner,
+        // comment and retention, its table and the view elsewhere that read
+        // the table; a role without CREATE on the database may not.
+        let undrop = format!("undrop schema lake.{sch}");
+        assert_eq!(
+            lakespace_code(bob, &undrop).await,
+            "LAKESPACE_PERMISSION_DENIED"
+        );
+        assert!(!writer.namespace_exists(&ns).await.unwrap());
+        assert_eq!(warning(cy, &undrop).await, None);
+        assert!(writer.namespace_exists(&ns).await.unwrap());
+        let rec = objects.schema("lake", sch).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                rec.owner_role.as_deref(),
+                rec.comment.as_deref(),
+                rec.retention_days
+            ),
+            (Some("builder"), Some("scratch"), Some(2))
+        );
+        assert_eq!(
+            objects
+                .get(&ObjectName::new("lake", sch, "a"))
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            table_id
+        );
+        assert_eq!(
+            query(cy, &format!("select count(*) from {a}")).await,
+            Ok(vec!["0".into()])
+        );
+        assert_eq!(
+            query(cy, &format!("select count(*) from {sv}")).await,
+            Ok(vec!["0".into()])
+        );
+        // The name is taken now.
+        assert_eq!(lakespace_code(cy, &undrop).await, "LAKESPACE_OBJECT_EXISTS");
+        // Dropped again, a schema made under the name holds it: UNDROP
+        // SCHEMA refuses, and UNDROP TABLE restores the table into it.
+        query(cy, &format!("{drop} cascade")).await.unwrap();
         query(cy, &format!("create schema lake.{sch}"))
             .await
             .unwrap();
+        assert_eq!(lakespace_code(cy, &undrop).await, "LAKESPACE_OBJECT_EXISTS");
         query(cy, &format!("undrop table {a}")).await.unwrap();
         assert_eq!(
             query(cy, &format!("select count(*) from {a}")).await,
             Ok(vec!["0".into()])
         );
+
+        // NSQL-DDL-030: CREATE SCHEMA ... CLONE clones the table and makes
+        // the view in the schema again, reading the clone; the copy then
+        // changes on its own.
+        query(cy, &format!("insert into {a} values (5)"))
+            .await
+            .unwrap();
+        query(
+            cy,
+            &format!("create view lake.{sch}.va as select id from {a}"),
+        )
+        .await
+        .unwrap();
+        let copy = format!("lake.{sch}_c");
+        let clone = format!("create schema {copy} clone lake.{sch}");
+        assert_eq!(
+            lakespace_code(bob, &clone).await,
+            "LAKESPACE_PERMISSION_DENIED"
+        );
+        query(cy, &clone).await.unwrap();
+        assert_eq!(
+            query(cy, &format!("select id from {copy}.va")).await,
+            Ok(vec!["5".into()])
+        );
+        query(cy, &format!("insert into {copy}.a values (6)"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &format!("select count(*) from {copy}.va")).await,
+            Ok(vec!["2".into()])
+        );
+        assert_eq!(
+            query(cy, &format!("select count(*) from lake.{sch}.va")).await,
+            Ok(vec!["1".into()])
+        );
+        let copied = writer
+            .load_table(
+                &::iceberg::TableIdent::from_strs([format!("{sch}_c").as_str(), "a"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let original = writer
+            .load_table(&::iceberg::TableIdent::from_strs([sch, "a"]).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            lakespace_iceberg_write::clone::data_home(copied.metadata()),
+            lakespace_iceberg_write::clone::data_home(original.metadata())
+        );
+        query(cy, &format!("drop schema {copy} cascade"))
+            .await
+            .unwrap();
         query(cy, &format!("{drop} cascade")).await.unwrap();
         assert!(!writer.namespace_exists(&ns).await.unwrap());
+    }
+
+    /// NSQL-DDL-029: zero-copy clones through the gateway as `cy` (role
+    /// builder). `bob` may not read the source and makes nothing. The
+    /// clone reads the source's rows from the source's data folder (its
+    /// `write.data.path`) at a location of its own, is recorded in the
+    /// clone lineage and owned by builder; each side then changes on its
+    /// own. A clone at an earlier snapshot reads that snapshot; a clone of
+    /// a clone shares the same folder; a taken name is refused, and
+    /// `OR REPLACE` drops the old table restorably. The source's share group
+    /// names every live clone; a dropped one that can still be restored
+    /// stops the source's sweep. The clones read on after the source is
+    /// dropped, and the source restores with its own rows.
+    async fn clones(
+        cy: &mut FlightSqlServiceClient<Channel>,
+        bob: &mut FlightSqlServiceClient<Channel>,
+        writer: &iceberg_catalog_rest::RestCatalog,
+        objects: &ObjectCatalog,
+        engine_db: &str,
+        m: &str,
+    ) {
+        use lakespace_iceberg_write::clone::{DATA_PATH, data_home};
+        use lakespace_iceberg_write::orphan::SharedFiles;
+        cy.handshake("cy", "cy-pw").await.unwrap();
+        let ident = |t: &str| {
+            ::iceberg::TableIdent::from_strs([WRITE_NS, t.rsplit('.').next().unwrap()]).unwrap()
+        };
+        let (cs, cc, cs1, ccc) = (
+            format!("{m}_cs"),
+            format!("{m}_cc"),
+            format!("{m}_cs1"),
+            format!("{m}_ccc"),
+        );
+        let ids = |t: &str| format!("select id from {t} order by id");
+        query(
+            cy,
+            &format!("create table {cs} (id BIGINT, note VARCHAR) comment = 'source'"),
+        )
+        .await
+        .unwrap();
+        query(
+            cy,
+            &format!("insert into {cs} values (1, 'a'), (2, 'b'), (3, 'c')"),
+        )
+        .await
+        .unwrap();
+        let first = writer
+            .load_table(&ident(&cs))
+            .await
+            .unwrap()
+            .metadata()
+            .current_snapshot_id()
+            .unwrap();
+
+        let clone = format!("create table {cc} clone {cs}");
+        assert_eq!(
+            lakespace_code(bob, &clone).await,
+            "LAKESPACE_PERMISSION_DENIED"
+        );
+        assert!(!writer.table_exists(&ident(&cc)).await.unwrap());
+        assert_eq!(warning(cy, &clone).await, None);
+        assert_eq!(
+            query(cy, &ids(&cc)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into()])
+        );
+        let source = writer.load_table(&ident(&cs)).await.unwrap();
+        let cloned = writer.load_table(&ident(&cc)).await.unwrap();
+        let home = data_home(source.metadata());
+        assert_eq!(cloned.metadata().properties().get(DATA_PATH), Some(&home));
+        assert_ne!(cloned.metadata().location(), source.metadata().location());
+        assert_ne!(cloned.metadata().uuid(), source.metadata().uuid());
+        assert_eq!(cloned.metadata().current_snapshot_id(), Some(first));
+        let record = objects
+            .get(&ObjectName::new(
+                "lake",
+                WRITE_NS,
+                &cc[cc.rfind('.').unwrap() + 1..],
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (record.owner_role.as_deref(), record.comment.as_deref()),
+            (Some("builder"), Some("source"))
+        );
+        assert_eq!(
+            record.table_uuid.as_deref(),
+            Some(cloned.metadata().uuid().to_string().as_str())
+        );
+
+        // Each side changes on its own.
+        query(cy, &format!("insert into {cc} values (100, 'clone')"))
+            .await
+            .unwrap();
+        query(cy, &format!("insert into {cs} values (200, 'source')"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &ids(&cc)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "100".into()])
+        );
+        assert_eq!(
+            query(cy, &ids(&cs)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "200".into()])
+        );
+
+        // As of an earlier snapshot, and a clone of a clone.
+        query(
+            cy,
+            &format!("create table {cs1} clone {cs} at (snapshot => {first})"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            query(cy, &ids(&cs1)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into()])
+        );
+        query(cy, &format!("create table {ccc} clone {cc}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &ids(&ccc)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "100".into()])
+        );
+        let twice = writer.load_table(&ident(&ccc)).await.unwrap();
+        assert_eq!(data_home(twice.metadata()), home);
+        assert_eq!(lakespace_code(cy, &clone).await, "LAKESPACE_OBJECT_EXISTS");
+        assert!(
+            warning(cy, &format!("create table if not exists {cc} clone {cs}"))
+                .await
+                .unwrap()
+                .contains("already exists")
+        );
+        // OR REPLACE: the table it replaces can be restored.
+        query(cy, &format!("create or replace table {cs1} clone {cc}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &ids(&cs1)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "100".into()])
+        );
+        assert!(
+            !objects
+                .dropped(&ObjectName::new(
+                    "lake",
+                    WRITE_NS,
+                    &cs1[cs1.rfind('.').unwrap() + 1..]
+                ))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // The source's share group: every live clone, by its UUID.
+        let shares = lakespace_gateway::clones::CloneShares::connect(engine_db, "lake")
+            .await
+            .unwrap();
+        let uuid = |t: &::iceberg::table::Table| t.metadata().uuid().to_string();
+        let mut members: Vec<String> = shares
+            .members(&home, &uuid(&source))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.table_uuid)
+            .collect();
+        members.sort();
+        let mut expected = vec![uuid(&cloned), uuid(&twice)];
+        expected.push(uuid(&writer.load_table(&ident(&cs1)).await.unwrap()));
+        expected.sort();
+        // The first clone at s1 was replaced: it is dropped and restorable,
+        // which stops the sweep until its retention ends.
+        let replaced = shares.members(&home, &uuid(&source)).await;
+        assert!(replaced.is_err() || members == expected, "{members:?}");
+
+        // The source goes; the clones read on, and it comes back.
+        query(cy, &format!("drop table {cs}")).await.unwrap();
+        assert_eq!(
+            query(cy, &ids(&cc)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "100".into()])
+        );
+        assert_eq!(
+            query(cy, &ids(&ccc)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "100".into()])
+        );
+        query(cy, &format!("undrop table {cs}")).await.unwrap();
+        assert_eq!(
+            query(cy, &ids(&cs)).await,
+            Ok(vec!["1".into(), "2".into(), "3".into(), "200".into()])
+        );
+        for t in [&ccc, &cs1, &cc, &cs] {
+            query(cy, &format!("drop table {t}")).await.unwrap();
+        }
     }
 
     /// Table maintenance through the gateway as `dee` (role operator, with
@@ -4199,10 +4485,18 @@ mod iceberg_stack {
                 {"name": "builder", "grants": [{"table": m}, {"table": q}, {"table": v},
                                                {"table": v2}, {"table": w}, {"table": r},
                                                {"table": vt}, {"table": sa}, {"table": sv}, {"table": rv},
-                                               {"table": keyed}, {"table": format!("{m}_defaults")}],
+                                               {"table": keyed}, {"table": format!("{m}_defaults")},
+                                               {"table": format!("{m}_cs")}, {"table": format!("{m}_cc")},
+                                               {"table": format!("{m}_cs1")}, {"table": format!("{m}_ccc")},
+                                               {"table": format!("lake.{sch}.va")},
+                                               {"table": format!("lake.{sch}_c.a")},
+                                               {"table": format!("lake.{sch}_c.va")}],
                  "privileges": [{"privilege": "create", "on": format!("lake.{WRITE_NS}")},
                                 {"privilege": "create", "on": "lake"},
                                 {"privilege": "create", "on": format!("lake.{sch}")},
+                                {"privilege": "insert", "on": sa},
+                                {"privilege": "ownership", "on": format!("lake.{sch}_c")},
+                                {"privilege": "insert", "on": format!("lake.{sch}_c.a")},
                                 {"privilege": "ownership", "on": format!("lake.{sch}")},
                                 {"privilege": "ownership", "on": sa},
                                 {"privilege": "ownership", "on": sv},
@@ -4216,7 +4510,13 @@ mod iceberg_stack {
                                 {"privilege": "ownership", "on": vt},
                                 {"privilege": "ownership", "on": r},
                                 {"privilege": "ownership", "on": keyed},
-                                {"privilege": "insert", "on": keyed}]},
+                                {"privilege": "insert", "on": keyed},
+                                {"privilege": "ownership", "on": format!("{m}_cs")},
+                                {"privilege": "insert", "on": format!("{m}_cs")},
+                                {"privilege": "ownership", "on": format!("{m}_cc")},
+                                {"privilege": "insert", "on": format!("{m}_cc")},
+                                {"privilege": "ownership", "on": format!("{m}_cs1")},
+                                {"privilege": "ownership", "on": format!("{m}_ccc")}]},
                 // Views read with the reader's rights: analyst reads vt through
                 // its filter and mask on r; viewonly holds vt but not r.
                 {"name": "viewonly", "grants": [{"table": vt}]},
@@ -4550,6 +4850,18 @@ mod iceberg_stack {
                 .unwrap(),
             &sch,
             &sv,
+        )
+        .await;
+
+        clones(
+            &mut FlightSqlServiceClient::new(channel.clone()),
+            &mut bob,
+            &writer,
+            &ObjectCatalog::connect(&stack.engine_db_config())
+                .await
+                .unwrap(),
+            &stack.engine_db_config(),
+            &m,
         )
         .await;
 
