@@ -41,7 +41,7 @@ Commands below ran from `backend/` in this worktree.
 | `uv run pytest tests/unit --cov=app --cov-branch --cov-report=term-missing --cov-report=xml:coverage.xml` | 6,588 passed; 58% aggregate coverage. Ran before the storage test file and final journal edits; not final-tree full-suite evidence. |
 | `uv run python -m tests.eval.report` | 48/48 scenarios, 165/165 checks |
 | `uv run pytest tests/unit/test_stream_claims.py tests/unit/test_stream_consumption.py tests/unit/test_stream_contracts.py tests/unit/test_stream_storage.py tests/unit/test_stream_verification.py -q` | 63 passed |
-| `NOVA_ORCH_SR_PORT=29030 NOVA_STREAM_GATE_ALLOW_RETENTION_CHANGE=1 uv run pytest tests/integration/test_stream_durability_gate.py -v -rs --junit-xml=stream-durability.xml` | 8 passed on the isolated StarRocks 4.1.4 engine |
+| `NOVA_ORCH_SR_PORT=29030 NOVA_STREAM_GATE_ALLOW_RETENTION_CHANGE=1 uv run pytest tests/integration/test_stream_durability_gate.py -v -rs --junit-xml=stream-durability.xml` | 8 passed on the isolated engine |
 | Changed-file `uv run ruff check --force-exclude ...` | Passed on Streams modules and their new tests |
 | `git diff --check` | Passed with all new source/test/report files included as intent-to-add |
 | `uv run python scripts/check_user_data_system_access.py` | Passed; no system/root shortcuts found in user-data adapters |
@@ -102,7 +102,7 @@ from the commit.
    recovery, then integrate source and consumption admission with durable pending
    generations. Validate all crash boundaries, not only the tested primitives.
 2. Add control-plane migrations/runtime/bootstrap parity, source registration,
-   managed append, exact StarRocks schema mapping, contiguous publication, source
+   managed append, exact engine schema mapping, contiguous publication, source
    identity and epoch checks, and a real provider implementation.
 3. Enforce and verify the exclusive write deployment, all Nova writer paths,
    reserved internal labels, and source/target authorization. Reject unsupported

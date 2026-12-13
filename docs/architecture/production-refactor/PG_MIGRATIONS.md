@@ -8,8 +8,7 @@ The separate settings class does not load `.env`. Production deployment will
 supply the value only to the migration process through its private Compose file.
 
 This is a tested schema installer, not a completed LakeSpace metadata migration.
-Revision `0001` creates only `schema_migrations` and `deployment_state`. All
-application domains still use StarRocks. No current API lifecycle invokes this
+Revision `0001` creates only `schema_migrations` and `deployment_state`. No current API lifecycle invokes this
 installer, and it cannot publish a metadata epoch or import legacy rows.
 
 ## Ownership and admission
@@ -120,7 +119,7 @@ termination during DDL, bounded lock waiting, retained epochs, private grants,
 startup refusal, revision CAS, actor isolation and typed-value round trips.
 The subprocess test uses the ordinary one-shot CLI and verifies that its output
 contains no connection password. Fixture cleanup refuses pre-existing resources
-or changed ownership markers; no StarRocks or application data is reset.
+or changed ownership markers; no engine or application data is reset.
 
 These tests do not prove complete domain translation, production role bootstrap,
 PgBouncer transaction pooling, PITR, backup restore, migration rehearsals, or

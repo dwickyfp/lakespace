@@ -75,7 +75,7 @@ Bagian-bagian ini **harus diubah**, bukan disalin apa adanya:
 | `tenant_id` di semua tabel dan API | Tidak boleh menciptakan konsep baru tanpa owner. Nova single-tenant | Hilangkan `tenant_id`. Scope = deployment. Kunci logis menjadi `(home_domain, qualified_slug)` |
 | Tabel `sbo_*` / `be_*` dan "dedicated metadata store bila perlu" | Metadata relasional durable hanya di `NOVA_SYSTEM`, dengan nama flat `CONFIG_*` | `NOVA_SYSTEM.CONFIG_ONTOLOGY_*` dan `CONFIG_INTELLIGENCE_SIGNALS/INCIDENTS` dengan pola revisioned JSON milik `IntelligenceRepository` |
 | Transactional outbox, `be_outbox` | Jangan membuat scheduler atau queue paralel | ID signal deterministik dari `(story_id, revision, metric)`, upsert idempoten, ditambah job reconciler di task orchestration (handler `intelligence.signals`) |
-| Role baru: "Domain steward", "Release manager", "Security admin" | StarRocks mengautentikasi, Ranger mengotorisasi, tidak boleh ada user store lain. `SHOW GRANTS` boleh dipakai untuk role-marker | Steward = **role StarRocks** yang ditunjuk sebagai `steward_role` milik sebuah domain. Persetujuan butuh active role = steward role tersebut (role-marker lewat `SHOW GRANTS`). Release manager = role marker yang sama atau `ACCOUNTADMIN`. Ranger tetap mengatur akses data |
+| Role baru: "Domain steward", "Release manager", "Security admin" | Engine saat itu mengautentikasi, Ranger mengotorisasi, tidak boleh ada user store lain. `SHOW GRANTS` boleh dipakai untuk role-marker | Steward = **role engine** yang ditunjuk sebagai `steward_role` milik sebuah domain. Persetujuan butuh active role = steward role tersebut (role-marker lewat `SHOW GRANTS`). Release manager = role marker yang sama atau `ACCOUNTADMIN`. Ranger tetap mengatur akses data |
 | Signed review / "independent signer" | Gunakan audit yang ada | Review = record berversi + `write_audit_log` dengan before/after fingerprint. "Signature" = fingerprint manifest + identitas reviewer dari sesi, bukan PKI |
 | Graph DB, vector index | Jangan menambah infrastruktur paralel | Adjacency relasional dengan traversal terbatas (depth ≤2). Pencarian leksikal (nama, alias). Vector ditunda |
 | Modul `business_events/` terpisah dengan state machine incident sendiri | Jangan membuat subsistem paralel bila owner sudah ada | Signal/Incident menjadi record kind baru di modul `intelligence` (repository, audit, dan router yang sama), bukan modul baru |
@@ -93,7 +93,7 @@ Bagian-bagian ini **harus diubah**, bukan disalin apa adanya:
 | D4 | Pengiriman event | Tidak ada outbox. ID deterministik + upsert idempoten + reconciler. Klaim yang dipakai: at-least-once, tanpa efek ganda |
 | D5 | Identitas concept | ULID immutable + `qualified_name` (`Finance.NetRevenue`). Ganti label = versi baru, ID tetap |
 | D6 | Otoritas angka | Semantic Views tetap satu-satunya jalur komputasi. Ontology hanya **membatasi** view/metric yang boleh dipakai planner |
-| D7 | Steward | Role StarRocks per domain (role-marker). Equivalence lintas domain butuh dua steward |
+| D7 | Steward | Role engine per domain (role-marker). Equivalence lintas domain butuh dua steward |
 | D8 | Release | Manifest immutable = daftar `(member, version, fingerprint)`. Publish = CAS pada alias. Rollback = memindahkan alias ke release sebelumnya |
 | D9 | Visibilitas concept | Domain punya `visibility_roles`. Filter dilakukan **sebelum** ranking dan hitungan, dengan 404 yang tidak membocorkan keberadaan resource |
 | D10 | Korelasi incident | Aturan deterministik: concept yang terhubung edge approved + population fingerprint + jendela waktu yang selaras. Tanpa label kausal |
@@ -206,7 +206,7 @@ Pilot Customer → escalation tiket lewat adapter baru di `actions.py`. Fase ini
 |---|---|
 | Kebocoran nama concept lewat search, count, atau traversal | Filter di service sebelum ranking. Tidak memakai index `search.py`. Test negatif di setiap endpoint |
 | Representation salah, sehingga angka finance salah | Representation baru dipakai setelah VALIDATED. Drift otomatis menjadi STALE. Tanpa fallback berdasarkan nama |
-| Tidak ada transaksi multi-tabel di StarRocks | Urutan tulis yang bisa di-replay, ID deterministik, dan reconciler, mengikuti pola semantic publish |
+| Tidak ada transaksi multi-tabel di engine saat itu | Urutan tulis yang bisa di-replay, ID deterministik, dan reconciler, mengikuti pola semantic publish |
 | Steward backlog | Bootstrap dari view yang terpublish. Pilot cukup satu domain dengan 20–30 concept |
 | Scope creep ke ERP/object graph | Fase 7 ditunda dan dikunci oleh gate Fase 5 |
 | Tabrakan istilah "concept" dengan context panel | Istilah UI dan route yang berbeda |
@@ -214,5 +214,5 @@ Pilot Customer → escalation tiket lewat adapter baru di `actions.py`. Fase ini
 ## 7. Pertanyaan terbuka untuk product owner
 
 1. Domain pilot dan 20–30 concept pertama. Blueprint menyarankan Finance / Customer Health. Data demo apa yang tersedia di stack lokal?
-2. Role StarRocks mana yang menjadi steward per domain? Apakah `ACCOUNTADMIN` boleh menjadi fallback release manager?
+2. Role engine mana yang menjadi steward per domain? Apakah `ACCOUNTADMIN` boleh menjadi fallback release manager?
 3. Apakah Fase 3 (UI) dikerjakan paralel dengan Fase 2, atau setelahnya?

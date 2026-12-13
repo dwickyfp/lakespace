@@ -5,9 +5,7 @@
 > **Implementation status.** LakeSpace unloads with
 > `COPY INTO @stage FROM …` on the LakeSpace gateway
 > ([pipelines grammar](architecture/native-engine/grammar/pipelines.md), §2).
-> StarRocks' `INSERT INTO FILES(...)` and `SELECT … INTO OUTFILE`, with their
-> compression, `single`, `partition_by` and `csv.*` options, were removed with
-> StarRocks at the W5 cutover. You never write a storage address or keys:
+> There is no `INSERT INTO FILES(...)` or `SELECT … INTO OUTFILE`. You never write a storage address or keys:
 > the stage supplies them ([Stage Manager](04-stage-manager.md)).
 
 ---

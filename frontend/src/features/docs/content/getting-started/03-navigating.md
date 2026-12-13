@@ -181,7 +181,8 @@ Search for **Connection details** in the search menu (see [Search](#search))
 to open **Account details**, a window with three tabs:
 
 - **Account**: your **Login name**, **Active role**, **Available roles**, the
-  **Console URL**, and the SQL engine and client protocol LakeSpace uses.
+  **Console URL**, the **SQL engine** (LakeSpace) and the **Client protocol**
+  (MySQL).
 - **Connection**: the **Host** and **Port** to connect a MySQL-compatible SQL
   client (such as the `mysql` command-line tool or DBeaver) to LakeSpace. You sign in
   there with the same LakeSpace username and password.

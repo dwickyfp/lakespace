@@ -23,8 +23,7 @@ writes Iceberg tables through the Apache Polaris catalog, and enforces roles,
 privileges, row access policies, and masking policies from the LakeSpace policy
 store using the caller's single active role. LakeSpace users are authenticated
 against the user store in PostgreSQL; the app opens gateway sessions with a
-signed identity assertion. StarRocks and Apache Ranger were removed from the
-product in the W5 cutover (7 December 2026).
+signed identity assertion.
 
 ## Product principles
 
@@ -149,10 +148,9 @@ The compact product description for About/help surfaces is:
 | Decisions, Actions, Outcomes, and Quality | [Governed Studio](arch-15-governed-studio.md), [operating guide](governed-studio-operations.md) |
 | Security | [Policy store](architecture/native-engine/POLICY_STORE.md), [user store](architecture/native-engine/USER_STORE.md), [identity assertion](architecture/native-engine/IDENTITY_ASSERTION.md) |
 | ML | [Native ML runtime](28-native-ml-runtime.md) |
-| State | [Control metadata](arch-06-lakespace-system-database.md), [metadata migrations](../backend/metadata_migrations/AGENTS.md) |
+| State | [Control metadata](sql_docs/06-lakespace-system-tables.md), [metadata migrations](../backend/metadata_migrations/AGENTS.md) |
 
 The numbered module documents also contain earlier feature specifications.
-Historical plans, the [warehouse compatibility roadmap](roadmap-snowflake-parity.md),
-and [gap analysis](gap-analysis.md) preserve their original scope; they are not
-an inventory of delivered capabilities. Verify implementation and acceptance
+Historical plans preserve their original scope; they are not an inventory of
+delivered capabilities. Verify implementation and acceptance
 status before treating a planned feature as available.

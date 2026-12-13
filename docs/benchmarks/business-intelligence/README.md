@@ -8,9 +8,9 @@ remain regression gates.
 ## Evidence levels
 
 A scripted provider verifies the pipeline, persistence, isolation and numerical
-results. It does not establish empirical improvement in an LLM. Real StarRocks
+results. It does not establish empirical improvement in an LLM. Real engine
 and Redis runs establish engine behavior on the tested configuration; native
-RBAC runs do not establish patched-FE Ranger acceptance. Local results do not
+RBAC runs do not establish Ranger acceptance. Local results do not
 establish a GitHub Actions result.
 
 Live runs use the registered default `deepseek-v4-1-flash`, require explicit
@@ -134,7 +134,7 @@ Development tests and their logs must not be relabeled as official holdout
 results.
 
 The [development stories](development-stories-20261002/stories.md) passed the
-production API test on the isolated StarRocks 4.1.4 stack. Their companion
+production API test on the isolated local engine stack. Their companion
 [JSON evidence](development-stories-20261002/stories.json) records independent
 outcome validation, exact decomposition, approvals and private inferred
 learning. The test also rejected an unauthorized empty-table query branch.

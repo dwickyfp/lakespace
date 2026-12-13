@@ -1,8 +1,7 @@
 # Function-alias storage before cutover
 
 Revision `0007_model_aliases.sql` and `llm_functions.repository.ModelAliasRepository`
-add actor-bound PG storage for `CONFIG_MODEL_ALIASES`. The running application
-still uses the StarRocks service. This checkpoint does not register a UDF, call
+add actor-bound PG storage for `CONFIG_MODEL_ALIASES`. This checkpoint does not register a UDF, call
 a provider, or complete the AI domain's cutover.
 
 ## Transaction contract

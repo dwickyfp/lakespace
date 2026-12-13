@@ -7,10 +7,7 @@
 > and no Data Sharing page. Data is shared with the gateway's own means:
 > views, grants to roles, row access and masking policies, and unloads to a
 > stage ([governance grammar](architecture/native-engine/grammar/governance.md),
-> [DDL grammar](architecture/native-engine/grammar/ddl.md) section 4). The
-> cross-cluster example that had a consumer create a StarRocks
-> `CREATE EXTERNAL CATALOG` over this deployment's Hive metastore and MinIO
-> was removed with StarRocks at the W5 cutover.
+> [DDL grammar](architecture/native-engine/grammar/ddl.md) section 4).
 
 ---
 

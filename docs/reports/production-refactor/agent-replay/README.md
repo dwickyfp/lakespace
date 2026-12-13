@@ -28,7 +28,7 @@ when storage is broken. No test was disabled. An incomplete unit run was stopped
 after the pagination defect was found; it is not counted as full-suite evidence.
 
 [Live API evidence](live-api.json) records 21 passing assertions on disposable
-metadata fixtures in the existing patched local StarRocks stack. Cases include
+metadata fixtures in the existing patched local engine stack. Cases include
 empty and partial history, ordinary completion, an already-consumed cursor,
 201-event histories with and without a saved terminal event for each failure
 status, and refusal under a different security-context version. Every run and
@@ -68,7 +68,7 @@ artifacts report 486 PG cases without skips and 217 engine passes with 24 skips;
 engine and those skips do not establish governed, external-fault or live-AI
 acceptance. CI for this replay change is recorded separately after push.
 
-This repairs the existing StarRocks-backed replay path. PostgreSQL run/event
+This repairs the existing engine-backed replay path. PostgreSQL run/event
 transactions, durable consent, worker fencing, session revocation, remaining
 domain ports and the global one-way cutover remain open. The owner waivers for
 live embeddings and the original large-load/soak profile are unchanged.

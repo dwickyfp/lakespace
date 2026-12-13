@@ -16,7 +16,7 @@ Normative grammar: [grammar query §2.6](../architecture/native-engine/grammar/q
 | `TABLE(FORECAST(MODEL => m, HORIZON => n, ...))` | The gateway asks the app once for the forecast rows | Gateway + `ml_engine/engine_api.py` |
 | HTTP API | Single, version, batch and forecast endpoints | `ml_engine/router.py` |
 
-The StarRocks-era SQL forms `ML_PREDICT(alias, ...)`, `ML_PREDICT_TABLE` and `ML_FORECAST(...)`, the app's interception of them, and the `ML_PREDICT` global UDF no longer exist. The SQL Workspace refuses those calls at the gateway's worksheet admission, and the `QueryService` path refuses them with `ML_SYNTAX_REFUSED`, whose message names the forms below.
+The SQL forms `ML_PREDICT(alias, ...)`, `ML_PREDICT_TABLE` and `ML_FORECAST(...)`, the app's interception of them, and the `ML_PREDICT` global UDF no longer exist. The SQL Workspace refuses those calls at the gateway's worksheet admission, and the `QueryService` path refuses them with `ML_SYNTAX_REFUSED`, whose message names the forms below.
 
 ---
 
@@ -57,7 +57,7 @@ They are gated by two independent checks (`ml_engine/internal_auth.py`):
 1. The TCP peer must be loopback (`127.0.0.0/8`, `::1`) or a proxy named in `LAKESPACE_INTERNAL_TRUSTED_PROXY`; anything else is rejected with `403`.
 2. The request must carry `X-LakeSpace-Internal-Token` equal to `LAKESPACE_INTERNAL_TOKEN`; a missing or wrong token is rejected with `401`.
 
-If `LAKESPACE_INTERNAL_TOKEN` is unset the endpoints fail closed (`503`). The earlier `/api/v1/internal/ml/predict`, which only the removed StarRocks UDF called, was deleted in W5 R19 B2.
+If `LAKESPACE_INTERNAL_TOKEN` is unset the endpoints fail closed (`503`). There is no `/api/v1/internal/ml/predict` endpoint.
 
 ---
 
@@ -148,5 +148,5 @@ An alias maps `alias_name → model_id, version` (`lakespace_meta.ml_model_alias
 |-------|----------|
 | `FORECAST` and `PREDICT` behaviour, row limit, refusals | Conformance `NSQL-ML-001`..`NSQL-ML-004` (`engine/crates/lakespace-sql/conformance/registry.tsv`, `tests/it/ml_functions.rs`, all `pass`) |
 | Internal endpoint auth | `backend/app/modules/ml_engine/internal_auth.py` |
-| Batch prediction | `backend/tests/unit/test_ml_engine_batch_predict.py` (cases marked `starrocks_path` are expected to fail until ported) |
+| Batch prediction | `backend/tests/unit/test_ml_engine_batch_predict.py` |
 | Training SQL redaction | `backend/tests/unit/test_ml_engine_training_sql.py` |

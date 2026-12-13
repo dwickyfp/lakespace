@@ -21,11 +21,9 @@ app scheduler (`task_orchestration/gateway_ddl.py`); `ALTER`, `DROP` and
 `EXECUTE TASK` follow the task they name. Everything else stays on the
 gateway. Both kinds appear on the **Tasks** page.
 
-> **Removed with StarRocks (W5).** `SUBMIT TASK`, StarRocks'
-> `information_schema.tasks` / `task_runs`, the FE task configs
-> (`task_runs_concurrency`, `task_runs_ttl_second`, …), auto-pause after
-> consecutive failures, and one-shot native tasks per graph node are gone.
-> The native `/api/v1/tasks` route was removed with them. The app's earlier
+> **Not available.** `SUBMIT TASK`, auto-pause after consecutive failures,
+> one-shot tasks per graph node and a native `/api/v1/tasks` route do not
+> exist. The app's earlier
 > Snowflake-style spellings (`SCHEDULE = 'USING CRON …'`, `OVERLAP_POLICY`,
 > `FINALIZE`, `SYSTEM$STREAM_HAS_DATA`) are not LakeSpace SQL; use the forms
 > below.

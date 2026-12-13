@@ -66,7 +66,7 @@ type DataLoadItem = {
   error_msg: string | null;
   sink_rows: number;
   scan_rows: number;
-  /** Present on LakeSpace loads; StarRocks reports no rejected rows here. */
+  /** Rows the load rejected, when it reports them. */
   rows_rejected?: number;
   first_rejected?: FirstRejected | null;
   load_log?: LoadLogEntry[];
@@ -140,7 +140,7 @@ function formatRows(rows: number): string {
   return rows < 1_000_000 ? formatNumber(rows) : COMPACT.format(rows);
 }
 
-/** StarRocks marks a load that stopped on an error as CANCELLED; LakeSpace
+/** A load that stopped on an error is CANCELLED (older records); LakeSpace
  * reports LOADED, PARTIALLY_LOADED (some rows rejected) or LOAD_FAILED. */
 function loadStatus(state: string): { tone: StatusTone; label: string } {
   switch (state.toUpperCase()) {

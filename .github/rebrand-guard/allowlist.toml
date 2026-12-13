@@ -140,14 +140,9 @@ removed_in = "never"
 
 
 
-[[paths]]
-glob = "docs/architecture/native-engine/C1_EXIT_REPORT.md"
-reason = "The C1 exit report records the metric at the time of acceptance."
-removed_in = "never"
-
 [[tokens]]
 pattern = '`NOVA-BEGIN/END`'
-reason = "The gap analysis describes the removed StarRocks grammar and its drift markers as it was."
+reason = "A dated grammar-pin record names the drift markers of the removed app grammar."
 removed_in = "never"
 
 [[tokens]]

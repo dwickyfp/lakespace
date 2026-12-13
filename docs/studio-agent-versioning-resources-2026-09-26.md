@@ -41,7 +41,7 @@ The comparison modal uses a version list and adjacent field differences on deskt
 
 ## Implementation Notes
 
-`agent_repository.ensure_schema()` adds `resource_bindings` and `config_revision` to the existing agent table and creates `NOVA_SYSTEM.CONFIG_AGENT_VERSIONS`. All persistent state remains in StarRocks. Restart the backend to run its existing schema initialization path.
+`agent_repository.ensure_schema()` adds `resource_bindings` and `config_revision` to the existing agent table and creates `NOVA_SYSTEM.CONFIG_AGENT_VERSIONS`. All persistent state then lived in the engine of the time. Restart the backend to run its existing schema initialization path.
 
 Snapshots are saved before active configuration mutation. Failure to save history prevents publication. A conditional update compares the prior revision so concurrent publications cannot silently overwrite each other. Every successful publication receives a fresh revision, including restoration to an earlier configuration. A failed concurrent publication can leave a saved, inactive snapshot; only the active record's revision identifies the published configuration.
 
@@ -80,24 +80,20 @@ Browser coverage includes pagination, comparison retry, resource-list retry, emp
 
 ## Limitations
 
-The broad regression suites mock database and provider dependencies. Chromium tests exercise real UI components against mocked API responses. The additional live StarRocks save/publish/restore check below exercises real persistence and audit writes. A live schema migration and live model quality benchmark were not run for this change.
+The broad regression suites mock database and provider dependencies. Chromium tests exercise real UI components against mocked API responses. The additional live save/publish/restore check below exercises real persistence and audit writes. A live schema migration and live model quality benchmark were not run for this change.
 
 Existing Studio agents that use AI Search or Feature Lookup must now explicitly bind their permitted resources. No resources are automatically granted during migration. History begins when a configuration is first saved or updated after this feature; older edits cannot be reconstructed.
 
 ## Save error correction — 2026-09-26
 
-The running backend reported HTTP 500 after saving a draft. Its traceback pointed to the audit insert, after both configuration snapshots had been stored. The live `AUDIT_LOG.decision` column is `VARCHAR(32)`, but Save draft wrote a 36-character UUID there and Publish wrote a longer JSON object. StarRocks rejected the insert. This matches its documented handling of [values that exceed their destination column size](https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/INSERT/).
+The running backend reported HTTP 500 after saving a draft. Its traceback pointed to the audit insert, after both configuration snapshots had been stored. The live `AUDIT_LOG.decision` column is `VARCHAR(32)`, but Save draft wrote a 36-character UUID there and Publish wrote a longer JSON object. The engine rejected the insert. This matches its documented handling of values that exceed their destination column size.
 
 Version identifiers now go into the existing audit text payload (`sql_text`) as JSON. The security-decision field stays unset. No column expansion, truncation, or audit suppression is needed. Previously saved drafts remain available in History.
 
 Two new regression cases invoke the real audit writer and enforce the actual decision-column limit. Both failed before the fix and passed after it. The focused versions, audit-redaction, repository, and Semantic View binding suite passed all 100 tests.
 
-An opt-in integration test runs the actual FastAPI routes through ASGI with a synthetic test identity, real StarRocks repositories, and real audit inserts. It verifies Save draft returns 201 without changing the active agent, Publish and Restore return 200, all four snapshots are retained, and all three audit payloads preserve complete version IDs. It passed against the local engine. Only its temporary agent and version rows are cleaned up; its audit records remain. No existing agent configuration or user session is used.
+An opt-in integration test runs the actual FastAPI routes through ASGI with a synthetic test identity, real repositories, and real audit inserts. It verifies Save draft returns 201 without changing the active agent, Publish and Restore return 200, all four snapshots are retained, and all three audit payloads preserve complete version IDs. It passed against the local engine. Only its temporary agent and version rows are cleaned up; its audit records remain. No existing agent configuration or user session is used.
 
-Run this integration check against a locally configured StarRocks instance with:
-
-```sh
-LAKESPACE_RUN_LIVE_AGENT_VERSIONS=1 .venv/bin/python -m pytest tests/integration/test_agent_versions_live.py -q
-```
+The live test was later removed from the repository.
 
 Antislop review for this correction: no UI changes, no new visual assets, and no redundant code comments. The fix is confined to the two version audit calls, their regression tests, and this report.

@@ -67,13 +67,13 @@ Design decisions:
 
 Upload opens a dedicated dialog with a dashed file picker and drop target, following the supplied upload reference. The footer separates Cancel from Verify skill. Nova supports one UTF-8 SKILL.md up to 25 MB; folders are not supported. Server verification checks the document parser and owner-scoped name availability without saving anything. The second step shows the name, description, and expandable source. Complete saves with the same server validation repeated; Back permits replacement, and errors remain retryable.
 
-Large documents are stored as ordered UTF-8 text parts in NOVA_SYSTEM.CONFIG_SKILL_BODY_CHUNKS, created during backend schema initialization. Existing inline documents remain readable. A revision reference is published in the skill row only after every part is written; reads require a complete sequence and filter by owner, skill, and revision. Deleting a skill removes its parts. Superseded or interrupted revisions are retained until skill deletion. Parts fit the [StarRocks string limits](https://docs.starrocks.io/docs/sql-reference/data-types/string-type/STRING/). The 25 MB upload limit does not increase the agent context budget.
+Large documents are stored as ordered UTF-8 text parts in NOVA_SYSTEM.CONFIG_SKILL_BODY_CHUNKS, created during backend schema initialization. Existing inline documents remain readable. A revision reference is published in the skill row only after every part is written; reads require a complete sequence and filter by owner, skill, and revision. Deleting a skill removes its parts. Superseded or interrupted revisions are retained until skill deletion. The 25 MB upload limit does not increase the agent context budget.
 
-25 MB verification: browser boundary tests accept 26,214,400 bytes and reject one extra byte. Backend tests exercise the same boundary, Unicode chunk reconstruction, incomplete data detection, and failure before publication. The credential matcher omits a redundant unbounded prefix to avoid quadratic scanning of long strings; the existing credential-screening tests pass. These persistence checks use a fake database, not a live StarRocks cluster.
+25 MB verification: browser boundary tests accept 26,214,400 bytes and reject one extra byte. Backend tests exercise the same boundary, Unicode chunk reconstruction, incomplete data detection, and failure before publication. The credential matcher omits a redundant unbounded prefix to avoid quadratic scanning of long strings; the existing credential-screening tests pass. These persistence checks use a fake database, not a live engine.
 
 The modal retains Nova typography, semantic surface colors, standard Dialog/Button primitives, and existing radii. The dashed border identifies the drop target; the upload/file/check icons identify selection and verification states. Spacing separates input, review, and footer actions. Verification checks structure, not instruction accuracy or execution safety.
 
-Upload verification gate: PASS. Nine browser tests cover upload, verification failure/retry, review, Back, Cancel, explicit Complete, existing management controls, and responsive themes. Twenty-three backend tests cover parsing, ownership, duplicate/reserved names, and verification without persistence. Production build and focused ESLint passed. Upload screenshots were inspected at 375 and 1440 px in light/dark. Tests use mocked API/database access; no live StarRocks or model call was made.
+Upload verification gate: PASS. Nine browser tests cover upload, verification failure/retry, review, Back, Cancel, explicit Complete, existing management controls, and responsive themes. Twenty-three backend tests cover parsing, ownership, duplicate/reserved names, and verification without persistence. Production build and focused ESLint passed. Upload screenshots were inspected at 375 and 1440 px in light/dark. Tests use mocked API/database access; no live engine or model call was made.
 
 ### API
 
@@ -104,7 +104,7 @@ Previously user-owned connectors are not automatically promoted into the shared 
 - Studio browser suite: 51 tests passed across capabilities, chat integration, shell routing, transcript behavior, and sidebar interactions.
 - Backend capability/registry/authoring suite: 49 tests passed, including ownership, validation, audit, authoring bootstrap, and scripted engine trajectories.
 - Engine scorecard: 32/32 scenarios and 96/96 checks passed.
-- Browser coverage uses scripted API responses and real Chromium interactions. Backend tests use mocked persistence/provider seams; they do not establish live StarRocks or live model-provider connectivity.
+- Browser coverage uses scripted API responses and real Chromium interactions. Backend tests use mocked persistence/provider seams; they do not establish live engine or live model-provider connectivity.
 
 Click-through evidence:
 

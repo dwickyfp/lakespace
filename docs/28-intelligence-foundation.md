@@ -140,7 +140,7 @@ The main LakeSpace sidebar exposes AI Search, Semantic Views, and Feature Store 
 
 ## Sample Data and Access
 
-The StarRocks sample seed was retired with StarRocks at the W5 cutover; no Intelligence objects are seeded. Create Entities, Semantic Views, Search Indexes and Feature Views from their console pages over tables in a LakeSpace database.
+No Intelligence objects are seeded. Create Entities, Semantic Views, Search Indexes and Feature Views from their console pages over tables in a LakeSpace database.
 
 Users must activate `ACCOUNTADMIN` for role-based management of Intelligence objects created by another owner. Source rows are read in the caller's own gateway session under the policy store; the role does not bypass row access or masking policies. AI Search projections are Iceberg tables the AI Search service builds in its own schema, and materialized feature tables are Iceberg tables built in the caller's session or, for a scheduled build, as the view's owner. No provider credential is stored in LakeSpace metadata.
 
@@ -156,4 +156,4 @@ Operational checks: inspect Search index versions and sync state when a build fa
 
 ## Limitations
 
-Search source reconciliation currently scans a bounded source set and runs from the API process. Large or rapidly changing sources need a dedicated durable worker and change stream. Feature refresh is manual; a scheduled refresh trigger is not yet connected to LakeSpace Task Orchestration. Semantic result comparison is exact over a bounded snapshot and can report a change when source rows mutate between executions; it does not provide transactional snapshot isolation across versions. A full policy-store policy matrix and scale benchmark remain release gates. See [the acceptance plan](specs/nova-intelligence-foundation-plan.md) for the test evidence and remaining gates. <!-- rebrand-r8: keep -->
+Search source reconciliation currently scans a bounded source set and runs from the API process. Large or rapidly changing sources need a dedicated durable worker and change stream. Feature refresh is manual; a scheduled refresh trigger is not yet connected to LakeSpace Task Orchestration. Semantic result comparison is exact over a bounded snapshot and can report a change when source rows mutate between executions; it does not provide transactional snapshot isolation across versions. A full policy-store policy matrix and scale benchmark remain release gates.

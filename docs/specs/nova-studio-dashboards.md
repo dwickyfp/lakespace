@@ -6,7 +6,7 @@
 
 ## Concept
 
-Each dashboard belongs to one StarRocks user. It stores a title and the positions of artifact references. Query results and credentials are never stored in the dashboard. Opening a tile refreshes its artifact under the current user's StarRocks permissions.
+Each dashboard belongs to one user. It stores a title and the positions of artifact references. Query results and credentials are never stored in the dashboard. Opening a tile refreshes its artifact under the current user's engine permissions.
 
 ## Operations
 

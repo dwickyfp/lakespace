@@ -1,7 +1,7 @@
 # Duplicate rows and historical dashboard identity
 
 The seven live duplicate-key tables now have explicit target key definitions.
-StarRocks duplicate keys are ordering keys, so their columns are not promoted
+The source engine's duplicate keys are ordering keys, so their columns are not promoted
 to PostgreSQL uniqueness constraints. Every legacy column, including existing
 numeric/string IDs, remains present and unchanged.
 

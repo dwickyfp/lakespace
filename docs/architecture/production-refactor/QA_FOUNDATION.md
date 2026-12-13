@@ -40,7 +40,7 @@ and cutover remain open. The foundation schema installer is verified separately.
 | Docs browser suite | 15 passed | `pnpm exec vitest run --browser.headless src/features/docs` |
 | Changed docs in Chrome | Three pages verified | AI providers; Task management; multi-statement/Python Tasks. New role/recovery wording rendered; recovery section visually inspected |
 | Real Redis role concurrency | Passed | 100 concurrent switches had unique revisions 2–101; deleted sessions were not recreated |
-| Real StarRocks uncertain Task | Three attempts passed | Fixture-owned task/node stayed abandoned/running without an executor call; only its own rows were removed |
+| Real-engine uncertain Task | Three attempts passed | Fixture-owned task/node stayed abandoned/running without an executor call; only its own rows were removed |
 | PG fixture preparation | Passed | Generated TLS/config permissions 0700/0600; `docker compose config --quiet`; no extra container started |
 | Live Console chat and saved history | Six of six attempts passed | Three independent calls each on cx/gpt-6-luna and cx/gpt-6.1-sol; structured synthetic output and persisted history verified; fixtures deleted |
 
@@ -187,9 +187,8 @@ not 21 independent provider passes. `LIVE_AI_SQL_UNCACHED_CHECKPOINT.json` retai
 a second attempt: all 21 failed its explicit provider-invocation criterion,
 although outputs were valid. Fresh disposable alias IDs did not bypass caching.
 
-The pinned StarRocks cache key contains the prompt, model, sampling parameters
-and timeout, but omits endpoint and alias credential. See the exact
-[upstream implementation](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/be/src/util/llm_cache.cpp#L24-L34).
+The pinned engine's cache key contained the prompt, model, sampling parameters
+and timeout, but omitted endpoint and alias credential.
 This confirms why alias changes alone could not establish a new provider call;
 provider/alias cache partitioning is now tracked as risk R27, not treated as
 verified security. All disposable aliases from both attempts were deleted and
@@ -313,7 +312,7 @@ failures and 24 skips. This verifies the MCP/consent checkpoint above; the same
 governed/live-provider skip limitations remain. It does not certify later edits.
 
 In the original 257-second stalled MCP run's request window, local logs show
-Mission projection calling `assistant_repository.get_thread`, and StarRocks
+Mission projection calling `assistant_repository.get_thread`, and the engine
 reporting planner error 1064 after 10,804 ms. This attribution uses the adjacent
 fixture request and cancellation; the exception log lacks a run ID. The old producer logged that
 exception without emitting a terminal interruption, and cleanup had no deadline.
@@ -823,7 +822,7 @@ The application tree digest is
 (697 Python files). All 875 existing call reviews and 759 feature inventory rows
 are preserved. No frontend file or dependency changed in this phase. No live
 provider call was made; the embedding and large-load/soak waivers are unchanged.
-The current runtime still uses StarRocks Stage metadata. Remaining callers,
+At this checkpoint the runtime still used the earlier Stage metadata. Remaining callers,
 provenance, external-effect receipts and global cutover are not certified by
 these prepared-store checks. See [the domain boundary](PG_STAGE_REGISTRATIONS.md).
 

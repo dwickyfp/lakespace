@@ -7,9 +7,8 @@ and the gateway runs its loads on the task schedule. The app is a control
 surface only (`backend/app/modules/pipes/gateway.py`). This describes the SQL
 and API behavior; the archived pipe UI is not an active Console route.
 
-StarRocks pipes (`CREATE PIPE … AS INSERT INTO … SELECT FROM FILES(…)` with
-`POLL_INTERVAL`, `BATCH_SIZE`, `BATCH_FILES`, `information_schema.pipe_files`)
-and StarRocks Routine Load were removed with StarRocks at the W5 cutover.
+There is no `FILES()` pipe source, no `POLL_INTERVAL`, `BATCH_SIZE` or
+`BATCH_FILES` option and no `information_schema.pipe_files`.
 `CREATE ROUTINE LOAD` is refused with a message that points to `COPY INTO`
 and pipes.
 
@@ -85,7 +84,7 @@ takes `database` and `schema` query parameters (`schema` defaults to `public`).
 | `GET /{name}/files` | The files the pipe's loads read, newest load first, from `SHOW LOADS` |
 
 Create fields are `name`, `database`, `schema_name`, `sql` (one `COPY INTO`
-statement) and `auto_ingest`. The StarRocks-only fields `poll_interval`,
+statement) and `auto_ingest`. The fields `poll_interval`,
 `batch_size` and `batch_files` are refused when sent.
 
 The pipe response maps `SHOW PIPES` columns: `name`, `database_name`,

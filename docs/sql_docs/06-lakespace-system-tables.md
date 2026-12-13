@@ -1,10 +1,9 @@
 # 06 — LakeSpace Metadata (formerly `LAKESPACE_SYSTEM` Tables)
 
-> Where LakeSpace keeps its own state now, and how SQL users discover objects. `LAKESPACE_SYSTEM` was a StarRocks database holding every LakeSpace table; it was removed with StarRocks in the W5 cutover, and nothing reads or writes it.
+> Where LakeSpace keeps its own state now, and how SQL users discover objects. There is no `LAKESPACE_SYSTEM` database; nothing reads or writes it.
 
 Sources: `AGENTS.md` (State and effects), `backend/metadata_migrations/`, `backend/app/common/metadata_audit.py`,
 `backend/app/modules/query/service.py` (`get_history`), `engine/crates/lakespace-sql/src/plan/discovery.rs`.
-Historical design: [Architecture 06](../arch-06-lakespace-system-database.md).
 
 ---
 
@@ -38,7 +37,7 @@ Queries such as `SELECT … FROM LAKESPACE_SYSTEM.AUDIT_LOG` or `LAKESPACE_SYSTE
 | Dashboards | `config_dashboards`, `config_dashboard_widgets` | Dashboard APIs |
 | Analytics | `stage_file_manifest`, `lineage_load_history`, `quality_table_stats`, `usage_query_stats` | Monitoring and catalog APIs |
 
-The StarRocks-era tables that only served removed features are gone (for example `routine_load_jobs`, dropped by migration).
+Tables that only served removed features are gone (for example `routine_load_jobs`, dropped by migration).
 
 ### `audit_log`
 

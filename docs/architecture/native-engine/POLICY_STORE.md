@@ -1,8 +1,8 @@
 # LakeSpace policy store: ownership, roles, the role hierarchy, privileges, impersonation and data policies
 
-Status: **prepared, not active.** Ranger and the patched StarRocks FE keep
-governing the product until the W5 cutover (ADR-003 D1.8). Nothing in the
-product path reads this store yet.
+Status: **active.** Since the W5 cutover (7 December 2026) the LakeSpace
+gateway governs every statement from this store. The production template
+names it to the gateway (`LAKESPACE_POLICY_STORE_DSN`).
 
 ADR-003 D1.1 puts roles, the role hierarchy and object privileges in LakeSpace
 PostgreSQL (`lakespace_control.lakespace_meta`). Migration **0066** adds which role owns
@@ -187,8 +187,7 @@ statement before it is stored, and compiles it when it loads it.
   row access policy and the masked column for a mask. `bound_columns` are the
   columns the policy's parameters read, in order. A table has at most one row
   access policy and a column at most one mask.
-- Tables are keyed by name, as Ranger's row filters and masks are, not by
-  object ID: a table dropped and created again under its name keeps its
+- Tables are keyed by name, not by object ID: a table dropped and created again under its name keeps its
   policies, so replacing a table never drops its mask.
 - `create_data_policy(name, kind, definition, if_not_exists)` returns
   `created`, or `exists` with `if_not_exists`; otherwise a taken name is
@@ -255,7 +254,7 @@ On the LakeSpace engine, the users router's role endpoints go to
 `app.modules.users.lakespace_roles.LakeSpaceRoleAdmin` over these two
 repositories. Those endpoints are list, create, detail, drop, members,
 the privileges read, and assigning and revoking a user's role. Responses
-keep the shapes of the StarRocks path:
+keep the shapes the API had before the cutover:
 
 - members are `users`, `nested_roles` (what the role inherits) and
   `parent_roles` (roles that inherit it);
@@ -269,7 +268,7 @@ Privileges on these pages are listed and changed through the caller's own
 engine session, because only the engine names an object by its object ID:
 `SHOW GRANTS TO ROLE` lists them, and `GRANT` and `REVOKE` change them
 (`LakeSpaceRoleAdmin.privileges` and `change_privilege`). The request and
-response shapes stay the Ranger ones, read with the LakeSpace meaning:
+response shapes stay the earlier ones, read with the LakeSpace meaning:
 `catalog`/`OBJECT_CATALOG` is the database, `database`/`OBJECT_DATABASE` the
 schema, and `object_name`/`OBJECT_NAME` the object. `OBJECT_TYPE` and the
 request `scope` are `SYSTEM` (the account), `CATALOG` (a database),
@@ -281,7 +280,7 @@ The user endpoints go to `app.modules.users.lakespace_users.LakeSpaceUserAdmin`
 on LakeSpace. These are list, detail, create, update, password reset, drop,
 grants, authentication and default roles. A LakeSpace user has exactly one
 default role, which is added to their roles, and no host, connection limit or
-StarRocks session properties: a request that sets those is refused rather
+session properties: a request that sets those is refused rather
 than ignored. An update is one transaction. A new user and a reset password
 must change the password at the next sign-in. The `root` and `lakespace_admin`
 guards stay. The store keeps one unlocked `accountadmin` holder.
@@ -905,8 +904,7 @@ privileges, users' roles and row access and masking policies:
   listing lists nothing and the gateway logs the error's kind on stderr.
   Test: `test_gateway_listing_policy_store_stack.py`.
 - **Without `policy_store`** (the development stack, the gateway's end-to-end
-  fixtures and the offline Ranger equivalence and apply gate, which compare
-  against Ranger on StarRocks), the static configuration or a governance
+  fixtures), the static configuration or a governance
   script grants, and `PolicyProvider::owner_table_policy` and
   `granted_table_policy` keep the trait's default: refused.
 - Tests: `ownership.rs` (`a_read_granted_in_the_store_applies_its_row_access_and_masking`,

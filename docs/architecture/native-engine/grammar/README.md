@@ -1,10 +1,11 @@
 # LakeSpace SQL grammar
 
 This folder holds the normative grammar for the LakeSpace SQL dialect decided in
-[ADR-002](../ADR-002-lakespace-sql-dialect.md). It is a **target**: no parser in the
-product path implements it yet, and today's StarRocks dialect stays the only
-product dialect until the cutover in [ADR-001](../ADR-001-engine-strategy.md)
-is approved.
+[ADR-002](../ADR-002-lakespace-sql-dialect.md). The `lakespace-sql` parser
+(`engine/crates/lakespace-sql/src/parser/`) implements it in the product path;
+each form's phase tag and the conformance registry
+(`engine/crates/lakespace-sql/conformance/registry.tsv`) say what is
+implemented now.
 
 | File | Statement family |
 |---|---|

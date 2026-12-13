@@ -146,8 +146,7 @@ product to it is roadmap wave **W5**, and it has not happened yet.
   are W5 readiness items.
 
 Each item, its gate and its current state is tracked in the
-[W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md) and the
-[roadmap gap audit](docs/architecture/native-engine/ROADMAP_GAP_AUDIT.md).
+[W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md).
 `python3 scripts/w5_readiness.py` prints the readiness report.
 
 ## Run locally

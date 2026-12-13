@@ -5,7 +5,7 @@
 Sources: `backend/app/modules/ml_engine/gateway_models.py`, `backend/app/modules/query/native.py`,
 `backend/app/modules/ml_engine/service.py`. Normative grammar: [grammar DDL §6](../architecture/native-engine/grammar/ddl.md).
 
-The StarRocks-era `CREATE ML_MODEL` statement and its Python parser (`query/dialect/ml_model.py`) were removed in W5 R11. The `QueryService` path refuses the old syntax (`CREATE ML_MODEL`, `ML_PREDICT(`, `ML_FORECAST(`, `ML_MATERIALIZE(`) with `ML_SYNTAX_REFUSED`, whose message names the LakeSpace forms; use `CREATE MODEL`.
+There is no `CREATE ML_MODEL` statement. The `QueryService` path refuses the old syntax (`CREATE ML_MODEL`, `ML_PREDICT(`, `ML_FORECAST(`, `ML_MATERIALIZE(`) with `ML_SYNTAX_REFUSED`, whose message names the LakeSpace forms; use `CREATE MODEL`.
 
 ---
 
@@ -145,5 +145,5 @@ The ML runtime (engines, AutoML, workers) is described in [Native ML runtime](..
 | Claim | Evidence |
 |-------|----------|
 | Property mapping and refusals | `backend/tests/unit/test_ml_gateway_models.py` |
-| Old `CREATE ML_MODEL` syntax refused | `ML_SYNTAX_REFUSED` and `is_ml_statement` in `backend/app/modules/query/native.py` (the StarRocks-era routing tests in `test_ml_model_ddl.py` are marked `starrocks_path`) |
+| Old `CREATE ML_MODEL` syntax refused | `ML_SYNTAX_REFUSED` and `is_ml_statement` in `backend/app/modules/query/native.py` |
 | Persisted training SQL is redacted | `backend/tests/unit/test_ml_engine_training_sql.py` |

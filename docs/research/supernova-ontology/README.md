@@ -26,7 +26,7 @@ Research that backs the [Supernova Ontology Framework](../../proposals/supernova
    - All of the strongest are cloud-only.
 4. **Join discovery is the biggest machine-learning win.**
    - Statistics plus a learned ranker plus global selection (Auto-BI) reach F1 >0.9 on real BI models.
-   - It runs on CPU, mostly as SQL in StarRocks.
+   - It runs on CPU, mostly as SQL in the engine.
 5. **Confidence must be calibrated, not chosen.**
    - Weak supervision while labels are few.
    - Platt or isotonic once 200–500 labels exist per claim type.

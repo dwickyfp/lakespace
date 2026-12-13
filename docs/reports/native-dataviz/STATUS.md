@@ -285,7 +285,7 @@ reachable as **Legacy BI** (removed later the same day, below).
 | `native-admission-unit-attempt-1.txt` | 52 passed | Denied workspace resolution and stale sessions audit once before any document transaction, without private names or definitions |
 | `native-admission-ruff-attempt-1.txt`, `native-admission-mypy-attempt-1.txt` | Passed | Changed-file Ruff and full application types after the admission audit fix |
 | `docs-visual-attempt-2.json` | Passed, limited scope | Authenticated Chrome inspection of the three changed docs pages and their native-document link, desktop dark theme |
-| `native-http-live-attempt-1.json` | 38 assertions passed | Live StarRocks-authenticated Alice/Bob sessions, personal isolation, command replay, publication, concurrent CAS, restore, event history and deletion receipts on development schema 50; owned fixture soft-deleted and both QA sessions logged out |
+| `native-http-live-attempt-1.json` | 38 assertions passed | Live engine-authenticated Alice/Bob sessions, personal isolation, command replay, publication, concurrent CAS, restore, event history and deletion receipts on development schema 50; owned fixture soft-deleted and both QA sessions logged out |
 | `live-script-ruff-attempt-1.txt`, `live-script-ruff-attempt-2.txt` | Initial line-length failure corrected; second check passed | Reusable live metadata acceptance script; no credentials or tokens in evidence |
 | `frontend-gates-attempt-12.json`, `frontend-coverage-attempt-12.txt` | Lint/build/coverage passed; 201 files, 1,693 tests | Current generated HTTP contracts, native document client and shared authentication transport; 59.18% line coverage |
 | `source-schema-unit-attempt-1.xml`, `source-schema-mypy-attempt-1.txt` | 25 tests and full application mypy passed | Catalog-owned physical identity and schema observations; missing, ambiguous, replaced and unsupported sources are refused |
@@ -463,7 +463,7 @@ assertion has evidence. A passing narrow unit test does not satisfy a broader QA
 
 ## Test topology and protected state
 
-The user authorized one isolated PG17 fixture without additional StarRocks or
+The user authorized one isolated PG17 fixture without an additional engine or
 changes to the development stack. It runs as Compose project
 `nova-native-dataviz-test`, bound to loopback port 55433, using the repository's
 pinned PostgreSQL 17 fixture with TLS. Credentials/configuration are outside Git.
@@ -649,7 +649,7 @@ record is `release-qa-attempt-4.json`.
   - The frontend audit is clean.
   - asyncmy has no fixed release. Its advisory is mitigated by a driver guard
     that refuses mapping parameters.
-- **Environment:** the StarRocks FE container exited again (code 255) during
+- **Environment:** the engine container exited again (code 255) during
   this work and was restarted with its data. Local scipy is 1.17.1, because the
   locked 1.15.3 wheel used earlier was no longer present.
 - **Gates (round 4):**
@@ -663,8 +663,6 @@ record is `release-qa-attempt-4.json`.
     - Runs 32 to 34 each had one timing failure in an unchanged test while the
       host was heavily loaded by another session's build. Each passed alone.
   - Record: `release-qa-attempt-4.json`.
-- **StarRocks compatibility audit (started 2026-11-16):** see
-  `docs/architecture/starrocks-compat/PLAN.md`.
 
 ## Release QA round 5 (2026-11-17)
 
@@ -788,7 +786,7 @@ OUT_OF_SCOPE.
   current choices, bound directly or through a mapping, together with any
   search. Removing a parent turns its children back into ordinary filters.
   Live: the option request carried the parent value through the governed
-  query path, and the result matched StarRocks.
+  query path, and the result matched the engine.
 - **Defects fixed:**
   - A capped pie (CHART-009) drew its N largest values and labelled each one
     with its share of the drawn slices, not of the total. The builder saved
@@ -933,7 +931,7 @@ OUT_OF_SCOPE.
     - Metadata or service login names, forged task sessions, borrowed
       sessions and another account's task connection are all refused before
       the engine.
-    - Live: all 12 PG metadata logins are refused by the StarRocks FE (1045).
+    - Live: all 12 PG metadata logins are refused by the engine (1045).
 - **Progress, still open:** INTER-009. A denied drill returns 403 with no rows
   or names, and the widget shows the refusal and nothing from the level
   above. A live run under a Ranger column-deny policy remains.
@@ -954,7 +952,7 @@ None is `NOT_RUN`. Of round 8's 38 open scenarios, 34 pass, 1 is out of scope
 by a recorded decision and 3 are blocked.
 
 - **Defects fixed:**
-  - **Engine overload read as a refusal:** under load, StarRocks answers a
+  - **Engine overload read as a refusal:** under load, the engine of the time answered a
     planner timeout ("planner use long time … in logical phase") with the
     generic code 1064. A dataset's source check turned it into 403 "Source
     schema is unavailable or not permitted". In benchmark attempt 8, 153 of

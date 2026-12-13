@@ -2,8 +2,7 @@
 
 The registered AI functions of the LakeSpace dialect: `AI_COMPLETE`,
 `AI_SENTIMENT`, `AI_CLASSIFY`, `AI_SUMMARIZE`, `AI_EXTRACT`, `AI_TRANSLATE`
-and `AI_FILTER` (W5 R9, M6-001). They keep the names and arguments they had
-as StarRocks UDFs. Python UDFs are not part of this (deferred, K1–K5).
+and `AI_FILTER` (W5 R9, M6-001). Python UDFs are not part of this (deferred, K1–K5).
 
 ## What they do
 
@@ -22,8 +21,8 @@ argument is not sent to the model and its value is `NULL`. The model's answer
 is returned as written, so check it before relying on its structure.
 `AI_FILTER` reads the answer `true` or `false` (ignoring case, spaces,
 quotes and a final full stop); any other answer is `NULL`, which a `WHERE`
-treats as not matching. On StarRocks it returned the text `true`; here it is
-a `BOOLEAN`, so `WHERE AI_FILTER(body, 'mentions damage')` works as written.
+treats as not matching. It returns a
+`BOOLEAN`, so `WHERE AI_FILTER(body, 'mentions damage')` works as written.
 
 ```sql
 SELECT id, AI_CLASSIFY(body, 'billing,delivery,other') AS topic
@@ -33,11 +32,7 @@ WHERE AI_FILTER(body, 'the customer is unhappy');
 
 ## Why they work this way
 
-On StarRocks the functions were global UDFs whose body called the provider
-from the engine with a token naming an alias. The engine never said who ran
-the SQL, and nothing bounded what one statement could spend.
-
-On the LakeSpace engine the gateway asks the app's AI service instead, with
+The gateway asks the app's AI service, with
 the caller's identity: the user, the active role and the statement's query
 ID. The app keeps everything about the provider: the model an administrator
 selected for the function in LakeStudio (AI providers, Functions), its
@@ -52,8 +47,8 @@ each statement.
   `batch_rows` rows (default 16). Each batch is one request to the app:
   `POST /api/v1/internal/llm/functions/{type}` with `user`, `role`,
   `query_id` and `rows`, and the token in `X-LakeSpace-Internal-Token`. The
-  app renders each row into the function's prompt (the StarRocks function
-  bodies' prompts, or the alias's own system prompt) and answers
+  app renders each row into the function's prompt (the function's built-in
+  prompt, or the alias's own system prompt) and answers
   `{"results": [...], "usage": {"total_tokens": n}}`, one value per row in
   order.
 - **Limits per statement.** Each statement starts with a fresh budget: at
@@ -93,8 +88,7 @@ the app reads all three for every batch rather than from a cache. The same
 read applies the provider's **SQL AI functions can use this provider** switch
 (`sql_functions_enabled`, metadata 0116): when it is off, the batch is refused
 with "This AI provider is turned off for SQL AI functions. An administrator can
-allow it under AI Providers.", the sentence the StarRocks function gateway
-gives, and the refusal is audited under the caller.
+allow it under AI Providers.", and the refusal is audited under the caller.
 
 ## Audit
 

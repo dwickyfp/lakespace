@@ -2,7 +2,7 @@
 
 > Katalog konstruksi SQL yang dapat dikirim melalui LakeSpace, siapa yang menanganinya, dan bentuk yang sekarang diterima engine LakeSpace.
 
-- **Engine:** satu engine, engine LakeSpace (Rust). Dialek: [ADR-002](../architecture/native-engine/ADR-002-lakespace-sql-dialect.md), di-parse dan di-plan oleh crate `lakespace-sql`, dijalankan oleh gateway (Flight SQL). Grammar normatif: [grammar LakeSpace SQL](../architecture/native-engine/grammar/README.md). StarRocks (dulu pin `4.1.4`) dan Ranger sudah dihapus pada cutover W5 (7 Desember 2026).
+- **Engine:** satu engine, engine LakeSpace (Rust). Dialek: [ADR-002](../architecture/native-engine/ADR-002-lakespace-sql-dialect.md), di-parse dan di-plan oleh crate `lakespace-sql`, dijalankan oleh gateway (Flight SQL). Grammar normatif: [grammar LakeSpace SQL](../architecture/native-engine/grammar/README.md).
 - **Kanal eksekusi:** SQL Workspace (UI) → `POST /api/v1/query/execute`; atau MySQL proxy port 4406 (TLS wajib, user dari user store LakeSpace). Gateway tidak punya port host.
 - **Kredensial:** dokumen ini **tidak memuat** nilai kredensial; semua contoh memakai placeholder.
 
@@ -79,7 +79,7 @@ Gateway mem-parse statement dan mengembalikan detail `model`; app (`backend/app/
 
 **Penyimpanan:** `lakespace_meta.ml_models` dan `lakespace_meta.ml_model_versions` (artefak di artifact store; baris versi memuat URI, sha256 dan ukuran). SQL training disimpan dalam bentuk redacted.
 
-**Sintaks lama:** `CREATE ML_MODEL` dari era StarRocks sudah tidak ada; jalur `QueryService` menolaknya (juga `ML_PREDICT(`, `ML_FORECAST(`, `ML_MATERIALIZE(`) dengan `ML_SYNTAX_REFUSED`.
+**Sintaks lama:** `CREATE ML_MODEL` sudah tidak ada; jalur `QueryService` menolaknya (juga `ML_PREDICT(`, `ML_FORECAST(`, `ML_MATERIALIZE(`) dengan `ML_SYNTAX_REFUSED`.
 
 **Bukti uji:** `backend/tests/unit/test_ml_gateway_models.py`. Rincian: [03 — ML Model DDL](03-ml-model-ddl.md).
 
@@ -130,7 +130,7 @@ Gateway menjalankan query `INPUT` sebagai pemanggil (grant, row filter dan mask 
 
 ## 5. Metadata LakeSpace (dulu `LAKESPACE_SYSTEM`)
 
-Database `LAKESPACE_SYSTEM` di StarRocks sudah tidak ada. Metadata kontrol sekarang hanya ada di PostgreSQL 17 (`lakespace_control`, schema `lakespace_meta`) dan **tidak** dapat diakses sebagai koneksi SQL user. Contoh query `SELECT ... FROM LAKESPACE_SYSTEM.ML_MODELS` atau `LAKESPACE_SYSTEM.AUDIT_LOG` tidak lagi berlaku.
+Database `LAKESPACE_SYSTEM` sudah tidak ada. Metadata kontrol sekarang hanya ada di PostgreSQL 17 (`lakespace_control`, schema `lakespace_meta`) dan **tidak** dapat diakses sebagai koneksi SQL user. Contoh query `SELECT ... FROM LAKESPACE_SYSTEM.ML_MODELS` atau `LAKESPACE_SYSTEM.AUDIT_LOG` tidak lagi berlaku.
 
 | Data | Sekarang |
 |---|---|
@@ -148,13 +148,13 @@ Rincian: [06 — LakeSpace Metadata](06-lakespace-system-tables.md).
 
 ## 6. Grammar
 
-- Grammar StarRocks yang di-vendor (`backend/app/sql_dialect/grammar/StarRocks.g4`) dan parser ANTLR di app sudah dihapus pada W5 R11.
+- App tidak punya grammar atau parser SQL sendiri.
 - Grammar sekarang adalah grammar dialek LakeSpace di [docs/architecture/native-engine/grammar/](../architecture/native-engine/grammar/README.md), diimplementasikan parser `lakespace-sql` (`engine/crates/lakespace-sql/src/parser/`). Status per fitur ada di `engine/crates/lakespace-sql/conformance/registry.tsv`.
 - `@stage`, `CREATE MODEL`, `TABLE(PREDICT/FORECAST)`, `AI_*` dan `CREATE TASK ... WHEN STREAM s HAS DATA` adalah bagian dari grammar itu, bukan ekstensi app.
 
 ---
 
-## 7. Sintaks era StarRocks yang tidak diterima lagi
+## 7. Sintaks lama yang ditolak
 
 - `FILES(...)` dan URL storage di SQL user — pakai `@stage`.
 - `CREATE ML_MODEL`, `ML_PREDICT(...)`, `ML_FORECAST(...)` — pakai `CREATE MODEL` dan `TABLE(PREDICT/FORECAST(...))`.

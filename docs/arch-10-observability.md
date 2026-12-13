@@ -20,8 +20,7 @@ LakeSpace gateway (Metrics Flight action) ──> LakeSpace monitoring API
 
 The worker ports are the task worker (9102) and the ML, notebook, automation,
 autopilot, maintenance and outbox workers (9106 to 9111), as listed in
-`docker/observability/prometheus/targets/`. StarRocks FE/BE scrapes and the
-Ranger policy probe were removed with StarRocks and Ranger in the W5 cutover.
+`docker/observability/prometheus/targets/`.
 Prometheus does not scrape the LakeSpace gateway; its statement, latency,
 session and pool counters are read through the gateway's `Metrics` Flight
 action by the app's monitoring service (under `ACCOUNTADMIN`, or as the
@@ -98,8 +97,8 @@ Docker Desktop, that is the Linux VM, not the macOS kernel or total Mac capacity
 - **Jobs and agents:** scheduler leadership and failures, queue depth, task
   graph and migration job outcomes, Studio Auto outcomes, durations, polling
   errors, AI Search indexing health, and process resources.
-- **Query engine:** the StarRocks FE/BE dashboard was removed with StarRocks.
-  Gateway health and query counters are shown in LakeSpace's own
+- **Query engine:** there is no engine dashboard in Grafana. Gateway health
+  and query counters are shown in LakeSpace's own
   [Cluster Monitor](13-cluster-monitor.md) and Production Health pages.
 - **Host system:** Linux runtime CPU, load, memory, swap, internal filesystem
   capacity, disk I/O, and network. On OrbStack, filesystem capacity uses the
@@ -114,14 +113,6 @@ polling, HTTP 5xx ratio, and Linux runtime CPU,
 memory, and filesystem pressure. Rules are visible in Prometheus and Grafana.
 Notification delivery needs an operator-selected contact point; no destination
 is stored here.
-
-The earlier StarRocks-era design adapted the native FE/BE scrape, file
-provisioning, alerts, and acceptance-check pattern from
-[StarRocks Production Automation](https://github.com/abdull93/StarRocks-Production-automation/tree/0c27b7a640cf1f210282e0467444fe6af32de99f).
-That repository's monitoring installer assumes fixed VM counts, dedicated
-Ubuntu hosts, and a specific MinIO appliance. LakeSpace instead uses its own Docker
-topology and storage abstraction. Its source has no license file, so LakeSpace's
-implementation is independent rather than copied from that code.
 
 ## Configuration
 

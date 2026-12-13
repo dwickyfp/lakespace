@@ -436,9 +436,7 @@ function AssistantHeader({
             </TooltipTrigger>
             <TooltipContent>
               <a
-                href="https://docs.starrocks.io"
-                target="_blank"
-                rel="noreferrer"
+                href="/docs/administration/ai-providers"
                 className="underline underline-offset-2"
               >
                 Enterprise data protection

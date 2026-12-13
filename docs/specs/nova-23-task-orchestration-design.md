@@ -4,7 +4,7 @@
 > scheduler/worker engine separate from the FastAPI backend.
 > Status: **decisions taken; E1–E3 confirmed 2026-09-17; Phase 9a in progress.**
 > Every constraint marked *verified* was probed against the live
-> `starrocks/fe-ubuntu:4.1.1` instance on 2026-09-17, not read from docs.
+> engine instance on 2026-09-17, not read from docs.
 
 ---
 
@@ -18,8 +18,8 @@ below names the axis it was optimised for and the axis it costs.
 |---|---|---|---|
 | **D9.1** | Own the cron/DAG engine; do **not** adopt a workflow framework | clean architecture, resource | Nova maintains execution orchestration (~600–900 LOC) |
 | **D9.2** | Two processes: `nova-scheduler` (singleton) + `nova-worker` (N); Redis Streams transport; `NOVA_SYSTEM` is the only source of truth | clean architecture, performance | Two more processes to run and monitor |
-| **D9.3** | `CREATE TASK … AFTER / FINALIZE / WHEN / OVERLAP_POLICY` — a Snowflake superset that lowers to `SUBMIT TASK` + Nova metadata. This is a **new Nova grammar surface, not an engine statement** (§1, §3). No `CREATE DAG … STEP` | useful, clean code | Nova maintains a patch over the StarRocks grammar |
-| **D9.4** | **Delegate-first**: run `SUBMIT TASK` on the *submitter's own connection*, so StarRocks RBAC is the enforcement. Nova executes directly only what the engine cannot | clean architecture, useful | MVP cannot run arbitrary DDL as a task (see E2) |
+| **D9.3** | `CREATE TASK … AFTER / FINALIZE / WHEN / OVERLAP_POLICY` — a Snowflake superset that lowers to `SUBMIT TASK` + Nova metadata. This is a **new Nova grammar surface, not an engine statement** (§1, §3). No `CREATE DAG … STEP` | useful, clean code | Nova maintains a patch over the engine grammar |
+| **D9.4** | **Delegate-first**: run `SUBMIT TASK` on the *submitter's own connection*, so engine RBAC is the enforcement. Nova executes directly only what the engine cannot | clean architecture, useful | MVP cannot run arbitrary DDL as a task (see E2) |
 | **D9.5** | Phase 1 = cron + DAG + SQL-defined + metadata + engine. **Stream is Phase 2**, and ships with **one** provider (`mv_refresh`) | useful, resource | The user's "has stream" request lands later than the rest |
 | **D9.6** | `partition_change` is **live**, watermarking on `SHOW PARTITIONS.VisibleVersion` (per-partition, monotonic). **Use `SHOW PARTITIONS`, never `information_schema.partitions`** | useful, performance | One metadata sweep per evaluation, and a measured cost ceiling (see §6) |
 | **D9.7** | Run history snapshot into `NOVA_SYSTEM` — but as **DAG state**, not as a 24 h-loss mitigation | clean architecture | Some duplication of native `task_runs` |
@@ -48,7 +48,7 @@ claiming otherwise would point 9b at a statement the parser does not have.
 | **No completion hook; no nested `SUBMIT TASK`** (`Unexpected input 'SUBMIT'`) | Progress between nodes can **only** be observed by polling `information_schema.task_runs` |
 | **TaskRun privileges are checked at `SUBMIT TASK`, against the submitter**, and recorded in `CREATOR`; the engine also **filters reads by caller privilege** | If Nova submits on the user's connection, RBAC enforcement is free (D9.4) |
 | **The engine enforces the body restriction in the grammar**: only CTAS / INSERT / CACHE SELECT parse | "Body must be delegatable" is validated by the parser, not by Nova |
-| **`information_schema.partitions` returns 0 rows for every schema** — it is an unpopulated MySQL-compatibility view on StarRocks. It also has no `DATA_VERSION` column | Never use it as a metadata source. The live surface is **`SHOW PARTITIONS`**, which exposes `VisibleVersion`, `VisibleVersionTime`, `VisibleVersionHash`, `DataVersion` |
+| **`information_schema.partitions` returns 0 rows for every schema** — it is an unpopulated MySQL-compatibility view on the engine of the time. It also has no `DATA_VERSION` column | Never use it as a metadata source. The live surface is **`SHOW PARTITIONS`**, which exposes `VisibleVersion`, `VisibleVersionTime`, `VisibleVersionHash`, `DataVersion` |
 | **`SHOW PARTITIONS.VisibleVersion` advances per-partition on every non-DDL load, and stays put on untouched partitions** (verified: insert into `p1` moved only `p1`; insert into `p2` moved only `p2`) | `partition_change` has a real, monotonic, per-partition watermark — it is live, and more precise than a table-level signal (D9.6) |
 | **`information_schema.tasks` has no `STATE` column**; `SHOW TASKS` is not a statement | Suspend/resume state is not queryable; Nova derives it from the `SCHEDULE` string and its own records |
 | **A task auto-pauses after `max_task_consecutive_fail_count = 10`** | A DAG can silently stop advancing; the reconciler must detect and surface this |
@@ -119,12 +119,12 @@ it would only wrap it. So the framework adds surface without removing the work.
 
 **Resource/performance note:** the scheduler is one small process doing a time
 comparison per task per tick. The workers are the only component that talks to
-StarRocks for execution. There is no second database, no broker beyond the Redis
+the engine for execution. There is no second database, no broker beyond the Redis
 that already runs, and no polling storm — the reconciler polls only graph runs
 that are actually `RUNNING`, not every task.
 
 **Reopen triggers:** throughput beyond ~50 runs/s, graphs beyond ~1000 nodes,
-multi-region or per-tenant SLA, or StarRocks shipping a completion hook (which
+multi-region or per-tenant SLA, or the engine shipping a completion hook (which
 would let the polling loop be deleted).
 
 ---
@@ -132,7 +132,7 @@ would let the polling loop be deleted).
 ## 3. D9.3 — SQL surface, and the grammar cost
 
 **Chosen: the Snowflake superset.** The block below is the **proposed Nova
-surface** — it is not valid in StarRocks 4.1.1 today. Only the `SUBMIT TASK` forms
+surface** — it was not valid in the engine grammar at the time. Only the `SUBMIT TASK` forms
 shown after it are engine statements.
 
 ```sql
@@ -177,7 +177,7 @@ Two consequences worth stating plainly:
   translating to some engine DDL that does not exist.
 
 `CREATE DAG … STEP …` was rejected: it forces Nova to maintain a grammar that is
-*not* a superset of StarRocks forever, and it makes every future StarRocks grammar
+*not* a superset of the engine grammar forever, and it makes every future engine grammar
 re-sync a merge conflict by construction.
 
 **Why the grammar cost is small** (verified against upstream, addendum §A): three
@@ -213,7 +213,7 @@ The engine checks privileges **at submit time against the submitter** and record
 them in `CREATOR` (verified). This makes the correct design the cheap one:
 
 - The worker submits `SUBMIT TASK` using the **owning user's connection**, not a
-  root connection. StarRocks then enforces RBAC for the run, for free.
+  root connection. The engine then enforces RBAC for the run, for free.
 - For statements the engine's grammar cannot accept, the worker runs them on the
   same user connection.
 - Nova stores `owner_role` and `created_by` as **metadata** — never a password,
@@ -255,7 +255,7 @@ Four tables, following the existing flat `CONFIG_*` convention:
 | `CONFIG_TASKS` | definition, schedule kind + expr + **IANA timezone**, `when_expr`, `overlap_policy`, `owner_role`, `created_by`, version |
 | `CONFIG_TASK_EDGES` | `parent_task` → `child_task` per graph |
 | `CONFIG_TASK_GRAPH_RUNS` | one row per graph run: trigger type, state, `wal_marks` (JSON), timings |
-| `CONFIG_TASK_RUNS` | one row per node: attempt, state, `delegated`, `starrocks_query_id`, timings |
+| `CONFIG_TASK_RUNS` | one row per node: attempt, state, `delegated`, `engine_query_id`, timings |
 
 **Edges in their own table** rather than a CSV column: it supports multiple
 parents, makes cycle detection a normal query instead of string surgery, and makes
@@ -367,7 +367,7 @@ queryable, and multi-FE leader failover (only single-FE restart has been observe
 | Stage | Content | Depends on |
 |---|---|---|
 | **9a** | Metadata tables, DAG validation, `nova-scheduler` tick + cron, `nova-worker`, delegate-first execution, reconciliation | — |
-| **9b** | Grammar patch adding the `CREATE TASK … AFTER / FINALIZE / WHEN / SCHEDULE` surface to the **existing `submitTaskStatement` rule** (`taskClause*`, upstream `StarRocks.g4` pinned at `4.1.1`), plus the lowering of that surface to `SUBMIT TASK` + `CONFIG_TASK*` metadata; task graph UI | 9a |
+| **9b** | Grammar patch adding the `CREATE TASK … AFTER / FINALIZE / WHEN / SCHEDULE` surface to the **existing `submitTaskStatement` rule** (`taskClause*`, the upstream engine grammar pinned at the time), plus the lowering of that surface to `SUBMIT TASK` + `CONFIG_TASK*` metadata; task graph UI | 9a |
 | **9c** | Stream providers: `mv_refresh`, `partition_change` (`SHOW PARTITIONS` + `VisibleVersion`, one full sweep per evaluation), `load_event` | 9a |
 
 9a is the vertical slice that makes the rest real. 9b is the user-visible surface.
@@ -387,7 +387,7 @@ rationale survives; they are no longer open questions.
    OVERLAP_POLICY` is the chosen surface.
 2. **E2 — non-delegatable tasks.** With delegate-first (D9.4), Phase 1 supports
    task bodies the engine accepts. Tasks that need arbitrary DDL require a
-   dedicated StarRocks service role — a change to the RBAC model, which is a
+   dedicated engine service role — a change to the RBAC model, which is a
    human decision. Recommendation: **ship Phase 9 without it** and revisit only if
    a real need appears. The engine already enforces authorization at submit time for
    delegated tasks, so this no longer blocks Phase 1 on a security ground — it blocks
@@ -401,7 +401,7 @@ rationale survives; they are no longer open questions.
 
 ### Reopen triggers
 
-- StarRocks gains cron, `AFTER`, or a completion hook → delete the corresponding
+- The engine gains cron, `AFTER`, or a completion hook → delete the corresponding
   Nova component rather than maintain it.
 - A partition count where a full `SHOW PARTITIONS` sweep stops being cheap → revisit
   the provider's access pattern (measured at ~110–260 ms for 5,000 partitions).

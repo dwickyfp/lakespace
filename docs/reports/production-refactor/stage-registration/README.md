@@ -2,7 +2,7 @@
 
 This packet covers the live Stage correction in
 [the boundary review](../../../architecture/production-refactor/STAGE_REGISTRATION_BOUNDARY.md).
-StarRocks remains the metadata authority. This is neither a PG Stage port nor
+The engine metadata store remains the metadata authority. This is neither a PG Stage port nor
 all-feature release acceptance. The source parent is `b4389d1d`; final source
 hashes and commands are recorded with the completed checks.
 
@@ -19,7 +19,7 @@ hashes and commands are recorded with the completed checks.
 | [Normal UI upload](folder-ui-live.json) | Native macOS file selection and the Nova Upload button placed the CSV in `incoming`; both files were content-verified, removed and the empty registration deleted |
 | [After, complete run](after-live-3.json) | Fifteen cases passed, including LIST, SELECT, COPY and exact loaded rows. All owned resources were cleaned up |
 
-The existing `docker` project supplied patched StarRocks, Ranger and storage.
+The existing `docker` project supplied the patched engine, Ranger and storage.
 Each cross-scope attempt created its own user, role, two databases and synthetic
 files, then removed only those resources. No development seed/reset or duplicate
 stack was used. Passwords and session tokens were never written to these reports.

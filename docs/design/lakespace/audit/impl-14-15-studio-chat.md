@@ -113,7 +113,7 @@ model-facing text in `studio/runtime/components/schemas.ts` and `layout.ts` is u
 - **No approval-mode control, no tables in `@`** (owner decisions).
 - **"From a stage" in Attach (owner decision 2026-12-07: build it):** F4 and M3 now offer it. The
   picker lists only the stages and files the active role can read, and each file is read as the
-  caller under that role: on StarRocks through the stage Ranger lets the caller read, on LakeSpace
+  caller under that role: on the earlier engine through the stage Ranger lets the caller read, on LakeSpace
   with `GET @stage/path` in the caller's gateway session. The composer's type and size limits apply,
   capped by the gateway's `stage_get_max_bytes`. Where the gateway does not serve `GET` (its
   `Capabilities` action), the row is turned off and says why.
@@ -180,7 +180,7 @@ Shots: `.lakespace-audit/shots/14-15-studio-chat-news/r2/` (`<id>-built-{light,d
   artifact and area; artifact tool calls drive the panel's "Astro is editing" bar, whose Stop stops
   the run; region popover Send puts the prompt in the composer with the area chip.
 - Tests: `backend/tests/unit/test_studio_artifact_tools.py` (17), `artifact-chat-link.test.ts`.
-- **Live AI: not verified.** The StarRocks/Ranger/Redis containers have been stopped for 22 h and no
+- **Live AI: not verified.** The engine, Ranger and Redis containers have been stopped for 22 h and no
   backend runs; starting the shared stack under the current load was not done. The L10/AR10b/editing
   shots use an artifact produced by the real service and tools (in-memory repository), served by
   the harness mock. Unverified: a real model choosing these tools and writing good changes.
@@ -231,7 +231,7 @@ under the headline from that wrap (N3 is 8.08% with the wrap removed in a diagno
 | L8 Agent asks | 3.51 → 2.24 (2.30) | 9 → 0 | match | `L8-light-comp.png`, `L8-light-heat.png` |
 | L8b Research plan | — | — | blocked: an editable plan with Approve needs a new research-run status (PG trigger in `0021_agents.sql`, migration 0072), a planner that returns steps with sources, and an owner change to "Studio agents act without asking"; RULES §342 forbids a Deep research button | — |
 | F4c From My files | not shot (xlsx refused) → 2.30 (2.36) | 3 → 0 | match | `F4c-light-comp.png` |
-| C2 Upload a skill | — | 3 → 3 | blocked: "Try it" needs a dry-run route that runs the agent loop with an unsaved skill and live-AI evidence (no backend or StarRocks running); reference files beside SKILL.md need skill-file storage; 5 MB vs the product limit `MAX_SKILL_BYTES` 25 MB is an owner decision | — |
+| C2 Upload a skill | — | 3 → 3 | blocked: "Try it" needs a dry-run route that runs the agent loop with an unsaved skill and live-AI evidence (no backend or engine running); reference files beside SKILL.md need skill-file storage; 5 MB vs the product limit `MAX_SKILL_BYTES` 25 MB is an owner decision | — |
 | L2 metric in @ | 3.05 | 1 → 0 | match for the menu; the frame lists `sales_semantic.gross_margin` and a PDF that do not match "fin" (frame data) | `L2-light-comp.png` |
 | N1 Front page | 5.72 (5.84) → 5.68 (5.80) | 9 → 5 | blocked: paper name "Toko Nusantara Daily" (no paper-name setting; the page says "News"); courier-switch annotation (stories carry no business events); comparison "Other cities" and "318 refunds of 2,565 orders" (the API gives the whole-view series and a day count); brief and ticker copy follow `moveText`/`subject` | `N1-light-comp.png`, `N1-light-heat.png` |
 | N2 Desks in columns | 8.92 → 8.44 (8.66) | 5 → 3 | blocked: the Java city map needs coordinates the stories do not carry; the frame's spread mixes stories from other desks under Sales | `N2-light-comp.png` |
@@ -293,7 +293,7 @@ Skip and the saved note) and `studio/08-news-and-alerts.md` (incident states, "U
 ### Live AI (artifact chat wiring)
 
 Still blocked: `docker ps` shows only the PG metadata databases, OpenSandbox and the model router;
-StarRocks, Ranger, Redis and the backend are not running, and starting them needs new containers,
+The earlier engine, Ranger, Redis and the backend are not running, and starting them needs new containers,
 which this task did not authorize.
 
 ### Checks (third pass)
@@ -374,9 +374,9 @@ files on upload), `intelligence/semantic-views-api.ts`, `news/format.ts` (`isCur
 ### Live AI (artifact chat wiring)
 
 Not recorded. The shared stack started by another worker had the gateway, disposable PG and Redis,
-but the backend refuses to start without StarRocks and the coordinator decided not to start
-StarRocks; that stack was stopped. Live evidence waits on the engine lane (`NOVA_ENGINE=nova`
-starting without StarRocks). I started no containers.
+but the backend refuses to start without the earlier engine and the coordinator decided not to
+start it; that stack was stopped. Live evidence waits on the engine lane (`NOVA_ENGINE=nova`
+starting without the earlier engine). I started no containers.
 
 ### Checks (fourth pass)
 
@@ -573,7 +573,7 @@ and F4c with harness fixtures (`SCEN=L4`, `L5=1`, `L9=1`, `L10=1`).
     `studio-composer` (L3b cards).
   - `vitest run src/features/studio src/features/assistant`: 85 files, 751 tests passed. Coverage
     was not run; it is left to CI.
-- Not verified: a live engine refusal through Ranger. No StarRocks testing was done; the
+- Not verified: a live engine refusal through Ranger. No testing on the earlier engine was done; the
   engine-message format is taken from recorded refusals in the tests.
 
 ## Round 13 · Group 15 verification (2026-12-06)

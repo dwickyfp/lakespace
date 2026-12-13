@@ -79,7 +79,7 @@ export function emptyDraft(): SemanticDraft {
   }
 }
 
-/** Map a StarRocks column type to an Ossie `datatype`. */
+/** Map a SQL column type to an Ossie `datatype`. */
 export function mapDatatype(sqlType: string): string {
   const type = sqlType.toLowerCase()
   if (type.includes('datetime') || type.includes('timestamp')) return 'DateTime'

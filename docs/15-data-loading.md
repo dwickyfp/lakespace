@@ -8,10 +8,9 @@
 > [pipelines grammar](architecture/native-engine/grammar/pipelines.md)
 > (stages §1, `COPY INTO` §2, pipes §3).
 >
-> StarRocks' Stream Load (HTTP on the FE), Broker Load (`LOAD LABEL`),
-> Routine Load (Kafka), Spark Load and `FILES()` were removed with StarRocks
-> at the W5 cutover. `LOAD LABEL`, `SHOW LOAD` and `CANCEL LOAD` stop with
-> `load is not a LakeSpace statement`; LakeSpace has no Kafka loading.
+> There is no HTTP stream load, `LOAD LABEL` broker load, Routine Load or
+> `FILES()` table function. `LOAD LABEL`, `SHOW LOAD` and `CANCEL LOAD` stop
+> with `load is not a LakeSpace statement`; LakeSpace has no Kafka loading.
 
 ---
 

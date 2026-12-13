@@ -125,7 +125,7 @@ Every one of the 398 design frames, grouped by the page or app area it belongs t
 | Frame | Route / state | Status | Report |
 | --- | --- | --- | --- |
 | 04 Database Explorer · Table insights | sales_db › Tables › orders | match: 2.92 / 2.94 % | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |
-| 04h Database Explorer · Schema overview | sales_db | match: 3.91 / 3.92 %; Access and Changes tabs built. Not built: the schema DDL tab and Popularity fact (no schema-level engine read verified without StarRocks) | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |
+| 04h Database Explorer · Schema overview | sales_db | match: 3.91 / 3.92 %; Access and Changes tabs built. Not built: the schema DDL tab and Popularity fact (no schema-level engine read verified without the earlier engine) | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |
 | 04r Database Explorer · Tables in a schema | sales_db › Tables | match: 3.29 / 3.32 % | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |
 | 04j Database Explorer · View | sales_db › Views › v_revenue_daily | match: 3.12 / 3.20 % | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |
 | 04k Database Explorer · Materialized view | Materialized views › mv_weekly_revenue | accepted deviation: 3.61 / 3.66 %; Refreshes card (last 48 refreshes), Answers queries for you and the Refresh history tab need MV task-run and rewrite reads that have no role-scoped source (engine task runs are not filtered by Ranger), so showing them would bypass governance (coordinator decision 2026-12-06: data the product does not have is not faked) | [impl-02-03-home-explorer](impl-02-03-home-explorer.md) |

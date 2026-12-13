@@ -1,20 +1,18 @@
-# Module 29: Access Control without Ranger
+# Module 29: Access Control
 
-> **Apache Ranger is gone.** It was removed together with StarRocks at the W5
-> cutover (owner decision, 7 December 2026). LakeSpace now keeps roles, the role
-> hierarchy, privileges, and row access and masking policies in its own
+> LakeSpace keeps roles, the role hierarchy, privileges, and row access and
+> masking policies in its own
 > [policy store](architecture/native-engine/POLICY_STORE.md) in PostgreSQL
 > (`lakespace_control.lakespace_meta`), and the LakeSpace gateway enforces them
-> on every statement. This page keeps its old file name because other pages
-> link to it.
+> on every statement. There is no Apache Ranger. This page keeps its old file
+> name because other pages link to it.
 
 ---
 
 ## Concept/Overview
 
-Every user-data operation still carries a `SecurityContext`: a principal,
-exactly one active role and a security context version. What changed is who
-checks it.
+Every user-data operation carries a `SecurityContext`: a principal, exactly
+one active role and a security context version. The gateway checks it.
 
 ```text
 client -> LakeSpace session -> SecurityContext(principal, active_role, version)
@@ -23,20 +21,20 @@ client -> LakeSpace session -> SecurityContext(principal, active_role, version)
        -> privilege check + row access policy + masking policy -> result
 ```
 
-| Concern | Before W5 (removed) | Now |
-|---|---|---|
-| Users and passwords | StarRocks users | PG user store (`lakespace_users`, `lakespace_user_roles`), see [user store](architecture/native-engine/USER_STORE.md) |
-| Roles, hierarchy, privileges | Ranger policies plus StarRocks marker roles | Policy store tables `lakespace_roles`, `lakespace_role_grants`, `lakespace_object_privileges`, `lakespace_scope_privileges`, `lakespace_object_ownership` |
-| Row filters and masks | Ranger row-filter and data-mask items | Row access and masking policies (`lakespace_data_policies`, `lakespace_policy_attachments`) |
-| Decision point | Ranger plugin in a patched StarRocks FE | The LakeSpace gateway (`engine/crates/lakespace-gateway`, `lakespace-policy`) |
-| How the engine learns the active role | `SET ROLE` on a StarRocks connection | The role named in the signed [identity assertion](architecture/native-engine/IDENTITY_ASSERTION.md) |
+| Concern | Owner |
+|---|---|
+| Users and passwords | PG user store (`lakespace_users`, `lakespace_user_roles`), see [user store](architecture/native-engine/USER_STORE.md) |
+| Roles, hierarchy, privileges | Policy store tables `lakespace_roles`, `lakespace_role_grants`, `lakespace_object_privileges`, `lakespace_scope_privileges`, `lakespace_object_ownership` |
+| Row filters and masks | Row access and masking policies (`lakespace_data_policies`, `lakespace_policy_attachments`) |
+| Decision point | The LakeSpace gateway (`engine/crates/lakespace-gateway`, `lakespace-policy`) |
+| How the engine learns the active role | The role named in the signed [identity assertion](architecture/native-engine/IDENTITY_ASSERTION.md) |
 
 LakeSpace is still the management plane: the Users, Roles and Data Access pages
 and the SQL statements below write to the policy store, and the gateway reads
 it. The app never decides access itself and has no second policy engine
 (ADR-003 D1, [ADR-003](architecture/native-engine/ADR-003-access-protocol-platform.md)).
 
-The invariant is unchanged except for where enforcement happens:
+The invariant:
 
 ```text
 Every operation that can observe, derive, transform, export, cache, persist,
@@ -49,9 +47,8 @@ UI, prompt, or injected WHERE clause.
 
 Start the local stack as described in [HOW_TO_RUN.md](../HOW_TO_RUN.md)
 (`docker/docker-compose-engine.yml`, profiles `lakespace-engine` and `app`).
-There is no Ranger Admin, Ranger database, Solr or policy bridge to run, and no
-port 6080. The Ranger acceptance script (`scripts/verify_ranger_e2e.py`) was
-removed with Ranger; the policy acceptance tests now run in CI ("Engine policy
+There is no separate policy service to run. The policy acceptance tests run
+in CI ("Engine policy
 store (PostgreSQL 17)" and "Engine stack gates", including
 `tests/integration/test_access_control_policy_store_stack.py`).
 
@@ -138,9 +135,6 @@ and Roles:
   (`GET /api/v1/access-control/health`): the store revision, changes still
   `PENDING`, and changes the engine refused (`ERROR`).
 
-Some labels and toasts on that page still say "Ranger" (for example "Mask sent
-to Ranger"); they are leftover wording and refer to the policy store.
-
 ## Implementation Notes
 
 - **App side.** `backend/app/modules/access_control/service.py` writes roles and
@@ -182,15 +176,6 @@ Nothing in LakeSpace talks to Ranger. A few names survive as legacy fields:
   `config_security_role_projections` still have `ranger_id`, `ranger_guid` and
   `ranger_exists` columns (`access_control/metadata_repository.py`); they are
   written as before but nothing reads them as Ranger state.
-- The Ranger settings (Admin URL, service name, credentials and
-  `RANGER_MANAGED_POLICY_PREFIX`) are no longer in `app/core/config.py`.
-
-### Migration
-
-There is no migration from Ranger. LakeSpace starts fresh at W5: the
-`migrate-to-ranger` and `verify-ranger` commands and the StarRocks user import
-were removed. Recreate roles, grants and policies in the policy store through
-the UI or SQL above.
 
 ### Troubleshooting
 

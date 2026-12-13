@@ -6,10 +6,9 @@
 
 The LakeSpace SQL dialect ([ADR-002](architecture/native-engine/ADR-002-lakespace-sql-dialect.md))
 is parsed, bound and planned by the Rust `lakespace-sql` crate and executed by the
-gateway (Flight SQL). The app has no SQL grammar (W5 R11): the central ANTLR
-parser, the stage translator and the credential injector described in earlier
-versions of this page were removed with StarRocks. [Architecture 13](arch-13-sql-frontend.md)
-keeps the record of that frontend.
+gateway (Flight SQL). The app has no SQL grammar, stage translator or credential
+injector. [Architecture 13](arch-13-sql-frontend.md) describes the app's side of
+that boundary.
 
 ```text
 SQL Workspace (run_worksheet) / MySQL proxy (QueryService)
@@ -77,5 +76,4 @@ connections hold secret references, never values. No SQL grammar is generated
 or committed in the app.
 
 For the analysis contract see [STATEMENT_ANALYSIS.md](architecture/native-engine/STATEMENT_ANALYSIS.md),
-for the grammar see [the grammar reference](architecture/native-engine/grammar/README.md),
-and for the migration record see [the migration report](benchmarks/sql-frontend-migration.md).
+for the grammar see [the grammar reference](architecture/native-engine/grammar/README.md).

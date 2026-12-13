@@ -85,4 +85,4 @@ Two more changes came out of this round:
     - Both failures are in `assistant/assistant-panel.test.tsx` (another session's file) and timed out at about 15 s under full-suite load.
     - Run alone, the file passed all 26 tests.
 - **/docs:** updated `ai-ml/08-business-ontology.md` (rewritten for the graph), `ai-ml/01-entities.md` and `ai-ml/07-semantic-views.md`. I viewed the business-ontology page (`docs-ontology-light.png`).
-- **Not run:** the live engine checks for role-scoped figures and join checks. There is no StarRocks here by rule. These paths are covered by unit tests and PG17 tests only.
+- **Not run:** the live engine checks for role-scoped figures and join checks. The earlier engine is not run here, by rule. These paths are covered by unit tests and PG17 tests only.

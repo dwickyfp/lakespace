@@ -4,7 +4,7 @@
 installer. It requires a dedicated PostgreSQL 17 `lakespace_control` database, verified
 TLS and its password-authenticated superuser database owner. Use the direct PG
 endpoint. The command does not create a database, install domain tables, publish
-an epoch, rotate existing passwords or connect to StarRocks.
+an epoch or rotate existing passwords.
 
 This command is implemented and tested on the existing disposable PG fixture.
 The production Compose and its private credential configuration are still to be

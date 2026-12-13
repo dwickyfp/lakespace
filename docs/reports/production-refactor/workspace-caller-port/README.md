@@ -13,7 +13,7 @@ running application imports the PostgreSQL port.
   refused or failed writes remove their object. See
   [the Workspace contract](../../../architecture/production-refactor/PG_WORKSPACES.md).
 - Worker startup waits up to 180 seconds for an unavailable engine or Redis.
-  Before, one slow StarRocks planner response (about 13 s) made the `task` role
+  Before, one slow engine planner response (about 13 s) made the `task` role
   exit; the fail-fast supervisor then stopped all seven roles, and Notebook
   runtimes could not start until a file change restarted them.
 - The User-Defined Functions tab failed for "All databases" with an engine

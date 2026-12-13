@@ -12,7 +12,7 @@ Business Ontology's definitions. This page records how that was measured.
 ## Method
 
 - **Lab:** `backend/tests/benchmark/dataviz_assistant/run.py`, against the live
-  local stack: the real model, Superset, StarRocks with Ranger, and the host
+  local stack: the real model, Superset, the engine with Ranger, and the host
   backend.
   - `setup` builds the dashboard "Dataviz 5W1H eval" (4 charts and a Region
     native filter) on dataset `semantic_retail_sales_sales_orders`. That

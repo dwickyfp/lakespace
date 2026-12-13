@@ -112,12 +112,12 @@ Python output (ML images, PyGWalker), one SQL engine with
 MERGE into Nova/Postgres/Snowflake tables, cell titles, up/down moves,
 isolation between notebooks, and working package installs.
 
-Engine facts found first (StarRocks 4.1.4, live):
+Engine facts found first (the engine of the time, live):
 
 - A JDBC catalog refuses every write: `INSERT/UPDATE/DELETE INTO pg_shop.…`
   fail with "fail to begin transaction"; Nova's MERGE writes Nova tables only.
   Hence governed write-back (arch-20, Catalogs and writes).
-- DuckDB wraps writes in `START TRANSACTION`; StarRocks explicit transactions
+- DuckDB wraps writes in `START TRANSACTION`; the engine's explicit transactions
   refuse DDL and MERGE. The proxy now answers transaction control on notebook
   connections; each statement commits as it runs.
 - DuckDB lists every attached catalog's schemas when it reads any; an engine

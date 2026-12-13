@@ -11,12 +11,9 @@
 > (`CREATE DATABASE … FROM CONNECTION`). Connections are managed on the
 > **Connections** page (`/connections`).
 >
-> The engine-side external catalogs of StarRocks (`CREATE EXTERNAL CATALOG`
-> for Hive, Iceberg, Hudi, Delta Lake, Paimon, JDBC, Elasticsearch and
-> Unified, with their metastore and `aws.s3.*` storage properties) were removed
-> with StarRocks at the W5 cutover. The gateway grammar has no
-> `CREATE EXTERNAL CATALOG`, `SHOW CATALOGS`, `SHOW CREATE CATALOG` or
-> `REFRESH EXTERNAL TABLE`.
+> The gateway grammar has no `CREATE EXTERNAL CATALOG`, `SHOW CATALOGS`,
+> `SHOW CREATE CATALOG` or `REFRESH EXTERNAL TABLE`; there are no Hive, Hudi,
+> Delta Lake, Paimon, JDBC or Elasticsearch catalogs in the engine.
 
 ---
 

@@ -2,139 +2,90 @@
 
 > Create, alter, and manage LakeSpace tables — Iceberg tables in the Polaris catalog, served by the LakeSpace engine.
 
-> **Note.** The table types, distribution, and property sections below come from
-> the earlier StarRocks-based specification (Primary/Duplicate/Aggregate Key
-> OLAP tables, buckets, replication). StarRocks was removed in the W5 cutover.
-> LakeSpace tables have columns with `NOT NULL`, `DEFAULT` and comments, an
-> informational (not enforced) `PRIMARY KEY`, Iceberg `PARTITION BY`
-> transforms (`YEAR`/`MONTH`/`DAY`/`HOUR`, `BUCKET`, `TRUNCATE`) and
-> `CLUSTER BY`; see the [table grammar](architecture/native-engine/grammar/ddl.md).
+The table grammar is normative in
+[DDL, discovery and session grammar](architecture/native-engine/grammar/ddl.md),
+section 3; maintenance actions are in the
+[maintenance grammar](architecture/native-engine/grammar/maintenance.md).
+Users can write the statements below in the SQL Worksheet.
 
 ---
 
-## Table Types
+## Table kind
 
-| Type | Engine | Description |
-|------|--------|-------------|
-| **Primary Key** | OLAP | Unique key table, recommended for most use cases |
-| **Duplicate Key** | OLAP | Allows duplicate rows, good for raw data |
-| **Aggregate Key** | OLAP | Pre-aggregated data (SUM, MAX, MIN, REPLACE) |
-| **Unique Key** | OLAP | Deprecated, use Primary Key instead |
-| **External** | MySQL/JDBC/Hive/Elasticsearch | Virtual table pointing to external source |
+`CREATE TABLE` always creates a managed Iceberg v3 table. There is one table
+kind: no key models, `ENGINE`, `USING`, `DISTRIBUTED BY`, buckets, replicas or
+free-form `PROPERTIES (...)`. `TRANSIENT`, `TEMPORARY` and `ICEBERG` table kinds
+are not accepted.
+
+External data is reached through [external catalogs](10-external-catalogs.md),
+not through external tables.
 
 ---
 
 ## Create Table
 
-### UI Form (Table Builder)
-
-```
-┌─ Create Table ──────────────────────────────────────────┐
-│                                                          │
-│  Database: [DATALAKE ▼]  Schema: [bronze ▼]             │
-│  Table name: [payments                      ]           │
-│  Table type: [Primary Key ▼]                            │
-│  Comment: [Payment transactions           ]             │
-│                                                          │
-│  ── Columns ──                                           │
-│  ┌──────────┬─────────────┬────────┬──────────────────┐ │
-│  │ Name     │ Type        │ Key    │ Comment          │ │
-│  ├──────────┼─────────────┼────────┼──────────────────┤ │
-│  │ id       │ BIGINT      │ PK     │ Primary key      │ │
-│  │ amount   │ DECIMAL(12,2)│       │ Payment amount   │ │
-│  │ status   │ VARCHAR(20) │        │ Status           │ │
-│  │ dt       │ DATE        │        │ Transaction date │ │
-│  │ created  │ DATETIME    │        │ Created at       │ │
-│  └──────────┴─────────────┴────────┴──────────────────┘ │
-│  [+ Add Column]                                          │
-│                                                          │
-│  ── Partition ──                                         │
-│  Type: [Range ▼]  Column: [dt ▼]                        │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │ p202601: VALUES LESS THAN ("2026-02-01")        │   │
-│  │ p202602: VALUES LESS THAN ("2026-03-01")        │   │
-│  └──────────────────────────────────────────────────┘   │
-│  [+ Add Partition]  [Auto Partition]                     │
-│                                                          │
-│  ── Distribution ──                                      │
-│  Type: [Hash ▼]  Keys: [id ▼]  Buckets: [Auto ▼]       │
-│                                                          │
-│  ── Properties ──                                        │
-│  replication_num: [3        ]                            │
-│  storage_medium:  [HDD ▼]                               │
-│                                                          │
-│  [Show DDL Preview]  [Create Table]                      │
-└──────────────────────────────────────────────────────────┘
+```sql
+CREATE TABLE sales.public.payments (
+  id      BIGINT NOT NULL,
+  amount  DECIMAL(12,2),
+  status  VARCHAR(20) DEFAULT 'new',
+  dt      DATE,
+  PRIMARY KEY (id)
+)
+PARTITION BY (MONTH(dt))
+COMMENT = 'Payment transactions';
 ```
 
-### DDL Mode
+| Part | What it does |
+|------|--------------|
+| Column options | `NOT NULL`, `DEFAULT <constant>`, `COMMENT = '...'` |
+| `PRIMARY KEY (...)` | Informational only: not enforced; not accepted with `AS <query>` |
+| `PARTITION BY (...)` | Iceberg partition transforms: a column, `YEAR`/`MONTH`/`DAY`/`HOUR(col)`, `BUCKET(n, col)`, `TRUNCATE(n, col)` |
+| Properties | `COMMENT` and `RETENTION` (whole days; time travel and undrop window) |
 
-Users can also write CREATE TABLE SQL directly in the SQL Worksheet.
+Other forms: `CREATE OR REPLACE TABLE`, `CREATE TABLE ... AS <query>` and
+`CREATE TABLE t CLONE s [AT | BEFORE (...)]` (a zero-copy clone).
 
 ---
 
 ## Alter Table
 
-| Operation | UI Action | SQL |
-|-----------|-----------|-----|
-| Add column | Columns tab → [+ Add] | `ALTER TABLE ... ADD COLUMN ...` |
-| Drop column | Columns tab → [Delete] | `ALTER TABLE ... DROP COLUMN ...` |
-| Modify column | Columns tab → [Edit] | `ALTER TABLE ... MODIFY COLUMN ...` |
-| Rename column | Columns tab → [Rename] | `ALTER TABLE ... RENAME COLUMN ...` |
-| Add partition | Partitions tab → [+ Add] | `ALTER TABLE ... ADD PARTITION ...` |
-| Drop partition | Partitions tab → [Delete] | `ALTER TABLE ... DROP PARTITION ...` |
-| Modify properties | Properties tab → [Edit] | `ALTER TABLE ... SET (...)` |
-| Rename table | Overview → [Rename] | `ALTER TABLE ... RENAME ...` |
-| Swap table | Overview → [Swap] | `ALTER TABLE ... SWAP WITH ...` |
-| Manual compaction | Overview → [Compact] | `ALTER TABLE ... COMPACT ...` |
+| Operation | SQL |
+|-----------|-----|
+| Add column | `ALTER TABLE t ADD COLUMN <column definition>` (`NOT NULL` needs a `DEFAULT`) |
+| Drop column | `ALTER TABLE t DROP COLUMN c` |
+| Rename column | `ALTER TABLE t RENAME COLUMN c TO d` |
+| Widen a column type | `ALTER TABLE t ALTER COLUMN c SET DATA TYPE ...` |
+| Make a column nullable | `ALTER TABLE t ALTER COLUMN c DROP NOT NULL` |
+| Masking policy | `ALTER TABLE t ALTER COLUMN c SET MASKING POLICY p`, `UNSET MASKING POLICY` |
+| Row access policy | `ALTER TABLE t ADD ROW ACCESS POLICY p ON (cols)`, `DROP ROW ACCESS POLICY p` |
+| Properties | `ALTER TABLE t SET COMMENT = '...'`, `SET RETENTION = ...`, `UNSET COMMENT`, `UNSET RETENTION` |
+| Rename table | `ALTER TABLE t RENAME TO u` (same schema) |
+| Maintenance | `ALTER TABLE t OPTIMIZE`, `EXPIRE SNAPSHOTS`, `REMOVE ORPHAN FILES`, `REWRITE MANIFESTS` ([compaction manager](26-compaction-manager.md)) |
+
+`SET DATA TYPE` accepts only the promotions Iceberg v3 allows without a
+rewrite (for example `INT` to `BIGINT`); anything else is
+`LAKESPACE_TYPE_MISMATCH` with a hint to use `CREATE TABLE ... AS SELECT`.
+
+The grammar also names forms the engine refuses today with
+`LAKESPACE_FEATURE_UNSUPPORTED` (`engine/crates/lakespace-sql/src/plan/ddl.rs`):
+`CLUSTER BY` and `DROP CLUSTER BY`, partition evolution
+(`ALTER TABLE t PARTITION BY`), `ADD COLUMN IF NOT EXISTS`,
+`DROP COLUMN IF EXISTS`, `SET NOT NULL`, and the other column changes such as
+`SET DEFAULT`. `SWAP WITH` is reserved for a later phase.
 
 ---
 
-## Table Properties (v4.1)
+## Drop and restore
 
-| Property | Description | Default |
-|----------|-------------|---------|
-| `replication_num` | Number of replicas | 3 |
-| `storage_medium` | Storage tier (SSD/HDD) | HDD |
-| `storage_cooldown_time` | Cooldown time for SSD | — |
-| `enable_persistent_index` | Persistent index for Primary Key | true |
-| `fast_schema_evolution` | Fast Schema Evolution v2 (shared-data) | false |
-| `bloom_filter_columns` | Columns for bloom filter index | — |
-| `colocate_with` | Colocation group | — |
-| `enable_unique_key_merge_on_write` | Merge-on-write for Unique Key | true |
-| `compression` | Compression codec | LZ4 |
-| `partition_retention_condition` | Auto-drop old partitions | — |
-| `datacache.enable` | Data cache for shared-data | true |
-| `storage_volume` | Storage volume (shared-data) | default |
+`DROP TABLE [IF EXISTS] t [CASCADE | RESTRICT]` drops a table; `RESTRICT` is the
+default, so a drop fails while a view depends on it. `UNDROP TABLE t
+[RENAME TO u]` restores it within its `RETENTION` (1 day when unset). See
+[backup and recovery](21-backup-recovery.md).
 
 ---
 
-## Partitioning Types
+## Indexes
 
-| Type | Description | Example |
-|------|-------------|---------|
-| **Range** | Partition by date/numeric range | `PARTITION BY RANGE(dt)` |
-| **Expression** | Partition by function expression | `PARTITION BY date_trunc('month', dt)` |
-| **List** | Partition by discrete values | `PARTITION BY LIST(region)` |
-| **Auto** | Automatic partition creation | `PARTITION BY RANGE(dt) ()` |
-
----
-
-## Distribution Types
-
-| Type | Description | When to use |
-|------|-------------|-------------|
-| **Hash** | Distribute by hash of key columns | Most cases |
-| **Random** | Random distribution | When no good hash key |
-| **Range** | Range-based (v4.1, shared-data) | Multi-tenant, auto-split |
-
----
-
-## Index Types
-
-| Index | Description | Create via |
-|-------|-------------|-----------|
-| **Bitmap** | Low-cardinality columns | `ALTER TABLE ... ADD INDEX ...` |
-| **Bloom Filter** | High-cardinality equality | `bloom_filter_columns` property |
-| **Inverted** | Text search / full-text | `ALTER TABLE ... ADD INDEX ... USING GIN` |
-| **N-Gram BF** | Substring matching | `ALTER TABLE ... ADD INDEX ... USING NGRAM_BF` |
+LakeSpace tables have no secondary indexes. See
+[advanced indexes](24-advanced-indexes.md).

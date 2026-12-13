@@ -1,18 +1,13 @@
 # ADR-002: LakeSpace SQL dialect
 
 - Status: accepted. The owner accepted all nine recommendations (Q1 to Q9) on
-  2026-11-30. The dialect is a design target: no parser in the product path
-  implements it, and nothing in this ADR changes product behavior.
-- Amended by [ADR-003](ADR-003-access-protocol-platform.md) (2026-11-30): Ranger is
-  replaced by the LakeSpace policy engine. Q5 keeps its policy form (a `CASE` on
-  `CURRENT_ROLE()`), but policies are evaluated by the LakeSpace policy engine in
-  the planner, not compiled to Ranger. Wherever this ADR says "compiled to
-  Ranger", read "enforced by the LakeSpace policy engine".
-- Amended 2026-12-07 (owner decision): Ranger and StarRocks are removed. The
-  gateway governs from the PostgreSQL policy store
+  2026-11-30. The engine's SQL frontend, `engine/crates/lakespace-sql`,
+  implements the dialect.
+- Amended by [ADR-003](ADR-003-access-protocol-platform.md) (2026-11-30): the
+  LakeSpace policy engine evaluates row access and masking policies in the
+  planner. The gateway governs from the PostgreSQL policy store
   ([POLICY_STORE.md](POLICY_STORE.md)): `GRANT`, `REVOKE` and the row access
-  and masking policy statements are recorded there, and wherever this ADR
-  says "Ranger", read "the policy store and the LakeSpace policy engine".
+  and masking policy statements are recorded there.
 - Amended 2026-12-01 (M4-009): table maintenance (`ALTER TABLE ... OPTIMIZE`,
   `EXPIRE SNAPSHOTS`, `REMOVE ORPHAN FILES`, `REWRITE MANIFESTS`, `DRY RUN`)
   and `SHOW TABLE HEALTH` move from v1.x to v1. The owner lists `ALTER TABLE
@@ -34,7 +29,7 @@
 LakeSpace membangun dialek SQL sendiri untuk engine Rust (DataFusion/Ballista,
 sqlparser-rs) dengan tabel Iceberg v3. Dialek ini **terinspirasi** Snowflake
 SQL (pola statement yang rapi dan seragam), tetapi **tidak mengklaim
-kompatibel** dan tidak punya jalur migrasi dari dialek StarRocks yang lama.
+kompatibel**.
 
 Keputusan owner (2026-11-30), semuanya sesuai rekomendasi:
 
@@ -44,7 +39,7 @@ Keputusan owner (2026-11-30), semuanya sesuai rekomendasi:
 | Q2 | **Terinspirasi** Snowflake, **tanpa klaim kompatibilitas**. |
 | Q3 | **Satu ejaan** per tipe dan fungsi. Sinonim = error dengan hint ejaan yang benar. |
 | Q4 | Transaksi **ketat**: DDL di dalam transaksi = error, statement gagal meng-abort transaksi, satu tabel target. |
-| Q5 | Row access dan masking policy = `CASE` atas `CURRENT_ROLE()`, dikompilasi ke Ranger. Bentuk lain ditolak. |
+| Q5 | Row access dan masking policy = `CASE` atas `CURRENT_ROLE()`, ditegakkan oleh policy engine LakeSpace. Bentuk lain ditolak. |
 | Q6 | Tag dan tag-based masking di **fase 2**. |
 | Q7 | Schema default **`public`**. |
 | Q8 | Maintenance memakai `ALTER TABLE t OPTIMIZE` / `EXPIRE SNAPSHOTS`. |
@@ -83,12 +78,10 @@ disalin atau diterjemahkan; sumber hanya dirujuk lewat tautan.
 ## Context
 
 [ADR-001](ADR-001-engine-strategy.md) decided that LakeSpace owns its engine (Q1),
-that the engine and the SQL layer are Rust (Q12), that a Rust SQL frontend
-replaces the Python `sql_frontend` at cutover (Q13), that LakeSpace builds its own
-dialect modelled on Snowflake SQL (Q4), and that managed tables use Iceberg
-format v3 (Q14). It left the syntax and semantics to a separate proposal.
-Saved SQL in today's StarRocks dialect needs no migration path (ADR-001
-consequence 7).
+that the engine and the SQL layer are Rust (Q12), that the SQL frontend lives
+inside the engine (Q13), that LakeSpace builds its own dialect modelled on
+Snowflake SQL (Q4), and that managed tables use Iceberg format v3 (Q14). It
+left the syntax and semantics to a separate proposal.
 
 The research for that proposal found:
 
@@ -105,8 +98,8 @@ The research for that proposal found:
   0.64.0 (98 on 0.62.0, the version DataFusion 55 pins). Five parsed
   statements lose their meaning, and DataFusion 55.3 drops five clauses
   without an error ([evidence](sql-dialect-evidence/README.md)).
-- Row access and masking policies can compile to Ranger row filters and data
-  masks only if their body is restricted to a per-role decision.
+- Row access and masking policies can be stored and ranked per role only if
+  their body is restricted to a per-role decision.
 - The reference vendor's site terms protect its name and forbid derivative
   works of its site materials, so LakeSpace must not claim compatibility or reuse
   its documentation text.
@@ -120,27 +113,26 @@ The owner accepted every recommendation on 2026-11-30:
 | Q1 | Case folding of unquoted identifiers | **Fold to lowercase.** Quoted identifiers are exact and case-sensitive. | Matches NOVA-SQL-002 §2, DataFusion's default identifier normalization (no extra code) and Iceberg catalogs, which store lowercase names. Uppercase folding would need LakeSpace's own folding in the binder and still conflict with Iceberg catalogs. |
 | Q2 | Relation to the reference dialect | **Inspired by it, with no claim of compatibility.** LakeSpace deviates on purpose where the reference is inconsistent. | A compatible subset or a clone would inherit the inconsistencies listed above and carry trademark and documentation risk. LakeSpace's users get a cleaner language; no migration promise is made. |
 | Q3 | Spelling of types and functions | **One spelling for each type, function and keyword. A synonym is an error with a hint naming the canonical spelling** (`LAKESPACE_SYNONYM_NOT_ALLOWED`). | One spelling makes queries, documentation, autocomplete and AI-generated SQL consistent. The hint keeps the cost of a habit from another dialect to one edit. |
-| Q4 | Transaction rules | **Strict:** DDL inside a transaction is an error, a failed statement aborts the transaction, and a transaction writes one target table. | No implicit commit and no partial commit. Multi-table atomic commit is not in the initial engine scope (Master spec §3.3) and must not be faked. |
-| Q5 | Form of SQL policies | **Row access and masking policies are a `CASE` on `CURRENT_ROLE()`, compiled to Ranger. Any other body is rejected.** | Ranger stays the only policy store and decision point (root contract). A per-role `CASE` decomposes exactly into Ranger row-filter and data-mask items; a free-form body would need a LakeSpace policy evaluator, which ADR-001 Q7 has not approved. |
-| Q6 | Tags and tag-based masking | **Phase 2.** The syntax is reserved and rejected until then. | Needs the Ranger tag service and tag synchronization, which are new components. |
+| Q4 | Transaction rules | **Strict:** DDL inside a transaction is an error, a failed statement aborts the transaction, and a transaction writes one target table. | No implicit commit and no partial commit. Multi-table atomic commit is not in the initial engine scope and must not be faked. |
+| Q5 | Form of SQL policies | **Row access and masking policies are a `CASE` on `CURRENT_ROLE()`, enforced by the LakeSpace policy engine. Any other body is rejected.** | The policy store stays the only policy store and decision point (root contract). A per-role `CASE` decomposes exactly into per-role row filters and column masks; a free-form body would need a general policy evaluator. |
+| Q6 | Tags and tag-based masking | **Phase 2.** The syntax is reserved and rejected until then. | Needs a tag service and tag synchronization, which are new components. |
 | Q7 | Default schema | **`public`.** | `default` is a reserved SQL keyword and must be quoted in many positions. |
-| Q8 | Maintenance statements | **`ALTER TABLE t OPTIMIZE` and `ALTER TABLE t EXPIRE SNAPSHOTS`.** | Follows the one-statement-shape principle (P1) instead of adding top-level verbs. The illustrative `OPTIMIZE TABLE` in the Master spec §3.4 is replaced. |
+| Q8 | Maintenance statements | **`ALTER TABLE t OPTIMIZE` and `ALTER TABLE t EXPIRE SNAPSHOTS`.** | Follows the one-statement-shape principle (P1) instead of adding top-level verbs. |
 | Q9 | Legal review | **Required before any public material** about the dialect: its name, documentation, marketing and the degree of grammar similarity. | The research is not legal advice. |
 
 Consequences:
 
 1. The grammar in [grammar/](grammar/README.md) is the normative target for
-   the Rust SQL frontend. Where it conflicts with the draft NOVA-SQL-002 or the
-   Master spec examples, this ADR wins. NOVA-SQL-002 §3 (types) is replaced by
+   the Rust SQL frontend. Where it conflicts with the draft NOVA-SQL-002, this
+   ADR wins. NOVA-SQL-002 §3 (types) is replaced by
    §3 below for Iceberg v3, including `VARIANT` in place of the spec's `JSON`
    type.
-2. There is no backward compatibility with today's StarRocks dialect: no shim,
-   no rewrite, no compatibility report and no conversion tool. NOVA-SQL-002
-   §4 `compatibility.json` and gate LANG-006's migration corpus are dropped;
+2. There is no compatibility layer for another dialect: no shim, no rewrite,
+   no compatibility report and no conversion tool. NOVA-SQL-002 §4
+   `compatibility.json` and gate LANG-006's migration corpus are dropped;
    LANG-006 keeps only error and metadata conformance.
-3. Today's StarRocks dialect stays the only product dialect, and
-   `backend/app/sql_frontend/` stays its owner, until ADR-001's replacement is
-   approved and cut over. This ADR adds no second parser to the product path.
+3. The engine's SQL frontend is the only parser in the product path; the app
+   has no SQL grammar.
 4. Product documentation for the dialect is written independently from the
    grammar and LakeSpace's own behavior, and published only after the Q9 review.
 5. A feature is advertised (`/docs`, Studio autocomplete, the assistant's
@@ -161,7 +153,7 @@ Consequences:
 | P8 | Statement meaning never depends on a session parameter. Sessions set only role, database, schema, time zone, query tag, timeout and display formats. | The reference has parameters that change type mapping, identifier matching and determinism checks. |
 | P9 | Unquoted identifiers fold to lowercase (Q1). | The reference folds to uppercase. |
 | P10 | Everything is discoverable with SQL: `SHOW <kinds>` returns the `information_schema` view with the same snake_case columns, and nothing is truncated silently. | The reference's `SHOW` columns and identifiers use different cases, and output has a fixed row cap. |
-| P11 | One active role; governance compiles to Ranger. | No secondary roles. |
+| P11 | One active role; the policy engine enforces governance. | No secondary roles. |
 | P12 | Iceberg-native: `CREATE TABLE` creates a managed Iceberg v3 table; time travel is snapshot-based. | The reference has a separate Iceberg table kind. |
 | P13 | Errors are actionable: stable code, SQLSTATE, line and column, and a hint. | — |
 
@@ -546,7 +538,7 @@ same rules and are listed in their own ADR.
 | | `ANY_VALUE`, `BOOL_AND`, `BOOL_OR`, `MIN_BY`, `MAX_BY`, `GROUPING` | — | `ARBITRARY`, `BOOLAND_AGG`, `BOOLOR_AGG`, `EVERY`, `ARG_MIN`, `ARG_MAX` |
 | Window | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE` | — | — |
 | Hash and mask | `MD5`, `SHA2(x, bits)` | ✓ | `SHA256`, `SHA1` |
-| | `MASK_SHAPE`, `MASK_HASH`, `MASK_YEAR` (Ranger mask semantics) | ✓ | — |
+| | `MASK_SHAPE`, `MASK_HASH`, `MASK_YEAR` | ✓ | — |
 | Context | `CURRENT_ROLE`, `CURRENT_USER`, `CURRENT_DATABASE`, `CURRENT_SCHEMA`, `CURRENT_QUERY_ID` | `CURRENT_ROLE` only in role tests | `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES`, `USER`, `SESSION_USER`, `LAST_QUERY_ID` |
 | Generation | `UUID_RANDOM()` → `UUID` | — (volatile) | `UUID`, `UUID_STRING`, `GEN_RANDOM_UUID`, `NEWID` |
 
@@ -584,11 +576,11 @@ Message rules:
   policy matched.
 - A hint names the exact fix: the canonical spelling, the missing keyword, the
   supported alternative or the closest existing name.
-- No internal component names (DataFusion, Ballista, Ranger endpoints, file
+- No internal component names (DataFusion, Ballista, catalog endpoints, file
   paths) in user-facing messages; they go to the trace correlated by
   `query_id`.
 
-Codes. The first group comes from the Master spec §3.7; the second is added
+Codes. The first group comes from the draft engine spec; the second is added
 by this ADR.
 
 | Code | SQLSTATE | Retryable | Raised when |
@@ -853,8 +845,7 @@ of an existing key without `TRUE` as the fourth argument, is
 `LAKESPACE_CONSTRAINT_VIOLATION`. `OBJECT_KEYS` returns `ARRAY(VARCHAR)` in the
 variant's key order, and `NULL` for a variant that is not an object.
 `OBJECT_INSERT` and `OBJECT_DELETE` on such a variant are
-`LAKESPACE_TYPE_MISMATCH`. The masks follow Ranger's semantics, as the pinned
-StarRocks service definition writes them:
+`LAKESPACE_TYPE_MISMATCH`. The masks:
 
 - `MASK_SHAPE` keeps its argument's type. In the value's text, ASCII
   upper-case letters become `X`, lower-case letters `x` and digits `0`;
@@ -862,8 +853,7 @@ StarRocks service definition writes them:
   text the type cannot read is `NULL`. A number masks to zero, and a date to
   `NULL`.
 - `MASK_HASH` is the hex SHA-256 of the value's text: 64 lower-case hex
-  characters. This differs on purpose from StarRocks' Ranger `MASK_HASH`,
-  which returns the upper-case hex of that hex text (128 characters).
+  characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
 
@@ -902,8 +892,7 @@ any argument is `NULL`, and `EQUAL_NULL(a, b)` lowers to
 the columns in scope. Until LANG-002 freezes the decimal rule table, decimal
 result scales are DataFusion 56's.
 
-Policy enforcement (`plan/policy.rs`; owner decision 2026-11-30: a LakeSpace
-policy engine replaces Ranger for the Rust engine). `LakeSpaceSession` takes a
+Policy enforcement (`plan/policy.rs`; owner decision 2026-11-30). `LakeSpaceSession` takes a
 `PolicyProvider`, which the LakeSpace policy engine implements against the LakeSpace
 policy store. For each table a query reads, the provider returns the active
 role's row filter and column masks. The planner wraps each table scan before
@@ -1017,7 +1006,7 @@ across a distributed statement.
 DataFusion's `enable_ident_normalization` stays on, which gives the lowercase
 folding of Q1 without LakeSpace code. Platform statements (DDL, stream, task,
 dynamic table, policy, grant, maintenance) never reach `SqlToRel`; they go to
-the LakeSpace command services listed in the Master spec §3.3 dispatch table.
+the LakeSpace command services.
 
 ### 6.5 Feature registry
 
@@ -1100,8 +1089,8 @@ and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
   Rejected (Q4): both hide outcomes from the user.
 - **Free-form policy bodies with a LakeSpace evaluator.** Rejected (Q5): a
   per-role `CASE` keeps every policy a set of per-role branches the policy
-  store can hold and the policy engine can rank; a free-form evaluator is
-  ADR-001 Q7.
+  store can hold and the policy engine can rank; a free-form evaluator would
+  need its own decision.
 - **Forking `sqlparser`.** Rejected: every measured gap can be handled by
   `LakeSpaceParser` interception or an upstream contribution.
 - **Relying on DataFusion to reject unsupported clauses.** Rejected: measured
@@ -1110,9 +1099,9 @@ and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
 ## Follow-up
 
 - Legal review (Q9) before any public dialect material.
-- Update the Master spec §3.4 examples and NOVA-SQL-002 §3 and §4 to point at
-  this ADR when those drafts are next revised.
-- Design records still needed: Ranger tag service and tag synchronization
+- Update NOVA-SQL-002 §3 and §4 to point at this ADR when that draft is next
+  revised.
+- Design records still needed: tag service and tag synchronization
   (Q6, phase 2), secure view semantics, the decimal arithmetic rule table
   (LANG-002), and the AI function catalog.
 - Re-run the parser corpus on the `sqlparser` version pinned by the DataFusion

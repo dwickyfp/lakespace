@@ -28,7 +28,7 @@ SQL consumption runtime, Explorer availability, or a successful local rollout.
 
 ## Engine evidence
 
-Tests used disposable databases on stock StarRocks 4.1.4, ARM64. Docker provided
+Tests used disposable databases on the local engine, ARM64. Docker provided
 eight CPUs and 8 GiB of memory, shared with the active local deployment.
 
 | Image | Repository digest |

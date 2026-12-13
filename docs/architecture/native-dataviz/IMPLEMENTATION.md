@@ -57,7 +57,7 @@ workspace registry or implicit shared workspace.
 | Native definitions | `backend/app/modules/viz/contracts/` | Canonical v2 definitions; generated browser schemas |
 | Control metadata | `backend/app/core/metadata_db.py` | Existing actor-bound PostgreSQL transaction |
 | Workspace membership | `backend/app/modules/workspaces/metadata_sharing.py` | Existing assigned-role membership; separate artifact action ACL |
-| Data execution | `backend/app/modules/query/service.py` | Caller identity and exactly one active role; StarRocks/Ranger enforcement |
+| Data execution | `backend/app/modules/query/service.py` | Caller identity and exactly one active role; the gateway enforces the policy store |
 | Formula language | `backend/app/modules/viz/calc/` and `compiler.py` | Extend the existing language, not a second parser |
 | Astro | `backend/app/modules/assistant/` and `modules/agents/tools/` | Same command service and receipts, one selected agent |
 | Payloads and long jobs | Existing storage and worker owners | Private verified export objects and durable execution intent |
@@ -205,54 +205,33 @@ that identity. HTTP reads and replay continue through the caller's forced RLS.
 
 ## Dataset integration investigation
 
-The existing `StarRocksCatalogProvider` already reads column type, ordinal and
-nullability with the caller's role through `QueryRepository`. Native source
-binding must extend this owner. The catalog's descriptive securable IDs are
-derived from names and deliberately revive after a drop/recreate; they cannot
-serve as the dataset's physical source identity. The pinned engine exposes a
-table ID in `information_schema.tables_config`. Inspection of the
-[pinned source](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/service/InformationSchemaDataSource.java#L238)
-shows that the ordinary view branch does not populate the ID; it is assigned in
-the OLAP/materialized-view helper. View identity therefore needs an engine-owned
-solution and governed runtime evidence, rather than a name-derived fallback.
-The new one-line FE patch assigns the existing view object's ID after the
-unchanged authorization check. It compiled with the existing patch set and is
-now applied to the development FE; source identity acceptance is recorded
-separately from image build and health checks.
+The shared source provider is `LakeSpaceCatalogProvider` in
+`backend/app/sql_frontend/engine/lakespace.py`. It reads column type, ordinal
+and nullability through the caller's own gateway session, so the gateway lists
+only what the active role can read. There is no service-credential fallback.
+Native source binding extends this owner. The catalog's descriptive securable
+IDs are derived from names and revive after a drop/recreate; they cannot serve
+as the dataset's physical source identity.
 
-`StarRocksCatalogProvider.get_source_schema` now returns the engine identity,
-catalog column schema and a deterministic schema digest. It reads identity
-before and after column metadata, refusing a replacement during observation.
-Nullability, ordering and unique column names must be authoritative. External
-connectors without verified physical identities fail explicitly. This is not a
-DDL lock: dataset save/execution must revalidate the stored identity and digest.
-The authoring and execution consumers remain to be implemented.
-Live acceptance now verifies a stable ID across table rename and a different ID
-after view drop/recreate. The pinned grammar has no `ALTER VIEW ... RENAME`;
-that unsupported operation is not claimed. The shared type parser handles
-catalog integer display widths such as `bigint(20)` without changing the type's
-64-bit representation. Empty-source decimal precision/scale and nullability
-were checked against actual catalog metadata, with no sampled rows.
+`LakeSpaceCatalogProvider.get_source_schema` returns the engine's identity
+from the Flight SQL `GetTables` schema metadata: `lakespace.table_uuid` and
+`lakespace.schema_id` for a table, `lakespace.view_id` and
+`lakespace.view_revision` for a view. It refuses an object without that
+identity, an empty schema and duplicate column names. The schema version is a
+SHA-256 digest of the identity, the revision and the policy-visible columns,
+so a mask that changes nullability also changes it. This is not a DDL lock:
+dataset save/execution must revalidate the stored identity and digest.
 
-Metadata reflection remains governed by the existing BI access policy owner.
-Its permission is separate from table or view access; a table grant does not
-grant view access. The live fixture used temporary, column-scoped reflection
-policies and separate view permissions, retaining all pre-existing QA grants
-and Ranger attributes. Denied, inactive, revoked, zero-role and multi-role
-requests did not obtain source identity. No service credential fallback exists.
+The existing relation binder has explicit unsupported cases, including set
+operations and some joins. Dataset schema work must extend these shared owners
+without inferring types from rows.
 
-The current `QueryResult.column_types` contains protocol type and the driver's
-precision/scale slots; it does not expose structured nullability or prove that
-display lengths are logical decimal precision. The existing relation binder
-has explicit unsupported cases, including set operations and some joins. Dataset
-schema work must extend these shared owners without inferring types from rows.
-
-Named value parameters now use the central grammar, a registered typed query
-AST and the existing native planner, QueryService lifecycle and authenticated
-driver. The grammar reuses the colon and identifier tokens so map entries and
-array slices retain their syntax. Immutable declarations travel in the plan;
-values remain in the private execution context. After session-function rewrites,
-AST source spans become driver placeholders. The driver quotes the values.
+Named value parameters are typed (`backend/app/sql_frontend/parameters.py`)
+and run through the QueryService lifecycle. Immutable declarations travel with
+the query; values remain in the private execution context. The gateway
+prepares the statement, and the values reach it as an Arrow argument batch
+(`arrow_arguments` in `backend/app/sql_frontend/engine/dataset.py`, sent by
+`GatewaySession.bound_query` in `gateway.py`), not as SQL literals.
 Lists are accepted only as a sole `IN`/`NOT IN` operand. Parameters cannot name
 tables, roles, sort expressions or other SQL structure.
 
@@ -262,7 +241,7 @@ functions. Bounds are 32 declarations, 256 references, 500 nonempty list items,
 4,096 expanded arguments and 1 MiB of values, with a 200 KB SQL limit. Strings
 are UTF-8; integers are signed int64; decimal inputs retain up to 38 digits;
 timestamps require an offset and are converted to LakeSpace's session timezone before
-driver encoding. Parameterized projections require aliases to prevent the engine
+encoding. Parameterized projections require aliases to prevent the engine
 from putting input values in generated column labels. Result rows still represent
 the caller-authorized query output.
 
@@ -271,18 +250,15 @@ Bound queries use managed sessions and require a result cap of at most
 now accepts bound queries, preserves native values and refuses a stream exceeding
 its declared row cap before delivering the excess row. Refusal and cancellation
 close the connection without draining the unbounded remainder. Other existing
-stream consumers retain their own bounds. Template lowering runs in the existing SQL CPU worker. Each
-managed session disables query profiles before executing bound SQL and refuses
-execution if that setting fails. Engine errors retain their code with a generic message. LakeSpace
+stream consumers retain their own bounds. Template lowering runs in the existing SQL CPU worker. Engine errors retain their code with a generic message. LakeSpace
 audit/history record symbolic SQL, and Autopilot receives neither values nor a
 replayable sample. These guarantees were exercised through the real QueryService
-under existing QA identities, including Ranger row filters and masks.
+under existing QA identities.
 
 This is an execution foundation, not completed dataset authoring. The SQL dataset service currently rejects named inputs. Parameter controls and
 typed dataset execution still need to call this binding foundation.
-The current text-protocol driver transmits quoted literals to StarRocks;
-engine audit/profile redaction has not been established. Sensitive parameter
-execution must not be released until that separate boundary is proven.
+Sensitive parameter execution must not be released until engine-side
+audit/profile redaction of values is proven.
 
 ### Object dataset authoring
 
@@ -344,7 +320,7 @@ PG and rejects a stale digest. The shared document engine owns revisions,
 permissions, publication, receipts and deletion for SQL datasets too.
 
 Declared named parameters are inspected with typed NULL casts (no input values),
-stored with the dataset and bound as typed driver arguments at preview. Inspection
+stored with the dataset and bound as typed arguments at preview. Inspection
 refuses undeclared names; changing a declaration changes the schema fingerprint.
 Governed HTTP evidence: `parameter-dataset-http-attempt-6.json` and `-7.json`.
 Local metric views and the mounted Data-tab editor remain unfinished; the SQL path
@@ -695,5 +671,5 @@ contains counts and hashes. Inventory is not conversion or semantic parity proof
 
 The [delivery record](../../reports/native-dataviz/STATUS.md) and
 [254-scenario matrix](../../reports/native-dataviz/QA_MATRIX.csv) track evidence.
-Focused contract and PG tests do not establish browser flows, live Ranger
+Focused contract and PG tests do not establish browser flows, live policy-store
 behavior, migration equivalence, resilience, or performance SLOs.

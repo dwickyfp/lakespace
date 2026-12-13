@@ -4,10 +4,9 @@
 > 2026-11-07. This document is kept as a historical record. Studio now chats with
 > one selected agent through the direct agent loop; see
 > [Architecture 15: Governed Studio](arch-15-governed-studio.md#studio-chat).
-> When it was written, LakeSpace kept its journals in the StarRocks
-> `LAKESPACE_SYSTEM` database, so the StarRocks references below describe that
-> time. StarRocks was removed in the W5 cutover (7 December 2026); LakeSpace
-> control metadata now lives in PostgreSQL (`lakespace_control.lakespace_meta`).
+> When it was written, LakeSpace kept its journals in the `LAKESPACE_SYSTEM`
+> database of the engine of the time; control metadata now lives in PostgreSQL
+> (`lakespace_control.lakespace_meta`).
 
 The additive [governed Studio workflow](arch-15-governed-studio.md) documents
 release pins, Missions, Evidence Health, and selective attachment grants over
@@ -27,7 +26,7 @@ Studio thread → __smart__ root participant /root
 
 Every participant → AssistantLoop + AgentControl
 AgentControl → authorized discovery / admission / direct mailbox / follow-up / wait
-StarRocks → turn journal + message journal + ordered event journal
+Metadata store → turn journal + message journal + ordered event journal
 Redis → admission and event locks + wake notifications
 ```
 
@@ -388,8 +387,6 @@ Schema initialization adds `delivery_mode VARCHAR(16) NOT NULL DEFAULT
 'QUEUE_ONLY'` to the existing message table. Old messages inherit queue-only
 semantics. Participant/session linkage uses existing JSON payload columns;
 there is no destructive rewrite, new database, foreign key, or additional index.
-The additive change follows StarRocks's documented
-[ALTER TABLE syntax](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/ALTER_TABLE/).
 
 Studio lists only agents whose access is verified for the active role. The
 Studio agent list also returns the caller's own agents it left out for that
@@ -427,7 +424,7 @@ with scripted providers and in-memory journal I/O. They cover nested delegation,
 direct messages, follow-up reuse, steering, interruption, recovery before and
 after consume checkpoints, and final synthesis. Browser tests exercise the real
 components with mocked APIs. Live local UI testing additionally exercises the
-configured provider, StarRocks, Redis, and workers: direct Sales and Smart return
+configured provider, the engine, Redis, and workers: direct Sales and Smart return
 the same 15 metric cells for the reported 2025 comparison. English paraphrasing,
 non-data requests, replay, and narrow viewports are covered in the linked report.
 `backend/tests/benchmark/smart_native/` holds a live acceptance lab for Smart as

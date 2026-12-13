@@ -1,16 +1,14 @@
 # Statement analysis over Flight (R11)
 
-Status: **stage 1 built, 5 December 2026.** It has the gateway action, the
-Python client and the contract tests. The Engine Port exposes it as
-`EngineSession.analyze`, on engines whose `analyzes_statements` holds.
-Consumers move one at a time (Lane C, W5 R11); the checklist is in
-W5_CUTOVER_PLAN.md, "App users of the SQL parser". The first to move is the
-Studio assistant's `validate_sql`. Autopilot shapes use
+Status: **active.** Built 5 December 2026; since W5 step 11 (7 December
+2026) every app consumer uses it. The Engine Port exposes it as
+`EngineSession.analyze`, on engines whose `analyzes_statements` holds. The
+consumer checklist is in W5_CUTOVER_PLAN.md, "App users of the SQL parser". Autopilot shapes use
 `AnalyzeAutopilotQuery` (below); Autopilot has no query rewrite on LakeSpace,
 and its materialized-view candidates become dynamic tables
 (W5_CUTOVER_PLAN.md, "Autopilot materialized-view candidates on LakeSpace").
 
-The gateway is meant to be the only SQL parser (W5 decision R11). The app
+The gateway is the only SQL parser (W5 decision R11). The app
 classifies SQL through the `AnalyzeStatements` Flight action, which runs the
 engine's own frontend (`lakespace-sql`, ADR-002) on the caller's gateway session.
 Nothing runs and no data is read.
@@ -70,8 +68,7 @@ session as it is now. A `USE` earlier in the script is reported, not applied.
 The audit event is `analyze_statements`. It records the text's SHA-256 and
 the statement count, never the text.
 
-Outside this contract: the tokenizer and lexer uses (the Ranger policy
-expression tokenizer, AI usage token counting) stay local, because they do
+Outside this contract: AI usage token counting stays local, because it does
 not parse SQL statements. Autopilot's qualified names, snapshot mapping and
 aggregate shapes come from `AnalyzeAutopilotQuery`. A transparent rewrite of
 a query onto a dynamic table is a post-cutover item (C in
@@ -96,10 +93,10 @@ grammar.
 `EngineSession.analyze(sql, bind=, names=)` (`app/sql_frontend/engine/port.py`)
 answers on the caller's own session. `Engine.analyzes_statements` tells a
 consumer whether to use it. The LakeSpace engine's session calls the gateway
-and renews an expired session as for statements. A StarRocks session raises
-`AnalysisUnavailable`, and nothing falls back to the app's grammar. A consumer
-branches on that capability, never on the engine's name, and keeps its
-current path on StarRocks until the grammar was deleted (W5 step 11, done).
+and renews an expired session as for statements. An engine whose
+`analyzes_statements` is false raises `AnalysisUnavailable`, and nothing falls
+back to an app grammar. A consumer branches on that capability, never on the
+engine's name.
 
 ## Tests
 
@@ -152,8 +149,7 @@ as the caller and ask the app's internal ML API
 and query ID, as AI functions ask the app's AI API. The query an ML job
 reads (training, batch prediction) is analysed with binding on the caller's
 session and must be exactly one read; an unanswered check refuses, and the
-app grammar parses none of it (`MLEngineService._gateway_read`). The app's ML
-syntax stayed on StarRocks until step 11 (done).
+app parses none of it (`MLEngineService._gateway_read`).
 
 ## Autopilot structural analysis
 
@@ -266,7 +262,7 @@ the engine adds to the plan, such as an `ASOF JOIN`'s. `table_query` keeps
 its approved-function list on LakeSpace (decided by the coordinator, 7
 December 2026): role authorization alone would allow AI or external-effect
 functions. It checks `functions` against that list and refuses a query with
-`functions_error` or without `functions`. The list keeps the StarRocks
+`functions_error` or without `functions`. The list keeps the earlier
 spellings of `read_queries._READ_FUNCTIONS`; `read_queries.ENGINE_READ_FUNCTIONS`
 holds each one by the name the engine reports (`length` and `char_length` as
 `character_length`, `substring` as `substr`, `trim` as `btrim`, `year` and
@@ -274,7 +270,7 @@ the other date parts as `date_part`, `date_add` as `lakespace$date_add`), and
 `date_sub`, `monthname` and `concat_ws` approve nothing and are left out
 on purpose (decided 7 December 2026): LakeSpace has no function under those
 names, so an agent's query that writes them fails in the engine. The
-read-only window functions the StarRocks grammar let through are approved
+read-only window functions are approved
 by their engine names (`read_queries.ENGINE_WINDOW_FUNCTIONS`: `row_number`,
 `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `lag`, `lead`,
 `first_value`, `last_value`, `nth_value`), and an approved aggregate used as
@@ -338,14 +334,13 @@ signed-in session, a statement error and a malformed request. In Python,
 `GatewaySession.analyze_joins` batches under the statement and size limits, and
 answers a statement that alone exceeds the size limit as a syntax error,
 unasked (`app/sql_frontend/engine/joins.py`). `EngineSession.analyze_joins`
-raises `AnalysisUnavailable` on StarRocks.
+raises `AnalysisUnavailable` on an engine whose `analyzes_statements` is false.
 
 `ontology/evidence/discovery.history_joins` reads the caller's own Query
 Autopilot families, filtered to the caller's principal, active role and
 security-context version before anything is asked. On the LakeSpace engine it
 asks `syntax.analyze_joins`, which uses the syntax analysis service and a
-process-wide cache keyed by the dialect, the default database and the text. On
-StarRocks, `app/sql_frontend/analysis/joins.py` answered until W5 step 11 (removed).
+process-wide cache keyed by the dialect, the default database and the text.
 `backend/tests/unit/test_gateway_joins.py` checks the format, batching, the
 service and its cache, and history read with the app grammar disabled.
 
@@ -372,21 +367,21 @@ the owner's delegation on 6 December 2026 (W5 R11).
 not analysed yet and keeps the answers in a process-wide cache keyed by the
 dialect and the text. Sync code reads the cache with `cached_expression`. A new
 dialect drops the earlier answers. An expression over 16,000 bytes is a syntax
-error without asking. On StarRocks, `analyze_expressions` raises
-`AnalysisUnavailable`, with no fallback.
+error without asking. On an engine whose `analyzes_statements` is false,
+`analyze_expressions` raises `AnalysisUnavailable`, with no fallback.
 
 The gateway test `the_syntax_analysis_service_may_only_analyse_syntax` signs in
 as that service. It checks that `AnalyzeExpressions` answers, and that a query,
 `AnalyzeStatements`, `VerifySemanticQuery` and the metrics are refused and
 audited. `backend/tests/unit/test_syntax_analysis_service.py` covers the
-principal, purpose and role, the cache and its dialect, and StarRocks.
+principal, purpose and role, and the cache and its dialect.
 
 In Python, `GatewaySession.analyze_expressions` sends the expressions in batches
 of 512 and reads the result into `ExpressionAnalysis`
 (`app/sql_frontend/engine/expressions.py`); `ExpressionAnalysis.replace_columns`
 rewrites column spans in the encoded text. In the Engine Port,
 `EngineSession.analyze_expressions` answers where the engine `analyzes_statements`
-and raises `AnalysisUnavailable` on StarRocks.
+and raises `AnalysisUnavailable` elsewhere.
 
 ### Consumers
 
@@ -409,9 +404,9 @@ W5 step 11 (R11) deleted the app grammar (`app/sql_dialect`), the ANTLR runtime
 and every local parse path on 7 December 2026. Every consumer asks
 `analyze`, `AnalyzeExpressions`, `AnalyzeAutopilotQuery`,
 `VerifySemanticQuery` or `AnalyzeAuditText`; a statement the engine cannot
-analyse is refused, never parsed locally. The StarRocks-only consumers (the
+analyse is refused, never parsed locally. The consumers that only served the app grammar (the
 app's executor and planner, task and stream lowering, the catalog lineage
-harvester, pipe definitions and the StarRocks audit projection) were retired
+harvester, pipe definitions and the earlier audit projection) were retired
 with it. `backend/tests/unit/test_app_parser_users.py` fails if an app module
 imports a SQL grammar again.
 

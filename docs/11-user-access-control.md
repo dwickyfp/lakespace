@@ -6,8 +6,7 @@ Users and their roles live in the PG user store and roles, privileges and data
 policies in the policy store, both in `lakespace_control.lakespace_meta`
 ([user store](architecture/native-engine/USER_STORE.md),
 [policy store](architecture/native-engine/POLICY_STORE.md)). The LakeSpace
-gateway enforces them. StarRocks users and StarRocks RBAC were removed at the
-W5 cutover (7 December 2026); see [Module 29](29-ranger-access-control.md).
+gateway enforces them; see [Module 29](29-ranger-access-control.md).
 
 ---
 
@@ -81,8 +80,7 @@ needs `USAGE` on its database and schema.
 | Native | User name + password, checked against the PG user store (Argon2id hashes) |
 | Data token | Notebook and task sandboxes only, through the MySQL proxy |
 
-LDAP, OAuth 2.0 and external security integrations were StarRocks features and
-are not available. See [Module 18](18-authentication.md) for sign-in, sessions
+LDAP, OAuth 2.0 and external security integrations are not available. See [Module 18](18-authentication.md) for sign-in, sessions
 and the MySQL proxy login.
 
 ---

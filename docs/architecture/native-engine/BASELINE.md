@@ -1,38 +1,28 @@
-# Engine benchmark harness (C1 S3)
+# Engine benchmark harness
 
-Status: **TPC-H SF1 measured on the LakeSpace gateway in CI (W5 R14), waiting
-for the coordinator's sign-off under the owner's delegation; see
-[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway-w5-r14).** On
-2026-11-30 the owner decided that no StarRocks tests are needed for the engine
-change, so the StarRocks baseline was removed from the C1 exit gate. On
-2026-12-13 the owner asked for a read benchmark against StarRocks on the same
-data in CI: the TPC-H job now runs StarRocks as a CI-only baseline (protocol
-tracks B and A) and LakeSpace on Ballista (track C). StarRocks stays out of
-the product and of every deployment. The baseline is not a C1 exit gate and
-changes no sign-off.
+Status: **TPC-H SF1 measured on the LakeSpace gateway in CI, waiting for the
+coordinator's sign-off under the owner's delegation; see
+[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway).**
 
-The harness is in [`backend/tests/benchmark/engine/`](../../../backend/tests/benchmark/engine/README.md#run-the-harness-s3)
-and follows [BENCHMARK_PROTOCOL](source/BENCHMARK_PROTOCOL.md). It is
-engine-agnostic. It runs cases through LakeSpace's HTTP Query API (`HttpExecutor`)
-or directly through the Engine Port (`EnginePortExecutor`), so a LakeSpace engine
-that implements the port runs the same cases, oracle and report.
+The harness is in [`backend/tests/benchmark/engine/`](../../../backend/tests/benchmark/engine/README.md#run-the-harness-s3).
+It runs cases through LakeSpace's HTTP Query API (`HttpExecutor`) or directly
+through the Engine Port (`EnginePortExecutor`), with the same cases, oracle
+and report on either path.
 
 ## What the harness measures
 
-| Protocol item | Implementation |
+| Item | Implementation |
 |---|---|
 | B3 environment manifest | `environment.json`: run group id, LakeSpace git SHA, engine version, client host CPU and memory, dataset row counts and their hash, a hash of the query fixtures, controls and sign-off state. Fields that only apply to Iceberg or Ballista (snapshot ids, executor sizing, object store) do not apply to a run without Iceberg. |
 | B6.1 latency-sensitive BI | Ten cases over the TPC-H lab dataset: session probe, KPI, Top-K, time intelligence with month-over-month change, crossfilter, two grouped aggregates (one with a 4-way join), drill-through, ordered preview and catalog metadata. Each case has deterministic filter variants. |
 | B7 load shapes | Closed loop with N clients (default 1, 8, 32, 64) for a fixed duration, and open loop at fixed arrival rates. Open-loop latency counts from the scheduled release, and requests over the in-flight bound are recorded as not admitted. |
 | B8 cache regimes | `COLD_BEST_EFFORT` (the first execution of each variant in a run; engine caches cannot be cleared through the product path) and `WARM` (after warm-up). The engine query cache must be off, or the run refuses to start. LakeSpace's Query API has no result cache. |
 | B9 correctness oracle | Lossless, type-tagged canonical rows. Unordered results compare as a multiset and ordered results keep their order. Each request is checked against the run's reference result and recorded as match, mismatch, error, truncated or not admitted. |
-| B10 timing | `query_total_ms` is client-perceived: HTTP request to response, including authentication, frontend, Ranger and transport. `engine_ms` is what LakeSpace reports for the engine. |
+| B10 timing | `query_total_ms` is client-perceived: HTTP request to response, including authentication, frontend, policy and transport. `engine_ms` is what LakeSpace reports for the engine. |
 | B14 output | `raw_results.jsonl` with one record per request: case, class, load mode, level, cache mode, correctness, hashes and timings. `summary.json` and `report.md` hold nearest-rank p50/p95/p99 per group from raw samples, a seeded bootstrap 95% interval for p95, error and mismatch counts, and a flag on p99 values with fewer than 100 samples. |
 
 Not covered yet: B6.2 batch, B6.3 DML/concurrency, ETL and maintenance
-suites, server-side resource metrics (B11) and fault experiments (B12). The
-case set is replaced by the redacted LakeSpace corpus once the
-[workload inventory](WORKLOAD_INVENTORY.md) extraction has run.
+suites, server-side resource metrics (B11) and fault experiments (B12).
 
 ## Limits to state with every result
 
@@ -40,22 +30,20 @@ case set is replaced by the redacted LakeSpace corpus once the
   checks the path end to end; it is not production-sized. Production BI
   numbers need the LakeSpace corpus at production volume.
 - A single-host Compose stack shares CPU between the client, the LakeSpace
-  backend and StarRocks. Record the host and keep it idle during a run.
+  backend and the gateway. Record the host and keep it idle during a run.
 - The HTTP Query API returns at most 5,000 rows per statement. A truncated
   result is recorded as `TRUNCATED`, not as a match.
 
 
-## TPC-H SF1 on the gateway (W5 R14)
+## TPC-H SF1 on the gateway
 
 Decided 2026-12-07 by the coordinator under the owner's delegation: the
 signed benchmark is TPC-H at scale factor 1 on the LakeSpace gateway, run in
-CI, with the coordinator's sign-off in place of the owner's signature. It
-replaces the Tracks A–D window. The tool is
+CI, with the coordinator's sign-off in place of the owner's signature. The
+tool is
 [`tpch_gateway.py`](../../../backend/tests/benchmark/engine/tpch_gateway.py)
-and the CI job "Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks
-baseline)" (named "Engine TPC-H SF1 benchmark (gateway, Iceberg)" for the run
-below), whose
-`tpch-sf1-gateway` artifact holds `environment.json`, `raw_results.jsonl`,
+and the CI job `engine-tpch` (named "Engine TPC-H SF1 benchmark (gateway,
+Iceberg)" for the run below), whose `tpch-sf1-gateway` artifact holds `environment.json`, `raw_results.jsonl`,
 `summary.json` and `report.md`.
 
 What it runs: DuckDB 1.1.3 generates the eight tables. The gateway loads them
@@ -124,9 +112,7 @@ Sign-off: waiting for the coordinator, under the owner's delegation.
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |
 |---|---|---|---|---|---|---|
-| — | — | — | — | — | No StarRocks run (owner decision, 2026-11-30) | — |
 | 2026-12-07 | CI run 47771873869 | 409410457 | LakeSpace gateway (release) | TPC-H SF1, Flight SQL, one bench role | 22 of 22 match; Iceberg warm median 16.06 s total | Waiting (coordinator) |
 
-The C1 exit gate no longer needs a baseline run. A later run against the LakeSpace
-engine records p50/p95/p99 per class at 8, 32 and 64 clients, cold and warm,
+A later run against the LakeSpace engine records p50/p95/p99 per class at 8, 32 and 64 clients, cold and warm,
 with the result cache off.

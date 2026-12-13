@@ -15,7 +15,7 @@ config; **medium** = inferred from the code with a stated assumption; **low** = 
 The assistant's `query_execute` tool must be a **thin adapter that calls the *same* in-process
 entrypoint the SQL worksheet uses** — `QueryService.execute_statements()` — and must be invoked
 on a **connection opened as the requesting user** (delegate-first, the NOVA-23 pattern). It must
-never open a StarRocks socket itself and must never reach port 9030 directly.
+never open an engine socket itself and must never reach port 9030 directly.
 
 The permission layer (ask / always-allow / deny) belongs **above** the pipeline, in the assistant
 runtime. It must not weaken anything inside `guard_user_statement`, the dialect pipeline, or the
@@ -25,7 +25,7 @@ option (E2).
 
 Two hard constraints drive the whole design:
 
-1. **RBAC StarRocks is the source of truth.** The tool runs as the user, so the engine — not the
+1. **Engine RBAC is the source of truth.** The tool runs as the user, so the engine — not the
    assistant — decides what is allowed. Nova adds no authorization of its own beyond the existing
    guard (`backend/app/common/sql_guard.py`), which stays exactly as strong as it is today.
 2. **Credential-invisible.** No password, storage key, session token, or credential-shaped value
@@ -62,7 +62,7 @@ HTTP:  POST /api/v1/query/execute          backend/app/modules/query/router.py:6
 
 | Shortcut | Where it is closed |
 |---|---|
-| Direct engine socket on 9030 | Nothing in the request path opens one; the only app-level port reference is the pool config `backend/app/core/config.py:22` (`STARROCKS_FE_MYSQL_PORT: int = 9030`, used by `db.user_conn` / `db.system_conn`). The assistant must not add a second one. |
+| Direct engine socket on 9030 | Nothing in the request path opens one; the only app-level port reference is the pool config `backend/app/core/config.py:22` (the engine MySQL port setting, `9030`, used by `db.user_conn` / `db.system_conn`). The assistant must not add a second one. |
 | Skipping the guard | The guard is called *inside* `QueryService.execute` at `service.py:219`, not by the router. A new caller cannot forget it. |
 | Bypassing `@stage` translation | `prepare_stage_sql` is called unconditionally inside `execute` (`service.py:281` and `:319`). |
 | Leaking injected credentials | `redact_sql_credentials` runs in `QueryResult.__post_init__` (`repository.py:68-69`) — the constructor is the single choke point, so any object built from the repository is already redacted. The service reads the redacted form at `service.py:343`. |
@@ -73,7 +73,7 @@ HTTP:  POST /api/v1/query/execute          backend/app/modules/query/router.py:6
 
 `backend/app/proxy/executor.py:204` also calls `query_service.execute_statements(...)`, passing an
 **already-authenticated connection** (`connection=connection`, `encrypted_password=""`) rather than
-a password — the proxy relays StarRocks' own auth challenge and never holds plaintext
+a password — the proxy relays the engine's own auth challenge and never holds plaintext
 (`repository.py:154-159`). This is the "connected" branch of `execute_as_user`.
 
 **Design consequence:** `QueryService.execute_statements` already accepts both an
@@ -81,7 +81,7 @@ a password — the proxy relays StarRocks' own auth challenge and never holds pl
 **web path**: it has the request's `require/Depends(get_current_user)` context available
 (`backend/app/core/deps.py:15-53`) and therefore `encrypted_password` from the Redis session. It
 should pass `connection=None` and let `execute_as_user` open the user connection. That keeps one
-authorization story (the user's StarRocks credentials) and no new credential handling.
+authorization story (the user's engine credentials) and no new credential handling.
 
 ### 1.3 Where the tool must be mounted
 
@@ -169,7 +169,7 @@ Proposed persistent table (only if E2 says persistent — **not** part of the de
 ```sql
 -- Proposal only. Do not create until E2 is decided.
 CREATE TABLE IF NOT EXISTS NOVA_SYSTEM.CONFIG_ASSISTANT_TOOL_GRANTS (
-  user_name    VARCHAR(128) NOT NULL,   -- StarRocks username, same key space as CONFIG_USER_PREFERENCES
+  user_name    VARCHAR(128) NOT NULL,   -- engine username, same key space as CONFIG_USER_PREFERENCES
   workspace_id VARCHAR(64)  NOT NULL,   -- scope to one Nova workspace, not global
   tool_name    VARCHAR(64)  NOT NULL,   -- e.g. 'query_execute'
   grant_scope  VARCHAR(32)  NOT NULL,   -- 'read_only' only; never a SQL/statement payload
@@ -230,7 +230,7 @@ The engine refuses it. `SUBMIT TASK`/privilege checks in Nova already demonstrat
 behaviour: "if the owner's grants do not cover the body, the engine rejects the submit and the node
 fails" (`execution.py:6-7`). For the assistant:
 
-- The refusal surfaces as a `StarRocksError` from `repository.py:210-211` and is turned into an
+- The refusal surfaces as an engine error from `repository.py:210-211` and is turned into an
   `error` on the `QueryResult`, then into `QueryResponse.error` (`router.py:117`).
 - The assistant must present it as an engine permission error, and — critically — must **not**
   retry with elevated credentials. Design rule: a permission error terminates the tool-use loop for
@@ -362,7 +362,7 @@ enforced at fetch time, not after the rows are already in memory.
   (`repository.py:160-172`); there is no statement timeout. A conversation tool needs one, but
   adding it is a change to shared code — **not decided here**.
 - **No cancellation path.** The proxy and web path do not expose a query-cancel handle; a streaming
-  assistant "stop" button cannot today cancel an in-flight StarRocks query.
+  assistant "stop" button cannot today cancel an in-flight engine query.
 - **No `SET ROLE` policy confirmation.** The deny list above denies `SET` for the assistant, but
   whether the assistant should instead *pin* the user's active role for the conversation (and how
   that interacts with the worksheet) is unresolved.

@@ -574,8 +574,7 @@ jobs:
     # W5 R14: TPC-H SF1 on a release gateway over the catalog stack (Polaris
     # + RustFS object store, single host), loaded into Iceberg and checked against DuckDB.
     # The same Iceberg track then runs on a Ballista cluster (2 executors), and
-    # StarRocks reads the same tables as a CI-only baseline (BENCHMARK_PROTOCOL
-    # tracks B and A). Engines run one after another. Every engine's answers are
+    # StarRocks reads the same tables as a CI-only baseline. Engines run one after another. Every engine's answers are
     # checked; LakeSpace's must match, timings are reported only.
     # The report is the run's artifact; numbers are recorded in BASELINE.md.
     name: Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks baseline)

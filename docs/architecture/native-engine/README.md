@@ -1,18 +1,15 @@
 # Native engine
 
-Decisions and evidence for changing LakeSpace's analytical engine. Since the W5
-cutover (owner decision, 7 December 2026) the Rust LakeSpace engine is the only
-engine in the product path; StarRocks and Ranger were removed. Records in this
-folder written before W5 describe the plan or state at the time they say.
+Decisions and evidence for the LakeSpace engine: the Rust engine in
+[`engine/`](../../../engine/README.md), served by `lakespace-gateway`. Dated
+records describe the state on the date they give.
 
-- [ADR-001: Engine strategy](ADR-001-engine-strategy.md): owner decisions and
-  open questions.
+- [ADR-001: Engine strategy](ADR-001-engine-strategy.md): owner decisions.
 - [ADR-002: LakeSpace SQL dialect](ADR-002-lakespace-sql-dialect.md): the public SQL
-  language of the planned Rust SQL frontend, a design target.
+  language, implemented by `engine/crates/lakespace-sql`.
 - [ADR-003: Access, protocol and platform](ADR-003-access-protocol-platform.md):
-  the LakeSpace policy engine and Polaris RBAC replacing Ranger, the PostgreSQL user
-  store, MySQL wire plus Flight SQL, migration of all tables to Iceberg v3, and
-  single-host Compose.
+  the LakeSpace policy engine and Polaris RBAC, the PostgreSQL user store,
+  MySQL wire plus Flight SQL, Iceberg v3 tables and single-host Compose.
 - [ADR-004: Spark Connect on the LakeSpace gateway](ADR-004-spark-connect.md):
   proposed. Spark Connect for internal notebooks as a gateway protocol, with
   the [M7-S0 spike report](SPARK_CONNECT_S0.md) (capability matrix,
@@ -23,48 +20,23 @@ folder written before W5 describe the plan or state at the time they say.
 - [Identity assertion](IDENTITY_ASSERTION.md): the contract by which
   the app and the MySQL proxy open gateway sessions as a user or service
   principal without a password (ADR-003 D3.4).
-- [Analysis](analysis/SUMMARY.md): summary, [plan](analysis/PLAN.md),
-  [critique](analysis/CRITIQUE.md) and [gap against the codebase](analysis/GAP-VS-CURRENT.md).
-- [Spec source](source/README.md): the v2.0 draft spec, status proposal.
-- [Workload inventory](WORKLOAD_INVENTORY.md) and the [redacted corpus](corpus/README.md).
+- [Spec source](source/README.md): the draft engine design specs, status proposal.
 - [Analytical SQL research and acceptance cases](analytical-sql.md) and
   [prioritized dialect backlog](../production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-sql-dialect-delivery-order).
-- [Benchmark harness](BASELINE.md): tooling only; no StarRocks baseline is run.
-- [C1 exit report](C1_EXIT_REPORT.md): exit gate state and Engine Port coverage.
-- [M1 exit record](M1_EXIT.md): distributed Iceberg reads, handoff items and
+- [Benchmark harness](BASELINE.md): TPC-H SF1 on the gateway.
+- [M1 exit record](M1_EXIT.md): distributed Iceberg reads, work items and
   ICE acceptance cases mapped to their tests.
-- [M3 exit record](M3_EXIT.md): row-level DML and DDL, handoff items mapped
+- [M3 exit record](M3_EXIT.md): row-level DML and DDL, work items mapped
   to their tests, deferrals.
 - [M3 update write amplification](M3_WRITE_AMPLIFICATION.md): what one
-  UPDATE writes per format and mode (engine side; no StarRocks baseline).
-- [Roadmap gap audit](ROADMAP_GAP_AUDIT.md): verified state of M0–M6 and
-  W1–W5 on `main`, conformance coverage and prioritized gaps per lane.
-- [StarRocks dependencies before W5](STARROCKS_DEPENDENCIES.md): what
-  depended on StarRocks and Ranger before the cutover, by owning lane, and
-  what could go before it.
-- [W5 cutover execution plan](W5_CUTOVER_PLAN.md): readiness gates by
-  lane, the window's ordered steps with a gate and rollback each, the point
-  of no return and the rehearsals.
+  UPDATE writes per format and mode (engine side).
+- [W5 cutover plan](W5_CUTOVER_PLAN.md): dated record, read by the readiness
+  report `scripts/w5_readiness.py`.
 - [Native Snowflake reader](SNOWFLAKE_READER.md): accepted design for a
-  read-only Snowflake linked database, postponed until after W5.
+  read-only Snowflake linked database, postponed.
 - [LakeSpace hybrid backend roadmap](../../roadmap/BACKEND_RUST.md) covers
-  the post-W5 Rust front door, Python service boundary and route-by-route
-  migration alongside the engine v2.1 waves.
-
-## Phase C1 status
-
-| Step | State | Evidence |
-|---|---|---|
-| S1 ADR and analysis | Merged (#272) | [ADR-001](ADR-001-engine-strategy.md) |
-| S2 Workload inventory | Complete, code-based (#273); query-history corpus dropped, extractor kept as optional tooling | [WORKLOAD_INVENTORY](WORKLOAD_INVENTORY.md) |
-| S3 Benchmark harness | Merged as tooling (#274) (product HTTP path or Engine Port); no StarRocks baseline is run (owner, 2026-11-30) | [BASELINE](BASELINE.md) |
-| S4 Engine Port | Sessions merged: QueryService (#276), MySQL proxy (#278), Dataviz dataset service (#279), catalog browsing (#281), workloads (#282), auth and service principals (#286). Administration: group 1 merged (#291); groups 2 to 4 in review (#296, #302, #306) | `backend/app/sql_frontend/engine/` |
-| S5 Type and error contract tests | Merged (#275); documents today's behavior only | `backend/tests/integration/sql_contract/` |
-
-The C1 exit gate is met once administration groups 2 to 4 (#296, #302, #306)
-merge. Every other gate item is merged (see the
-[exit report](C1_EXIT_REPORT.md)). It no longer includes a StarRocks baseline
-(owner, 2026-11-30: no StarRocks testing, focus on LakeSpace).
+  the Rust front door, Python service boundary and route-by-route migration
+  alongside the engine v2.1 waves.
 
 ## Engine M0 status
 

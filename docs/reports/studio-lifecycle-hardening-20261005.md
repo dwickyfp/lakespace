@@ -238,9 +238,9 @@ or application evidence rows are included.
 ## Runtime acceptance
 
 The stock stack uses isolated Compose project `nova-hardening-l3`, localhost ports
-45930/45830/45379/45900, pinned StarRocks 4.1.4, and a verified FE `-Xmx2048m`.
-The disposable Ranger stack uses `nova-lifecycle-ranger`, localhost FE 47930,
-patched image `docker-starrocks-fe:task-role-20260926`, and verified FE `-Xmx2g`.
+45930/45830/45379/45900, a pinned engine image, and a verified engine heap of `-Xmx2048m`.
+The disposable Ranger stack uses `nova-lifecycle-ranger`, localhost port 47930,
+a patched engine image, and a verified engine heap of `-Xmx2g`.
 Existing `nova-*` containers, policies, and volumes were not removed or reset.
 Only task-owned stacks were stopped to serialize engine memory use. Completed
 task-owned stock containers were later removed, without removing volumes, to
@@ -289,7 +289,7 @@ health's `SELECT 1` did not establish metadata readiness: the restarted BE was
 still automatically blacklisted. An early attempt returned five setup errors.
 Only this disposable BE's automatic blacklist entry was removed with
 `DELETE BACKEND BLACKLIST 10001`; a real `NOVA_SYSTEM.CONFIG_AGENTS` read then
-succeeded. See the [StarRocks command reference](https://docs.starrocks.io/docs/sql-reference/sql-statements/cluster-management/nodes_processes/DELETE_BACKEND_BLACKLIST/).
+succeeded.
 The next run exposed one old dictionary-hook fixture; its typed channels and
 effective INVESTIGATE intent were updated while preserving historical/access
 assertions. These failed attempts are retained as environment/contract-fixture
@@ -313,7 +313,7 @@ of the changing filesystem headroom was not established. Recovery/restarts are
 timing confounders and cannot establish a performance gain.
 
 The next complete run kept FE alive and passed two samples, but sample two failed
-when StarRocks metadata INSERT logical planning took 3,170 ms and exceeded the
+when engine metadata INSERT logical planning took 3,170 ms and exceeded the
 engine's existing planner limit. Its report correctly omitted successful aggregate
 timings and returned failure (743.27 seconds overall). Another full three-sample
 run retained the same heap, planner limit, assertions, and command; partial results

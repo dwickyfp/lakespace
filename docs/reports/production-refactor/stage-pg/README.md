@@ -8,7 +8,7 @@ The schema, role matrix and remaining ports are documented in
 Testing reuses PostgreSQL 17.11 with verified TLS in the existing local `docker`
 project. Fixtures refuse pre-existing Nova metadata schemas/roles and clean up
 only their owned synthetic state. No development Stage row, object-store file
-or StarRocks data was reset. Ranger responses in these PG tests are controlled
+or engine data was reset. Ranger responses in these PG tests are controlled
 at the existing effective-access boundary; these are not new live Ranger tests.
 
 The first focused run had 51 passes and two fixture failures:

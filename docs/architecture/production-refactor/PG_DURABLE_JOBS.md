@@ -86,7 +86,7 @@ publication records a bounded retry delay; it does not roll back the job.
 No Redis publisher loop or production runtime is wired by this storage change.
 The tests exercise polling without notifications and lost publisher ACKs at the
 repository boundary; they do not claim a real Redis outage or a worker-kill test
-against StarRocks, Superset, OpenSandbox or MCP.
+against the engine, Superset, OpenSandbox or MCP.
 
 ## Validation
 

@@ -7,7 +7,7 @@ Each item records what was found, the decision and how it was verified.
 | Finding | Root cause (verified) | Fix | Verification |
 | --- | --- | --- | --- |
 | Monaco loaded from a public CDN | `@monaco-editor/react` defaults to jsdelivr | Bundle `monaco-editor` 0.55.1 locally: editor core, SQL/Python/Markdown languages and the editor worker, configured once through `monaco-setup.ts` | Workspace editor opened with SQL highlighting and zero CDN requests |
-| `GET /backup/recycle-bin` refused | `SHOW CATALOG RECYCLE BIN` and `RECOVER … AS` are another engine's syntax. StarRocks 4.1.4 exposes `information_schema.recyclebin_catalogs`, but answers it only for `root` ("operation can be executed only by root user", FE log) | Explicit 501 refusal with a plain explanation and no engine call; rename-on-recover refused with 400; recover by name unchanged | Live 501 with no engine text; unit tests parse every issued statement with the pinned grammar |
+| `GET /backup/recycle-bin` refused | `SHOW CATALOG RECYCLE BIN` and `RECOVER … AS` are another engine's syntax. The engine of the time exposed `information_schema.recyclebin_catalogs`, but answered it only for `root` ("operation can be executed only by root user", FE log) | Explicit 501 refusal with a plain explanation and no engine call; rename-on-recover refused with 400; recover by name unchanged | Live 501 with no engine text; unit tests parse every issued statement with the pinned grammar |
 | `GET /pipes` without a database | `SHOW PIPES` needs a current database | Read `information_schema.pipes` on the caller's connection when no database is given | Live 200; unit test parses the statement |
 | Notebook start timeout | Sandbox creation shared the 60 s control-call timeout while the server could still be pulling an image | Creation uses the runtime's start budget (default 180 s); orphaned requests stay covered by the existing sweep | Unit tests for both timeouts |
 | Credential canaries in the fixture log | A deliberate leak test (`SELECT %s::integer`) ran before commit `d49e2b43` made metadata logging private on 2026-11-11 | No production path. Added a guard that fails on unreviewed `%s::<type>` casts of bound values | Guard test; today's log window is clean |
@@ -70,7 +70,7 @@ temporary docs database were removed and the session signed out.
   Moving it to the session's active role is a product decision.
 - **Docker disk floor**: while the unit, build and coverage runs overlapped, the
   Docker VM briefly dropped below the engine's 5 GB free-disk floor and the
-  StarRocks FE stopped itself (`DiskLimitException`, exit 255). After the space
+  engine frontend stopped itself (`DiskLimitException`, exit 255). After the space
   recovered (15.6 GB free) the same FE container was started again, OLAP reads
   succeeded, and the dev backend was reloaded; all seven worker roles stayed up.
   Heavy suites now run one at a time on this device.

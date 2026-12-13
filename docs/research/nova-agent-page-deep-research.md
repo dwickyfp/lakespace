@@ -2,7 +2,7 @@
 
 > **Workstream:** lanjutan NOVA-61 (Agentic Assistant) menuju **Agent Platform**.
 > **Status:** riset + desain, **bukan** implementasi. Tidak ada kode produksi yang disentuh.
-> **Engine pin:** StarRocks 4.1.x. **Tanggal akses sumber web:** 2026-09-20.
+> **Engine:** engine lokal saat riset. **Tanggal akses sumber web:** 2026-09-20.
 > **Aturan:** tidak ada secret/credential di dokumen ini. Semua klaim faktual punya sumber +
 > tingkat keyakinan; yang tidak terverifikasi ditandai eksplisit.
 
@@ -31,7 +31,7 @@ Temuan inti:
    memperkenalkan bentuk state + tool contract permanen. NOVA-61 sudah membuktikan loop sendiri
    cukup, dan kebutuhan baru (banyak agent, semantic tool, chart) **tidak** menuntut graph
    durable. Framework dicatat sebagai revisit-trigger.
-4. **Semantic querying bisa dibangun native di atas StarRocks**, tanpa engine baru: Ossie YAML →
+4. **Semantic querying bisa dibangun native di atas engine**, tanpa engine baru: Ossie YAML →
    prompt grounding (Cortex-Analyst-style) → LLM menghasilkan SQL → dijalankan lewat
    `QueryService` yang sudah ada (guard + audit + redaksi otomatis).
 5. **Chart output diselesaikan dengan Vega-Lite spec**, mengikuti pola persis Snowflake
@@ -114,7 +114,7 @@ disebut analisis pihak ketiga (`colrows.com/blogs/open-semantic-interchange`) �
 ### 2.3 Bentuk Ossie yang dipakai Nova (usulan)
 
 Simpan sebagai file `.ossie.yaml` di workspace/stage (versioned), bukan tabel. Contoh minimum
-yang mutatis mutandis dipetakan ke StarRocks:
+yang mutatis mutandis dipetakan ke engine:
 
 ```yaml
 version: 0.2.0.dev0
@@ -146,8 +146,8 @@ metrics:
 ```
 
 **Aturan mapping Nova:**
-- `dialect` yang diutamakan: **`ANSI_SQL`** (StarRocks kompatibel). Tulis converter/dialect note
-  untuk perbedaan StarRocks bila ada; jangan asumsikan ANSI = StarRocks penuh.
+- `dialect` yang diutamakan: **`ANSI_SQL`**. Tulis converter/dialect note
+  untuk perbedaan dialek engine bila ada; jangan asumsikan ANSI = dialek engine penuh.
 - `source` = `database.schema.table` Nova (termasuk `@stage` bila memungkinkan? → **tidak** di
   v1; semantic model mengacu tabel fisik).
 - `primary_key`/`unique_keys`/`relationships` = metadata join; **tidak** dieksekusi engine.
@@ -230,7 +230,7 @@ untuk Agent page:
 
 ---
 
-## 4. Semantic querying: cortex-analyst-style di atas StarRocks
+## 4. Semantic querying: cortex-analyst-style di atas engine
 
 Ini bagian paling "baru" dan paling berisiko. Snowflake menyembunyikan mesin ini; Nova harus
 membangunnya. Desain bertahap:
@@ -256,10 +256,10 @@ membangunnya. Desain bertahap:
 **Batas yang harus jujur:** LLM bisa salah menulis SQL. Karena itu (a) verified queries penting,
 (b) user melihat SQL sebelum/sesudah (transparansi), (c) read-only + audit tetap berlaku.
 
-### 4.2 `semantic_search` (Search-style, unstructured) — **native StarRocks, tanpa LLM**
+### 4.2 `semantic_search` (Search-style, unstructured) — **native engine, tanpa LLM**
 
 **Revisi berdasarkan verifikasi engine (2026-09-20).** Pendekatan awal "keyword LIKE + LLM
-rerank" diganti dengan **full-text inverted index native StarRocks**. Sumber terkuat bukan
+rerank" diganti dengan **full-text inverted index native engine**. Sumber terkuat bukan
 dokumentasi vendor, melainkan **test Nova sendiri terhadap engine 4.1.4**:
 `backend/tests/integration/test_inverted_index_l3.py`, dirangkum di `docs/24-advanced-indexes.md`.
 
@@ -303,11 +303,9 @@ sudah ada di Nova.
 owner. Sumber: docs Cortex Search — **tinggi**. Nova **tidak** mengklaim setara; `semantic_search`
 v1 = keyword full-text native, dan itu disebut apa adanya.
 
-### 4.3 Mengapa bukan Cortex Analyst API / MCP StarRocks
+### 4.3 Mengapa bukan Cortex Analyst API
 
-- Cortex Analyst = API Snowflake; tidak berlaku di StarRocks.
-- `StarRocks/mcp-server-starrocks` ada (Apache-2.0) tapi **melewati pipeline Nova** (tanpa
-  guard/audit/redaksi) → **dilarang** sebagai jalur eksekusi (konsisten dengan NOVA-61 §5).
+- Cortex Analyst = API Snowflake; tidak berlaku di engine Nova.
 
 ---
 
@@ -570,7 +568,7 @@ Event contract (SSE) = NOVA-61 §4 **plus**:
 | **B** | `NA11-B1` Agent registry backend | CRUD agent + persist `CONFIG_AGENTS` + injection ke system prompt | A0 |
 | **C** | `NA11-C1` Semantic parser | Parse + validasi Ossie YAML (pin versi, fail-closed) | A0 |
 | **C** | `NA11-C2` `semantic_query` tool | Grounding prompt + LLM→SQL + eksekusi via `QueryService` + verified queries | C1, existing query svc |
-| **C** | `NA11-C3` `semantic_search` tool | **Native StarRocks full-text** (`MATCH_ANY`/`MATCH_ALL` via GIN), tanpa LLM | C1, indexes API |
+| **C** | `NA11-C3` `semantic_search` tool | **Native engine full-text** (`MATCH_ANY`/`MATCH_ALL` via GIN), tanpa LLM | C1, indexes API |
 | **D** | `NA11-D1` `data_to_chart` tool | LLM→Vega-Lite v5 + fallback deterministik | B1 |
 | **D** | `NA11-D2` Chart/table renderer FE | vega-embed di sandbox, event `chart`/`table` | D1 |
 | **E** | `NA11-E1` Builder UI | Form agent + semantic picker + skill manager | B1 |
@@ -613,7 +611,7 @@ loop assistant tetap stabil); tool baru masuk ke registry assistant yang sudah a
    (draft, breaking)?
 3. **AG3 — Engine agent:** **tetap loop sendiri** (rekomendasi) atau adopsi framework
    (Pydantic AI / LangGraph)?
-4. **AG4 — Semantic search:** rilis v1 **native StarRocks full-text** (`MATCH_ANY`/`MATCH_ALL`,
+4. **AG4 — Semantic search:** rilis v1 **native engine full-text** (`MATCH_ANY`/`MATCH_ALL`,
    tanpa LLM, tanpa ranking) — **direvisi & direkomendasikan** setelah verifikasi engine;
    LLM rerank/vector ditunda ke v2.
 5. **AG5 — Chart lib:** **vega-embed + Vega-Lite** untuk artifact chat (rekomendasi), atau
@@ -627,10 +625,10 @@ loop assistant tetap stabil); tool baru masuk ke registry assistant yang sudah a
 
 ## 13. Yang belum terverifikasi / jangan dikarang
 
-- **Kemampuan vector/full-text index StarRocks 4.1.x** untuk `semantic_search` — **SUDAH
+- **Kemampuan vector/full-text index engine** untuk `semantic_search` — **SUDAH
   DICEK** (2026-09-20): full-text inverted index native **ada** (GIN, built-in sejak 4.1);
   **relevance scoring (`ORDER BY score`) TIDAK ada** di jalur predicate 4.1.4 (terverifikasi di
-  `docs/24-advanced-indexes.md` + `docs/gap-analysis.md:210`). Vector index ada di StarRocks
+  `docs/24-advanced-indexes.md` + `docs/gap-analysis.md:210`). Vector index ada di engine
   tetapi **belum** diverifikasi untuk Nova — di luar cakupan v1.
 - **Skema `ToolUsePermission`/`ToolChoice` Cortex Agents lengkap** — doc terpotong; hanya contoh
   `Allow Once`/`Deny` yang terverifikasi.

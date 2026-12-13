@@ -53,7 +53,7 @@ production authorization, source readiness, or consumption behavior.
 - Canonical grammar regeneration repeated with byte-identical artifacts.
 - Changed Python Ruff: passed. Source diff whitespace checks passed; generated
   ANTLR files retain the generator's existing trailing-whitespace style.
-- Seeded StarRocks 4.1.4 namespace gate: passed. It applies fresh and repeated
+- Seeded engine namespace gate: passed. It applies fresh and repeated
   migrations, races two independent repositories, checks database isolation,
   drops/recreates an identity, and rejects a stale publisher. Its disposable
   database rewrites only the metadata table prefix, leaving deployment metadata

@@ -21,8 +21,7 @@
    variables + password policy (`variables/router.py`) and backup/recycle-bin
    (`backup/router.py`) are all present and registered in `main.py:25,29,39,45`;
    inverted index shipped as `indexes/router.py` and network policies are
-   **DEFERRED** in `docs/gap-analysis.md §5` (no `NETWORK POLICY` object in
-   StarRocks 4.1.4). The README still calls several of these "empty stub" —
+   **DEFERRED** (no `NETWORK POLICY` object in the engine of the time). The README still calls several of these "empty stub" —
    stale in the other direction.
 2. **The README's own "only tick what the repo proves" rule is violated by a
    stale underclaim and a stale overclaim.** `external_catalogs` is marked
@@ -47,7 +46,7 @@
 4. **`tables/` and `views/` DDL now run on the caller's connection — CLOSED
    (NOVA-89).** Both routers use `get_user_connection` and `check_identifier`
    (`tables/router.py:26,34,86,114`; `views/router.py:24,32,102,129,178`), so
-   StarRocks RBAC — not the root pool — decides whether the operation is
+   engine RBAC — not the root pool — decides whether the operation is
    permitted. The allow-list module is `common/identifiers.py`. Same pattern in
    the new `indexes/router.py`. No open gap here.
 5. **Credential/identity surface: two of the three named gaps are now closed.**
@@ -107,10 +106,8 @@ the audit's own sense.
 | **28** migration-connector | assessment/dry-run | **IMPLEMENTED v1** (NOVA-85) | read-only by design |
 | `specs/nova-23-*` | task orchestration | **IMPLEMENTED** 9a/9b; 9c not started | partial |
 | `specs/nova-61-*` | agentic assistant | **IMPLEMENTED** A–E; F benchmark pending | partial |
-| `specs/2026-06-18-backend-architecture-plan.md` | backend architecture | **superseded** (module tree is `app/modules/*`, not `services/`) | stale spec |
 | `specs/2026-06-18-sidebar-draft.md` | sidebar | superseded by `sidebar-data.ts` | stale spec |
 | `proposals/mlflow-integration.md` | MLflow registry (#13) | **SPEC-ONLY** (adopted R1, not implemented) | no code |
-| `roadmap-snowflake-parity.md` | 22 items | Phase 0 #9 done (NOVA-62); #2 done (NOVA-51). §1 line 43/370 stale (`external_catalogs` empty) | partly stale |
 
 Legend: **SPEC-ONLY** = doc exists, no code, no PR. **IN-FLIGHT** = code on an
 open PR branch, not on `main`. **IMPLEMENTED** = merged on `main`.
@@ -152,7 +149,7 @@ unowned gap. No HIGH item is missing an owner.
 
 | Area | Production-grade | Not production-grade | Evidence |
 |---|---|---|---|
-| Auth / sessions | StarRocks-native auth, JWT+Redis, ACCOUNTADMIN guard; **fail-closed required secrets** | ephemeral Fernet kills sessions on restart | `core/security.py`; `common/secret_keys.py:100-115` (`require_configured_secrets`); `common/sql_guard.py:70-115` |
+| Auth / sessions | engine-native auth, JWT+Redis, ACCOUNTADMIN guard; **fail-closed required secrets** | ephemeral Fernet kills sessions on restart | `core/security.py`; `common/secret_keys.py:100-115` (`require_configured_secrets`); `common/sql_guard.py:70-115` |
 | Query pipeline | guard + audit + redaction + **ANTLR4 `@stage` parse (NOVA-126/132 merged)** | position-regex `_normalize_default_schema_qualification` still live | `query/sql_pipeline.py`; `query/dialect/parser.py:44,619`; `query/service.py:1460` |
 | Objects/explorer | full tree, metadata, DDL | — | `objects/router.py`, `explorer/router.py` |
 | Tables / Views | endpoints exist; **DDL runs on the caller's connection** | — (NOVA-89 closed the root-execution gap) | `tables/router.py:26,34,86,114`; `views/router.py:24,32,102,129,178`; `common/identifiers.py` |
@@ -173,7 +170,7 @@ unowned gap. No HIGH item is missing an owner.
 
 | Item | State | Evidence |
 |---|---|---|
-| ANTLR4 grammar vendored (4.1.4) | yes, generated Python committed | `sql_dialect/grammar/StarRocksParser.py` (60,620 lines), `pyproject.toml:25` |
+| ANTLR4 grammar vendored (4.1.4) | yes, generated Python committed | `sql_dialect/grammar/` generated parser (60,620 lines), `pyproject.toml:25` |
 | ANTLR wired into runtime | **`CREATE TASK` and the `@stage` parse — the swap (NOVA-126/132) merged in PR #142, merge `1a1c875`** | `task_orchestration/ddl.py:47,136`; `query/dialect/parser.py:44,619` |
 | `@stage` parse | **ANTLR4 parse tree on `main`** (regex candidates remain only as a docstring note of the prior implementation) | `query/dialect/parser.py:13,44,619,621`; `tests/unit/test_nova126_antlr_stage_parse.py` |
 | Grammar drift CI check | script exists | `backend/scripts/check_grammar_drift.py` |

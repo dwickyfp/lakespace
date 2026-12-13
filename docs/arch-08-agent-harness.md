@@ -33,7 +33,7 @@ API → LAKESPACE_SYSTEM queued run → nova-agent-worker → waiting checkpoint
 ```
 
 The API writes an Auto root and returns an SSE stream. The separate agent worker
-claims queued rows from StarRocks. The SSE connection only reads persisted events;
+claims queued rows from the metadata store of the time. The SSE connection only reads persisted events;
 closing the browser does not stop the run. The root creates children with stable
 operation IDs, persists a waiting checkpoint, and releases its worker slot.
 Children can report findings during execution. Auto can then steer a running child
@@ -111,14 +111,14 @@ surface, not another execution engine.
 The worker resolves the same live Redis session as the API. It checks the
 session security version and active role before each run and child model
 checkpoint, and verifies agent access when discovering, spawning, and executing.
-Children run under the user's StarRocks credentials and active role. No agent
+Children run under the user's own engine credentials and active role. No agent
 owner or system credential is substituted.
 
 ## Configuration
 
 `./dev.sh` starts `python -m app.agent_worker` alongside the backend, scheduler,
 task worker, and frontend. A non-development deployment must run this command
-as a separate supervised process. StarRocks is the durable queue source of
+as a separate supervised process. The metadata store is the durable queue source of
 truth; the worker polls queued rows and reconciles stale leases. Redis Streams
 are not required for correctness in this version.
 
@@ -144,7 +144,7 @@ Studio message has a stable ID.
 
 The event sequence is reserved with a conditional update on the root row.
 Concurrent children cannot claim the same number. A process crash between
-reservation and event insertion can leave a gap. StarRocks does not make the
+reservation and event insertion can leave a gap. That store does not make the
 counter update and event insert one cross-table transaction, so this version
 does not claim exactly-once event delivery across such a crash. Reconciliation
 requeues stale roots and marks stale children interrupted. A lost live session
@@ -153,7 +153,6 @@ does not resume that run.
 
 The Auto two-agent smoke test (`backend/scripts/smoke_auto_two_agents.py`)
 and its worker-kill, root-cancel and split-panel probes were removed on
-8 December 2026. They created temporary StarRocks users through the system
+8 December 2026. They created temporary engine users through the system
 login and checked a sign-in path that the PG user store replaced, and no CI
-job ran them. [Validation](arch-08-validation.md) keeps the record of their
-last runs.
+job ran them.

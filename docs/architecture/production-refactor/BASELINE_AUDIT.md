@@ -9,7 +9,7 @@ The attached architecture spec was based on an older source snapshot.
 ## Collected evidence
 
 `inventory.json` records read-only SHOW/SELECT discovery on the existing
-development StarRocks service, including schema columns, key models, DDL hashes,
+development engine service of the time, including schema columns, key models, DDL hashes,
 row counts and observation timestamps. It contains no table row payloads or
 credentials. The application was running during collection: these counts are
 not a transactionally consistent export and must never authorize cutover.
@@ -47,8 +47,8 @@ The API lifespan owns schema bootstrap, LLM UDF registration, ML sweeping,
 catalog/news/search work and buffered usage flushers. Its schema lock failed
 open at baseline; this branch now rejects lock failure. The general worker starts
 Tasks, migration, ML, automation, notebook and autopilot loops. Scheduler
-leadership/transport uses Redis, while records live
-in StarRocks. These must move to the approved explicit workload owners.
+leadership/transport uses Redis, while records lived
+in the engine of the time. These must move to the approved explicit workload owners.
 
 Preserve the existing SQL frontend and shared agent loop. Files and notebook
 revisions span object storage and metadata; Dataviz spans Superset and LakeSpace;

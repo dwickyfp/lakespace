@@ -9,9 +9,7 @@
 > caller's own gateway session; the gateway decides who may see, create,
 > drop, list or remove, and issues the storage keys for the one stage a
 > statement names. The app never reads a stage's storage location or
-> credentials. The earlier design (stages in `LAKESPACE_SYSTEM.CONFIG_STAGES`,
-> `@stage` rewritten to StarRocks `FILES()`, access derived from StarRocks
-> `SHOW GRANTS`) was removed with StarRocks at the W5 cutover.
+> credentials.
 
 ---
 

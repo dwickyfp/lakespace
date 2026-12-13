@@ -6,7 +6,7 @@ tables in `lakespace_meta`. The model registry and job services use
 
 The frozen export recorded `ML_MODELS_PK`, `ML_MODEL_VERSIONS_PK` and
 `ML_MODEL_ALIASES_PK` as absent. These were temporary names in the old
-StarRocks registry conversion. Its SQL remains in the historical migrations.
+registry conversion. Its SQL remains in the historical migrations.
 If a different deployment has any helper at freeze, stop and reconcile its
 keys with the canonical registry before import. [Cutover receipt](../../reports/production-refactor/importer-agent-cutover/README.md#active-cutover)
 
@@ -82,7 +82,7 @@ migrator writes only under maintenance.
   model payloads with no digest, and `resolve_alias` still loads them. They are
   imported unchanged and are never written at runtime; quarantine or re-sign
   them under R10 before cutover.
-- **F3, source overwrites.** StarRocks primary-key inserts replace whole rows:
+- **F3, source overwrites.** The source's primary-key inserts replaced whole rows:
   every reservation resets the model's `created_at` and `created_by`, and
   publishing resets the version's `created_at` and drops its reservation token.
   Imported timestamps therefore reflect the last reservation or publish, not

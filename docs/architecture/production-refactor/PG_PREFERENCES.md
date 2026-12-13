@@ -7,7 +7,7 @@ bootstrap and migrator on the existing disposable PG17 fixture. Revision
 `0003_password_flag_workloads.sql` corrects grants for both SQL consumers without
 rewriting revision 0002 or existing preference rows.
 
-The running application still uses StarRocks. No caller has switched to this
+No caller has switched to this
 repository, no second write is made, and no deployment epoch has been published.
 The whole-domain cutover must move every reader/writer listed in
 [WAVE_A_REVIEW.md](WAVE_A_REVIEW.md), including authentication, bootstrap, account
@@ -59,7 +59,7 @@ The SQL gateway must continue denying access to metadata and its credentials.
 The web caller may clear its own password-change flag to `false`; a caller without
 an administration role cannot set the flag or delete it. Query/proxy cannot use
 this self-clear exception. The authentication port must keep that call after verified
-StarRocks password-change success. Saving `workspace.last_role` or `studio.role`
+password-change success. Saving `workspace.last_role` or `studio.role`
 does not change the active security context or grant an entitlement.
 
 Scheduler, ingestion, ML, notebook controller, maintenance and outbox identities

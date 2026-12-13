@@ -11,10 +11,8 @@ Sources: `docs/architecture/native-engine/grammar/ai_functions.md` (normative),
 ## Concept
 
 The functions are `AI_COMPLETE`, `AI_SENTIMENT`, `AI_CLASSIFY`, `AI_SUMMARIZE`,
-`AI_EXTRACT`, `AI_TRANSLATE` and `AI_FILTER`. They keep the names and arguments
-they had as StarRocks UDFs, but nothing is installed in an engine any more: the
-StarRocks UDF registration, the placeholder UDFs and `ai_query()` were removed
-with StarRocks in W5.
+`AI_EXTRACT`, `AI_TRANSLATE` and `AI_FILTER`. Nothing is installed in the engine as a
+UDF, and there is no `ai_query()` function.
 
 How a call runs:
 
@@ -69,8 +67,7 @@ SELECT AI_TRANSLATE('Selamat pagi', 'English');
 ```
 
 The prompts per function type are `UDF_TEMPLATES[...]["system_prompt"]` in
-`backend/app/modules/llm_functions/service.py` (the `body` entries there are the old
-StarRocks bodies and are not used).
+`backend/app/modules/llm_functions/service.py` (the `body` entries there are not used).
 
 ---
 

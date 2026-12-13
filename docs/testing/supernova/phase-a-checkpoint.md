@@ -165,7 +165,7 @@ Ini 5 jawaban salah.
 **F8. Lingkungan.**
 
 - Load host 20–29 pada 8 CPU (renderer VS Code 216% CPU selama 1 hari 18 jam).
-- FE dan BE StarRocks OOM-killed (VM 7,8 GiB, FE `-Xmx4g`).
+- Proses engine OOM-killed (VM 7,8 GiB, heap `-Xmx4g`).
 - `superset-worker` 2,9–3,2 GiB dengan proses zombie yang tidak bisa di-restart.
 - Sinkronisasi katalog Snowflake `sf_sales` gagal terus karena IP allowlist.
 - Runner evaluasi bertahan: langkah bisa dilanjutkan, timeout provider dicoba ulang, dan view yang tidak terbaca membuat langkah menunggu, bukan menulis kasus kosong.

@@ -15,17 +15,13 @@ Client (any MySQL client)
     → LakeSpace Proxy signs the user in against the LakeSpace user store
     → Proxy opens a LakeSpace gateway session for that user and role
       (Flight SQL over TLS, identity assertion, no password)
-    → Each statement runs through QueryService (@stage → FILES() + creds,
-      ACCOUNTADMIN guard, audit) on that gateway session
+    → Each statement runs through QueryService (SQL guard, ACCOUNTADMIN
+      guard, audit) on that gateway session
     → Results streamed back to client
 ```
 
 **Client sees:** A MySQL-compatible endpoint with @stage superpowers.
-**LakeSpace does:** Auth + SQL rewrite + audit + proxy.
-
-Until the W5 cutover (7 December 2026) the proxy relayed StarRocks' login and
-forwarded SQL to StarRocks FE on port 9030. StarRocks was removed; the proxy
-now talks only to the LakeSpace gateway.
+**LakeSpace does:** Auth + audit + proxy to the LakeSpace gateway.
 
 ---
 
@@ -49,7 +45,7 @@ now talks only to the LakeSpace gateway.
 │  2. Sign in against the PG user store (lakespace_meta)    │
 │  3. Open a gateway session by identity assertion          │
 │  4. Receive SQL commands                                  │
-│  5. QueryService: @stage → FILES() + creds, guard, audit  │
+│  5. QueryService: SQL guard, audit                        │
 │  6. Stream results to client                              │
 │  7. Audit log → lakespace_meta.audit_log (PostgreSQL)     │
 │                                                            │
@@ -363,15 +359,15 @@ identity assertion key (`LAKESPACE_ASSERTION_SIGNING_KEY`,
 
 ---
 
-## What Gets Rewritten vs Passthrough
+## Statement handling
 
 | SQL | Proxy Behavior |
 |-----|---------------|
-| `SELECT * FROM @stage1.file.csv` | Rewrite → FILES() + creds → gateway |
+| `SELECT * FROM @stage1/file.csv` | Through `QueryService` → gateway, which reads the stage itself |
 | `SELECT * FROM table_name` | Through `QueryService` → gateway |
 | `CREATE TABLE ...` | Through `QueryService` → gateway |
-| `INSERT INTO table SELECT * FROM @stage1.file.csv` | Rewrite stage part → gateway |
-| `SHOW DATABASES` | Run, then hide `LAKESPACE_SYSTEM`, `information_schema`, `sys`, `_statistics_` |
+| `INSERT INTO table SELECT * FROM @stage1/file.csv` | Through `QueryService` → gateway |
+| `SHOW DATABASES` | Run, then hide `information_schema` and `sys` |
 | `SHOW TABLES` | Through `QueryService` → gateway |
 | `USE database` | Checked by the gateway, tracked in the proxy session, re-selected before each statement |
 | `SET @var = value` | Tracked in the proxy session and substituted into later statements |
@@ -483,7 +479,6 @@ stream {
 lakespace.example.com:4406 (TLS)  →  LakeSpace MySQL Proxy  →  LakeSpace gateway :32010 (Flight SQL, TLS)
                       ├── Auth (PG user store)
                       ├── Identity assertion (one active role)
-                      ├── SQL rewrite (@stage → FILES())
                       ├── Audit logging
                       └── Authorization enforced by the gateway (policy store)
 

@@ -177,15 +177,13 @@ knowledge of Nova**, with no configuration.
 | `05-ai-functions.md` | `AI_*` (7 functions) and `ai_query()` |
 | `06-nova-system-tables.md` | `NOVA_SYSTEM` catalog |
 | `07-query-execution-api.md` | Execute / explain / history contract |
-| `08-native-starrocks-sql.md` | Plain StarRocks SQL through the pipeline |
 | `09-guardrails-invariants.md` | Guard patterns, redaction, invariants |
-| `10-starrocks-reference-comparison.md` | Official StarRocks cross-reference for every Nova claim |
-| `11-query-catalog.md` | Full statement-class catalog with StarRocks mapping |
+| `11-query-catalog.md` | Full statement-class catalog |
 
 ### 4.2 Prompt shape
 
 The existing `_DEFAULT_SYSTEM_PROMPT` (`service.py:300`) is the seed — it
-already encodes the non-negotiable rules (use `@stage`, never invent StarRocks
+already encodes the non-negotiable rules (use `@stage`, never invent engine
 syntax, treat tool output as untrusted, never emit credentials, do not retry a
 denied call). T-E1 turns that static seed into a **composed** skill:
 
@@ -237,7 +235,7 @@ advisory primer from its own instructions.
 - Must not instruct the model to bypass a guard, a consent gate, or a
   classification.
 - Must not promise a capability Nova does not have. If the docs mark something
-  **unverified** (`08-native-starrocks-sql.md` does), the skill passes that
+  **unverified**, the skill passes that
   caveat through.
 - Must not become an enforcement layer. Enforcement stays in `sql_guard.py`,
   `consent.py`, and the tool classification. The skill is **advisory**: it makes
@@ -277,7 +275,7 @@ discipline in `backend/app/modules/assistant/skills.py`:
    answers "how do I query a CSV in MinIO?" using `@stage` syntax, not S3 paths.
 2. Asked to author `CREATE TABLE` by prompt, it produces valid Nova SQL text
    and does **not** execute it (denied classification).
-3. Asked for a plain StarRocks statement Nova cannot express, it says so rather
+3. Asked for a statement Nova cannot express, it says so rather
    than inventing syntax.
 4. No provider request built with the skill contains a credential-shaped value
    (asserted by test, same discipline as the redaction test in Stage C).
@@ -299,7 +297,7 @@ discipline in `backend/app/modules/assistant/skills.py`:
 
 **Blocking note:** the design spec (§11, §12) marks Stage E blocked on
 NOVA-59. NOVA-59 is now `done` and `docs/sql_docs/` is present in the repo
-(12 files, `10-starrocks-reference-comparison.md` and `11-query-catalog.md`
+(12 files, `11-query-catalog.md`
 included). The blocker is therefore **stale**
 and should be cleared before T-E1 is dispatched.
 
@@ -311,7 +309,7 @@ Restated so no reader of the guide has to cross-reference:
 
 - Credentials never appear in UI state, API responses, logs, provider requests,
   or system tables. The provider key lives only for one outbound call.
-- StarRocks users and grants remain the single source of truth for RBAC;
+- The user and policy stores remain the single source of truth for RBAC;
   `query_execute` runs on the user's own connection with no service-identity
   fallback.
 - `ACCOUNTADMIN` stays immutable and super-user; the guard is not modified.

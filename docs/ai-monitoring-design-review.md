@@ -71,5 +71,5 @@ test fixtures; production data comes exclusively from the monitoring endpoint.
 
 This is a component/build delivery gate, not production acceptance. The running
 local app rejected the documented default login and the CLI could not connect
-to StarRocks. Live database totals and the authenticated application session
+to the engine. Live database totals and the authenticated application session
 were not verified. See `ai-monitoring.md` for accounting and availability limits.

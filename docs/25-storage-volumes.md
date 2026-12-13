@@ -1,16 +1,14 @@
 # Module 25: Storage Volumes
 
-> Where LakeSpace keeps table data, and what replaced StarRocks storage volumes.
+> Where LakeSpace keeps table data. There are no storage volumes.
 
 ---
 
-## Status: removed
+## Status: not available
 
-Storage volumes were StarRocks objects for shared-data (cloud-native) tables:
-`CREATE STORAGE VOLUME`, `SHOW STORAGE VOLUMES`, `SET ... AS DEFAULT STORAGE
-VOLUME` and the `storage_volume` table and database property. They went away
-with StarRocks at the W5 cutover. LakeSpace has no storage volume object, no
-page for one, and no statement that names a storage location for a table.
+LakeSpace has no storage volume object (`CREATE STORAGE VOLUME`,
+`SHOW STORAGE VOLUMES`, a `storage_volume` property), no page for one, and no
+statement that names a storage location for a table.
 
 ---
 

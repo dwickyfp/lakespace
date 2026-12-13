@@ -32,7 +32,7 @@ PostgreSQL `17.11 (Debian 17.11-1.pgdg12+2)`, pinned image and verified TLS.
 The fixture creates disposable roles/schema only after proving their absence,
 then verifies its ownership marker before cleanup. Final inspection found zero
 test schemas/roles after excluding the pre-existing fixture administrator.
-StarRocks, Ranger, object storage and shared Redis were not mutated by this suite.
+The engine, Ranger, object storage and shared Redis were not mutated by this suite.
 
 The executed command was `uv run python -`, with a wrapper that loads the private
 fixture connection into `NOVA_TEST_METADATA_ADMIN_DSN`, sets the explicit
@@ -85,7 +85,7 @@ On failure, keep writers frozen and inspect the authoritative PG ledger using
 a fresh connection. Re-run the same immutable DDL package only after verifying
 its checksum prefix. DDL and ledger are one transaction, so no external effect
 is replayed by that recovery. Do not publish an epoch to bypass missing import,
-rehearsal or writer-freeze gates. Existing StarRocks domains remain unchanged
+rehearsal or writer-freeze gates. Existing engine-held domains remain unchanged
 until the separately validated one-way cutover.
 
 

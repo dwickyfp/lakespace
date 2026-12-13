@@ -4,7 +4,7 @@ Three Studio problems were reported: the history list is slow with many threads,
 charts disappear and reappear while rendering, and an old thread opens slowly
 and settles its scroll position late. This report records what was measured,
 what was changed, and the measured effect. Every number comes from the local
-dev stack (StarRocks FE/BE, Ranger, Redis in the `docker` project) with the
+dev stack (engine, Ranger and Redis in the `docker` project) with the
 `nova_admin` account and the SerbaData agent's real threads.
 
 ## Conditions
@@ -50,7 +50,7 @@ row. Opening a thread runs the same verification.
   nothing outlives the request: every verification still reads Ranger's
   current state.
 - `verify_access` checks an agent's independent dependencies concurrently,
-  three at a time (each check opens its own StarRocks connection), and keeps
+  three at a time (each check opens its own engine connection), and keeps
   them sequential when a delegated connection serves the caller. The first
   failing dependency in dependency order still decides.
 - The thread list verifies its distinct agents concurrently (three at a time)

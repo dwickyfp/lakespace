@@ -10,14 +10,14 @@ complete SQL support from the inventory, generated cases, or a passing subset.
 
 ## Status on the LakeSpace engine
 
-This matrix was built for StarRocks 4.1.4, which was removed with Ranger in
-the W5 cutover (7 December 2026). The suite has **not yet been ported** to the
-LakeSpace engine: its inventory still reads the deleted
-`backend/app/sql_dialect/grammar/StarRocks.g4` and runs StarRocks'
-`SHOW FULL BUILTIN FUNCTIONS` (`inventory.py`, `manifest.py`), so it cannot run
-as written against the current stack. Every inventory count, boundary and result
-below that names StarRocks behaviour is a historical StarRocks result and is
-**not yet verified on the LakeSpace engine**.
+The suite has **not yet been ported** to the LakeSpace engine. Its inventory
+still reads a grammar file that no longer exists
+(read by `inventory.py` and `manifest.py`) and lists functions with `SHOW FULL BUILTIN FUNCTIONS`, so it
+cannot run as written against the current stack. Its recorded baseline
+(`baseline.json`, `scalar_registry.json`, `engine_registry.json`) describes the
+earlier engine's function catalog, not LakeSpace SQL. Porting it means
+re-basing the inventory on the LakeSpace grammar and the engine's function
+registry.
 
 Current evidence for LakeSpace SQL is the engine's conformance registry,
 `engine/crates/lakespace-sql/conformance/registry.tsv` (one row per conformance
@@ -27,85 +27,7 @@ ID with its status), with the integration tests in
 and the meaning of each conformance ID is in its
 [conformance list](../architecture/native-engine/grammar/conformance.md).
 
-## Inventory and sources (StarRocks era)
-
-The rest of this section describes the StarRocks inventory as it was; it is not
-yet verified on the LakeSpace engine.
-
-The captured local inventory contains 820 function names, 6,242 distinct
-name/argument/return/kind catalog entries, and 264 grammar statement alternatives.
-`baseline.json` preserves their identities. Pagination uses 400 rows per request,
-which stays below the public proxy's `PROXY_MAX_ROWS` result limit.
-
-The engine source pin is
-[`4a9848edf03f5c936dac664b2d52527f48e72eb0`](https://github.com/StarRocks/starrocks/tree/4a9848edf03f5c936dac664b2d52527f48e72eb0).
-Function inputs come from the
-[scalar registry](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/gensrc/script/functions.py)
-and [FE function registry](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/catalog/FunctionSet.java),
-checked against runtime `SHOW FULL BUILTIN FUNCTIONS`. LakeSpace statement inventory
-comes from `backend/app/sql_dialect/grammar/StarRocks.g4`.
-
-This is a lossy inventory. The pinned
-[Function.getSignature/getInfo](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/catalog/Function.java)
-renders primitive types, so ARRAY and aggregate-state descriptors can appear as
-`INVALID_TYPE`. The
-[SHOW executor](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/qe/ShowExecutor.java)
-then deduplicates that rendered signature. For example, the scalar source registry
-contains 15 `array_min` overloads, while the captured catalog exposes one entry.
-Generic complex-type recipes therefore do not count as concrete signature coverage.
-`scalar_registry.json` records 963 scalar overloads extracted from that exact source,
-with function IDs, logical arguments, return types, source link, and source checksum.
-`engine_registry.json` additionally preserves 7,522 concrete definitions from the
-pinned FE, including recursive ARRAY types and each aggregate-state descriptor's
-original arguments. `DumpFunctions.java` reflects only builtin definitions;
-the Python extractor runs in an explicitly selected test Compose container with
-64 MiB for compilation and 128 MiB for inspection. It records source, inspector,
-and FE jar checksums. Repeated extraction reproduced the same 7,522 definitions.
-This inventory does not execute user queries or replace tests through LakeSpace.
-
-Typed recipes have separate scalar-source and engine-definition identities and
-coverage counts. Reports distinguish successful refusals from positive engine
-overload results. Missing recipes remain blocked until they are executed and
-verified.
-Integer-return definitions with the same name and arguments also check the native
-MySQL column type. Equal numeric values cannot prove both return widths. The pinned
-function matcher compares argument types without comparing the return type, so
-these collisions require binding evidence before both definitions can count.
-`classification.py` records 13 scalar definitions that are shadowed by an earlier
-definition with identical arguments: seven old date/time extractors, four 32-bit
-`unix_timestamp` definitions, and two deprecated 32-bit `get_json_int` definitions.
-The exclusions match function ID, signature, kind, and return type; each points to
-the registration order and matcher source. They remain in the manifest as
-`EXCLUDED` and never count as successful execution. The selected public variants
-still require positive tests and native column-type checks. Other internal or
-ambiguous definitions remain blocked until researched.
-Operator recipes also compare the return type with the registered definition.
-The pinned analyzer promotes operands for arithmetic; for example, two INT
-operands in `+` produce BIGINT. A correct value with a different return type is
-recorded as `BLOCKED`, with its rows and metadata preserved, until the intended
-definition has a verified public binding path. It does not count as positive
-overload coverage. See
-[ExpressionAnalyzer.getArithmeticFunction](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/sql/analyzer/ExpressionAnalyzer.java#L1992).
-Six hidden TINYINT/FLOAT operator definitions have sourced exclusions because
-the analyzer always promotes those operands before lookup. SMALLINT/INT recipes
-use the preceding input width to bind the declared operator, and the BOOLEAN
-operator path uses two NULL operands as specified by that analyzer. These
-classifications preserve the inventory and never inflate positive counts.
-The public `mod(FLOAT,FLOAT)` function is tested as a function call; infix `%`
-would promote its operands and test another definition.
-
-To reproduce the concrete inventory with the pinned `FunctionSet.java` source:
-
-```bash
-uv run python -m tests.integration.functional_sql.extract_registry \
-  --container <isolated-test-fe-container> \
-  --function-set-source <pinned-FunctionSet.java> \
-  --output /tmp/engine-registry.json
-```
-
-The extractor rejects a source checksum or FE jars that differ from the recorded
-pin. Registry upgrades require research against the new engine before changing
-those checksums.
+## Inventory and manifest
 
 The manifest records every inventory identity, even when no executable case exists.
 Each entry carries its source, cases, SQL, setup, expected result, oracle, and
@@ -115,21 +37,8 @@ require an explicit supported user path or a sourced exclusion; their presence i
 
 ## Required coverage
 
-| Group | Evidence required |
-| --- | --- |
-| Scalar | Typed overloads for numeric, string, Unicode, date, timezone, binary, hash, encryption, regex, geospatial, utility, and conditional functions |
-| Geospatial | All 15 pinned ST_* definitions and aliases; stored points, lines/polygons, holes, circle/polygon filters and joins, nearest locations, spherical distances, coordinates, NULL/invalid inputs, binary transport, and empty-result metadata |
-| Complex types | ARRAY/lambda, MAP, STRUCT, JSON, VARIANT, metric constructors, access, conversion, and MySQL serialization |
-| Aggregate | Supported typed inputs, DISTINCT, bitmap/HLL/percentile/statistics/funnel/retention, state construction and merge/union/combine |
-| Analytic | Window partition/order/frame, ranks, offsets, first/last values, grouping sets, rollup, and cube |
-| Query | Joins, subqueries, CTEs, set operations, filtering, ordering, limits, quotes, comments, literals, and real client parameter binding |
-| DDL/DML | Database/table key models, CTAS/LIKE, views/MVs/indexes/partitions, generated columns, insert/overwrite/update/delete, alter/drop/truncate, and verified effects |
-| Stage | File schemas, CSV/Parquet/ORC, directory/glob, LIST, COPY, export, multi-stage joins, denied access, and all file/metadata cleanup |
-| LakeSpace SQL | Task metadata plus actual execution, supported ML types, SQL prediction/forecast, API pairs where required, and relay materialization limits |
-| AI | Seven configured live aliases, the gateway's `AI_*` function contract ([05](05-ai-functions.md)), semantic/schema criteria, secret redaction, and a shared cost ceiling |
-| Session/protocol | Login, role/catalog/database, user/system variables, charset, result metadata/NULL, scripts, limits, ping, timeouts, disconnect, and actual mysql:8.0 |
-| Governance | Active-role enforcement, denied access, row filtering, masking, grants/revocations, protected ACCOUNTADMIN, redacted audit, and cache/session isolation |
-| Operations | External catalogs, load/export/pipe, SQL UDFs, statistics, profiles/EXPLAIN, advisor/baseline, dictionary, resources, backup/restore with live prerequisites |
+Coverage is derived from the inventory, so the required groups are set again when
+the inventory is re-based on the LakeSpace engine.
 
 Every supported public signature needs a positive case. Additional cases cover
 NULL, empty inputs, type limits, overflow, decimal precision, invalid arguments,
@@ -268,81 +177,6 @@ that selection. Full `all` runs add blocked outcomes for every unmapped function
 or statement. `scalar_logical_overloads_tested` counts passing typed recipes from
 the source registry independently of the lossy catalog entries.
 
-Examples of source-backed runtime boundaries on StarRocks 4.1.4 (historical; not
-yet verified on the LakeSpace engine, where stages read CSV, Parquet and JSON and
-refuse AVRO and ORC loads, see [02](02-stage-queries.md)):
-
-- The pinned FILES implementation accepts CSV, Parquet, ORC, and Avro; it refuses
-  JSON. The stage JSON case therefore verifies that refusal. Avro still needs a
-  fixture before it can be claimed as tested. See
-  [TableFunctionTable](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/catalog/TableFunctionTable.java).
-- The pinned analytic analyzer limits bitmap/HLL window paths and refuses
-  percentile window inputs. Catalog entries for these combinations are not
-  sufficient positive evidence. See
-  [AnalyticAnalyzer](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/fe/fe-core/src/main/java/com/starrocks/sql/analyzer/AnalyticAnalyzer.java).
-
-The following crash and run reports are historical StarRocks results; the
-StarRocks backend (BE) no longer exists.
-
-The investigation also reproduced a BE SIGSEGV in
-`ds_hll_accumulate` when the planner lowered a constant input into an HLL state
-function. This public aggregate and its state paths require the isolated stack;
-they remain blocked on the primary stack. The interrupted full run selected
-12,757 cases and reached 1,053 before interruption; its 424 PASS, 258 FAIL and
-383 BLOCKED outcomes include errors after backend loss. Its cleanup initially
-failed, and a separate recovery verified all four fixture groups afterward.
-Those results are diagnostic evidence, not a completed full-suite result.
-
-The subsequent full run included geospatial and selected 12,810 cases. Its
-report contains 5,019 PASS, 368 FAIL and 9,768 BLOCKED outcomes, including
-unmapped coverage and outcomes after backend loss. The BE exited with SIGSEGV
-while a decimal-key `map_agg` case was running. The crash stack identifies
-tablet-writer serialization; it does not establish which query caused the
-failure. The BE restarted with the existing allocation. A separate recovery
-verified task, model, stage and database cleanup. The original failed report
-remains unchanged. The runner now blocks client compatibility work when its
-engine health probe fails.
-
-HLL configuration recipes now pass literal precision and target values, as
-required by the pinned analyzer. Their rerun produced 190 PASS and four FAIL
-outcomes with verified cleanup. The remaining failures are the two- and
-three-argument `ds_hll_count_distinct` DECIMALV2 contracts, recorded separately
-in catalog and concrete-definition cases. The engine reports an index error;
-these failures remain open.
-
-The investigation also reproduced malformed DATE state output for
-`any_value_state`, and a state merge caused a BE process failure. Keep that
-reproduction confined to disposable engines. It remains a failure until a
-validated engine fix establishes the correct value and type; it is not an
-expected-refusal case.
-
-## Geospatial data and transport
-
-The geospatial selection uses six locations: Jakarta, Bandung, Surabaya, the
-origin, and both sides of the antimeridian. It persists native geometry in
-VARCHAR columns, verifies coordinates after storage, checks circle filters and
-polygon joins, and calculates city distances and nearest-location ordering.
-The Python distance oracle uses the haversine formula and the radius from the
-[pinned S2 0.9.0 library](https://github.com/google/s2geometry/blob/v0.9.0/src/s2/s2earth.h).
-The engine calls S2 for spherical distance in meters; this is not an ellipsoidal
-or altitude-aware calculation. See the pinned
-[geometry implementation](https://github.com/StarRocks/starrocks/blob/4a9848edf03f5c936dac664b2d52527f48e72eb0/be/src/geo/geo_types.cpp).
-
-Point, line and polygon aliases have positive cases plus NULL, malformed WKT,
-wrong shape, coordinate bounds and polygon-hole checks. The pinned WKT grammar
-supports point, line and polygon; unsupported EMPTY/Z/multi/collection forms
-return NULL and are tested as documented boundaries. A negative circle radius
-produces S2's valid empty cap, whose containment result is false.
-
-The live test found that a raw `ST_Point(0,0)` result failed UTF-8 decoding in the
-MySQL relay. The query adapter now preserves opaque bytes for relayed sessions,
-decodes ordinary text, retains numeric/date/time converters, and restores the
-driver's decoding settings after the cursor drains. The proxy advertises binary
-charset for byte values while retaining the engine's VARCHAR type. The raw point
-and parameter roundtrip pass; the mysql:8.0 harness uses `--binary-as-hex` to keep
-binary output intact in text reports. This change concerns relayed MySQL results;
-API callers should use `ST_AsText` for readable geometry.
-
 ## Completion gates
 
 Complete coverage means the mandatory supported matrix and documented exclusions
@@ -357,44 +191,3 @@ its conformance registry and tests updated. Required checks must cover the final
 code after remote-main integration. Missing dependencies, engine crashes,
 incomplete coverage, failed checks, or failed cleanup block commit/push under
 the repository's completion rules.
-
-## Development verification on StarRocks, 2026-10-04 (historical)
-
-These results were recorded on the StarRocks stack before the W5 cutover, for
-the local checkout and selected cases. They are not a GitHub Actions result,
-not evidence that the full mandatory matrix has passed, and not yet verified on
-the LakeSpace engine.
-
-| Check | Observed result |
-| --- | --- |
-| Full backend unit suite after the geospatial and harness fixes | 5,403 passed; zero skips/failures; application coverage 55% with branch measurement enabled |
-| Agent eval scorecard | 48/48 scenarios, 165/165 checks passed |
-| Ruff on changed Python | 74 files passed |
-| User-data/system-access boundary checker | Passed |
-| Patched-FE Ranger acceptance | Proxy roles, row filters, masks, session isolation, root refusal, and assistant SQL passed |
-| Governed ML and stage acceptance | 34 cases passed, with five real trained model kinds, MySQL predictions/forecast, stage reads, mysql:8.0, and verified cleanup |
-| ARRAY `null_or_empty` regression | Empty, nonempty, NULL-array, and NULL-element behavior passed |
-| Typed scalar/complex/conditional/window/table selection | 1,112 PASS, 8 BLOCKED, zero FAIL; 1,098 positive engine definitions and 12 verified refusal contracts; cleanup confirmed |
-| Live AI | Seven configured aliases exercised; cumulative conservative reservation US$0.067584 including the current full run, against the US$10 limit |
-| Full seeded real-engine CI suite | Not passed; isolated FE OOM and incomplete long-running integration verification |
-| Corrected typed aggregate selection | 118 PASS, 7 FAIL, 1 BLOCKED; cleanup verified. Six failures are metric min/max-by engine plans; one is DECIMAL256 array_agg_distinct_if |
-| HLL literal-configuration rerun | 190 PASS, 4 FAIL; 94 catalog and 94 concrete definitions passed; remaining DECIMALV2 failures preserved; cleanup verified |
-| Full SQL attempt including geospatial | 5,019 PASS, 368 FAIL, 9,768 BLOCKED; BE SIGSEGV; separate recovery verified all four fixture groups |
-| Final geospatial and MySQL protocol rerun | 75 PASS, zero FAIL/BLOCKED: all 15 geospatial functions in three inventories, 14 data scenarios, three protocol cases, 11 mysql:8.0 cases, inventory and cleanup; 93 geospatial effect checks passed |
-| MySQL 8 geospatial client probes | WKT/coordinates and raw binary geometry passed using the actual mysql:8.0 client |
-| Geospatial/query/proxy focused unit regressions | 209 passed; the subsequent harness and binary-result rerun passed all 90 selected tests |
-| Aggregate-state DATE and HLL crashes | Reproduced; no compiled/verified BE fix |
-
-Docker's allocation remains 7.817 GiB. Data fixtures use six rows; ML uses 36.
-Tests run serially. Successful ML/stage acceptance set the planner timeout to
-30,000 ms on each test connection; it did not change global engine settings.
-The isolated engine was stopped after its database cleanup to avoid running two
-test engines together. Its worker's DROP command and absence verification
-both succeeded. The absence check uses the existing `UserService._parse_identity`
-parser, and the private journal records verified cleanup.
-
-The source matcher and public MySQL probes establish the documented shadowed
-scalar and hidden operator classifications. Other unmapped definitions,
-UNKNOWN_TYPE recipes, external prerequisites, and statement alternatives still
-require evidence. Passing unit tests or this acceptance subset does not remove
-those blockers or authorize a completion claim.

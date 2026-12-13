@@ -51,8 +51,7 @@ function emptyDraft(): CustomToolDraft {
  *
  * A LakeSpace-side SQL procedure: a name, a list of typed parameters, one or more
  * SQL statements that reference the parameters as ``{{name}}``, and an output
- * mode. This is the procedure layer LakeSpace needs because StarRocks has no
- * callable stored procedure. The call signature is shown live above the
+ * mode. The call signature is shown live above the
  * parameters, so what the agent will call stays explicit.
  */
 export function CustomToolEditorDialog({

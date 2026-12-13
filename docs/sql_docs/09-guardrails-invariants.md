@@ -21,7 +21,7 @@ There are two entry paths (see [01 — The SQL Pipeline](01-dialect-pipeline.md)
 |---|---|
 | Creates, alters or drops the `ACCOUNTADMIN` role, or revokes from it | `security_rejection`: "ACCOUNTADMIN is a protected role" |
 | Drops the user `root` | `security_rejection`: "root is a protected user" |
-| Calls `ML_PREDICT`, `ML_PREDICT_TABLE` or `ML_FORECAST` (StarRocks-era functions) | `security_rejection` |
+| Calls `ML_PREDICT`, `ML_PREDICT_TABLE` or `ML_FORECAST` (removed functions) | `security_rejection` |
 | Does not parse | The engine's error code and message |
 | Carries a secret and is not connection DDL | `unsupported_worksheet_command` |
 | Is `USE ROLE` mixed with other statements | `security_rejection`: "Run USE ROLE on its own" |

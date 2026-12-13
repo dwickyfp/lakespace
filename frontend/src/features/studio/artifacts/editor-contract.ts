@@ -57,7 +57,7 @@ export type ArtifactContent<K extends ArtifactKind = ArtifactKind> = {
 export type ArtifactAccess = "owner" | "edit" | "view";
 
 export type Person = {
-  /** StarRocks principal. */
+  /** LakeSpace principal. */
   principal: string;
   display_name: string;
   /** Two letters for the avatar. */

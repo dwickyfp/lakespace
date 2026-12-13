@@ -2,7 +2,7 @@
 
 Revision `0012_stage_registrations.sql` prepares `lakespace_meta.config_stages`.
 The current Stage API, SQL adapters, Explorer and notebook RPC still use their
-existing StarRocks metadata paths. This is a prepared domain port, with no
+existing metadata paths. This is a prepared domain port, with no
 dual-write, runtime selector or partial authority switch.
 
 ## Identity and mutation

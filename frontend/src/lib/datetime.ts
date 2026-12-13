@@ -5,7 +5,7 @@ import { getTimezone } from "@/stores/timezone-store";
  *
  * Every timestamp LakeSpace displays goes through here. Rendering in the browser's
  * local zone would show each user a different clock and could disagree with the
- * value StarRocks wrote for `NOW()`; both are wrong on a multi-region team. The
+ * value the engine wrote for `NOW()`; both are wrong on a multi-region team. The
  * zone comes from `GET /system/info` (LAKESPACE_TIMEZONE), defaulting to
  * `Asia/Jakarta`, and is applied via `Intl`'s `timeZone` option.
  */

@@ -1,10 +1,8 @@
-# Native Snowflake reader: design note (after W5)
+# Native Snowflake reader: design note
 
-Status: design accepted, implementation postponed until after W5 (owner
-decision, 2026-12-06). Production does not need Snowflake at W5, so this
-reader is not a W5 prerequisite and R18 closes with PostgreSQL alone. When
-the StarRocks JDBC catalogs are removed at W5, LakeSpace serves no Snowflake
-catalog until this reader is delivered. Nothing here is implemented. It
+Status: design accepted, implementation postponed (owner decision,
+2026-12-06). The gateway serves no Snowflake catalog until this reader is
+delivered. Nothing here is implemented. It
 follows the PostgreSQL reader (NSQL-DDL-020, #589), which is the reference
 for every boundary below unless a section says otherwise. Section 9 records
 the owner's decisions, which replace the alternatives discussed in earlier
@@ -12,10 +10,10 @@ sections.
 
 ## 1. Problem
 
-Snowflake data reaches LakeSpace today through a StarRocks JDBC catalog
-(`backend/app/modules/catalog/sources/snowflake.py`). R18 removes the
-StarRocks JDBC catalogs at W5, so after W5 Snowflake needs a native,
-read-only reader in the gateway. PostgreSQL already has one: a linked database
+A Snowflake connection can be registered
+(`backend/app/modules/catalog/sources/snowflake.py`), but the gateway has no
+engine-side external catalogs, so Snowflake needs a native, read-only reader in
+the gateway. PostgreSQL already has one: a linked database
 created with `CREATE DATABASE ... FROM CONNECTION` reads through a
 credential the control plane vends per query
 ([W5 plan, PostgreSQL reader credential boundary](W5_CUTOVER_PLAN.md#postgresql-reader-credential-boundary)).
@@ -194,8 +192,7 @@ round-trip tests.
    `KEYPAIR_JWT` for each authorized scan. The token is bound to the caller
    and the connection by the vend claims (section 5). The gateway never
    receives a reusable secret. This replaces the PAT choice of 2026-11-06
-   for the reader. The StarRocks JDBC catalog keeps its PAT until it is
-   removed.
+   for the reader.
 2. **Names.** An unquoted identifier resolves to Snowflake upper case. A
    quoted identifier is used exactly as written. When an unquoted name has
    no upper-case object but objects differing only in case exist, the

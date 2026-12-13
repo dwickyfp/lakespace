@@ -5,8 +5,8 @@
 The active `OPS_ADMIN` role can inspect cross-user query activity and request
 termination. The security audit and user administration retain their own role
 checks. Termination records the requesting principal, active role, session,
-security-context version, target and outcome. On StarRocks, inspection and
-termination use the caller's session. On the gateway, the query inspector checks
+security-context version, target and outcome. On the earlier engine, inspection and
+termination used the caller's session. On the gateway, the query inspector checks
 the caller's active role.
 
 Migration `0095_operations_query_history.sql` permits cross-user reads of query
@@ -56,7 +56,7 @@ The wizard previews the selected role while the current role stays active. Creat
 
 The focused browser run passed three cases covering the assigned-role list, cancellation, refusal to switch and the request identity after a successful switch. Five backend wizard tests passed, including grant revocation and a stale role or version.
 
-**08a accepted deviation.** The second schedule option, **When a file arrives**, stays visible and disabled. It explains that watching a stage folder requires pipe support for stream triggers. The owner deferred activation until gateway pipes and streams serve after the W5 cutover (#560). The pipe worker's `OwnerEngine.insert` submits a labelled insert directly to StarRocks. The stream capture planner refuses labelled inserts, and its source verifier blocks streams after an unjournaled write. Creating a stream on a pipe's destination table alone would therefore fail to deliver the promised trigger.
+**08a accepted deviation.** The second schedule option, **When a file arrives**, stays visible and disabled. It explains that watching a stage folder requires pipe support for stream triggers. The owner deferred activation until gateway pipes and streams serve after the W5 cutover (#560). The pipe worker's `OwnerEngine.insert` submitted a labelled insert directly to the earlier engine. The stream capture planner refuses labelled inserts, and its source verifier blocks streams after an unjournaled write. Creating a stream on a pipe's destination table alone would therefore fail to deliver the promised trigger.
 
 Three focused browser tests passed after the disabled stage-folder choice landed, including its reason and its disabled radio control. Two earlier cold browser attempts timed out before test collection. The focused wizard and semantic trace backend run passed 12 tests.
 

@@ -19,8 +19,8 @@ topology and load requirements.
   the PG user and policy stores in `lakespace_meta` own user authentication,
   roles, privileges and row access and masking policies. Governed business
   data and stream changes belong to the Rust LakeSpace engine (Iceberg tables
-  in the Polaris catalog). Owner decision 2026-12-07: StarRocks and Ranger are
-  removed, and LakeSpace starts fresh on the engine (W5). Superset was removed
+  in the Polaris catalog). Owner decision 2026-12-07: LakeSpace starts fresh on
+  the engine (W5). Superset was removed
   on 2026-11-16.
 - Separate critical and cache Redis; PG owns durable jobs, receipts and outbox.
 - One backend image with separate workload processes. All required roles start
@@ -54,7 +54,7 @@ Inventory UI, HTTP, SQL/proxy, background jobs and user docs. Every feature must
 have successful, invalid-input, authorization and dependency-failure scenarios
 where applicable. Explain non-applicable scenarios rather than silently skipping
 them. A documented unsupported capability is tested as an explicit refusal;
-this refactor does not claim full StarRocks CDC parity.
+this refactor does not claim full CDC parity.
 
 Use actual providers for chat/tool calling, semantic/hybrid search,
 AI SQL, Studio and Dataviz assistant. Run each canonical AI flow at least three
@@ -85,4 +85,4 @@ dependencies for chaos tests. Local fixtures use disposable resources within
 compatible services; destructive stack tests run only on a disposable CI stack.
 Cutover must freeze every writer, validate the final import and revoke stale
 writers. After PG accepts writes, recovery uses PG and external receipts rather
-than stale StarRocks metadata.
+than stale metadata.

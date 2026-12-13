@@ -322,7 +322,6 @@ Both the UI and query-tool workstreams independently recommend **E2b**.
 | Persistent "always allow" across devices | Durable trust record needs revocation + audit | E2c is chosen |
 | Browser / file / clipboard tools | Arbitrary execution surface; out of scope for a SQL assistant | A concrete, permissioned use case exists |
 | `CREATE TABLE`-by-prompt, dbt, notebook | Full-parity items; each is its own phase | E3c is chosen |
-| `StarRocks/mcp-server-starrocks` as the tool path | Bypasses Nova's guard/audit/redaction (research §9) | Never as the execution path; only as a subject of study |
 | Query timeout / cancellation in shared code | Pipeline has no statement timeout and no cancel handle (`query-tool §8`) | A conversation tool genuinely needs it — then it is its own scoped change to `QueryService` |
 | `react-markdown` (MIT, named not adopted) | Zero-dependency plain text suffices for v1 | Rich rendering is a stated requirement |
 

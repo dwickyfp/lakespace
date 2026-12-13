@@ -53,22 +53,18 @@ authority. No second palette or navigation shell has been added.
   including set operations and recursive queries; native authoring must either
   extend that owner with engine evidence or return an explicit unsupported
   diagnostic. A second SQL parser is not an acceptable shortcut.
-* QueryService now accepts immutable typed named values through a registered
-  central AST/planner and the authenticated driver's binding argument. The live
-  Alice/Bob checks retain Ranger row filters and masks and exclude inputs from
+* QueryService now accepts immutable typed named values and sends them to a
+  gateway prepared statement as an Arrow argument batch
+  (`backend/app/sql_frontend/engine/dataset.py`). Inputs are excluded from
   LakeSpace history. The dataset service and UI do not yet call this entrypoint.
   Engine-side audit/profile protection for sensitive values remains open.
 * Catalog securable IDs are stable descriptive identities derived from names;
   they are not proof of immutable engine table identity across drop/recreate.
-  The shared source provider now records engine-owned IDs and schema fingerprints
-  and refuses replacement during metadata observation. Save/execution consumers
-  must revalidate those observations without silently rebinding a saved dataset.
-  The pinned [4.1.4 table schema](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-core/src/main/java/com/starrocks/catalog/system/information/TablesConfigSystemTable.java)
-  declares `TABLE_ID` in `information_schema.tables_config`. The applied FE patch
-  exposes the existing view ID after authorization. Table/view, empty-schema,
-  rename, view replacement and denied/revoked-role behavior passed live checks.
-  Unsupported external identities are refused; table/view evidence does not
-  establish connector support.
+  The shared source provider (`LakeSpaceCatalogProvider.get_source_schema` in
+  `backend/app/sql_frontend/engine/lakespace.py`) records the engine's table
+  UUID or view ID with a schema fingerprint and refuses an object without that
+  identity. Save/execution consumers must revalidate those observations without
+  silently rebinding a saved dataset.
 * Personal workspaces use the existing private-namespace permission function
   through migration 0049. Named workspace foreign keys remain enforced.
   Repository tests verify isolation even when an explicit document grant exists;
