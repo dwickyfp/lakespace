@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -68,14 +69,35 @@ _SCHEMA_PRIVILEGES = (
 )
 
 
+_SCHEMA_CLONE = re.compile(
+    r"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.]+)\s+CLONE\s+([\w.]+)",
+    re.IGNORECASE,
+)
+
+
 def _created(section: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of everything the section's runnable examples create,
-    in page order, without repeats."""
+    in page order, without repeats. ``CREATE SCHEMA c CLONE s`` also creates
+    a copy in ``c`` of each table and view made in ``s`` before it."""
     database, schema = section_scope(section)
     found: dict[tuple[str, str], None] = {}
+
+    def qualified(name: str) -> str:
+        return ".".join([database, *name.lower().split(".")][-2:])
+
     for example in section_examples(section):
-        if example.run:
-            found.update(dict.fromkeys(created_objects(example.sql, database, schema)))
+        if not example.run:
+            continue
+        found.update(dict.fromkeys(created_objects(example.sql, database, schema)))
+        for copy, source in _SCHEMA_CLONE.findall(example.sql):
+            copy, source = qualified(copy), qualified(source)
+            found.update(
+                dict.fromkeys(
+                    (kind, f"{copy}.{name.rsplit('.', 1)[1]}")
+                    for kind, name in list(found)
+                    if kind in ("table", "view") and name.rsplit(".", 1)[0] == source
+                )
+            )
     return list(found)
 
 
