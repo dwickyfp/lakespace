@@ -2635,9 +2635,11 @@ impl TableDdl for IcebergDdl {
         // The source's record gives the clone its comment and retention
         // (and refuses a dynamic table, which is read-only).
         let source_record = record(writer, source, &source_ident).await?;
+        // Loaded through the coordinator: the clone reads the source's
+        // manifests, which needs the table's vended credentials.
         let loaded = writer
-            .catalog
-            .load_table(&source_ident)
+            .coordinator
+            .load(&source_ident)
             .await
             .map_err(|_| unavailable("load the table"))?;
         if loaded.metadata().uuid().to_string()
@@ -2705,7 +2707,11 @@ impl TableDdl for IcebergDdl {
         let staged_name = format!("{}.{}", staged.namespace().join("."), staged.name());
         let io = match writer.coordinator.file_io(&staged_name, &location).await {
             Ok(io) => io,
-            Err(_) => {
+            Err(e) => {
+                log::warn!(
+                    "a clone's storage credentials could not be loaded ({:?})",
+                    e.kind()
+                );
                 let _ = writer.catalog.drop_table(&staged).await;
                 return Err(unavailable("write the clone"));
             }
@@ -2727,6 +2733,7 @@ impl TableDdl for IcebergDdl {
                 return Err(unavailable("create the table"));
             }
             (Err(e), _) => {
+                log::warn!("a clone could not be written ({:?})", e.kind());
                 return Err(match e.kind() {
                     iceberg::ErrorKind::FeatureUnsupported => {
                         LakeSpaceError::new(ErrorCode::FeatureUnsupported, e.message().to_owned())

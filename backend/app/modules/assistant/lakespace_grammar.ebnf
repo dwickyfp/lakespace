@@ -150,7 +150,7 @@ drop_stmt    ::= DROP kind [ IF EXISTS ] object_name [ CASCADE | RESTRICT ]   --
 -- depends on it. CASCADE drops the dependents in the same metadata commit.
 
 -- source: ddl.md#1-common-object-forms
-undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- [v1] TABLE; other kinds [v1.x]
+undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- [v1] TABLE, SCHEMA, DATABASE; other kinds [v1.x]
 -- Restores the most recently dropped object of that name while it is inside
 -- its RETENTION window. The target name must be free.
 
@@ -163,6 +163,7 @@ kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM | TASK
 -- [v1]
 create_database ::= CREATE [ OR REPLACE ] DATABASE [ IF NOT EXISTS ] database_name
                     [ FROM CONNECTION object_name ]      -- [v1.x] linked database
+                    [ CLONE database_name ]              -- refused in v1 (NSQL-DDL-016)
                     property*
 -- properties: COMMENT, RETENTION
 
@@ -171,7 +172,7 @@ database_action ::= REFRESH [ SCHEMA identifier ]        -- [v1.x] linked databa
 
 -- source: ddl.md#2-database-and-schema
 create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
-                    [ CLONE schema_name [ time_travel ] ]  -- [P2]
+                    [ CLONE schema_name [ time_travel ] ]  -- [v1] (NSQL-DDL-030)
                     property*
 -- properties: COMMENT, RETENTION
 
@@ -179,7 +180,7 @@ create_schema   ::= CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] schema_name
 create_table ::= CREATE [ OR REPLACE ] TABLE [ IF NOT EXISTS ] object_name
                  ( '(' list(table_element) ')' [ table_clause* ] property* [ AS query ]
                  | table_clause* property* AS query
-                 | CLONE object_name [ time_travel ] property* )     -- CLONE: [P2]
+                 | CLONE object_name [ time_travel ] )               -- CLONE: [v1] (NSQL-DDL-029)
 
 -- source: ddl.md#3-table-v1
 table_element ::= column_def | table_constraint

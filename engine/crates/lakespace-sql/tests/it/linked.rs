@@ -169,8 +169,12 @@ fn writes() -> Vec<String> {
 
 /// NSQL-DML-013: a role that may read the linked database takes no DML on
 /// it, its owner included, and the source table is never opened for one.
-#[tokio::test]
-async fn nsql_dml_013_no_dml_writes_a_linked_database() {
+#[test]
+fn nsql_dml_013_no_dml_writes_a_linked_database() {
+    on_big_stack(nsql_dml_013_no_dml_writes_a_linked_database_body);
+}
+
+async fn nsql_dml_013_no_dml_writes_a_linked_database_body() {
     for role in ["owner", "reader"] {
         let links = Arc::new(Links::default());
         let mut s = session(role, &links);
@@ -203,8 +207,12 @@ async fn nsql_dml_013_no_dml_writes_a_linked_database() {
 
 /// NSQL-DML-013: the refusal holds inside an explicit transaction and, like
 /// any failed statement there, aborts it, so nothing can commit after it.
-#[tokio::test]
-async fn nsql_dml_013_a_transaction_does_not_write_a_linked_database() {
+#[test]
+fn nsql_dml_013_a_transaction_does_not_write_a_linked_database() {
+    on_big_stack(nsql_dml_013_a_transaction_does_not_write_a_linked_database_body);
+}
+
+async fn nsql_dml_013_a_transaction_does_not_write_a_linked_database_body() {
     let links = Arc::new(Links::default());
     let mut s = session("owner", &links);
     s.execute("begin").await.unwrap();
@@ -221,8 +229,12 @@ async fn nsql_dml_013_a_transaction_does_not_write_a_linked_database() {
 
 /// A role that may not use the linked database learns nothing about it from
 /// a write: the privilege check comes before the read-only refusal.
-#[tokio::test]
-async fn a_write_without_usage_is_refused_as_a_privilege() {
+#[test]
+fn a_write_without_usage_is_refused_as_a_privilege() {
+    on_big_stack(a_write_without_usage_is_refused_as_a_privilege_body);
+}
+
+async fn a_write_without_usage_is_refused_as_a_privilege_body() {
     let links = Arc::new(Links::default());
     let mut s = session("stranger", &links);
     for dml in writes() {
@@ -230,4 +242,22 @@ async fn a_write_without_usage_is_refused_as_a_privilege() {
         assert_eq!(err.code, ErrorCode::PermissionDenied, "{dml}: {err}");
     }
     assert!(links.opened.lock().unwrap().is_empty());
+}
+
+/// Runs `body` on a current-thread runtime with the 16 MiB stack the other
+/// session tests use: debug builds of the planner recurse deeper than the
+/// 2 MiB of a test thread (the gateway sets its own thread stack).
+fn on_big_stack<F: std::future::Future<Output = ()> + 'static>(body: fn() -> F) {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(body())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

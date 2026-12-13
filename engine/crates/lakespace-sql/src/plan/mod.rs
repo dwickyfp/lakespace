@@ -1688,7 +1688,7 @@ impl LakeSpaceSession {
                 Ok(rows_of(batch))
             }
             Statement::Create(c) if clones::clone_of(&c.body).is_some() => {
-                self.create_clone(c, params)
+                Box::pin(self.create_clone(c, params))
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(Output::Done)
@@ -3023,10 +3023,10 @@ impl LakeSpaceSession {
     /// the schema it restores into.
     async fn undrop(&self, u: &crate::ast::Undrop) -> Result<()> {
         if u.kind == crate::ast::ObjectKind::Schema {
-            return self.undrop_schema(u).await;
+            return Box::pin(self.undrop_schema(u)).await;
         }
         if u.kind == crate::ast::ObjectKind::Database {
-            return self.undrop_database(u).await;
+            return Box::pin(self.undrop_database(u)).await;
         }
         if u.kind != crate::ast::ObjectKind::Table {
             return Err(LakeSpaceError::new(
