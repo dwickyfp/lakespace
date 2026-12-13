@@ -331,10 +331,10 @@ async def test_the_ossie_docs_examples_create_query_and_read_a_semantic_view(
         intelligence_metadata,
         semantic_view_service,
     )
-    from app.modules.pipes import migration as m
     from app.sql_frontend.engine.gateway import GatewayClient
 
     from . import policy_store_seed as seed
+    from .gateway_caller import admin_actor, gateway_as
     from .test_access_control_policy_store_stack import _until
     from .test_users_lakespace_privileges_stack import _config
 
@@ -408,7 +408,7 @@ async def test_the_ossie_docs_examples_create_query_and_read_a_semantic_view(
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=60), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)  # what current_engine() returns
         cleanup.callback(engine._client.close)
-        admin = m._gateway(m._actor(ADMIN.principal))
+        admin = gateway_as(admin_actor(ADMIN.principal))
         for name in (schema, copy):
             await seed.own_schema(admin, name)
             cleanup.push_async_callback(admin, f"DROP SCHEMA IF EXISTS {name} CASCADE")

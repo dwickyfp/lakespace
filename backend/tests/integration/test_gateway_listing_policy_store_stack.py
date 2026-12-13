@@ -23,7 +23,6 @@ import pyarrow.flight as flight
 import pytest
 
 from app.modules.access_control.security_context import SecurityContext
-from app.modules.pipes import migration as m
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.assertion import sign_assertion
 from app.sql_frontend.engine.gateway import GatewayClient, _any, _bytes_field
@@ -32,6 +31,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import ADMIN, store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import admin_actor, gateway_as
 from .test_access_control_policy_store_stack import _until
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 from .test_users_lakespace_privileges_stack import _config
@@ -72,7 +72,7 @@ async def test_show_and_get_tables_list_a_table_created_through_sql(
         cleanup.callback(client.close)
         cleanup.callback(engine._client.close)
 
-        admin = m._gateway(m._actor(ADMIN.principal))
+        admin = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(admin, f"{database}.{space}")
         await admin(f"CREATE TABLE {table} (id BIGINT NOT NULL)")
         cleanup.push_async_callback(admin, f"DROP TABLE {table}")
@@ -134,13 +134,13 @@ async def test_show_and_get_tables_list_a_table_created_through_sql(
         # listing once the grants reach the gateway's snapshot of the store.
         await until_listed(admin, ADMIN.principal, "accountadmin",
                            "the administrator's listings show the table")
-        as_reader = m._gateway(SecurityContext(reader, reader_role, session_id="login-" + reader))
+        as_reader = gateway_as(SecurityContext(reader, reader_role, session_id="login-" + reader))
         await until_listed(as_reader, reader, reader_role,
                            "the reader's listings show the table")
         assert await as_reader(f"SELECT COUNT(*) AS n FROM {table}") == [{"n": 1}]
 
         # A role with no grant on the table lists nothing of it.
-        as_outsider = m._gateway(
+        as_outsider = gateway_as(
             SecurityContext(outsider, outsider_role, session_id="login-" + outsider))
         shown = _names(await as_outsider(f"SHOW TABLES IN DATABASE {database}"))
         assert orders not in shown
@@ -155,7 +155,7 @@ async def test_show_and_get_tables_list_a_table_created_through_sql(
         assert f"{database}.{space}" in db_schemas(reader, reader_role)
 
         # A role with no USAGE on the database sees neither it nor its schema.
-        as_stranger = m._gateway(
+        as_stranger = gateway_as(
             SecurityContext(stranger, stranger_role, session_id="login-" + stranger))
         assert database not in _names(await as_stranger("SHOW DATABASES"))
         assert database not in catalogs(stranger, stranger_role)
@@ -194,7 +194,7 @@ async def test_the_creator_lists_its_table_with_no_grant(
         cleanup.callback(client.close)
         cleanup.callback(engine._client.close)
 
-        as_builder = m._gateway(
+        as_builder = gateway_as(
             SecurityContext(builder, builder_role, session_id="login-" + builder))
         await as_builder(f"CREATE SCHEMA {database}.{space}")
         await as_builder(f"CREATE TABLE {table} (id BIGINT NOT NULL)")
@@ -222,7 +222,7 @@ async def test_the_creator_lists_its_table_with_no_grant(
         await _until(lambda: lists(as_builder, builder, builder_role),
                      "the creator's listings show its table")
 
-        as_outsider = m._gateway(
+        as_outsider = gateway_as(
             SecurityContext(outsider, outsider_role, session_id="login-" + outsider))
         assert orders not in _names(await as_outsider(f"SHOW TABLES IN DATABASE {database}"))
         assert not await in_information_schema(as_outsider)

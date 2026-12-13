@@ -24,7 +24,6 @@ from uuid import uuid4
 import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from app.modules.pipes import migration as m
 from app.modules.users import lakespace_roles
 from app.modules.users.lakespace_roles import LakeSpaceRoleAdmin
 from app.modules.users.schemas import RolePrivilegeChange
@@ -35,6 +34,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import ADMIN, store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import admin_actor, gateway_as
 from .test_lakespace_dataset_inspection import catalog_config
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 
@@ -105,7 +105,7 @@ async def test_a_role_is_granted_listed_and_revoked_through_the_gateway(
         )
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)  # what current_engine() returns
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(run, schema)
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL, region VARCHAR)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")
@@ -179,7 +179,7 @@ async def test_a_mask_and_a_row_access_policy_apply_from_the_policy_store(
         )
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(run, schema)
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL, region VARCHAR)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")
@@ -229,7 +229,7 @@ async def test_the_role_that_creates_a_schema_creates_tables_in_it(
         )
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await run(f"CREATE SCHEMA {schema}")
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")

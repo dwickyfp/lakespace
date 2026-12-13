@@ -23,7 +23,6 @@ from uuid import uuid4
 import pytest
 
 from app.modules.access_control.security_context import SecurityContext
-from app.modules.pipes import migration as m
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.gateway import GatewayClient
 from app.sql_frontend.engine.lakespace import LakeSpaceEngine
@@ -31,6 +30,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import gateway_as
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 from .test_users_lakespace_privileges_stack import _config
 
@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.gateway, pytest.mark.metadata_pg]
 
 def _as(user: str, role: str) -> Any:
     """Runs SQL on the gateway as ``user`` under ``role``."""
-    return m._gateway(SecurityContext(user, role, session_id=f"owner-{uuid4().hex[:16]}"))
+    return gateway_as(SecurityContext(user, role, session_id=f"owner-{uuid4().hex[:16]}"))
 
 
 async def _step(run: Any, sql: str) -> list[dict[str, Any]]:
