@@ -1748,9 +1748,27 @@ pub fn iceberg_schema_declared(columns: &[NewColumn]) -> LakeSpaceResult<(Schema
         let id = i as i32 + 1;
         declare(&c.data_type, id, &mut declared)?;
         let ty = iceberg_type(&c.data_type, &mut next, &mut declared)?;
+        // A new table has no rows to read an initial default: the
+        // column's DEFAULT is its write default only.
+        let default = match (&c.default, &ty) {
+            (None, _) => None,
+            (Some(v), Type::Primitive(p)) => Some(literal(&c.name, v, p)?),
+            (Some(_), _) => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::FeatureUnsupported,
+                    format!(
+                        "a DEFAULT for column {} of a nested type is not served yet",
+                        c.name
+                    ),
+                ));
+            }
+        };
         let mut f = NestedField::new(id, c.name.clone(), ty, !c.nullable);
         if let Some(doc) = &c.comment {
             f = f.with_doc(doc);
+        }
+        if let Some(default) = default {
+            f = f.with_write_default(default);
         }
         fields.push(f.into());
     }
@@ -2514,6 +2532,79 @@ impl TableDdl for IcebergDdl {
             Err(_) => {
                 restore().await;
                 Err(unavailable("drop the table"))
+            }
+        }
+    }
+
+    async fn rename_table(
+        &self,
+        table: &TableReference,
+        target: &TableReference,
+    ) -> LakeSpaceResult<()> {
+        let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
+        let (_, target_ident) = self.writer(target)?;
+        let current = record(writer, table, &ident).await?;
+        // A view or dynamic table reads its sources by name.
+        let readers = writer.objects.dependents(&current.id).await?;
+        if !readers.is_empty() {
+            let names: Vec<String> = readers.iter().map(|o| o.name.to_string()).collect();
+            return Err(LakeSpaceError::new(
+                ErrorCode::DependentObjects,
+                format!("{} read table {table}", names.join(", ")),
+            )
+            .with_hint("drop them, rename the table, then create them again"));
+        }
+        let taken = || {
+            LakeSpaceError::new(
+                ErrorCode::ObjectExists,
+                format!("table {target} already exists"),
+            )
+        };
+        match writer.catalog.table_exists(&target_ident).await {
+            Ok(false) => {}
+            Ok(true) => return Err(taken()),
+            Err(_) => return Err(unavailable("load the table")),
+        }
+        // The record first: it holds the new name, so a concurrent CREATE
+        // of it fails on the record rather than racing the catalog.
+        let renamed = match writer
+            .objects
+            .update(
+                &current.id,
+                current.revision,
+                &Change {
+                    rename: Some(target.table().to_owned()),
+                    ..Change::default()
+                },
+            )
+            .await
+        {
+            Err(e) if e.code == ErrorCode::ObjectExists => return Err(taken()),
+            other => other?,
+        };
+        match writer.catalog.rename_table(&ident, &target_ident).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let back = Change {
+                    rename: Some(table.table().to_owned()),
+                    ..Change::default()
+                };
+                if writer
+                    .objects
+                    .update(&renamed.id, renamed.revision, &back)
+                    .await
+                    .is_err()
+                {
+                    log::warn!(
+                        "table {table}: the catalog refused the rename and its record keeps the name {target}"
+                    );
+                }
+                Err(match e.kind() {
+                    ErrorKind::TableAlreadyExists => taken(),
+                    ErrorKind::TableNotFound | ErrorKind::NamespaceNotFound => not_found(table),
+                    _ => unavailable("rename the table"),
+                })
             }
         }
     }

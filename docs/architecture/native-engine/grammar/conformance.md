@@ -62,6 +62,8 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-023 | v1 | A function body that reads a table, holds a subquery, aggregates, adds a clause or calls itself is `LAKESPACE_FEATURE_UNSUPPORTED` at `CREATE`; nothing is recorded |
 | NSQL-DDL-024 | v1 | `CREATE FUNCTION` needs `CREATE FUNCTION` on the schema; calling and `SHOW USER FUNCTIONS` need `USAGE` or ownership, and a role without it is told the function does not exist; `DROP` and `OR REPLACE` need ownership |
 | NSQL-DDL-025 | v1 | `CREATE OR REPLACE FUNCTION` is used from the next statement; a dropped function fails the call; `IF NOT EXISTS` and `IF EXISTS` leave a notice |
+| NSQL-DDL-026 | v1 | `DEFAULT expr` in `CREATE TABLE` sets the column's `write-default`; `INSERT` gives it to a column left out or written `DEFAULT`, and `UPDATE ... SET c = DEFAULT` writes it; a non-constant default or one with `AS query` creates nothing |
+| NSQL-DDL-027 | v1 | `ALTER TABLE t RENAME TO u` keeps the table's object ID, owner, grants and data in its schema; it needs OWNERSHIP, and a taken name, another schema, a view or dynamic table that reads it, or an attached row access or masking policy changes nothing |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 
@@ -135,6 +137,8 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-EXPR-008 | v1 | `!=` is rejected with hint `<>`; chained comparisons are a syntax error |
 | NSQL-EXPR-009 | v1 | Integer division returns DECIMAL; division by zero is `LAKESPACE_DIVISION_BY_ZERO` |
 | NSQL-EXPR-010 | v1 | `IS [NOT] DISTINCT FROM` and `EQUAL_NULL` agree on NULL inputs |
+| NSQL-EXPR-011 | v1 | Equal `VARIANT` values are equal in `=`, `IN`, `GROUP BY`, `DISTINCT` and join keys whatever their encoding; a variant compared with another type is read as that type, a number without losing its fraction; `ORDER BY` sorts by kind, then by value; `<` between two variants is `LAKESPACE_TYPE_MISMATCH` |
+| NSQL-EXPR-012 | v1 | `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`, `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and `IS_BINARY` tell a variant's kind; SQL `NULL` gives `NULL` |
 | NSQL-TYPE-001 | v1 | Each LakeSpace type round-trips through an Iceberg v3 table and Arrow without loss |
 | NSQL-TYPE-002 | v1 | `INT`, `BIGINT`, `SMALLINT` overflow is `LAKESPACE_NUMERIC_OUT_OF_RANGE`, never wraps |
 | NSQL-TYPE-003 | v1 | `SMALLINT` stored as Iceberg `int` rejects out-of-range writes |

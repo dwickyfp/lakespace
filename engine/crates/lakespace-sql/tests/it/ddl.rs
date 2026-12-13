@@ -534,7 +534,8 @@ fn an_informational_primary_key_reaches_the_table_hook() {
 #[test]
 fn what_the_table_cannot_keep_is_refused() {
     for sql in [
-        "create table x (n INT DEFAULT 1)",
+        "create table x (n INT DEFAULT 1) as select 1 as n",
+        "create table x (r DOUBLE DEFAULT random())",
         "create table x (n INT, primary key (n)) as select 1",
         "create table x (n INT) cluster by (n)",
         "alter table t add column m INT NOT NULL",
@@ -1500,6 +1501,21 @@ fn nsql_ddl_013_add_column_default_is_one_constant() {
         assert!(
             call.contains(&format!("default: Some({value:?})")),
             "{sql}: {call}"
+        );
+    }
+    // NSQL-DDL-026: a DEFAULT in CREATE TABLE reaches the hook the same
+    // way, on NOT NULL columns too.
+    let (out, _, calls) = run(
+        "builder",
+        "create table x (id BIGINT NOT NULL DEFAULT 7, n INT DEFAULT 1 + 2, note VARCHAR)",
+    );
+    out.unwrap();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    for value in [ScalarValue::Int64(Some(7)), ScalarValue::Int32(Some(3))] {
+        assert!(
+            calls[0].contains(&format!("default: Some({value:?})")),
+            "{}",
+            calls[0]
         );
     }
     let call = added("alter table t add column region VARCHAR DEFAULT 'nor' || 'th'");

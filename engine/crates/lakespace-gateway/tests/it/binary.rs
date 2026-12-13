@@ -1635,6 +1635,119 @@ mod iceberg_stack {
             .await,
             Ok(vec!["2".into()])
         );
+        // NSQL-DDL-026: a column DEFAULT in CREATE TABLE is the column's write
+        // default. INSERT gives it to a column left out or given DEFAULT,
+        // and UPDATE ... SET c = DEFAULT writes it.
+        let defaults = format!("{m}_defaults");
+        query(
+            cy,
+            &format!(
+                "create table {defaults} (id BIGINT NOT NULL, \
+                 region VARCHAR NOT NULL DEFAULT 'nor' || 'th', qty INT DEFAULT 2 + 3, \
+                 since DATE DEFAULT DATE '2026-01-02', note VARCHAR)"
+            ),
+        )
+        .await
+        .unwrap();
+        let made = writer.load_table(&ident(&defaults)).await.unwrap();
+        let region = made
+            .metadata()
+            .current_schema()
+            .field_by_name("region")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (
+                region.required,
+                region.initial_default.clone(),
+                region.write_default.clone()
+            ),
+            (true, None, Some(::iceberg::spec::Literal::string("north")))
+        );
+        query(cy, &format!("insert into {defaults} (id) values (1)"))
+            .await
+            .unwrap();
+        query(
+            cy,
+            &format!(
+                "insert into {defaults} values (2, 'south', default, DATE '2026-03-04', 'x'), \
+                 (3, default, 9, default, NULL)"
+            ),
+        )
+        .await
+        .unwrap();
+        query(
+            cy,
+            &format!("update {defaults} set qty = default where id = 3"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            query(cy, &format!("select * from {defaults} order by id")).await,
+            Ok(vec![
+                "1|north|5|2026-01-02|NULL".into(),
+                "2|south|5|2026-03-04|x".into(),
+                "3|north|5|2026-01-02|NULL".into(),
+            ])
+        );
+        // A default that is not a constant, or one with AS SELECT, creates
+        // nothing.
+        for sql in [
+            format!("create table {defaults}_r (id BIGINT, r DOUBLE DEFAULT random())"),
+            format!("create table {defaults}_q (id BIGINT DEFAULT 1) as select 1 as id"),
+        ] {
+            assert_eq!(
+                lakespace_code(cy, &sql).await,
+                "LAKESPACE_FEATURE_UNSUPPORTED",
+                "{sql}"
+            );
+        }
+        query(cy, &format!("drop table {defaults}")).await.unwrap();
+        // NSQL-DDL-027: RENAME TO keeps the table in its schema with its rows; a
+        // view that reads it, a taken name or another schema changes
+        // nothing.
+        let old = format!("{m}_old");
+        let (prefix, short) = m.rsplit_once('.').unwrap();
+        let new = format!("{prefix}.{short}_new");
+        query(cy, &format!("create table {old} (id BIGINT)"))
+            .await
+            .unwrap();
+        query(cy, &format!("insert into {old} values (1), (2)"))
+            .await
+            .unwrap();
+        query(cy, &format!("create view {old}_v as select id from {old}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {old} rename to {short}_new")).await,
+            "LAKESPACE_DEPENDENT_OBJECTS"
+        );
+        query(cy, &format!("drop view {old}_v")).await.unwrap();
+        for (sql, expected) in [
+            (
+                format!("alter table {old} rename to {short}"),
+                "LAKESPACE_OBJECT_EXISTS",
+            ),
+            (
+                format!("alter table {old} rename to lake.public.{short}_elsewhere"),
+                "LAKESPACE_FEATURE_UNSUPPORTED",
+            ),
+        ] {
+            assert_eq!(lakespace_code(cy, &sql).await, expected, "{sql}");
+        }
+        query(cy, &format!("alter table {old} rename to {short}_new"))
+            .await
+            .unwrap();
+        assert_eq!(
+            query(cy, &format!("select sum(id) from {new}")).await,
+            Ok(vec!["3".into()])
+        );
+        assert_eq!(
+            lakespace_code(cy, &format!("select * from {old}")).await,
+            "LAKESPACE_OBJECT_NOT_FOUND"
+        );
+        assert!(!writer.table_exists(&ident(&old)).await.unwrap());
+        query(cy, &format!("drop table {new}")).await.unwrap();
         // A default that is not a constant changes nothing.
         assert_eq!(
             lakespace_code(

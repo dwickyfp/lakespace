@@ -136,7 +136,8 @@ fn of_delete(d: &Delete) -> Result<RowStatement<'_>> {
     })
 }
 
-/// `SET` with `DEFAULT`: `NULL` for a nullable column without a default.
+/// `SET` with `DEFAULT`: the column's write default, or `NULL` for a
+/// nullable column without one.
 pub(super) fn assigned_value(expr: &Expr, column: &InsertColumn) -> Result<Expr> {
     let is_default = matches!(
         expr,
@@ -145,8 +146,8 @@ pub(super) fn assigned_value(expr: &Expr, column: &InsertColumn) -> Result<Expr>
     if !is_default {
         return Ok(expr.clone());
     }
-    if column.has_default {
-        return Err(unsupported("a column default"));
+    if let Some(value) = default_literal(column)? {
+        return Ok(value);
     }
     if !column.nullable {
         return Err(LakeSpaceError::new(
@@ -155,6 +156,48 @@ pub(super) fn assigned_value(expr: &Expr, column: &InsertColumn) -> Result<Expr>
         ));
     }
     Ok(Expr::Value(ValueWithSpan::from(Value::Null)))
+}
+
+/// The `DEFAULT` keyword of `VALUES` or `SET` as SQL: the column's write
+/// default as a literal cast to the column's type, `None` when the column
+/// has no default. A default the store gives no value for, or one of a
+/// nested or binary type, is refused rather than written as `NULL`.
+pub(super) fn default_literal(column: &InsertColumn) -> Result<Option<Expr>> {
+    use datafusion::common::ScalarValue;
+    if !column.has_default {
+        return Ok(None);
+    }
+    let refused = || {
+        unsupported(&format!("DEFAULT for column {}", column.name))
+            .with_hint("give the value, or leave the column out of the INSERT")
+    };
+    let value = column
+        .write_default
+        .as_ref()
+        .filter(|v| !v.is_null())
+        .ok_or_else(refused)?;
+    let text = match value {
+        ScalarValue::Utf8(Some(s))
+        | ScalarValue::LargeUtf8(Some(s))
+        | ScalarValue::Utf8View(Some(s)) => s.clone(),
+        v if v.data_type().is_nested()
+            || matches!(
+                v.data_type(),
+                DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+            ) =>
+        {
+            return Err(refused());
+        }
+        v => v.to_string(),
+    };
+    let ty = super::types::lakespace_type(&column.field()).ok_or_else(refused)?;
+    let sql = format!("CAST('{}' AS {ty})", text.replace('\'', "''"));
+    let dialect = crate::dialect::LakeSpaceDialect::new();
+    sqlparser::parser::Parser::new(&dialect)
+        .try_with_sql(&sql)
+        .and_then(|mut p| p.parse_expr())
+        .map(Some)
+        .map_err(|_| refused())
 }
 
 /// The target columns the statement assigns, in statement order, with

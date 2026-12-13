@@ -73,6 +73,38 @@ INSERT INTO orders VALUES
 Every table is an Iceberg table. There is no key type or distribution to
 choose: write the columns and, for a large table, its partitions.
 
+### Default values
+
+`DEFAULT` gives a column the value to write when an `INSERT` leaves the
+column out or writes `DEFAULT` for it. The default must be a constant: a
+value, or an expression of values such as `2 + 3` or `'nor' || 'th'`.
+
+```sql
+CREATE TABLE support_tickets (
+  ticket_id INT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'open',
+  priority INT DEFAULT 3
+);
+
+INSERT INTO support_tickets (ticket_id) VALUES (1);
+INSERT INTO support_tickets VALUES (2, 'closed', DEFAULT);
+UPDATE support_tickets SET status = DEFAULT WHERE ticket_id = 2;
+
+SELECT * FROM support_tickets ORDER BY ticket_id;
+```
+
+```text
+ticket_id  status  priority
+1          open    3
+2          open    3
+```
+
+- `UPDATE ... SET column = DEFAULT` writes the default too.
+- A default that changes from row to row, such as `random()` or
+  `CURRENT_TIMESTAMP`, is refused. So is `DEFAULT` in `CREATE TABLE ... AS`.
+- To give an existing table a new column with a default, see
+  [Change a table](#change-a-table).
+
 ## Column types
 
 | Type | Holds |
@@ -183,14 +215,35 @@ ALTER TABLE customers RENAME COLUMN email TO contact_email;
 ALTER TABLE customers SET COMMENT = 'People who bought from us, with contacts';
 ```
 
-A new column must allow empty values; existing rows have none in it.
+A new column must allow empty values. Existing rows have no value in it,
+unless you give the column a `DEFAULT`: then existing rows read the default,
+and new rows get it when an `INSERT` leaves the column out:
+
+```sql
+ALTER TABLE customers ADD COLUMN tier VARCHAR(10) DEFAULT 'standard';
+SELECT customer_id, tier FROM customers WHERE customer_id = 1;
+ALTER TABLE customers DROP COLUMN tier;
+```
+
 Removing a column asks you to confirm first:
 
 ```sql
 ALTER TABLE customers DROP COLUMN contact_email;
 ```
 
-Renaming a table with `ALTER TABLE ... RENAME TO` is not available yet.
+Rename a table with `ALTER TABLE ... RENAME TO`. It stays in its schema and
+keeps its rows, history, owner and grants:
+
+```sql
+CREATE TABLE draft_notes (note VARCHAR);
+ALTER TABLE draft_notes RENAME TO notes;
+DROP TABLE notes;
+```
+
+Renaming needs ownership of the table. It is refused while a view or dynamic
+table reads the table, or while a row access or masking policy is attached
+to it.
+
 A column can be widened in place, for example from `INT` to `BIGINT` or
 from `VARCHAR(20)` to `VARCHAR(50)`, with
 `ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`. Other type changes need a
@@ -237,7 +290,7 @@ To remove a whole database you created, with every schema in it, use
 | --- | --- |
 | `duplicate is not a LakeSpace table clause` | `DUPLICATE KEY`, `UNIQUE KEY`, `AGGREGATE KEY`, `DISTRIBUTED BY`, `BUCKETS` and `PROPERTIES (...)` are not LakeSpace SQL. Write the columns and `PARTITION BY (...)`. |
 | `PRIMARY KEY is not served yet` | Leave the key out; `UPDATE`, `DELETE` and `MERGE` work on every table. |
-| `a column DEFAULT is not served yet` | Leave the default out and give the value in each `INSERT`. |
+| `DEFAULT ... is not a constant` | Use a value, or an expression of values, as the default. |
 | `datetime is not a LakeSpace type` | Use `TIMESTAMP`. The message names each type spelling LakeSpace does not use. |
 | `CREATE TABLE ... LIKE is not a LakeSpace form` | Write the columns, or use `CREATE TABLE ... AS` with a query. |
 | `table ... already exists` | Pick another name, add `IF NOT EXISTS`, or use `CREATE OR REPLACE TABLE`. |

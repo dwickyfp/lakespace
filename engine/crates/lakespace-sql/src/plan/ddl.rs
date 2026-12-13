@@ -252,6 +252,17 @@ pub trait TableDdl: Debug + Send + Sync {
         Ok(())
     }
 
+    /// Renames the live table `table` to `target`, in its own schema. It
+    /// keeps its object ID, so its owner, grants, streams and history stay
+    /// with it. `LAKESPACE_OBJECT_EXISTS` when `target` is taken, and
+    /// `LAKESPACE_DEPENDENT_OBJECTS` while a view or dynamic table reads it.
+    async fn rename_table(&self, table: &TableReference, target: &TableReference) -> Result<()> {
+        let _ = target;
+        Err(unsupported(&format!(
+            "renaming table {table} in its database"
+        )))
+    }
+
     /// Restores the most recently dropped table named `table` as `target`
     /// (`table` itself without `RENAME TO`) while it is inside its retention
     /// window. `LAKESPACE_OBJECT_NOT_FOUND` when no dropped table of that name
@@ -586,10 +597,9 @@ pub(super) fn storable(t: &LakeSpaceType) -> Result<()> {
     }
 }
 
+/// A column of `CREATE TABLE` or `ADD COLUMN`. The session evaluates its
+/// `DEFAULT` into [`NewColumn::default`].
 fn column(c: &ColumnDef) -> Result<NewColumn> {
-    if c.default.is_some() {
-        return Err(unsupported("a column DEFAULT"));
-    }
     if c.masking_policy.is_some() {
         return Err(unsupported("WITH MASKING POLICY"));
     }
@@ -635,6 +645,10 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
     if t.as_query.is_some() && c.or_replace {
         return Err(unsupported("CREATE OR REPLACE TABLE ... AS SELECT")
             .with_hint("drop the table first, then CREATE TABLE ... AS SELECT"));
+    }
+    if t.as_query.is_some() && t.columns.iter().any(|c| c.default.is_some()) {
+        return Err(unsupported("a column DEFAULT with AS SELECT")
+            .with_hint("create the table with its columns, then INSERT ... SELECT"));
     }
     if t.primary_key.is_some() && t.as_query.is_some() {
         return Err(unsupported("PRIMARY KEY with AS SELECT")
@@ -772,11 +786,7 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             if_not_exists: false,
             column: c,
         }) => {
-            // The session evaluates the DEFAULT into `NewColumn::default`.
-            let c = column(&ColumnDef {
-                default: None,
-                ..c.clone()
-            })?;
+            let c = column(c)?;
             if !c.nullable {
                 return Err(unsupported("adding a NOT NULL column")
                     .with_hint("add the column without NOT NULL"));
@@ -818,7 +828,12 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
         AlterAction::Table(TableAction::PartitionBy(_)) => {
             return Err(unsupported("partition evolution through ALTER TABLE"));
         }
-        AlterAction::RenameTo(_) => return Err(unsupported("ALTER TABLE ... RENAME TO")),
+        AlterAction::RenameTo(_) => {
+            return Err(LakeSpaceError::new(
+                ErrorCode::Internal,
+                "the session renames tables",
+            ));
+        }
         AlterAction::Set(properties) => TableChange::SetProperties(table_properties(properties)?),
         AlterAction::Unset(keys) => {
             let mut out = PropertyChanges::default();

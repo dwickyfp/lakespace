@@ -19,7 +19,9 @@ use datafusion::common::tree_node::Transformed;
 use datafusion::common::{DFSchema, Result as DfResult, ScalarValue, plan_err};
 use datafusion::logical_expr::ExprSchemable;
 use datafusion::logical_expr::expr::ScalarFunction;
-use datafusion::logical_expr::planner::{ExprPlanner, PlannerResult, RawFieldAccessExpr};
+use datafusion::logical_expr::planner::{
+    ExprPlanner, PlannerResult, RawBinaryExpr, RawFieldAccessExpr,
+};
 use datafusion::logical_expr::{
     Cast, ColumnarValue, Expr, GetFieldAccess, LogicalPlan, ReturnFieldArgs, ScalarFunctionArgs,
     ScalarUDF, ScalarUDFImpl, Signature, TryCast, Volatility,
@@ -55,6 +57,13 @@ pub(crate) fn udfs() -> Vec<ScalarUDF> {
         ScalarUDF::new_from_impl(Inspect::new(Inspection::IsArray)),
         ScalarUDF::new_from_impl(Inspect::new(Inspection::IsObject)),
     ]
+    .into_iter()
+    .chain(
+        Kind::ALL
+            .into_iter()
+            .map(|k| ScalarUDF::new_from_impl(Inspect::new(Inspection::Is(k)))),
+    )
+    .collect()
 }
 
 /// The cast from `VARIANT` to `target`.
@@ -99,7 +108,7 @@ fn takes_variant<T>(name: &str) -> DfResult<T> {
 /// The first argument as an array. A variant comes in LakeSpace's storage
 /// ([`VARIANT_STORAGE`]): one read from a table holds binaries, and a
 /// function that returns part of its input declares LakeSpace's.
-fn one_array(args: &ScalarFunctionArgs) -> DfResult<ArrayRef> {
+pub(super) fn one_array(args: &ScalarFunctionArgs) -> DfResult<ArrayRef> {
     let Some(v) = args.args.first() else {
         return plan_err!("missing argument");
     };
@@ -322,6 +331,11 @@ impl ScalarUDFImpl for ParseJson {
     }
 }
 
+/// `TO_JSON(e)`.
+pub(super) fn to_json(e: Expr) -> Expr {
+    ScalarUDF::new_from_impl(ToJson::default()).call(vec![e])
+}
+
 /// `TO_JSON(VARIANT) -> VARCHAR`: the value as JSON text.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ToJson {
@@ -367,6 +381,95 @@ enum Inspection {
     Type,
     IsArray,
     IsObject,
+    Is(Kind),
+}
+
+/// A kind of scalar value `IS_<KIND>(VARIANT)` asks about.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+enum Kind {
+    Boolean,
+    /// A whole number: an integer, or a decimal without a fraction.
+    Integer,
+    /// An exact number: an integer or a decimal.
+    Decimal,
+    /// Any number.
+    Double,
+    Varchar,
+    Date,
+    Time,
+    TimestampNtz,
+    TimestampTz,
+    Binary,
+}
+
+impl Kind {
+    const ALL: [Kind; 10] = [
+        Kind::Boolean,
+        Kind::Integer,
+        Kind::Decimal,
+        Kind::Double,
+        Kind::Varchar,
+        Kind::Date,
+        Kind::Time,
+        Kind::TimestampNtz,
+        Kind::TimestampTz,
+        Kind::Binary,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Boolean => "is_boolean",
+            Kind::Integer => "is_integer",
+            Kind::Decimal => "is_decimal",
+            Kind::Double => "is_double",
+            Kind::Varchar => "is_varchar",
+            Kind::Date => "is_date",
+            Kind::Time => "is_time",
+            Kind::TimestampNtz => "is_timestamp_ntz",
+            Kind::TimestampTz => "is_timestamp_tz",
+            Kind::Binary => "is_binary",
+        }
+    }
+
+    fn holds(self, v: &Variant) -> bool {
+        let integer = matches!(
+            v,
+            Variant::Int8(_) | Variant::Int16(_) | Variant::Int32(_) | Variant::Int64(_)
+        );
+        let decimal = matches!(
+            v,
+            Variant::Decimal4(_) | Variant::Decimal8(_) | Variant::Decimal16(_)
+        );
+        match self {
+            Kind::Boolean => matches!(v, Variant::BooleanTrue | Variant::BooleanFalse),
+            Kind::Integer => {
+                integer
+                    || match v {
+                        Variant::Decimal4(d) => d.integer() % 10i32.pow(u32::from(d.scale())) == 0,
+                        Variant::Decimal8(d) => d.integer() % 10i64.pow(u32::from(d.scale())) == 0,
+                        Variant::Decimal16(d) => {
+                            d.integer() % 10i128.pow(u32::from(d.scale())) == 0
+                        }
+                        _ => false,
+                    }
+            }
+            Kind::Decimal => integer || decimal,
+            Kind::Double => {
+                integer || decimal || matches!(v, Variant::Float(_) | Variant::Double(_))
+            }
+            Kind::Varchar => matches!(v, Variant::String(_) | Variant::ShortString(_)),
+            Kind::Date => matches!(v, Variant::Date(_)),
+            Kind::Time => matches!(v, Variant::Time(_)),
+            Kind::TimestampNtz => matches!(
+                v,
+                Variant::TimestampNtzMicros(_) | Variant::TimestampNtzNanos(_)
+            ),
+            Kind::TimestampTz => {
+                matches!(v, Variant::TimestampMicros(_) | Variant::TimestampNanos(_))
+            }
+            Kind::Binary => matches!(v, Variant::Binary(_)),
+        }
+    }
 }
 
 /// `VARIANT_TYPE(VARIANT) -> VARCHAR`, `IS_ARRAY` and `IS_OBJECT`
@@ -414,6 +517,7 @@ impl ScalarUDFImpl for Inspect {
             Inspection::Type => "variant_type",
             Inspection::IsArray => "is_array",
             Inspection::IsObject => "is_object",
+            Inspection::Is(k) => k.name(),
         }
     }
 
@@ -457,6 +561,11 @@ impl ScalarUDFImpl for Inspect {
             Inspection::IsObject => Arc::new(
                 (0..variants.len())
                     .map(|i| value(i).map(|v| matches!(v, Variant::Object(_))))
+                    .collect::<BooleanArray>(),
+            ),
+            Inspection::Is(k) => Arc::new(
+                (0..variants.len())
+                    .map(|i| value(i).map(|v| k.holds(&v)))
                     .collect::<BooleanArray>(),
             ),
         };
@@ -516,6 +625,39 @@ impl ScalarUDFImpl for IsVariantNull {
 pub(crate) struct LakeSpaceExprPlanner;
 
 impl ExprPlanner for LakeSpaceExprPlanner {
+    /// A comparison with a `VARIANT` operand, planned as
+    /// [`super::variant_order`] defines it. The SQL planner types the
+    /// comparison before any analyzer rule runs.
+    fn plan_binary_op(
+        &self,
+        expr: RawBinaryExpr,
+        schema: &DFSchema,
+    ) -> DfResult<PlannerResult<RawBinaryExpr>> {
+        use datafusion::logical_expr::{BinaryExpr, Operator};
+        use sqlparser::ast::BinaryOperator as B;
+        let op = match expr.op {
+            B::Eq => Operator::Eq,
+            B::NotEq => Operator::NotEq,
+            B::Lt => Operator::Lt,
+            B::LtEq => Operator::LtEq,
+            B::Gt => Operator::Gt,
+            B::GtEq => Operator::GtEq,
+            _ => return Ok(PlannerResult::Original(expr)),
+        };
+        let variant = |e: &Expr| e.to_field(schema).is_ok_and(|(_, f)| is_variant(&f));
+        if !variant(&expr.left) && !variant(&expr.right) {
+            return Ok(PlannerResult::Original(expr));
+        }
+        let compared = Expr::BinaryExpr(BinaryExpr::new(
+            Box::new(expr.left),
+            op,
+            Box::new(expr.right),
+        ));
+        Ok(PlannerResult::Planned(
+            super::variant_order::compare(compared, schema)?.data,
+        ))
+    }
+
     fn plan_field_access(
         &self,
         expr: RawFieldAccessExpr,
@@ -548,13 +690,18 @@ impl ExprPlanner for LakeSpaceExprPlanner {
     }
 }
 
-/// Rewrites casts from and to `VARIANT` into the variant conversions. Runs
-/// before type coercion, which cannot cast the variant storage struct.
+/// Rewrites casts from and to `VARIANT` into the variant conversions, and
+/// variant comparisons, groups and sorts into their canonical forms
+/// ([`super::variant_order`]). Runs before type coercion, which cannot cast
+/// the variant storage struct.
 #[derive(Debug, Default)]
 pub(crate) struct LakeSpaceVariantCasts;
 
 impl LakeSpaceVariantCasts {
     fn rewrite(expr: Expr, schema: &DFSchema) -> DfResult<Transformed<Expr>> {
+        if matches!(expr, Expr::BinaryExpr(_) | Expr::InList(_)) {
+            return super::variant_order::compare(expr, schema);
+        }
         if let Expr::ScalarFunction(f) = &expr
             && let Some(values) = object::variant_values(f.func.name(), f.args.len())
         {
@@ -629,7 +776,7 @@ impl LakeSpaceVariantCasts {
 
 impl AnalyzerRule for LakeSpaceVariantCasts {
     fn analyze(&self, plan: LogicalPlan, _config: &ConfigOptions) -> DfResult<LogicalPlan> {
-        rewrite_plan(plan, &Self::rewrite)
+        rewrite_plan(plan, &Self::rewrite).and_then(super::variant_order::key_plan)
     }
 
     fn name(&self) -> &str {

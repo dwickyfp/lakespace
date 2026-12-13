@@ -13,8 +13,9 @@
 //!   `DELETE`, and the role must read the target without a row filter: it
 //!   never removes rows it cannot see. Reading the target is not needed to
 //!   add rows to it.
-//! - **Before any data is written.** A `NOT NULL` column the statement does
-//!   not name, and a column default (not served yet), fail at planning. A
+//! - **Before any data is written.** A column the statement does not name
+//!   gets its write default; a `NOT NULL` one without a default fails at
+//!   planning. A
 //!   `NULL` in a `NOT NULL` column fails while the rows stream, before the
 //!   commit; nothing is committed.
 //! - Explicit transactions stage bounded VALUES appends until COMMIT.
@@ -60,7 +61,7 @@ pub struct InsertColumn {
     pub name: String,
     pub data_type: DataType,
     pub nullable: bool,
-    /// The column has a write default (not served by `INSERT` yet).
+    /// The column has a write default.
     pub has_default: bool,
     /// The write default's value, when the store can give it as a value of
     /// the column's type. `MERGE ... INSERT ALL BY NAME` writes it into the
@@ -323,8 +324,8 @@ fn not_null(column: &str) -> LakeSpaceError {
     )
 }
 
-/// Replaces `DEFAULT` in a `VALUES` source with `NULL` for columns without
-/// a default; a column with one is refused. `slots` maps each value
+/// Replaces `DEFAULT` in a `VALUES` source with the column's write default,
+/// or `NULL` for a nullable column without one. `slots` maps each value
 /// position to its target column.
 fn values_defaults(source: &mut Query, target: &[InsertColumn], slots: &[usize]) -> Result<()> {
     let SetExpr::Values(values) = source.body.as_mut() else {
@@ -343,13 +344,11 @@ fn values_defaults(source: &mut Query, target: &[InsertColumn], slots: &[usize])
             let Some(column) = slots.get(i).map(|s| &target[*s]) else {
                 continue;
             };
-            if column.has_default {
-                return Err(unsupported("a column default"));
-            }
-            if !column.nullable {
-                return Err(not_null(&column.name));
-            }
-            *e = sqlparser::ast::Expr::Value(ValueWithSpan::from(Value::Null));
+            *e = match super::row_change::default_literal(column)? {
+                Some(value) => value,
+                None if !column.nullable => return Err(not_null(&column.name)),
+                None => sqlparser::ast::Expr::Value(ValueWithSpan::from(Value::Null)),
+            };
         }
     }
     Ok(())
@@ -571,15 +570,19 @@ impl LakeSpaceSession {
         for (t, column) in target.iter().enumerate() {
             let value = match slots.iter().position(|s| *s == t) {
                 Some(k) => column.cast(qualified[k].clone()),
-                None => {
-                    if column.has_default {
-                        return Err(unsupported("a column default"));
+                None => match (&column.write_default, column.has_default) {
+                    (Some(value), _) => column.cast(lit(value.clone())),
+                    // A default the store gives no value for is not
+                    // written as NULL.
+                    (None, true) => {
+                        return Err(unsupported(&format!("DEFAULT for column {}", column.name))
+                            .with_hint("give the column a value in the INSERT"));
                     }
-                    if !column.nullable {
-                        return Err(not_null(&column.name));
+                    (None, false) if !column.nullable => return Err(not_null(&column.name)),
+                    (None, false) => {
+                        lit(ScalarValue::try_from(&column.data_type).map_err(engine_error)?)
                     }
-                    lit(ScalarValue::try_from(&column.data_type).map_err(engine_error)?)
-                }
+                },
             };
             exprs.push(value.alias(column.name.clone()));
         }

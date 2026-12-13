@@ -199,7 +199,9 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   default such as `random()`, `current_timestamp`, a subquery or a column is
   `LAKESPACE_FEATURE_UNSUPPORTED`. A value that does not cast is
   `LAKESPACE_INVALID_CAST`. `NOT NULL DEFAULT` is `LAKESPACE_FEATURE_UNSUPPORTED`.
-  `DEFAULT` in `CREATE TABLE` remains unsupported. `DATE` to `TIMESTAMP` is `LAKESPACE_FEATURE_UNSUPPORTED` until the
+  `DEFAULT expr` in `CREATE TABLE` (NSQL-DDL-026) takes the same constants and
+  sets the field's `write-default` only, on `NOT NULL` columns too; with
+  `AS query` it is `LAKESPACE_FEATURE_UNSUPPORTED`. `DATE` to `TIMESTAMP` is `LAKESPACE_FEATURE_UNSUPPORTED` until the
   Iceberg library promotes it. The other forms above are
   `LAKESPACE_FEATURE_UNSUPPORTED`.
 - `CREATE TABLE [IF NOT EXISTS] t [(columns)] [PARTITION BY ...]
@@ -223,6 +225,15 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   staged table (`<name>_lakespace_creating_<id>`) in the schema, as an
   interrupted `CREATE OR REPLACE TABLE` leaves `<name>_lakespace_replacing_<id>`;
   drop it with `DROP TABLE`.
+- `ALTER TABLE t RENAME TO u` (NSQL-DDL-027) renames the table in its own
+  schema: a one-part `u` stays in `t`'s schema, and a name in another
+  schema is `LAKESPACE_FEATURE_UNSUPPORTED`. The table keeps its object ID,
+  so its owner, grants, streams and history stay with it. It needs
+  `OWNERSHIP`. A taken name is `LAKESPACE_OBJECT_EXISTS`. A view or dynamic
+  table that reads it, or a row access or masking policy attached to it
+  (policies follow table names), is `LAKESPACE_DEPENDENT_OBJECTS`; nothing
+  changes. The object record takes the new name first, then the catalog;
+  a refused catalog rename puts the record back.
 - `CREATE OR REPLACE TABLE` on an existing table makes a new, empty table
   from the definition, with a new object ID and a location of its own, and
   drops the old table in the same metadata commit; the old table can be

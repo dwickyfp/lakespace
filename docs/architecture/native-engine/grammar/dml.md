@@ -110,8 +110,8 @@ and `DELETE` alike:
   before the commit, the statement fails with `LAKESPACE_SERIALIZATION_CONFLICT`
   and writes nothing. A row whose condition is `NULL` does not match. A
   statement that matches no row commits nothing and returns 0.
-- Values are cast to the column type. `SET c = DEFAULT` writes `NULL` (a
-  column with a `write-default` is not served yet). A `NULL` in a `NOT NULL`
+- Values are cast to the column type. `SET c = DEFAULT` writes the column's
+  `write-default`, or `NULL` when it has none. A `NULL` in a `NOT NULL`
   column fails with `LAKESPACE_CONSTRAINT_VIOLATION` and nothing is committed.
 - `UPDATE` needs the `UPDATE` privilege and `DELETE` the `DELETE` privilege
   (or ownership). As for `MERGE`, the role must read the table without a row

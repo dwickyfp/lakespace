@@ -2773,7 +2773,7 @@ dependencies = [
 [[package]]
 name = "iceberg"
 version = "0.10.1"
-source = "git+https://github.com/apache/iceberg-rust?rev=3cef7b693e53a3f8c31c9ee1172de298546a8969#3cef7b693e53a3f8c31c9ee1172de298546a8969"
+source = "git+https://github.com/apache/iceberg-rust?rev=1d4c20a03f03d9480dce13440b1511cf93dbfbc5#1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2810,6 +2810,7 @@ dependencies = [
  "ordered-float",
  "parquet",
  "parquet-geospatial",
+ "parquet-variant-compute",
  "rand 0.9.5",
  "reqwest",
  "roaring",
@@ -2833,7 +2834,7 @@ dependencies = [
 [[package]]
 name = "iceberg-catalog-rest"
 version = "0.10.1"
-source = "git+https://github.com/apache/iceberg-rust?rev=3cef7b693e53a3f8c31c9ee1172de298546a8969#3cef7b693e53a3f8c31c9ee1172de298546a8969"
+source = "git+https://github.com/apache/iceberg-rust?rev=1d4c20a03f03d9480dce13440b1511cf93dbfbc5#1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2854,7 +2855,7 @@ dependencies = [
 [[package]]
 name = "iceberg-property-macro"
 version = "0.10.1"
-source = "git+https://github.com/apache/iceberg-rust?rev=3cef7b693e53a3f8c31c9ee1172de298546a8969#3cef7b693e53a3f8c31c9ee1172de298546a8969"
+source = "git+https://github.com/apache/iceberg-rust?rev=1d4c20a03f03d9480dce13440b1511cf93dbfbc5#1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2864,7 +2865,7 @@ dependencies = [
 [[package]]
 name = "iceberg-storage-opendal"
 version = "0.10.1"
-source = "git+https://github.com/apache/iceberg-rust?rev=3cef7b693e53a3f8c31c9ee1172de298546a8969#3cef7b693e53a3f8c31c9ee1172de298546a8969"
+source = "git+https://github.com/apache/iceberg-rust?rev=1d4c20a03f03d9480dce13440b1511cf93dbfbc5#1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
 dependencies = [
  "anyhow",
  "async-trait",

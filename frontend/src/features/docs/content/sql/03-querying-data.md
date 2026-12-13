@@ -213,6 +213,29 @@ A missing field reads as `NULL`. Field names are case-sensitive.
 `GET_PATH(payload, 'user')` is the same as `payload:user`, and
 `PARSE_JSON('{"a": 1}')` makes a `VARIANT` from text.
 
+A field compared with a value is read as that value's type, so you can
+filter without a cast. Equal JSON values match, group and count as one,
+whatever order their keys were written in:
+
+```sql
+SELECT PARSE_JSON('{"qty": 2.5}'):qty > 2 AS more_than_two,
+  PARSE_JSON('{"a": 1, "b": 2}') = OBJECT_CONSTRUCT('b', 2, 'a', 1) AS same_object,
+  IS_INTEGER(PARSE_JSON('7')) AS whole_number;
+```
+
+```text
+more_than_two  same_object  whole_number
+true           true         true
+```
+
+- `ORDER BY` a `VARIANT` sorts booleans, then numbers by value, then text,
+  then arrays and objects.
+- `<` and `>` between two `VARIANT` values are refused: cast both, for
+  example `a:qty::DOUBLE < b:qty::DOUBLE`.
+- `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`,
+  `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and
+  `IS_BINARY` tell what kind of value a `VARIANT` holds.
+
 ## Dates and times
 
 Units such as `MONTH` and `DAY` are written as words, not in quotes, and
@@ -244,7 +267,7 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
 | Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
-| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `FLATTEN` |
+| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
 
 Each function has one name. A name LakeSpace does not use is refused, and
 the message names the one to use: `NOW()` is `CURRENT_TIMESTAMP`, `NVL` and
