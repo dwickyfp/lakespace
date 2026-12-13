@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 import pyarrow as pa
 import pytest
 
-from app.core.exceptions import InsufficientRoleError, StarRocksError
+from app.core.exceptions import EngineQueryError, InsufficientRoleError
 from app.modules.objects import router
 from app.modules.objects import service as service_module
 from app.sql_frontend.engine.gateway import GatewayTable
@@ -115,7 +115,7 @@ async def test_another_role_is_refused_not_switched_to(gateway) -> None:
 
 async def test_an_unreachable_listing_is_an_error_not_an_empty_tree(gateway) -> None:
     gateway["unreachable"] = True
-    with pytest.raises(StarRocksError) as raised:
+    with pytest.raises(EngineQueryError) as raised:
         await router.get_schema_tree(USER, "sales", "public")
     assert raised.value.status_code == 503
 
@@ -153,7 +153,7 @@ async def test_object_lists_refuse_another_role_and_an_unreachable_listing(gatew
     with pytest.raises(InsufficientRoleError):
         await router.get_database(USER, "sales", role="admin")
     gateway["unreachable"] = True
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await router.list_tables(USER, "sales", schema=None)
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await router.get_database(USER, "sales")

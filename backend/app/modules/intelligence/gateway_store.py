@@ -164,11 +164,11 @@ async def run(
 ) -> list[list[Any]]:
     """Run one statement on a gateway session under its role; its rows. An
     engine error raises."""
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
 
     result = await session.execute(sql, role=role, max_rows=max_rows)
     if result.error:
-        raise StarRocksError(result.error)
+        raise EngineQueryError(result.error)
     return [list(row) for row in result.rows]
 
 

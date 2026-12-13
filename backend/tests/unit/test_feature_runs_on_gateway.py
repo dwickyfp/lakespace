@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.config import settings
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.intelligence import feature_runs as runs_module
 from app.modules.intelligence import feature_store as store_module
 from app.modules.intelligence import gateway_store
@@ -181,7 +181,7 @@ async def test_a_stalled_run_without_its_table_is_finished_as_stopped(gateway, m
     async def execute(sql, *, role, max_rows=None):
         gateway.session.statements.append((sql, role))
         if sql.startswith("SELECT"):
-            raise StarRocksError(
+            raise EngineQueryError(
                 "SQL error: table does not exist (LAKESPACE_OBJECT_NOT_FOUND, SQLSTATE 42P01)"
             )
         return SimpleNamespace(error=None, columns=[], rows=[])
@@ -203,7 +203,7 @@ async def test_a_stalled_run_stays_building_when_the_engine_cannot_answer(gatewa
     _metadata(monkeypatch, repo)
 
     async def execute(sql, *, role, max_rows=None):
-        raise StarRocksError("SQL error: the gateway is busy (LAKESPACE_UNAVAILABLE)")
+        raise EngineQueryError("SQL error: the gateway is busy (LAKESPACE_UNAVAILABLE)")
 
     monkeypatch.setattr(gateway.session, "execute", execute)
 

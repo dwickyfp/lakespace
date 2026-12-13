@@ -7,7 +7,7 @@ so it shows what the session's active role may read:
 
 from typing import Any
 
-from app.core.exceptions import InsufficientRoleError, StarRocksError
+from app.core.exceptions import EngineQueryError, InsufficientRoleError
 from app.modules.explorer.repository import caller_metadata
 
 #: The schema a gateway table is in when the request names none.
@@ -31,7 +31,7 @@ async def _gateway_tables(user: dict | None, role: str | None) -> list[Any]:
     async with caller_metadata(user) as caller:
         tables = await caller.tables()
         if caller.unreachable:
-            raise StarRocksError("The catalog could not be listed; try again", status_code=503)
+            raise EngineQueryError("The catalog could not be listed; try again", status_code=503)
     return tables
 
 

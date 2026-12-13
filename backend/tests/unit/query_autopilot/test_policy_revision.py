@@ -55,11 +55,11 @@ async def test_metadata_outage_blocks_delegated_statement_before_engine_executio
 async def test_engine_authorization_codes_remain_distinct_from_operational_outages(
     monkeypatch, code, refused,
 ):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.service import query_service
 
     monkeypatch.setattr(runtime.repository, "policy_revision", AsyncMock(return_value=58))
-    failure = StarRocksError("redacted engine refusal")
+    failure = EngineQueryError("redacted engine refusal")
     failure.__cause__ = RuntimeError(code, "fixture failure")
     execute = AsyncMock(side_effect=failure)
     monkeypatch.setattr(query_service, "execute", execute)

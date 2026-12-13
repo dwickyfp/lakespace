@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.query.repository import QueryResult
 from app.modules.stages import gateway, router
@@ -58,7 +58,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse and not sql.startswith("SHOW STAGES"):
-            raise StarRocksError(self.engine.refuse)
+            raise EngineQueryError(self.engine.refuse)
         result = QueryResult(executed_sql=sql)
         if sql.startswith("SHOW STAGES"):
             result.columns = STAGE_COLUMNS
@@ -348,7 +348,7 @@ async def test_the_gateways_refusal_of_put_keeps_its_message_and_status(
     engine, audit, code, status
 ) -> None:
     engine.stages = [stage_row("landing", "stg-1")]
-    engine.put_refusal = StarRocksError(
+    engine.put_refusal = EngineQueryError(
         "raw transport text", engine_error={"code": code, "message": "the gateway says no"}
     )
     with pytest.raises(HTTPException) as refused:

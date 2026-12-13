@@ -393,12 +393,12 @@ async def test_engine_port_executor_runs_as_the_caller_with_one_role():
 
 
 async def test_engine_port_executor_records_refusals_as_outcomes():
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.repository import QueryResult
     from tests.benchmark.engine.runner import EnginePortExecutor
 
     refused = EnginePortExecutor(
-        _FakeEngine(_FakeSession(error=StarRocksError("denied", engine_code=1045))),
+        _FakeEngine(_FakeSession(error=EngineQueryError("denied", engine_code=1045))),
         username="u", password="p", role="r",
     )
     assert (await refused.run("SELECT 1")).error_code == "ENGINE_1045"

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.query.repository import QueryResult
 from tests.unit.single_engine import starrocks_path
 
@@ -58,7 +58,7 @@ class FakeGateway:
                         await asyncio.sleep(gateway.delay)
                     query_id = sql.split("'")[1]
                     if query_id not in gateway.visible:
-                        raise StarRocksError("query not found")
+                        raise EngineQueryError("query not found")
                     return QueryResult(columns=COLUMNS, rows=[_row(query_id)], row_count=1)
 
             yield Session()
@@ -171,7 +171,7 @@ def test_function_calls_pass_through_when_the_engine_reports_them(run, monkeypat
     "gateway",
     [
         FakeGateway(visible=()),  # the gateway does not show the statement
-        FakeGateway(fail=StarRocksError("gateway unavailable")),
+        FakeGateway(fail=EngineQueryError("gateway unavailable")),
         FakeGateway(fail=RuntimeError("connection reset")),
     ],
     ids=["not-visible", "refused", "broken"],

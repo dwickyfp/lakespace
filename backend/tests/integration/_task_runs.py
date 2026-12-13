@@ -38,7 +38,7 @@ async def create_task_run(repo, data):
                 row["id"],
                 state,
                 generation=generation,
-                query_id=data.get("starrocks_query_id"),
+                query_id=data.get("engine_query_id"),
                 error_message=data.get("error_message"),
             )
     return await repo.get_task_run(row["id"])

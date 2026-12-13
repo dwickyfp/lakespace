@@ -21,11 +21,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.exceptions import (
+    EngineQueryError,
     ForbiddenSQLError,
     LakeSpaceException,
     SessionExpiredError,
     SetupRequiredError,
-    StarRocksError,
     register_exception_handlers,
 )
 
@@ -59,11 +59,11 @@ def error_client():
 
     @app.get("/__engine_error")
     async def _engine_error():
-        raise StarRocksError(f"Syntax error near {ENGINE_STATEMENT}")
+        raise EngineQueryError(f"Syntax error near {ENGINE_STATEMENT}")
 
     @app.get("/__benign_engine_error")
     async def _benign_engine_error():
-        raise StarRocksError(BENIGN_ENGINE_MESSAGE)
+        raise EngineQueryError(BENIGN_ENGINE_MESSAGE)
 
     @app.get("/__forbidden")
     async def _forbidden():
@@ -153,7 +153,7 @@ class TestHandlerStaysOnTheSanitizingBoundary:
     """Guards against the response class being swapped back to ``JSONResponse``."""
 
     def test_base_lakespace_exception_is_sanitized_too(self, error_client):
-        """The class of bug, not just ``StarRocksError``."""
+        """The class of bug, not just ``EngineQueryError``."""
 
         app = FastAPI()
         register_exception_handlers(app)

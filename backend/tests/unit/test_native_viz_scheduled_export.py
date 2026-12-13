@@ -426,13 +426,13 @@ async def test_current_session_still_refuses_a_task_session_outside_the_worker(m
 
 @pytest.mark.parametrize("bound, dataset", [(True, False), (False, True)])
 async def test_a_client_connection_never_runs_private_dataset_or_bound_queries(bound, dataset):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.provenance import DatasetQuery, dataset_query
     from app.modules.query.repository import QueryRepository
 
     client_socket = object()
     parameters = object() if bound else None
-    with pytest.raises(StarRocksError, match="managed session"):
+    with pytest.raises(EngineQueryError, match="managed session"):
         if dataset:
             with dataset_query(DatasetQuery(dataset_id=uuid4(), operation="query")):
                 await QueryRepository().execute_as_user(

@@ -36,7 +36,7 @@ import pyarrow as pa
 
 from app.common.identifiers import check_identifier
 from app.common.sql_guard import strip_sql_comments
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.sql_frontend.engine.analysis import AnalysisFormatError
 from app.sql_frontend.engine.assertion import (
     AUTOMATION_WORK,
@@ -93,7 +93,7 @@ _ROW_STATEMENTS = frozenset(
 _SINK_BATCH_ROWS = 1000
 
 
-class EngineIdentityRefused(StarRocksError):
+class EngineIdentityRefused(EngineQueryError):
     """The gateway refused the caller's identity assertion. It says why only
     in its own audit; neither does this."""
 
@@ -101,7 +101,7 @@ class EngineIdentityRefused(StarRocksError):
         super().__init__("The engine refused the caller's identity")
 
 
-class SemanticViewCreationRefused(StarRocksError):
+class SemanticViewCreationRefused(EngineQueryError):
     """The gateway's policy engine refused ``CREATE SEMANTIC VIEW`` to the active
     role (``LAKESPACE_PERMISSION_DENIED``). A refusal, answered 403."""
 
@@ -109,7 +109,7 @@ class SemanticViewCreationRefused(StarRocksError):
         super().__init__(message, status_code=403)
 
 
-class ModelCreationRefused(StarRocksError):
+class ModelCreationRefused(EngineQueryError):
     """The gateway's policy engine refused ``CREATE MODEL`` to the active role
     (``LAKESPACE_PERMISSION_DENIED``). A refusal, answered 403, never an outage."""
 
@@ -122,7 +122,7 @@ def _returns_rows(sql: str) -> bool:
     return bool(words) and words[0].upper() in _ROW_STATEMENTS
 
 
-def _engine_error(failure: GatewayFailure) -> StarRocksError:
+def _engine_error(failure: GatewayFailure) -> EngineQueryError:
     """A gateway failure in the executor's error type, code and SQLSTATE kept."""
     reference = ", ".join(
         part for part in (failure.code, failure.sqlstate and f"SQLSTATE {failure.sqlstate}") if part
@@ -131,7 +131,7 @@ def _engine_error(failure: GatewayFailure) -> StarRocksError:
     # An unreachable gateway or one asking for a retry is unavailable: callers
     # answer 503, never a refusal that reads as "not permitted".
     unavailable = failure.unreachable or failure.retryable == "yes"
-    return StarRocksError(
+    return EngineQueryError(
         message, overloaded=unavailable, engine_error=engine_error_fields(failure)
     )
 
@@ -218,7 +218,7 @@ class LakeSpaceCursor:
 
     async def execute(self, sql: str, args: Any = None) -> int:
         if args is not None:
-            raise StarRocksError("Bound parameters need gateway prepared statements")
+            raise EngineQueryError("Bound parameters need gateway prepared statements")
         self._buffer, self.description = [], None
         if _returns_rows(sql):
             result = await self._session._query(sql)
@@ -390,7 +390,7 @@ class LakeSpaceSession:
                 GatewaySession.analyze, sql=sql, bind=bind, names=names, references=references,
             ))
         except AnalysisFormatError:
-            raise StarRocksError("The engine's statement analysis could not be read") from None
+            raise EngineQueryError("The engine's statement analysis could not be read") from None
 
     async def analyze_expressions(self, expressions: Sequence[str]) -> AnalyzedExpressions:
         """The gateway's reading of semantic expressions (STATEMENT_ANALYSIS.md)."""
@@ -399,7 +399,7 @@ class LakeSpaceSession:
                 partial(GatewaySession.analyze_expressions, expressions=tuple(expressions))
             )
         except AnalysisFormatError:
-            raise StarRocksError("The engine's expression analysis could not be read") from None
+            raise EngineQueryError("The engine's expression analysis could not be read") from None
 
     async def analyze_joins(self, statements: Sequence[tuple[str, str | None]]) -> AnalyzedJoins:
         """The gateway's join discovery reading (STATEMENT_ANALYSIS.md)."""
@@ -408,7 +408,7 @@ class LakeSpaceSession:
                 partial(GatewaySession.analyze_joins, statements=tuple(statements))
             )
         except AnalysisFormatError:
-            raise StarRocksError("The engine's join analysis could not be read") from None
+            raise EngineQueryError("The engine's join analysis could not be read") from None
 
     async def analyze_audit_text(self, statements: Sequence[str]) -> tuple[str | None, ...]:
         """The gateway's literal-free audit text (STATEMENT_ANALYSIS.md)."""
@@ -417,7 +417,7 @@ class LakeSpaceSession:
                 partial(GatewaySession.analyze_audit_text, statements=tuple(statements))
             )
         except AnalysisFormatError:
-            raise StarRocksError("The engine's audit text could not be read") from None
+            raise EngineQueryError("The engine's audit text could not be read") from None
 
     async def check_autopilot_sandbox(self, principal: str, role: str, database: str) -> None:
         await self._run(partial(GatewaySession.check_autopilot_sandbox, principal=principal,
@@ -439,9 +439,9 @@ class LakeSpaceSession:
 
     def _require_role(self, role: str | None) -> None:
         if not role:
-            raise StarRocksError("User-data execution requires exactly one explicit active role")
+            raise EngineQueryError("User-data execution requires exactly one explicit active role")
         if fold_role(role) != self._role:
-            raise StarRocksError(
+            raise EngineQueryError(
                 "This session's active role is fixed; switch roles through LakeSpace"
             )
 
@@ -487,7 +487,7 @@ class LakeSpaceSession:
         from app.sql_frontend.parameters import BoundParameters
 
         if parameters is not None and not isinstance(parameters, BoundParameters):
-            raise StarRocksError("Gateway prepared statements require typed parameters")
+            raise EngineQueryError("Gateway prepared statements require typed parameters")
         if current_dataset_query() is not None or parameters is not None:
             from app.core.database import configured_timezone
 
@@ -573,7 +573,7 @@ class LakeSpaceSession:
         The schema is selected on the session first, so the gateway resolves
         and checks it as it would any name; without one, the session's current
         schema is asked. A refusal raises ``ModelCreationRefused``; any other
-        failure, such as an unreachable gateway, the usual ``StarRocksError``.
+        failure, such as an unreachable gateway, the usual ``EngineQueryError``.
         """
         if database:
             await self.select_database(database)
@@ -906,7 +906,7 @@ class LakeSpaceLifecycleAdmin:
 
     async def execute(self, sql: str, params: list | tuple | None = None) -> dict:
         if " ".join(sql.split()).upper() != READINESS_PROBE or params:
-            raise StarRocksError(
+            raise EngineQueryError(
                 "LakeSpace lifecycle administration answers only the readiness probe"
             )
         await self._ready()
@@ -979,7 +979,7 @@ class LakeSpaceEngine:
             or identity.principal != username
         ):
             # Fail closed: a session is opened only for a known caller identity.
-            raise StarRocksError("User-data execution requires the caller's security context")
+            raise EngineQueryError("User-data execution requires the caller's security context")
         try:
             session = await asyncio.to_thread(self._open, identity)
         except GatewaySignInRefused:
@@ -1116,7 +1116,7 @@ class LakeSpaceEngine:
     def adopt_authenticated(
         self, principal: str, reader: _asyncio.StreamReader, writer: _asyncio.StreamWriter
     ) -> LakeSpaceSession:
-        raise StarRocksError(
+        raise EngineQueryError(
             "The MySQL proxy reaches LakeSpace over Flight SQL from the W5 cutover"
         )
 
@@ -1153,7 +1153,7 @@ class LakeSpaceEngine:
                     or caller.principal != context.username or caller.active_role != context.role
                     or caller.session_id != context.session_id
                     or caller.security_context_version != context.security_context_version):
-                raise StarRocksError("The held catalog session does not match the caller")
+                raise EngineQueryError("The held catalog session does not match the caller")
             yield held
             return
         async with self.connect_as_caller(context.username, "") as session:

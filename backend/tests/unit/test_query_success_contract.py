@@ -30,7 +30,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.exceptions import StarRocksError, register_exception_handlers
+from app.core.exceptions import EngineQueryError, register_exception_handlers
 from app.modules.query.repository import QueryResult
 from tests.unit.single_engine import starrocks_path
 
@@ -60,13 +60,13 @@ class FakeEngine:
 
     Returns what the real repository returns for a ``SELECT`` (columns + rows)
     and for DML (no ``description`` -> no columns, no rows, ``affected_rows``
-    from ``rowcount``), and raises ``StarRocksError`` for a statement the engine
+    from ``rowcount``), and raises ``EngineQueryError`` for a statement the engine
     would reject — exactly as ``repository.execute_as_user`` does.
     """
 
     def __init__(self):
         self.calls: list[str] = []
-        self.fail_with: StarRocksError | None = None
+        self.fail_with: EngineQueryError | None = None
 
     async def execute_as_user(self, sql, **kwargs):
         self.calls.append(sql)
@@ -139,7 +139,7 @@ class TestFailureIsReportedAsFailure:
     @pytest.mark.requires_gateway
     def test_failed_statement_is_marked_with_its_own_reason(self, execute_client):
         client, engine = execute_client
-        engine.fail_with = StarRocksError("SQL error: Unknown table 'no_such_table_zzz'")
+        engine.fail_with = EngineQueryError("SQL error: Unknown table 'no_such_table_zzz'")
 
         payload = client.post(EXECUTE_ENDPOINT, json={"sql": BAD_SQL}).json()
 
@@ -152,7 +152,7 @@ class TestFailureIsReportedAsFailure:
     @starrocks_path
     def test_connection_error_reports_success_false(self, execute_client):
         client, engine = execute_client
-        engine.fail_with = StarRocksError("Connection error: gone away")
+        engine.fail_with = EngineQueryError("Connection error: gone away")
 
         payload = client.post(EXECUTE_ENDPOINT, json={"sql": SELECT_SQL}).json()
 
@@ -184,7 +184,7 @@ class TestMultiStatementIsScoredPerStatement:
         async def execute_as_user(sql, **kwargs):
             engine.calls.append(sql)
             if "no_such_table" in sql:
-                raise StarRocksError("SQL error: Unknown table 'no_such_table_zzz'")
+                raise EngineQueryError("SQL error: Unknown table 'no_such_table_zzz'")
             return QueryResult(columns=["x"], rows=[[1]], row_count=1, executed_sql=sql)
 
         engine.execute_as_user = execute_as_user
@@ -263,7 +263,7 @@ class TestFieldSemantics:
     @starrocks_path
     def test_success_is_always_a_bool(self, execute_client):
         client, engine = execute_client
-        engine.fail_with = StarRocksError("SQL error: boom")
+        engine.fail_with = EngineQueryError("SQL error: boom")
         failed = client.post(EXECUTE_ENDPOINT, json={"sql": BAD_SQL}).json()
         engine.fail_with = None
         ok = client.post(EXECUTE_ENDPOINT, json={"sql": SELECT_SQL}).json()
@@ -276,7 +276,7 @@ class TestFieldSemantics:
     def test_response_keeps_the_fields_the_frontend_reads(self, execute_client):
         """``success`` etc. stay present — the frontend renders this payload."""
         client, engine = execute_client
-        engine.fail_with = StarRocksError("SQL error: boom")
+        engine.fail_with = EngineQueryError("SQL error: boom")
 
         result = client.post(EXECUTE_ENDPOINT, json={"sql": BAD_SQL}).json()[0]
 
@@ -311,7 +311,7 @@ class TestEngineFailureCannotBeLaunderedIntoSuccess:
     )
     def test_error_message_never_yields_success_true(self, execute_client, message):
         client, engine = execute_client
-        engine.fail_with = StarRocksError(message)
+        engine.fail_with = EngineQueryError(message)
 
         payload = client.post(EXECUTE_ENDPOINT, json={"sql": BAD_SQL}).json()
 

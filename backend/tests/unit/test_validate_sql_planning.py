@@ -94,11 +94,11 @@ async def test_a_slow_catalog_means_not_verified_rather_than_wrong(monkeypatch):
 async def test_an_engine_refusal_raised_by_the_query_service_is_the_result(
     monkeypatch, code, message, verified, reason
 ):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
 
     outcome, _ = await _check(
         monkeypatch, "SELECT town FROM outlets",
-        raises=StarRocksError(message, engine_code=code),
+        raises=EngineQueryError(message, engine_code=code),
     )
     assert outcome.data["objects_verified"] is verified
     assert outcome.data["valid"] is (reason is None)

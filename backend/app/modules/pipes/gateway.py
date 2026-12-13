@@ -23,7 +23,7 @@ from app.modules.access_control.security_context import SecurityContext
 DEFAULT_SCHEMA = "public"
 #: The app's pipe properties the gateway has no equivalent for: a LakeSpace
 #: pipe looks for new files every minute and loads each file once.
-STARROCKS_PROPERTIES = ("poll_interval", "batch_size", "batch_files")
+RETIRED_PIPE_PROPERTIES = ("poll_interval", "batch_size", "batch_files")
 _COPY_LOAD = re.compile(r"COPY\s+INTO\s", re.IGNORECASE)
 
 
@@ -148,7 +148,7 @@ async def get_pipe(
 
 
 async def create_pipe(body: Any, **caller: Any) -> dict:
-    given = [f for f in STARROCKS_PROPERTIES if f in body.model_fields_set]
+    given = [f for f in RETIRED_PIPE_PROPERTIES if f in body.model_fields_set]
     if given:
         raise GatewayPipeError(
             f"{', '.join(given)} are StarRocks pipe properties; a LakeSpace pipe looks "

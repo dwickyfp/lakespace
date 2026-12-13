@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from pydantic import SecretStr
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.metadata_scope import acting_as
 from app.core.security import encrypt_password
 from app.modules.access_control.security_context import SecurityContext
@@ -438,7 +438,7 @@ async def test_a_role_the_principal_lacks_never_opens_a_session(
 ) -> None:
     # alice's session claims a role she is not granted: the gateway refuses
     # the assertion itself, before any statement.
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         await _run(_studio_user("alice", "reader"), "SELECT name FROM lakespace.public.emp")
     assert lakespace.opened == [("alice", "reader", 3)]
     logged = gateway_audit.read_text()
@@ -664,7 +664,7 @@ async def test_a_request_session_is_the_callers_own_gateway_session(lakespace) -
             await cursor.execute("SELECT name, salary FROM lakespace.public.emp ORDER BY name")
             assert await cursor.fetchall() == [("ana", None), ("bo", None)]
     bob = _studio_user("bob", "reader")
-    with pytest.raises(StarRocksError) as refused:
+    with pytest.raises(EngineQueryError) as refused:
         async for session in get_user_connection(bob):
             async with session.cursor() as cursor:
                 await cursor.execute("SELECT name FROM lakespace.public.emp")
@@ -706,7 +706,7 @@ async def test_monitoring_reads_the_gateway_as_the_caller(lakespace, audited) ->
 
     # Running statements come from SHOW QUERIES on the caller's own session.
     # This gateway keeps no query records, so it answers that itself.
-    with pytest.raises(StarRocksError, match="keeps no query records"):
+    with pytest.raises(EngineQueryError, match="keeps no query records"):
         await monitoring_service.get_active_queries(actor=alice)
     assert lakespace.opened[-1] == ("alice", "analyst", 3)
     # A malformed query ID is refused before any session opens.
@@ -845,11 +845,11 @@ async def test_ml_reads_the_callers_rows_on_the_gateway(lakespace) -> None:
 
 
 async def test_an_ml_read_without_a_grant_is_refused_on_the_gateway(lakespace) -> None:
-    with pytest.raises(StarRocksError) as refused:
+    with pytest.raises(EngineQueryError) as refused:
         await _ml_rows("SELECT name FROM lakespace.public.emp", _ml_caller("bob", "reader"))
     assert "LAKESPACE_PERMISSION_DENIED" in str(refused.value)
     # A role the principal lacks is refused at sign-in, before any statement.
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         await _ml_rows("SELECT name FROM lakespace.public.emp", _ml_caller("alice", "reader"))
     assert lakespace.opened == [("bob", "reader", 3), ("alice", "reader", 3)]
 
@@ -872,7 +872,7 @@ async def test_the_task_worker_without_impersonate_never_acts_as_the_owner(
 ) -> None:
     from app.sql_frontend.engine.port import ActingAs
 
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with lakespace.connect_as_service_principal(
             "task_worker", "", purpose="task_worker_impersonation", role="reader",
             acting_as=ActingAs("alice", "analyst", "task:7"),
@@ -891,7 +891,7 @@ async def test_a_feature_view_build_reaches_the_owner_check_and_is_audited(
     # The gateway accepts the scheduled build's work reference and checks
     # IMPERSONATE on the owner, which no role holds here; it names the view.
     view = "0f8e7d6c-5b4a-3928-1706-f5e4d3c2b1a0"
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with lakespace.connect_as_service_principal(
             "task_worker", "", purpose="task_worker_impersonation", role="reader",
             acting_as=ActingAs("alice", "analyst", f"feature_view:{view}"),
@@ -1197,7 +1197,7 @@ async def test_an_ai_function_turned_off_is_refused_with_the_reason(
 
     ai_app["refusal"] = engine_api.PROVIDER_OFF
     # The gateway repeats the app's own reason; the SQL caller sees why.
-    with pytest.raises(StarRocksError, match="provider is turned off"):
+    with pytest.raises(EngineQueryError, match="provider is turned off"):
         await _run(_studio_user(), "SELECT AI_SENTIMENT(name) AS s FROM lakespace.public.emp")
     assert ai_app["prompts"] == []
     [event] = ai_app["audits"]

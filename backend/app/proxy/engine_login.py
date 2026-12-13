@@ -25,7 +25,7 @@ import ssl
 from typing import TYPE_CHECKING
 
 from app.core.config import settings
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.metadata_db import MetadataOutcomeUnknown, MetadataUnavailable
 from app.core.metadata_runtime import metadata_db
 from app.modules.access_control.role_activation import RoleActivationError
@@ -164,7 +164,7 @@ async def open_engine_session(
         raise LoginRefused(
             ER_ACCESS_DENIED_ERROR, "The data engine did not accept this role for this user"
         ) from None
-    except StarRocksError:
+    except EngineQueryError:
         logger.warning("Proxy sign-in failed: engine unavailable")
         raise LoginRefused(ER_ACCESS_DENIED_ERROR, UNAVAILABLE) from None
     # The client's open transaction lives in this session: never renew it under
@@ -202,7 +202,7 @@ async def open_token_session(
         raise LoginRefused(
             ER_ACCESS_DENIED_ERROR, "The data engine did not accept this role for this user"
         ) from None
-    except StarRocksError:
+    except EngineQueryError:
         logger.warning("Proxy token login failed: engine unavailable")
         raise LoginRefused(ER_ACCESS_DENIED_ERROR, UNAVAILABLE) from None
     session.pin_to_client()

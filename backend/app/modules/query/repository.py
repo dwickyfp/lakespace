@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.common.sql_guard import redact_sql_credentials
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.query.provenance import current_dataset_query
 from app.sql_frontend.parameters import BoundParameters
 
@@ -82,7 +82,7 @@ class QueryResult:
 
     The failure sites set it explicitly:
 
-    - repository execution errors — raised as ``StarRocksError``, so no result
+    - repository execution errors — raised as ``EngineQueryError``, so no result
       object reaches the caller;
     - ``execute_statements`` — the statement that raised becomes
       ``error=str(exc)``;
@@ -174,7 +174,7 @@ def _runs_its_own_statements(session: Any) -> bool:
 
 def _require_engine_session(session: Any) -> None:
     if not _runs_its_own_statements(session):
-        raise StarRocksError("This session cannot run statements on the LakeSpace engine")
+        raise EngineQueryError("This session cannot run statements on the LakeSpace engine")
 
 
 def _worker_session(connected: Any, username: str) -> bool:
@@ -214,16 +214,16 @@ class QueryRepository:
         database during connection setup would reject an authorized query.
         """
         if not role:
-            raise StarRocksError("User-data execution requires exactly one explicit active role")
+            raise EngineQueryError("User-data execution requires exactly one explicit active role")
         # A client's connection carries its own session state, so private dataset
         # SQL and bound values never run on it. The one exception is the task
         # worker's delegated session: opened for a single scheduled run, as
         # exactly this account and role, and shared with no client.
         client_socket = connected is not None and not _worker_session(connected, username)
         if parameters is not None and client_socket:
-            raise StarRocksError("Bound queries require a managed session")
+            raise EngineQueryError("Bound queries require a managed session")
         if current_dataset_query() is not None and client_socket:
-            raise StarRocksError("Dataset queries require a managed session")
+            raise EngineQueryError("Dataset queries require a managed session")
         if connected is not None:
             # Suspend before touching the shared socket. Planning first drives
             # its coroutine without an event loop and abandons it at the first

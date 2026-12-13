@@ -21,7 +21,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 
 if TYPE_CHECKING:
     from app.modules.access_control.security_context import SecurityContext
@@ -174,7 +174,7 @@ async def statement_statistics(
                     result = await session.execute(
                         f"DESCRIBE QUERY '{query_id}'", role=actor.active_role
                     )
-                except StarRocksError as exc:
+                except EngineQueryError as exc:
                     logger.info("No statistics for query %s: %s", query_id, type(exc).__name__)
                     continue
                 if result.rows:
@@ -196,7 +196,7 @@ async def cancel_query(actor: SecurityContext, query_id: str) -> bool:
     try:
         async with _session(actor) as session:
             await session.execute(f"CANCEL QUERY '{query_id}'", role=actor.active_role)
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to cancel query %s: %s", query_id, type(exc).__name__)
         return False
     return True
@@ -293,7 +293,7 @@ async def metrics_summary(actor: SecurityContext) -> dict:
     try:
         async with _session(actor) as session:
             text = await session.gateway_metrics()
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to read gateway metrics: %s", type(exc).__name__)
         return {}
     return summarize(text)
@@ -605,7 +605,7 @@ async def cpu_times(actor: SecurityContext) -> dict[str, int]:
     try:
         async with _session(actor) as session:
             result = await session.execute("SHOW QUERIES", role=actor.active_role)
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to read query CPU times: %s", type(exc).__name__)
         return {}
     times: dict[str, int] = {}

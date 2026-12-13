@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.core.exceptions import LakeSpaceException, StarRocksError
+from app.core.exceptions import EngineQueryError, LakeSpaceException
 from app.modules.query.admission import QueryAdmission
 from app.modules.query.repository import QueryResult
 from app.modules.viz import dataset_service as module
@@ -197,7 +197,7 @@ def _clean(*texts: str) -> None:
 
 @starrocks_path_in_part
 @pytest.mark.parametrize("failure", [
-    StarRocksError(f"Access denied near: {SECRET_SQL}"),
+    EngineQueryError(f"Access denied near: {SECRET_SQL}"),
     RuntimeError(f"engine crashed while running {SECRET_SQL}"),
 ])
 async def test_engine_failure_on_secret_sql_is_redacted(setup, caplog, failure):  # noqa: F811
@@ -206,12 +206,12 @@ async def test_engine_failure_on_secret_sql_is_redacted(setup, caplog, failure):
     caplog.set_level(logging.DEBUG)
     with pytest.raises(Exception) as error:  # noqa: PT011 - both shapes are checked below
         await setup.service.inspect(setup.user, request)
-    if isinstance(failure, StarRocksError):
+    if isinstance(failure, EngineQueryError):
         assert isinstance(error.value, LakeSpaceException) and error.value.status_code == 403
         _clean(str(error.value), repr(error.value))
     audit = document_service.write_audit_log
     _clean(caplog.text, repr(audit.call_args_list))
-    if isinstance(failure, StarRocksError):
+    if isinstance(failure, EngineQueryError):
         assert audit.call_args.kwargs["decision"] == "DENY"
         assert set(audit.call_args.kwargs) >= {"object_name", "user_name", "status"}
 
@@ -301,7 +301,7 @@ async def test_a_denied_drill_detail_is_refused_without_rows(query_setup, partia
             sink = kwargs["row_sink"]
             await sink.begin(["d0", "m0"], ())
             await sink.rows([[1, Decimal("10.50")]])
-        raise StarRocksError("Access denied; SELECT on column orders.amount is not granted")
+        raise EngineQueryError("Access denied; SELECT on column orders.amount is not granted")
 
     case.execute.side_effect = execute
     with pytest.raises(LakeSpaceException) as error:

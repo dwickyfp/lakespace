@@ -80,11 +80,11 @@ async def test_on_the_gateway_another_role_is_refused_not_switched(monkeypatch):
 async def test_on_the_gateway_an_unreachable_listing_is_an_error_not_an_empty_tree(
     monkeypatch,
 ):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.objects.service import ObjectService
 
     _on_gateway(monkeypatch, _Caller([], unreachable=True))
-    with pytest.raises(StarRocksError) as failed:
+    with pytest.raises(EngineQueryError) as failed:
         await ObjectService().browse_tree(username="alice", encrypted_password="", user=USER)
     assert failed.value.status_code == 503
 

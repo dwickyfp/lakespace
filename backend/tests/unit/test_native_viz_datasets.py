@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.core.exceptions import LakeSpaceException, StarRocksError
+from app.core.exceptions import EngineQueryError, LakeSpaceException
 from app.core.metadata_db import MetadataConflict, MetadataPermissionDenied
 from app.modules.query.admission import QueryAdmission
 from app.modules.query.repository import QueryResult
@@ -206,7 +206,7 @@ async def test_preview_role_switch_while_reading_discards_rows(preview_setup):
 @starrocks_dataset_path
 async def test_preview_engine_failure_is_redacted(preview_setup):
     case = preview_setup
-    case.execute.side_effect = StarRocksError("private-engine-marker")
+    case.execute.side_effect = EngineQueryError("private-engine-marker")
     with pytest.raises(LakeSpaceException) as error:
         await case.service.preview(case.user, case.document.dataset_id, case.request)
     assert error.value.status_code == 403
@@ -215,9 +215,9 @@ async def test_preview_engine_failure_is_redacted(preview_setup):
 
 @starrocks_dataset_path
 @pytest.mark.parametrize("failure", [
-    StarRocksError("Connection error: (2003, \"Can't connect\")"),
-    StarRocksError("SQL error: (1203) too many connections", engine_code=1203),
-    StarRocksError("SQL error: (1040) too many connections", engine_code=1040),
+    EngineQueryError("Connection error: (2003, \"Can't connect\")"),
+    EngineQueryError("SQL error: (1203) too many connections", engine_code=1203),
+    EngineQueryError("SQL error: (1040) too many connections", engine_code=1040),
 ])
 async def test_an_unreachable_engine_is_unavailable_not_a_refusal(preview_setup, failure):
     """An engine that is down or full answers 503, so nobody is told they lack access."""
@@ -233,7 +233,7 @@ async def test_an_unreachable_engine_is_unavailable_not_a_refusal(preview_setup,
 @starrocks_dataset_path
 async def test_an_engine_refusal_stays_a_refusal(preview_setup):
     case = preview_setup
-    case.execute.side_effect = StarRocksError("SQL error: (1142) denied", engine_code=1142)
+    case.execute.side_effect = EngineQueryError("SQL error: (1142) denied", engine_code=1142)
     with pytest.raises(LakeSpaceException) as error:
         await case.service.preview(case.user, case.document.dataset_id, case.request)
     assert error.value.status_code == 403
@@ -455,7 +455,7 @@ async def test_replacement_or_schema_change_during_query_is_stale(
 async def test_catalog_reflection_does_not_substitute_for_select_permission(
     setup, inspection_request
 ):
-    setup.execute.side_effect = StarRocksError("private-engine-error-marker")
+    setup.execute.side_effect = EngineQueryError("private-engine-error-marker")
     with pytest.raises(LakeSpaceException) as error:
         await setup.service.inspect(setup.user, inspection_request)
     assert error.value.status_code == 403

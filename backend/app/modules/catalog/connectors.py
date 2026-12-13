@@ -75,7 +75,7 @@ class LakehouseConnector:
         return f"DROP CATALOG {safe_catalog_name(name)}"
 
 
-class StarRocksNativeConnector:
+class InternalCatalogConnector:
     """The engine's internal catalog: synced like any other, never changed here."""
 
     catalog_type = "internal"
@@ -132,7 +132,7 @@ class LinkedDatabaseConnector(JdbcConnector):
 
 
 _ALL: list[CatalogConnector] = [
-    StarRocksNativeConnector(),
+    InternalCatalogConnector(),
     LinkedDatabaseConnector("postgres"),
     *(JdbcConnector(source_type) for source_type, source in SOURCES.items()
       if source_type not in ("iceberg", "postgres")),

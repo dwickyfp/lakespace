@@ -59,7 +59,7 @@ class SetupRequiredError(LakeSpaceException):
         super().__init__(message, status_code=200)  # 200 with SETUP_REQUIRED status
 
 
-class StarRocksError(LakeSpaceException):
+class EngineQueryError(LakeSpaceException):
     """Engine query execution error.
 
     ``engine_code`` is the MySQL-protocol error number the engine returned, when

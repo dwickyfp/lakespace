@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.pipes.gateway import GatewayPipeError
 from app.modules.pipes.service import PipeService
@@ -89,7 +89,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError(
+            raise EngineQueryError(
                 "SQL error: 'aws.s3.access_key'='AKIA1', 'aws.s3.secret_key'='s3cr3t' "
                 "refused (LAKESPACE_PERMISSION_DENIED)"
             )

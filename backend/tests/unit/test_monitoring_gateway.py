@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pyarrow.flight as flight
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.monitoring import gateway as monitoring_gateway
 from app.modules.monitoring.service import monitoring_service
@@ -73,7 +73,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError("SQL error: refused (LAKESPACE_PERMISSION_DENIED)")
+            raise EngineQueryError("SQL error: refused (LAKESPACE_PERMISSION_DENIED)")
         result = QueryResult(executed_sql=sql)
         if sql.startswith("SHOW TASK RUNS"):
             result.columns = RUN_COLUMNS
@@ -99,7 +99,7 @@ class Session:
 
     async def gateway_metrics(self) -> str:
         if self.engine.refuse:
-            raise StarRocksError("SQL error: only accountadmin reads the gateway's metrics")
+            raise EngineQueryError("SQL error: only accountadmin reads the gateway's metrics")
         return EXPOSITION
 
 
@@ -318,7 +318,7 @@ async def test_tasks_come_from_the_callers_show_tasks(engine) -> None:
 
 async def test_a_refused_task_run_listing_is_an_error(engine) -> None:
     engine.refuse = True
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await monitoring_service.get_task_runs(actor=ADMIN, limit=50, offset=0)
 
 

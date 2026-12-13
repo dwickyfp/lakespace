@@ -185,7 +185,7 @@ export interface NodeRunResponse {
   attempt: number;
   state: TaskRunState;
   delegated: boolean;
-  starrocks_query_id: string | null;
+  engine_query_id: string | null;
   error_message: string | null;
   /** What a script or Python node reported (printed output, statement summary). */
   output?: string | null;

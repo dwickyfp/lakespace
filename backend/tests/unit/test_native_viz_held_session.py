@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from app.core.exceptions import SessionExpiredError, StarRocksError
+from app.core.exceptions import EngineQueryError, SessionExpiredError
 from app.core.security import encrypt_password
 from app.modules.query.service import delegated_connection, delegated_connection_for
 from app.modules.viz import dataset_service
@@ -100,7 +100,7 @@ async def test_an_unavailable_gateway_is_not_a_refusal(identity_engine):
     from app.sql_frontend.engine.lakespace import _engine_error
 
     identity_engine.fail = _engine_error(GatewayFailure("failed to connect", unreachable=True))
-    with pytest.raises(StarRocksError) as raised:
+    with pytest.raises(EngineQueryError) as raised:
         async with dataset_service.held_engine_session(gateway_user()):
             pass
     assert raised.value.engine_unavailable

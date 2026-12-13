@@ -1030,7 +1030,7 @@ def _node_run_response(node: dict[str, Any]) -> schemas.NodeRunResponse:
         attempt=int(node.get("attempt") or 1),
         state=_narrow(node.get("state"), _TASK_RUN_STATES, "pending"),
         delegated=bool(node.get("delegated", True)),
-        starrocks_query_id=node.get("starrocks_query_id"),
+        engine_query_id=node.get("engine_query_id"),
         # Redacted with the worker's helper: an engine error can echo a rewritten
         # `@stage` statement, credentials included.
         error_message=redact_sql_credentials(str(error)) if error else None,

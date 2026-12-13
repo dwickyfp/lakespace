@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.serialization import (
 from pydantic import SecretStr
 
 from app.core.config import settings
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.redis import session_store
 from app.modules.access_control import data_tokens
 from app.modules.access_control.run_delegation import (
@@ -298,7 +298,7 @@ async def test_a_scheduled_run_proves_the_owner_on_the_gateway_first(
 @pytest.mark.parametrize(
     ("failure", "message"),
     [(EngineIdentityRefused(), "cannot run it as role"),
-     (StarRocksError("gateway unreachable"), "unavailable")],
+     (EngineQueryError("gateway unreachable"), "unavailable")],
 )
 async def test_a_run_the_gateway_does_not_accept_never_gets_a_session(
     redis, key, engine, failure, message  # noqa: F811

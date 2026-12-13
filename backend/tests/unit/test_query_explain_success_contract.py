@@ -21,7 +21,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.exceptions import StarRocksError, register_exception_handlers
+from app.core.exceptions import EngineQueryError, register_exception_handlers
 from app.modules.query.repository import QueryResult
 from tests.unit.single_engine import starrocks_path
 
@@ -53,12 +53,12 @@ class FakeEngine:
 
     ``explain`` prefixes the translated statement with ``EXPLAIN`` and returns
     the plan the engine produces. A statement the engine would reject raises
-    ``StarRocksError`` exactly as ``repository.execute_as_user`` does.
+    ``EngineQueryError`` exactly as ``repository.execute_as_user`` does.
     """
 
     def __init__(self):
         self.calls: list[str] = []
-        self.fail_with: StarRocksError | None = None
+        self.fail_with: EngineQueryError | None = None
 
     async def execute_as_user(self, sql, **kwargs):
         self.calls.append(sql)

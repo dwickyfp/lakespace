@@ -17,7 +17,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.policy_store import Snapshot, StoreGrant
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.users import lakespace_roles
@@ -182,17 +182,17 @@ async def test_engine_refusals_and_accountadmin(engine) -> None:
     with pytest.raises(PermissionError):
         await admin.change_privilege(ACTOR, "ACCOUNTADMIN", change(scope="SYSTEM"), grant=False)
     assert engine.callers == []
-    engine.fail = StarRocksError(
+    engine.fail = EngineQueryError(
         "SQL error: the active role cannot change these privileges "
         "(LAKESPACE_PERMISSION_DENIED, SQLSTATE 42501)")
     with pytest.raises(PermissionError):
         await admin.change_privilege(ACTOR, "analyst", change(scope="SYSTEM"), grant=True)
-    engine.fail = StarRocksError("SQL error: table does not exist (LAKESPACE_OBJECT_NOT_FOUND)")
+    engine.fail = EngineQueryError("SQL error: table does not exist (LAKESPACE_OBJECT_NOT_FOUND)")
     with pytest.raises(RoleAdminError):
         await admin.privileges(ACTOR, "analyst")
-    unavailable = StarRocksError("SQL error: gateway unreachable", overloaded=True)
+    unavailable = EngineQueryError("SQL error: gateway unreachable", overloaded=True)
     engine.fail = unavailable
-    with pytest.raises(StarRocksError) as kept:
+    with pytest.raises(EngineQueryError) as kept:
         await admin.privileges(ACTOR, "analyst")
     assert kept.value is unavailable
     assert lakespace_roles._PROTECTED == "accountadmin"

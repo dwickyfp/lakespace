@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi import HTTPException
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.query.repository import QueryResult
 from app.modules.streams import gateway, router
@@ -86,7 +86,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError(self.engine.refuse)
+            raise EngineQueryError(self.engine.refuse)
         result = QueryResult(executed_sql=sql)
         result.columns = COLUMNS
         result.rows = self.engine.streams

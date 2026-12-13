@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from app.common.identifiers import InvalidIdentifierError
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.functions import gateway, router
 from app.modules.functions.gateway import GatewayFunctionError
@@ -51,7 +51,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError("CREATE FUNCTION refused (LAKESPACE_PERMISSION_DENIED)")
+            raise EngineQueryError("CREATE FUNCTION refused (LAKESPACE_PERMISSION_DENIED)")
         result = QueryResult(executed_sql=sql)
         if sql.startswith("SHOW USER FUNCTIONS"):
             result.columns = COLUMNS

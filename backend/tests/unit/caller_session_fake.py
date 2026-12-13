@@ -183,7 +183,7 @@ class FakeCallerSession:
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, sessions: CallerSessions) -> None:
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.access_control.security_context import SecurityContext
     from app.sql_frontend.engine.lakespace import LakeSpaceEngine, LakeSpaceSession
 
@@ -198,7 +198,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, sessions: CallerSessions) -> None:
             or identity.principal_type != "USER"
             or identity.principal != username
         ):
-            raise StarRocksError("User-data execution requires the caller's security context")
+            raise EngineQueryError("User-data execution requires the caller's security context")
         analyser: LakeSpaceSession = await asyncio.to_thread(
             engine._open, SecurityContext(principal=CALLER, active_role=CALLER_ROLE),
         )

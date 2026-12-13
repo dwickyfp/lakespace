@@ -146,10 +146,10 @@ async def test_query_service_preserves_actor_and_separates_parameters_from_telem
 
 
 async def test_repository_cannot_bind_inputs_on_a_borrowed_session():
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.repository import QueryRepository
 
-    with pytest.raises(StarRocksError, match="managed session"):
+    with pytest.raises(EngineQueryError, match="managed session"):
         await QueryRepository().execute_as_user(
             "SELECT :value AS n", "alice", "", role="analyst", connected=object(),
             parameters=bound("private"),

@@ -354,7 +354,7 @@ class TaskMetadataRepository:
         await self._bound()
         row = await self._one(
             "UPDATE lakespace_meta.config_task_runs SET state=%s,"
-            "starrocks_query_id=coalesce(%s,starrocks_query_id),"
+            "engine_query_id=coalesce(%s,engine_query_id),"
             "error_message=coalesce(%s,error_message),output=coalesce(%s,output) "
             "WHERE id=%s AND state='running' AND lease_generation=%s RETURNING id",
             (to_state, query_id, error_message, output, run_id, _generation(generation)),
@@ -402,7 +402,7 @@ class TaskMetadataRepository:
         await self._bound()
         row = await self._one(
             "UPDATE lakespace_meta.config_task_runs SET state=%s,"
-            "starrocks_query_id=coalesce(%s,starrocks_query_id),"
+            "engine_query_id=coalesce(%s,engine_query_id),"
             "error_message=coalesce(%s,error_message) WHERE id=%s "
             "AND state='abandoned' AND lease_generation=%s RETURNING id",
             (to_state, query_id, error_message, run_id, _generation(generation)),
@@ -685,7 +685,7 @@ class TaskMetadataRepository:
         await self._bound()
         row = await self._one(
             "UPDATE lakespace_meta.config_task_runs SET state='abandoned',"
-            "starrocks_query_id=coalesce(%s,starrocks_query_id),"
+            "engine_query_id=coalesce(%s,engine_query_id),"
             "error_message=coalesce(%s,error_message) WHERE id=%s "
             "AND state='running' AND lease_generation=%s RETURNING id",
             (query_id, error_message, run_id, _generation(generation)),

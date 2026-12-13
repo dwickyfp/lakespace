@@ -201,7 +201,7 @@ def test_the_checker_sees_each_form():
     for allowed in (
         "current_engine().admin('engine_lifecycle').start()",
         '"""Reads settings.STARROCKS_HOST in prose only."""',
-        "STARROCKS_PROPERTIES = ('poll_interval',)",
+        "RETIRED_PIPE_PROPERTIES = ('poll_interval',)",
         "meta.admin('SELECT 1')",
     ):
         assert not violations(ast.parse(allowed)), allowed

@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.ml_engine.service import MLEngineService
 from app.sql_frontend.engine.lakespace import LakeSpaceSession, ModelCreationRefused
 from tests.unit.single_engine import starrocks_path
@@ -116,8 +116,11 @@ async def test_a_refused_role_reads_no_data_and_creates_nothing(service, monkeyp
 
 
 async def test_an_unreachable_gateway_refuses_training_too(service, monkeypatch):
-    _engine(monkeypatch, by_identity=True, refusal=StarRocksError("gateway down", overloaded=True))
-    with pytest.raises(StarRocksError, match="gateway down"):
+    _engine(
+        monkeypatch, by_identity=True,
+        refusal=EngineQueryError("gateway down", overloaded=True),
+    )
+    with pytest.raises(EngineQueryError, match="gateway down"):
         await _train(service)
     service._check_named_columns.assert_not_awaited()
 

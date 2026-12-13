@@ -57,7 +57,7 @@ class FakeRepository(WorkerRepository):
             "task_id": task_id,
             "attempt": 1,
             "state": state,
-            "starrocks_query_id": None,
+            "engine_query_id": None,
             "error_message": None,
             "started_at": started_at,
             "lease_generation": 1,
@@ -76,7 +76,7 @@ class FakeRepository(WorkerRepository):
             return False
         row["state"] = to_state
         if query_id is not None:
-            row["starrocks_query_id"] = query_id
+            row["engine_query_id"] = query_id
         if error_message is not None:
             row["error_message"] = error_message
         return True

@@ -347,14 +347,14 @@ class TestRedactionOfResolvedSecret:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        from app.core.exceptions import StarRocksError, register_exception_handlers
+        from app.core.exceptions import EngineQueryError, register_exception_handlers
 
         app = FastAPI()
         register_exception_handlers(app)
 
         @app.get("/__boom")
         async def _boom():
-            raise StarRocksError(
+            raise EngineQueryError(
                 f"engine rejected FILES('aws.s3.secret_key'='{self.PLACEHOLDER}')"
             )
 

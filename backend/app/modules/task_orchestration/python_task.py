@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.config import settings
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control import data_tokens
 from app.modules.notebooks.runtime import kernel_calls, rpc
 from app.modules.notebooks.runtime.outputs import payload_of, strip_ansi
@@ -268,7 +268,7 @@ async def _granted_run(
             raise NodeExecutionError(
                 f"The task owner {owner!r} cannot run it as role {role!r} on the data engine"
             ) from None
-        except StarRocksError:
+        except EngineQueryError:
             raise NodeExecutionError("The data engine is unavailable") from None
         yield session
     finally:

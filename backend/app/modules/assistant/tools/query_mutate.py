@@ -8,7 +8,7 @@ from typing import Any
 
 from app.common.audit import write_audit_log
 from app.common.sql_guard import redact_sql_credentials, split_sql_statements
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.assistant.schemas import ToolClassification
 from app.modules.assistant.tools import ToolInvocation, ToolOutcome
@@ -177,7 +177,7 @@ async def _read_back(
                 database=context.database, schema=context.schema_name, max_rows=200,
             )
             visible, columns = not result.error, (result.row_count or 0)
-        except StarRocksError as exc:
+        except EngineQueryError as exc:
             # The engine answered: the object is not there for this role. With
             # no engine code the connection failed, so nothing is known.
             visible, columns = (False if exc.engine_code is not None else None), 0
