@@ -1001,6 +1001,9 @@ def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, l
         run(f"USE bench_lake.{schema}")
         tracks["starrocks_iceberg"] = run_track(run, "starrocks_iceberg", f"bench_lake.{schema}",
                                                 queries, answers, positions, args.warm, raw)
+        # The session still points at bench_lake: switch to the internal
+        # catalog, or the database would be a namespace in the gateway's Polaris.
+        run("SET CATALOG default_catalog")
         run("CREATE DATABASE bench_native")
         run("USE default_catalog.bench_native")
         for table in TABLES:
