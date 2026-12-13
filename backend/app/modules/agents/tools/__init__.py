@@ -5,10 +5,10 @@ non-negotiables:
 
 * delegate-first — they run on the requesting user's connection via
   ``query_service``, never on a service identity;
-* in-process — never open a socket to StarRocks;
+* in-process — never open a socket of their own;
 * credential-free — no tool holds or emits a secret;
 * bounded — a row cap and a preview cap apply before context grows.
 
-``semantic_query`` and ``semantic_search`` are read-only. ``data_to_chart`` is a
+``semantic_query`` is read-only. ``data_to_chart`` is a
 pure transform over data already fetched in the turn.
 """

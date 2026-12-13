@@ -100,20 +100,6 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
             "required": ["question"],
         },
     ),
-    "semantic_search": (
-        "Resolve entity literals or discover semantic metadata through indexed text. "
-        "Use it for names such as products or customers, not for aggregating metrics. "
-        "Returns matching canonical values and citations; results are not metric totals.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Keywords to search for."},
-                "column": {"type": "string", "description": "The indexed text column."},
-                "mode": {"type": "string", "enum": ["any", "all"]},
-            },
-            "required": ["query", "column"],
-        },
-    ),
     "ai_search": (
         "Retrieve governed text from a LakeSpace AI Search index with caller permissions.",
         {
@@ -343,7 +329,6 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
 AGENT_BUNDLEABLE_TOOLS = (
     "catalog_search",
     "semantic_query",
-    "semantic_search",
     "ai_search",
     "semantic_view_query",
     "feature_lookup",

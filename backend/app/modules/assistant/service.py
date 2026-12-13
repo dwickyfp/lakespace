@@ -116,7 +116,7 @@ MAX_CALLS_PER_TOOL = 2
 MAX_PARALLEL_TOOLS = 3
 PARALLEL_SAFE_TOOLS = frozenset(
     {"semantic_query", "semantic_view_query", "query_execute", "ai_search",
-     "semantic_search", "feature_lookup", "search_knowledge", "catalog_search",
+     "feature_lookup", "search_knowledge", "catalog_search",
      "web_search"}
 )
 SQL_WRITE_MAX_CALLS = 4
@@ -4581,7 +4581,7 @@ def _effective_required_capabilities(
     for name in route.required_capabilities:
         if (
             not studio
-            and name in {"semantic_query", "semantic_search"}
+            and name == "semantic_query"
             and name not in selected_tools
             and "query_execute" in selected_tools
         ):
@@ -5845,8 +5845,8 @@ def _tool_detail(tool_name: str, outcome: Any) -> str:
     """A visible result summary, excluding skill and readback payloads."""
     if tool_name == "load_skill":
         return ""
-    if tool_name in ("semantic_query", "semantic_search"):
-        # Their summary is the bounded text the model reads back (question,
+    if tool_name == "semantic_query":
+        # Its summary is the bounded text the model reads back (question,
         # statement, rows). The rail already discloses the statement and the
         # result, so the payload would only repeat them under the step.
         return ""

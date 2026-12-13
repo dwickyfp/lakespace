@@ -44,7 +44,7 @@ type SetDraft = <K extends keyof AgentCreateInput>(key: K, value: AgentCreateInp
 
 /** Tools a user agent may bundle; authoring tools stay with Astro. */
 const BUNDLEABLE = new Set([
-  'semantic_query', 'semantic_search', 'data_to_chart', 'dashboard_build', 'diagnose_change',
+  'semantic_query', 'data_to_chart', 'dashboard_build', 'diagnose_change',
   'ml_execute', 'ai_search', 'feature_lookup', 'semantic_view_query', 'web_search', 'knowledge_propose',
 ])
 

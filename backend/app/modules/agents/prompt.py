@@ -243,10 +243,6 @@ _TOOL_DESCRIPTIONS = {
         "semantic_query(question) — answer a business question from a bound "
         "published Semantic View using its metrics and dimensions."
     ),
-    "semantic_search": (
-        "semantic_search(query) — full-text search over indexed text; results "
-        "are filtered, not ranked."
-    ),
     "ai_search": (
         "ai_search(index, query, mode) — retrieve ranked text from a governed "
         "LakeSpace AI Search index as the current user."
