@@ -34,7 +34,7 @@ use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConve
 use datafusion_proto::protobuf;
 use prost::Message;
 
-use super::{context, datetime, flatten, object, sample, semantics, variant};
+use super::{context, datetime, flatten, object, sample, semantics, variant, variant_order};
 
 /// Marks a function definition written by LakeSpace.
 const MAGIC: &[u8] = b"lakespace1";
@@ -46,6 +46,7 @@ fn shippable() -> Vec<ScalarUDF> {
     let mut out: Vec<ScalarUDF> = variant::udfs()
         .into_iter()
         .chain(variant::internal())
+        .chain(variant_order::internal())
         .chain(datetime::udfs())
         .chain(object::udfs())
         .chain(flatten::udfs())

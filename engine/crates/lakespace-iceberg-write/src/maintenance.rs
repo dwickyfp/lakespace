@@ -187,6 +187,9 @@ pub struct Maintenance {
     /// Stream offsets that snapshot expiry keeps; `None` where no stream
     /// can exist (no object catalog).
     pub streams: Option<Arc<dyn StreamOffsets>>,
+    /// The clones sharing a table's data folder, whose files the orphan
+    /// sweep keeps; `None` where no clone can exist (no object catalog).
+    pub shared: Option<Arc<dyn crate::orphan::SharedFiles>>,
 }
 
 fn now_ms() -> i64 {
@@ -371,7 +374,7 @@ impl Maintenance {
             }
             Bound::Orphans(mut o) => {
                 o.dry_run = dry_run;
-                to_json(&remove_orphans(c, &self.pins, table, &o).await?)
+                to_json(&remove_orphans(c, &self.pins, self.shared.as_deref(), table, &o).await?)
             }
             Bound::Deletes(mut o) => {
                 o.dry_run = dry_run;

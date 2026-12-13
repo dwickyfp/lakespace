@@ -396,6 +396,26 @@ path_key     ::= unquoted_identifier | quoted_identifier
 - Bracket access with an integer on an `ARRAY(T)` column returns `T`, with a
   string on a `MAP(VARCHAR, T)` returns `T`, and on a `STRUCT` the dot form
   `s.field` is used instead.
+- Comparing, grouping and sorting variants (NSQL-EXPR-011,
+  `plan/variant_order.rs`). Two encodings of one value are equal: a key
+  order, a metadata dictionary taken from a larger value, and `1`, `1.0` or
+  a 64-bit `1`. `=`, `<>`, `IS [NOT] DISTINCT FROM`, `IN`, `GROUP BY`,
+  `DISTINCT` (also inside an aggregate) and join keys compare
+  `lakespace$variant_key(v)`: the value re-encoded with a dictionary of its
+  own keys and each number in its smallest exact form. A variant compared
+  with a value of another type is read as that type first, as `CAST` reads
+  it, and fails with `LAKESPACE_INVALID_CAST` when it is not one; against a
+  number it is read as `DECIMAL(38, 10)` or `DOUBLE`, so a fraction is never
+  cut. `ORDER BY` a variant sorts by kind (booleans, numbers, text, dates and
+  times, binary, arrays, objects, then JSON `null`), then numbers by value
+  and other values by their JSON text. `<`, `<=`, `>` and `>=` between two
+  variants are `LAKESPACE_TYPE_MISMATCH`; cast both sides.
+- `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`,
+  `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and
+  `IS_BINARY` (NSQL-EXPR-012) tell a variant's kind. `IS_INTEGER` is true
+  for an integer or a decimal without a fraction, `IS_DECIMAL` for any exact
+  number, and `IS_DOUBLE` for any number. `PARSE_JSON` reads a number with a
+  fraction or an exponent as a `DOUBLE`.
 
 ### 3.3 Casts
 

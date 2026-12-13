@@ -42,12 +42,15 @@ pub const INVALID_ALTER: &str = "LAKESPACE_INVALID_ALTER";
 
 #[derive(Debug, Clone)]
 pub enum SchemaChange {
-    /// A new optional column. With `default`, rows written before the
-    /// column existed read it (`initial-default`) and writes that omit the
-    /// column take it (`write-default`); format version 3 only.
+    /// A new column, optional unless `required`. With `default`, rows
+    /// written before the column existed read it (`initial-default`) and
+    /// writes that omit the column take it (`write-default`); format
+    /// version 3 only. A required column needs a default: the rows already
+    /// written have no value of their own.
     AddColumn {
         name: String,
         ty: PrimitiveType,
+        required: bool,
         doc: Option<String>,
         default: Option<Literal>,
         /// A narrower type the writer enforces ([`crate::values`]).
@@ -138,6 +141,7 @@ pub fn evolve_schema(table: &Table, changes: &[SchemaChange]) -> Result<Schema> 
             SchemaChange::AddColumn {
                 name,
                 ty,
+                required,
                 doc,
                 default,
                 declared: _,
@@ -145,7 +149,17 @@ pub fn evolve_schema(table: &Table, changes: &[SchemaChange]) -> Result<Schema> 
                 if fields.iter().any(|f| &f.name == name) {
                     return Err(invalid(format!("column '{name}' already exists")));
                 }
-                let mut f = NestedField::optional(next_id, name, Type::Primitive(ty.clone()));
+                if *required && default.is_none() {
+                    return Err(invalid(format!(
+                        "a NOT NULL column '{name}' needs a DEFAULT for the rows already written"
+                    )));
+                }
+                let ty_ = Type::Primitive(ty.clone());
+                let mut f = if *required {
+                    NestedField::required(next_id, name, ty_)
+                } else {
+                    NestedField::optional(next_id, name, ty_)
+                };
                 f.doc = doc.clone();
                 if let Some(value) = default {
                     if md.format_version() < FormatVersion::V3 {

@@ -36,7 +36,18 @@ impl LakeSpaceSession {
         params: &Parameters,
     ) -> Result<()> {
         match ddl::plan_create(c).map_err(|e| e.at(stmt.position))? {
-            ddl::CreatePlan::Table(planned) => self.run_table_ddl(&c.name, planned).await,
+            ddl::CreatePlan::Table(mut planned) => {
+                if let (crate::ast::CreateBody::Table(t), ddl::Planned::Create { definition, .. }) =
+                    (&c.body, &mut planned)
+                {
+                    for (column, new) in t.columns.iter().zip(definition.columns.iter_mut()) {
+                        if let Some(default) = &column.default {
+                            new.default = self.constant_default(default, &column.data_type).await?;
+                        }
+                    }
+                }
+                self.run_table_ddl(&c.name, planned).await
+            }
             ddl::CreatePlan::As(create) => {
                 self.create_table_as(stmt, &c.name, create, params).await
             }

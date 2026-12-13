@@ -17,6 +17,7 @@
 
 pub mod ai_functions;
 mod asof;
+mod clones;
 pub mod cluster;
 pub mod connections;
 mod context;
@@ -74,6 +75,7 @@ pub mod txn_changes;
 pub mod types;
 mod unload;
 mod variant;
+mod variant_order;
 pub mod views;
 
 use std::collections::BTreeMap;
@@ -1685,6 +1687,12 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
+            Statement::Create(c) if clones::clone_of(&c.body).is_some() => {
+                Box::pin(self.create_clone(c, params))
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(Output::Done)
+            }
             Statement::Create(c)
                 if matches!(
                     c.body,
@@ -2498,6 +2506,9 @@ impl LakeSpaceSession {
         )
         .await?;
         self.refuse_moving_a_policy(&reference, &a.action)?;
+        if let crate::ast::AlterAction::RenameTo(to) = &a.action {
+            return self.rename_table(&reference, to).await;
+        }
         let current = match &a.action {
             crate::ast::AlterAction::Table(crate::ast::TableAction::AlterColumn {
                 name,
@@ -2535,6 +2546,9 @@ impl LakeSpaceSession {
             && let Some(default) = &column.default
         {
             added.default = self.constant_default(default, &column.data_type).await?;
+            if !added.nullable && added.default.is_none() {
+                return Err(ddl::not_null_without_default());
+            }
         }
         self.run_table_ddl(&a.name, planned).await
     }
@@ -2545,7 +2559,7 @@ impl LakeSpaceSession {
     /// (`random()`, `now()`) is `LAKESPACE_FEATURE_UNSUPPORTED`: every row written
     /// before the column existed reads this one value. `DEFAULT NULL` is no
     /// default.
-    async fn constant_default(
+    pub(super) async fn constant_default(
         &self,
         e: &sqlparser::ast::Expr,
         ty: &crate::types::LakeSpaceType,
@@ -3008,6 +3022,12 @@ impl LakeSpaceSession {
     /// `UNDROP TABLE t [RENAME TO u]`, after a `CREATE` privilege check on
     /// the schema it restores into.
     async fn undrop(&self, u: &crate::ast::Undrop) -> Result<()> {
+        if u.kind == crate::ast::ObjectKind::Schema {
+            return Box::pin(self.undrop_schema(u)).await;
+        }
+        if u.kind == crate::ast::ObjectKind::Database {
+            return Box::pin(self.undrop_database(u)).await;
+        }
         if u.kind != crate::ast::ObjectKind::Table {
             return Err(LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
@@ -3041,6 +3061,63 @@ impl LakeSpaceSession {
             ));
         };
         hook.undrop_table(&table, &target).await
+    }
+
+    /// `ALTER TABLE ... RENAME TO`: needs OWNERSHIP of the table, keeps it
+    /// in its own schema, and is refused while a row access or masking
+    /// policy is attached: those follow the table's name, so the renamed
+    /// table would lose them.
+    async fn rename_table(
+        &self,
+        table: &datafusion::common::TableReference,
+        to: &sqlparser::ast::ObjectName,
+    ) -> Result<()> {
+        // A one-part name stays in the table's schema.
+        let target = match to.0.as_slice() {
+            [sqlparser::ast::ObjectNamePart::Identifier(name)] => {
+                datafusion::common::TableReference::full(
+                    table.catalog().unwrap_or_default().to_owned(),
+                    table.schema().unwrap_or_default().to_owned(),
+                    ddl::column_name(name),
+                )
+            }
+            _ => self.full_name(to)?,
+        };
+        if (target.catalog(), target.schema()) != (table.catalog(), table.schema()) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "ALTER TABLE ... RENAME TO another schema is not served yet",
+            )
+            .with_hint(
+                "rename it within its own schema, or CREATE TABLE ... AS SELECT in the other",
+            ));
+        }
+        self.authorize(
+            policy::Privilege::Ownership,
+            &policy::Securable::Table(table.clone()),
+        )
+        .await?;
+        if target.table() == table.table() {
+            return Ok(());
+        }
+        if let Some(provider) = &self.policy
+            && !provider.bound_columns(table)?.is_empty()
+        {
+            return Err(LakeSpaceError::new(
+                ErrorCode::DependentObjects,
+                format!("a row access or masking policy is attached to table {table}"),
+            )
+            .with_hint(
+                "an administrator detaches the policies, renames the table, then attaches them to the new name",
+            ));
+        }
+        let Some(hook) = &self.table_ddl else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                format!("the database of table {table} does not take DDL"),
+            ));
+        };
+        hook.rename_table(table, &target).await
     }
 
     /// Leaves the warning a `CREATE` returned, if any, as the notice.

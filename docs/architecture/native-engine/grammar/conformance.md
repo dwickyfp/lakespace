@@ -52,7 +52,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-013 | v1 | `ADD COLUMN ... DEFAULT` sets `initial-default`; old rows read the default |
 | NSQL-DDL-014 | v1 | `RENAME COLUMN` keeps the field ID and existing data |
 | NSQL-DDL-015 | v1 | `CREATE TABLE ... AS SELECT` commits table and data together |
-| NSQL-DDL-016 | v1 | `CLONE` is parsed and rejected with `LAKESPACE_FEATURE_UNSUPPORTED` and the CTAS hint |
+| NSQL-DDL-016 | v1 | `CREATE DATABASE ... CLONE` is parsed and refused with `LAKESPACE_FEATURE_UNSUPPORTED` before anything is made; the hint names schema and table clones |
 | NSQL-DDL-017 | v1 | `CREATE OR ALTER` is rejected, never run as a plain `CREATE` |
 | NSQL-DDL-018 | v1 | `COMMENT ON` is a syntax error with the hint `use SET COMMENT =` |
 | NSQL-DDL-019 | v1 | A view whose source changes type is marked invalid, not silently retyped |
@@ -62,6 +62,13 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-023 | v1 | A function body that reads a table, holds a subquery, aggregates, adds a clause or calls itself is `LAKESPACE_FEATURE_UNSUPPORTED` at `CREATE`; nothing is recorded |
 | NSQL-DDL-024 | v1 | `CREATE FUNCTION` needs `CREATE FUNCTION` on the schema; calling and `SHOW USER FUNCTIONS` need `USAGE` or ownership, and a role without it is told the function does not exist; `DROP` and `OR REPLACE` need ownership |
 | NSQL-DDL-025 | v1 | `CREATE OR REPLACE FUNCTION` is used from the next statement; a dropped function fails the call; `IF NOT EXISTS` and `IF EXISTS` leave a notice |
+| NSQL-DDL-026 | v1 | `DEFAULT expr` in `CREATE TABLE` sets the column's `write-default`; `INSERT` gives it to a column left out or written `DEFAULT`, and `UPDATE ... SET c = DEFAULT` writes it; a non-constant default or one with `AS query` creates nothing |
+| NSQL-DDL-027 | v1 | `ALTER TABLE t RENAME TO u` keeps the table's object ID, owner, grants and data in its schema; it needs OWNERSHIP, and a taken name, another schema, a view or dynamic table that reads it, or an attached row access or masking policy changes nothing |
+| NSQL-DDL-028 | v1 | `ALTER TABLE ... ADD COLUMN c T NOT NULL DEFAULT v` adds a required column whose initial default the rows already written read; `NOT NULL` without a `DEFAULT` (or with `DEFAULT NULL`) is `LAKESPACE_FEATURE_UNSUPPORTED` |
+| NSQL-DDL-029 | v1 | `CREATE [OR REPLACE] TABLE t CLONE s [AT \| BEFORE (...)]` makes `t` from the data files of `s` (as of the point) without copying them: `t` reads what `s` read, then the two change independently; `t` survives `DROP TABLE s`, and expiring or sweeping `s` keeps every file `t` references. It needs SELECT on `s` and CREATE on the schema; the creating role owns `t`; a table with a row access or masking policy, a view, a properties list and another database are refused, creating nothing |
+| NSQL-DDL-030 | v1 | `CREATE SCHEMA s2 CLONE s [AT \| BEFORE (TIMESTAMP \| OFFSET => ...)]` clones every table of `s` and makes each view again reading the clones of its sources; streams, tasks, dynamic tables and other objects are named in a notice; a failure drops `s2` again; `SNAPSHOT =>` is refused |
+| NSQL-DDL-031 | v1 | `UNDROP DATABASE d` makes the internal database dropped last under the name again, owned by the role that created it, with the schemas, tables and views its drop removed, while one of its schemas is inside its retention; a taken name or a database past retention restores nothing |
+| NSQL-DDL-032 | v1 | `UNDROP SCHEMA s` restores the schema dropped last under the name with the tables and views its `DROP SCHEMA` removed, within the schema's retention; a taken name restores nothing, and a failure part way takes back what it restored |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 
@@ -135,6 +142,8 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-EXPR-008 | v1 | `!=` is rejected with hint `<>`; chained comparisons are a syntax error |
 | NSQL-EXPR-009 | v1 | Integer division returns DECIMAL; division by zero is `LAKESPACE_DIVISION_BY_ZERO` |
 | NSQL-EXPR-010 | v1 | `IS [NOT] DISTINCT FROM` and `EQUAL_NULL` agree on NULL inputs |
+| NSQL-EXPR-011 | v1 | Equal `VARIANT` values are equal in `=`, `IN`, `GROUP BY`, `DISTINCT` and join keys whatever their encoding; a variant compared with another type is read as that type, a number without losing its fraction; `ORDER BY` sorts by kind, then by value; `<` between two variants is `LAKESPACE_TYPE_MISMATCH` |
+| NSQL-EXPR-012 | v1 | `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`, `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and `IS_BINARY` tell a variant's kind; SQL `NULL` gives `NULL` |
 | NSQL-TYPE-001 | v1 | Each LakeSpace type round-trips through an Iceberg v3 table and Arrow without loss |
 | NSQL-TYPE-002 | v1 | `INT`, `BIGINT`, `SMALLINT` overflow is `LAKESPACE_NUMERIC_OUT_OF_RANGE`, never wraps |
 | NSQL-TYPE-003 | v1 | `SMALLINT` stored as Iceberg `int` rejects out-of-range writes |

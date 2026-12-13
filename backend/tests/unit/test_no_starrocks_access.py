@@ -27,8 +27,12 @@ before it connects, and their tests. ``MYSQL_PROXY_CLIENTS`` is permanent too
 (owner decision, 10 December 2026): test files that are MySQL clients of
 LakeSpace's own MySQL listener, which the product keeps. Each may import a MySQL
 driver and nothing else the rule refuses, names the listener, and names no
-StarRocks setting, frontend service or frontend port. W5 R19 (B2) emptied
-the transitional list it once had; nothing else is excepted.
+StarRocks setting, frontend service or frontend port. ``CI_BASELINES`` is
+permanent too (owner request, 13 December 2026): the TPC-H harness compares
+LakeSpace with StarRocks in CI only. It may import a MySQL driver and nothing
+else the rule refuses, starts the StarRocks container it queries, and names no
+StarRocks setting. W5 R19 (B2) emptied the transitional list it once had;
+nothing else is excepted.
 """
 
 from __future__ import annotations
@@ -62,6 +66,15 @@ MYSQL_PROXY_CLIENTS = {
     "tests/integration/functional_sql/runtime.py":
         "the functional SQL harness's client, on the listener's PROXY_PORT",
 }
+#: CI-only benchmark baselines, each with why: never product code.
+CI_BASELINES = {
+    "tests/benchmark/engine/tpch_gateway.py":
+        "the TPC-H comparison against a StarRocks container the harness starts in CI",
+}
+#: How a CI baseline starts the container it queries.
+OWN_CONTAINER = re.compile(r'"docker",\s*"run"')
+#: A StarRocks setting read from the environment or the settings object.
+SETTING_READ = re.compile(r"""(?:getenv|environ)\W+["']STARROCKS_|settings\.STARROCKS_""")
 #: How a proxy client names the listener, and what would point it at StarRocks.
 LISTENER = re.compile(r"\bPROXY_PORT\b|\bMySQLProxyServer\b")
 STARROCKS_ENDPOINT = re.compile(
@@ -151,6 +164,7 @@ def test_no_backend_code_reaches_starrocks_outside_the_catalog_connector():
         for path, hits in found.items()
         if path not in CONNECTOR
         and not (path in MYSQL_PROXY_CLIENTS and hits == {"MySQL driver import"})
+        and not (path in CI_BASELINES and hits == {"MySQL driver import"})
     }
     assert not new, f"StarRocks access outside the external catalog connector: {new}"
 
@@ -191,3 +205,11 @@ def test_the_checker_sees_each_form():
         "meta.admin('SELECT 1')",
     ):
         assert not violations(ast.parse(allowed)), allowed
+
+
+def test_ci_baselines_query_only_the_container_they_start():
+    for path, reason in CI_BASELINES.items():
+        assert path.startswith("tests/benchmark/") and reason, path
+        source = (BACKEND / path).read_text()
+        assert OWN_CONTAINER.search(source), f"{path} starts no container of its own"
+        assert not SETTING_READ.search(source), f"{path} reads a StarRocks setting"

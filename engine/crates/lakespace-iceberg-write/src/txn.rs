@@ -264,10 +264,9 @@ impl Coordinator {
             state: TxnState::Open,
             base_snapshot_id: md.snapshot_for_ref(MAIN_BRANCH).map(|s| s.snapshot_id()),
             base_schema_id: md.current_schema_id(),
-            write_prefix: format!(
-                "{}/data/lakespace-txn-{txn_id}",
-                md.location().trim_end_matches('/')
-            ),
+            // The table's data home: `<location>/data`, or the folder a
+            // clone shares with its source (`write.data.path`).
+            write_prefix: format!("{}/lakespace-txn-{txn_id}", crate::clone::data_home(md)),
             data_files: vec![],
             delete_files: vec![],
             change_json: None,

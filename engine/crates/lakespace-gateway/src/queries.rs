@@ -496,6 +496,8 @@ impl QueryLog {
             .collect()
     }
 
+    /// Binds the lineage of statement `id` to `target`, once: a later,
+    /// different target of the same statement is not recorded.
     pub(crate) async fn bind_lineage(
         &self,
         id: Uuid,
@@ -523,7 +525,30 @@ impl QueryLog {
             )
             .await
             .map_err(|_| unavailable())?;
-        if n == 1 { Ok(()) } else { Err(fenced()) }
+        if n == 1 {
+            return Ok(());
+        }
+        // A statement that makes several objects (CREATE SCHEMA ... CLONE)
+        // keeps the lineage of the first; only a record this instance no
+        // longer runs is fenced.
+        let running = self
+            .client()
+            .await?
+            .query_opt(
+                &format!(
+                    "SELECT 1 FROM {} WHERE query_id=$1::text::uuid
+             AND instance_id=$2::text::uuid AND state='running'",
+                    self.queries()
+                ),
+                &[&id.to_string(), &self.instance.to_string()],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        if running.is_some() {
+            Ok(())
+        } else {
+            Err(fenced())
+        }
     }
 
     pub(crate) async fn snapshot(

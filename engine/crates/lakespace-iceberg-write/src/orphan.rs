@@ -12,7 +12,11 @@
 //!    - the change records (manifests and event files) the snapshots of a
 //!      change-tracked table carry ([`crate::changes`]);
 //!    - everything under the write prefix of an unfinished LakeSpace
-//!      transaction, which may not be committed yet.
+//!      transaction, which may not be committed yet;
+//!    - when clones share the table's data folder ([`crate::clone`]), the
+//!      same for each of them: their metadata, snapshots, pins and
+//!      unfinished transactions. A clone that cannot be read (in another
+//!      database, or dropped but still restorable) aborts the run.
 //!
 //!    Any error while reading metadata aborts the run: an incomplete closure
 //!    must never decide a deletion.
@@ -47,6 +51,31 @@ use serde_json::json;
 use crate::intent::MaintenanceRun;
 use crate::pins::SnapshotPins;
 use crate::txn::{Coordinator, parse_ident};
+
+/// A table that shares the swept table's data folder: a clone of it, or a
+/// clone of a clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareMember {
+    /// Its engine name, `schema.table`, in the swept table's database.
+    pub table: String,
+    /// Its Iceberg table UUID; a table of that name with another UUID is
+    /// not the member.
+    pub table_uuid: String,
+    /// Its record says it is live: when it cannot be loaded, the sweep
+    /// aborts. An unrecorded member (a clone whose creation stopped before
+    /// its record) is skipped when the catalog does not hold it.
+    pub recorded: bool,
+}
+
+/// Names the tables sharing a data folder. Implemented by the engine that
+/// records clones.
+#[async_trait::async_trait]
+pub trait SharedFiles: Send + Sync {
+    /// The tables other than `table_uuid` whose files live under
+    /// `data_home` (no trailing slash). An error aborts the sweep: a member
+    /// it cannot name keeps every file.
+    async fn members(&self, data_home: &str, table_uuid: &str) -> Result<Vec<ShareMember>>;
+}
 
 /// Marker: the sweep stopped before deleting anything, with the reason.
 pub const ORPHAN_ABORTED: &str = "LAKESPACE_ORPHAN_ABORTED";
@@ -187,11 +216,48 @@ async fn writer_prefixes(c: &Coordinator, table: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// What the members of a share group reference, and their unfinished
+/// transactions' write prefixes.
+async fn shared_references(
+    c: &Coordinator,
+    pins: &SnapshotPins,
+    shared: Option<&dyn SharedFiles>,
+    data_home: &str,
+    table_uuid: &str,
+) -> Result<(BTreeSet<String>, Vec<String>)> {
+    let (mut files, mut prefixes) = (BTreeSet::new(), vec![]);
+    let Some(shared) = shared else {
+        return Ok((files, prefixes));
+    };
+    for m in shared.members(data_home, table_uuid).await? {
+        let table = match c.load(&parse_ident(&m.table)?).await {
+            Ok(t) => t,
+            Err(e) if !m.recorded && e.kind() == ErrorKind::TableNotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if table.metadata().uuid().to_string() != m.table_uuid {
+            if m.recorded {
+                return Err(aborted(format!(
+                    "the clone {} sharing this table's files is not the table of that name",
+                    m.table
+                )));
+            }
+            continue;
+        }
+        let pinned = pins.active_metadata_locations(&m.table).await?;
+        files.extend(closure(&table, &pinned).await?);
+        prefixes.extend(writer_prefixes(c, &m.table).await?);
+    }
+    Ok((files, prefixes))
+}
+
 /// Removes `table`'s unreferenced files per `opts`. `c` must act as the
-/// maintenance principal (its storage profile deletes).
+/// maintenance principal (its storage profile deletes). `shared` names the
+/// clones sharing the table's data folder; their files stay.
 pub async fn remove_orphans(
     c: &Coordinator,
     pins: &SnapshotPins,
+    shared: Option<&dyn SharedFiles>,
     table: &str,
     opts: &OrphanOptions,
 ) -> Result<OrphanReport> {
@@ -202,7 +268,7 @@ pub async fn remove_orphans(
         dry_run: opts.dry_run,
         ..Default::default()
     };
-    let result = sweep(c, pins, table, opts, &mut report).await;
+    let result = sweep(c, pins, shared, table, opts, &mut report).await;
     let (outcome, reason) = match &result {
         Ok(()) if opts.dry_run => ("DRY_RUN", None),
         Ok(()) if report.failed.is_empty() => ("DONE", None),
@@ -248,6 +314,7 @@ pub async fn remove_orphans(
 async fn sweep(
     c: &Coordinator,
     pins: &SnapshotPins,
+    shared: Option<&dyn SharedFiles>,
     table: &str,
     opts: &OrphanOptions,
     report: &mut OrphanReport,
@@ -260,16 +327,23 @@ async fn sweep(
 
     // Writers and pins before the listing: anything they reference later
     // is younger than the listing, or caught by the second check.
-    let prefixes = writer_prefixes(c, table).await?;
+    let table_uuid = t0.metadata().uuid().to_string();
+    let home = format!("{location}/data");
+    let mut prefixes = writer_prefixes(c, table).await?;
     let pinned = pins.active_metadata_locations(table).await?;
+    let (shared_files, shared_prefixes) = shared_references(c, pins, shared, &home, &table_uuid)
+        .await
+        .map_err(|e| aborted(format!("reading the clones sharing {table}'s files: {e}")))?;
+    prefixes.extend(shared_prefixes);
     let inventory: Vec<ObjectInfo> = c
         .profiles
         .table_list_objects(&c.profile, table, &location)
         .await
         .map_err(|e| aborted(format!("listing {location}: {e}")))?;
-    let referenced = closure(&t0, &pinned)
+    let mut referenced = closure(&t0, &pinned)
         .await
         .map_err(|e| aborted(format!("reading the metadata of {table}: {e}")))?;
+    referenced.extend(shared_files);
     report.listed_files = inventory.len();
     report.listed_bytes = inventory.iter().map(|o| o.size).sum();
 
@@ -334,10 +408,19 @@ async fn sweep(
     // Second check, just before deleting.
     let t1 = c.load(&ident).await?;
     let pinned = pins.active_metadata_locations(table).await?;
-    let referenced = closure(&t1, &pinned)
+    let mut referenced = closure(&t1, &pinned)
         .await
         .map_err(|e| aborted(format!("re-reading the metadata of {table}: {e}")))?;
-    let prefixes = writer_prefixes(c, table).await?;
+    let mut prefixes = writer_prefixes(c, table).await?;
+    let (shared_files, shared_prefixes) = shared_references(c, pins, shared, &home, &table_uuid)
+        .await
+        .map_err(|e| {
+            aborted(format!(
+                "re-reading the clones sharing {table}'s files: {e}"
+            ))
+        })?;
+    referenced.extend(shared_files);
+    prefixes.extend(shared_prefixes);
     let before = candidates.len();
     candidates
         .retain(|(l, _)| !referenced.contains(l) && !prefixes.iter().any(|p| l.starts_with(p)));

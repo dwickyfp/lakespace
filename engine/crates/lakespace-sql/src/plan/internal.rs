@@ -29,6 +29,15 @@ use super::{LakeSpaceSession, parts};
 use crate::ast::Create;
 use crate::error::{ErrorCode, LakeSpaceError, Result};
 
+/// What [`InternalDatabases::undrop`] made again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndroppedDatabase {
+    /// The role that created the database, which owns it again.
+    pub owner_role: String,
+    /// The schemas `DROP DATABASE` removed, to restore with `UNDROP SCHEMA`.
+    pub schemas: Vec<String>,
+}
+
 /// The databases the deployment's own catalog serves, made with
 /// `CREATE DATABASE`.
 #[async_trait]
@@ -75,6 +84,20 @@ pub trait InternalDatabases: Send + Sync {
     fn dropped(&self, database: &str) -> bool {
         let _ = database;
         false
+    }
+
+    /// Makes the internal `database` dropped last again, while it can be
+    /// restored: its catalog, owned by the role that created it, served.
+    /// Returns that role and the schemas its drop removed, for the session
+    /// to restore. `LAKESPACE_OBJECT_EXISTS` when a database holds the name;
+    /// `LAKESPACE_OBJECT_NOT_FOUND` when no dropped database of that name can
+    /// be restored.
+    async fn undrop(&self, database: &str) -> Result<UndroppedDatabase> {
+        let _ = database;
+        Err(LakeSpaceError::new(
+            ErrorCode::FeatureUnsupported,
+            "UNDROP DATABASE is not served by this deployment",
+        ))
     }
 
     /// Removes the internal `database`, which [`begin_drop`](Self::begin_drop)
@@ -290,6 +313,78 @@ impl LakeSpaceSession {
             }
         }
         internal.finish_drop(database).await.map_err(again)
+    }
+
+    /// `UNDROP DATABASE d`: the internal database dropped last under the
+    /// name, with the schemas, tables and views its drop removed, while it is
+    /// inside its retention. Needs `CREATE DATABASE` on the account. Grants
+    /// given to other roles are not restored.
+    pub(super) async fn undrop_database(&self, u: &crate::ast::Undrop) -> Result<()> {
+        if u.rename_to.is_some() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "UNDROP DATABASE ... RENAME TO is not served",
+            )
+            .with_hint(
+                "restore it under its own name, after dropping the database that holds it",
+            ));
+        }
+        let name = parts(&u.name);
+        let [database] = name.as_slice() else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::SyntaxError,
+                "a database has a one-part name",
+            ));
+        };
+        let database = database.to_owned();
+        let internal = self.internal_databases.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "UNDROP DATABASE is not served: this deployment has no internal catalog configured",
+            )
+        })?;
+        self.authorize(Privilege::CreateDatabase, &Securable::Account)
+            .await?;
+        self.attach_internal_databases();
+        let linked = match &self.linked_catalog {
+            Some(links) => links.get(&database).await?.is_some(),
+            None => false,
+        };
+        if self.ctx.catalog(&database).is_some() || linked {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ObjectExists,
+                format!("database {database} already exists"),
+            )
+            .with_hint("drop the database that holds the name first"));
+        }
+        let back = internal.undrop(&database).await?;
+        self.attach_internal_databases();
+        self.grant_creator(&database, &back.owner_role).await;
+        let Some(hook) = self.table_ddl.clone() else {
+            return Ok(());
+        };
+        let mut missed = vec![];
+        for schema in &back.schemas {
+            match hook.undrop_schema(&database, schema).await {
+                Ok(()) => {}
+                // A schema made again since, or past its own RETENTION.
+                Err(e) if matches!(e.code, ErrorCode::ObjectExists | ErrorCode::ObjectNotFound) => {
+                    missed.push(schema.clone());
+                }
+                Err(e) => {
+                    return Err(e.with_hint(format!(
+                        "database {database} is restored; restore its schemas with UNDROP SCHEMA"
+                    )));
+                }
+            }
+        }
+        if !missed.is_empty() {
+            self.leave_notice(format!(
+                "database {database} was restored; these schemas could not be: {}",
+                missed.join(", ")
+            ));
+        }
+        Ok(())
     }
 
     /// Every new database holds schema `public`, owned by the creating role

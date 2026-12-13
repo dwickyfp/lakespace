@@ -808,16 +808,21 @@ impl Analyzer<'_> {
         match &c.body {
             CreateBody::Database {
                 from_connection,
+                clone,
                 properties,
             } => {
                 if let Some(conn) = from_connection {
                     self.object(Some(ObjectKind::Connection), conn, Access::Usage);
                 }
+                if let Some(c) = clone {
+                    self.object(Some(ObjectKind::Database), &c.source, Access::Read);
+                    e = e.or(READS).or(WRITES);
+                }
                 self.secret |= has_secret(properties);
             }
             CreateBody::Schema { clone, .. } => {
-                if let Some(source) = clone {
-                    self.object(Some(ObjectKind::Schema), source, Access::Read);
+                if let Some(c) = clone {
+                    self.object(Some(ObjectKind::Schema), &c.source, Access::Read);
                     e = e.or(READS).or(WRITES);
                 }
             }
@@ -826,8 +831,8 @@ impl Analyzer<'_> {
                     self.reads(q.as_ref(), None);
                     e = e.or(READS).or(WRITES);
                 }
-                if let Some((source, _)) = &t.clone {
-                    self.object(Some(ObjectKind::Table), source, Access::Read);
+                if let Some(c) = &t.clone {
+                    self.object(Some(ObjectKind::Table), &c.source, Access::Read);
                     e = e.or(READS).or(WRITES);
                 }
             }

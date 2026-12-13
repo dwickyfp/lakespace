@@ -338,12 +338,34 @@ class Round:
             assert cols[:4] == ["id", "name", "amount", "at"], cols
 
         B("CREATE TABLE with NOT NULL, PARTITION BY, COMMENT, RETENTION", create_table)
-        B(
-            "refused as documented: column DEFAULT",
-            lambda: self.refused(
-                f"CREATE TABLE {fq}.with_default (a INT DEFAULT 0)", "DEFAULT is not served"
-            ),
-        )
+        def column_default():
+            self.x(
+                f"CREATE TABLE {fq}.with_default (id INT NOT NULL, "
+                "status VARCHAR(10) NOT NULL DEFAULT 'open', qty INT DEFAULT 2 + 3)"
+            )
+            self.x(f"INSERT INTO {fq}.with_default (id) VALUES (1)")
+            self.x(f"INSERT INTO {fq}.with_default VALUES (2, 'shut', DEFAULT), (3, DEFAULT, 9)")
+            self.x(f"UPDATE {fq}.with_default SET status = DEFAULT, qty = DEFAULT WHERE id = 2")
+            rows = [list(r) for r in self.q(f"SELECT * FROM {fq}.with_default ORDER BY id")]
+            assert rows == [[1, "open", 5], [2, "open", 5], [3, "open", 9]], rows
+            self.refused(f"CREATE TABLE {fq}.bad_default (r DOUBLE DEFAULT random())", "constant")
+            self.x(f"DROP TABLE {fq}.with_default")
+            return "left out and DEFAULT both write the default; random() refused"
+
+        B("NSQL-DDL-026 column DEFAULT in CREATE TABLE, INSERT and UPDATE", column_default)
+
+        def add_required_column():
+            self.x(f"CREATE TABLE {fq}.grows (id INT NOT NULL)")
+            self.x(f"INSERT INTO {fq}.grows VALUES (1), (2)")
+            self.x(f"ALTER TABLE {fq}.grows ADD COLUMN tier VARCHAR(10) NOT NULL DEFAULT 'basic'")
+            self.x(f"INSERT INTO {fq}.grows (id) VALUES (3)")
+            rows = [list(r) for r in self.q(f"SELECT id, tier FROM {fq}.grows ORDER BY id")]
+            assert rows == [[1, "basic"], [2, "basic"], [3, "basic"]], rows
+            self.refused(f"ALTER TABLE {fq}.grows ADD COLUMN z INT NOT NULL", "DEFAULT")
+            self.x(f"DROP TABLE {fq}.grows")
+            return "old and new rows read the default; NOT NULL without DEFAULT refused"
+
+        B("NSQL-DDL-028 ADD COLUMN NOT NULL DEFAULT", add_required_column)
 
         def insert_one_snapshot():
             before = self.snapshots(fq, "t")
@@ -485,15 +507,20 @@ class Round:
             alter_table,
         )
 
-        def rename_view():
+        def rename_table():
             self.x(f"CREATE TABLE {fq}.r1 (x INT)")
             self.x(f"INSERT INTO {fq}.r1 VALUES (1), (2)")
             self.x(f"CREATE VIEW {fq}.rv AS SELECT SUM(x) AS s FROM {fq}.r1")
-            text = self.refused(f"ALTER TABLE {fq}.r1 RENAME TO {fq}.r2", "RENAME TO is not served")
+            text = self.refused(f"ALTER TABLE {fq}.r1 RENAME TO r2", "read table")
             assert [[int(v)] for [v] in self.q(f"SELECT s FROM {fq}.rv")] == [[3]]
-            return f"refused as documented, view intact: {text}"
+            self.x(f"DROP VIEW {fq}.rv")
+            self.x(f"ALTER TABLE {fq}.r1 RENAME TO r2")
+            assert [[int(v)] for [v] in self.q(f"SELECT SUM(x) FROM {fq}.r2")] == [[3]]
+            self.refused(f"SELECT * FROM {fq}.r1", "does not exist")
+            self.x(f"DROP TABLE {fq}.r2")
+            return f"renamed with its rows; refused while a view reads it: {text}"
 
-        B("ALTER TABLE ... RENAME TO refused as documented; the view still reads", rename_view)
+        B("NSQL-DDL-027 ALTER TABLE ... RENAME TO keeps the rows", rename_table)
 
         def views():
             self.x(

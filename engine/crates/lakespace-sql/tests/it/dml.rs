@@ -199,7 +199,10 @@ impl TableWrite for Store {
         consumes: &[lakespace_sql::plan::streams::ConsumedStream],
     ) -> Result<u64> {
         assert!(consumes.is_empty());
-        assert_eq!(table.to_string(), "lakespace.public.t");
+        assert!(
+            ["lakespace.public.t", "lakespace.public.w"].contains(&table.to_string().as_str()),
+            "{table}"
+        );
         let schema = rows.schema();
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, ["id", "name", "qty"]);
@@ -538,11 +541,36 @@ fn not_null_without_a_value_writes_nothing() {
     }
     assert!(store.commits().is_empty());
     assert!(store.rows().is_empty());
-    // A column default is not served yet, and never silently NULL.
-    assert_eq!(
-        code(run(&store, "writer", "insert into d (id) values (1)")),
-        ErrorCode::FeatureUnsupported
+    // A default the store gives no value for is refused, never NULL.
+    for sql in [
+        "insert into d (id) values (1)",
+        "insert into d values (1, 'a', default)",
+    ] {
+        assert_eq!(
+            code(run(&store, "owner", sql)),
+            ErrorCode::FeatureUnsupported,
+            "{sql}"
+        );
+    }
+}
+
+/// A column left out of an `INSERT`, or given `DEFAULT`, gets its write
+/// default; a value given is kept.
+#[test]
+fn insert_writes_the_column_default() {
+    let store = Arc::new(Store::default());
+    ok(&store, "owner", "insert into w (id, name) values (1, 'a')");
+    ok(
+        &store,
+        "owner",
+        "insert into w values (2, 'b', default), (3, 'c', 7)",
     );
+    ok(
+        &store,
+        "owner",
+        "insert into w (name, id) select name, 4 from src where name = 'cy'",
+    );
+    assert_eq!(store.rows(), ["1|a|5", "2|b|5", "3|c|7", "4|cy|5"]);
 }
 
 /// NSQL-DML-003: `INSERT OVERWRITE` replaces every row in one commit.

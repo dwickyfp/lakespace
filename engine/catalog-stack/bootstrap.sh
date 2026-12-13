@@ -108,11 +108,19 @@ _, tok = call("POST", "/api/catalog/v1/oauth/tokens", form={
 T = tok["access_token"]
 M = "/api/management/v1"
 
-status, _ = call("GET", f"{M}/catalogs/{cat}", token=T, ok=(404,))
+# Zero-copy clones (grammar/ddl.md §3): a clone's location is its own and its
+# data folder its source's; only the writer principal sets table locations.
+CLONES = {"polaris.config.allow.unstructured.table.location": "true",
+          "polaris.config.allow.overlapping.table.location": "true"}
+status, existing = call("GET", f"{M}/catalogs/{cat}", token=T, ok=(404,))
+if status != 404 and any((existing.get("properties") or {}).get(k) != v for k, v in CLONES.items()):
+    call("PUT", f"{M}/catalogs/{cat}", token=T, body={
+        "currentEntityVersion": existing["entityVersion"],
+        "properties": (existing.get("properties") or {}) | CLONES})
 if status == 404:
     call("POST", f"{M}/catalogs", token=T, body={"catalog": {
         "name": cat, "type": "INTERNAL",
-        "properties": {"default-base-location": warehouse},
+        "properties": {"default-base-location": warehouse, **CLONES},
         "storageConfigInfo": {
             "storageType": "S3",
             "allowedLocations": [warehouse],

@@ -4,9 +4,9 @@ ddl.create_table_if_not_exists	OK:CreateTable	CREATE TABLE IF NOT EXISTS t (a IN
 ddl.create_table_with_tag	ERR:sql parser error: Expected: (, found: TAG at Line: 1, Column: 29	-	-	ERR:LAKESPACE_SYNTAX_ERROR
 ddl.create_table_copy_grants	ERR:sql parser error: Expected: end of statement, found: COPY at Line: 1, Column: 27	-	-	ERR:LAKESPACE_SYNTAX_ERROR
 ddl.create_transient_table	OK:CreateTable	CREATE TRANSIENT TABLE t (a INT)	84b8bd2d27389396	ERR:LAKESPACE_SYNTAX_ERROR
-ddl.create_table_clone	OK:CreateTable	CREATE TABLE t2 CLONE t	3339d11ff1924008	ERR:LAKESPACE_FEATURE_UNSUPPORTED
-ddl.create_table_clone_at	ERR:sql parser error: Expected: end of statement, found: AT at Line: 1, Column: 25	-	-	ERR:LAKESPACE_FEATURE_UNSUPPORTED
-ddl.create_schema_clone	OK:CreateSchema	CREATE SCHEMA s2 CLONE s	dc8f1693622454f3	ERR:LAKESPACE_FEATURE_UNSUPPORTED
+ddl.create_table_clone	OK:CreateTable	CREATE TABLE t2 CLONE t	3339d11ff1924008	OK:create table
+ddl.create_table_clone_at	ERR:sql parser error: Expected: end of statement, found: AT at Line: 1, Column: 25	-	-	ERR:LAKESPACE_SYNTAX_ERROR
+ddl.create_schema_clone	OK:CreateSchema	CREATE SCHEMA s2 CLONE s	dc8f1693622454f3	OK:create schema
 ddl.create_database	ERR:sql parser error: Expected: [EXTERNAL] TABLE or [MATERIALIZED] VIEW or FUNCTION or SCHEMA or WAREHOUSE after CREATE OR REPLACE, found: DATABASE at Line: 1, Column: 19	-	-	ERR:LAKESPACE_SYNONYM_NOT_ALLOWED
 ddl.create_or_alter_table	OK:CreateTable	CREATE TABLE t (a INT, b VARCHAR)	e562681c7bbf077f	ERR:LAKESPACE_FEATURE_UNSUPPORTED
 ddl.alter_table_set	ERR:sql parser error: Expected: (, found: DATA_RETENTION_TIME_IN_DAYS at Line: 1, Column: 19	-	-	ERR:LAKESPACE_SYNONYM_NOT_ALLOWED

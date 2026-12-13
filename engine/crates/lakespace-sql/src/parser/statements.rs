@@ -328,19 +328,21 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 ctx.use_feature("ddl.linked_database", &at)?;
                 from_connection = Some(parse_object_name(p)?);
             }
-            reject_clone(p)?;
+            let clone = if from_connection.is_none() {
+                parse_clone(p, ctx)?
+            } else {
+                None
+            };
             CreateBody::Database {
                 from_connection,
+                clone,
                 properties: parse_properties(p, table)?,
             }
         }
-        ObjectKind::Schema => {
-            reject_clone(p)?;
-            CreateBody::Schema {
-                clone: None,
-                properties: parse_properties(p, table)?,
-            }
-        }
+        ObjectKind::Schema => CreateBody::Schema {
+            clone: parse_clone(p, ctx)?,
+            properties: parse_properties(p, table)?,
+        },
         ObjectKind::Table => CreateBody::Table(parse_create_table(p, ctx)?),
         ObjectKind::View | ObjectKind::SecureView => {
             let columns = parse_view_columns(p)?;
@@ -521,12 +523,22 @@ fn parse_create_function(
     })
 }
 
-fn reject_clone(p: &mut Parser) -> Result<()> {
-    if peek_is(p, "CLONE") {
-        let at = p.peek_token();
-        return Err(reserved("ddl.clone", &at));
+/// `CLONE source [AT | BEFORE (point)]`, when the next word is `CLONE`.
+fn parse_clone(p: &mut Parser, ctx: &mut Ctx) -> Result<Option<CloneSource>> {
+    if !peek_is(p, "CLONE") {
+        return Ok(None);
     }
-    Ok(())
+    let at = p.next_token();
+    ctx.use_feature("ddl.clone", &at)?;
+    let source = parse_object_name(p)?;
+    let at = if eat(p, "AT") {
+        Some((false, parse_point(p)?))
+    } else if eat(p, "BEFORE") {
+        Some((true, parse_point(p)?))
+    } else {
+        None
+    };
+    Ok(Some(CloneSource { source, at }))
 }
 
 fn protected_role(name: &ObjectName, at: &TokenWithSpan) -> Result<()> {
@@ -728,7 +740,17 @@ fn parse_column_def(p: &mut Parser, ctx: &mut Ctx) -> Result<ColumnDef> {
 }
 
 fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
-    reject_clone(p)?;
+    if let Some(clone) = parse_clone(p, ctx)? {
+        return Ok(CreateTable {
+            columns: Vec::new(),
+            primary_key: None,
+            partition_by: Vec::new(),
+            cluster_by: Vec::new(),
+            properties: parse_properties(p, table_for(ObjectKind::Table))?,
+            as_query: None,
+            clone: Some(clone),
+        });
+    }
     if peek_is(p, "LIKE") {
         let at = p.peek_token();
         return Err(

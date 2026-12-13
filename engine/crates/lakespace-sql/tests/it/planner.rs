@@ -1580,3 +1580,125 @@ fn nsql_qry_017_pivot_and_unpivot() {
         ErrorCode::AmbiguousName
     );
 }
+
+/// NSQL-EXPR-011: equal VARIANT values compare, group, deduplicate and
+/// join as equal whatever their encoding (key order, a dictionary taken
+/// from a larger value, `1` against `1.0` or a 64-bit `1`); a variant
+/// compared with a value of another type is read as that type; `ORDER BY`
+/// sorts by kind, then numbers by value; `<` between two variants is
+/// refused.
+#[test]
+fn variant_values_compare_group_and_sort_by_value() {
+    for sql in [
+        "select object_construct('a', 1, 'b', 2) = parse_json('{\"b\": 2, \"a\": 1.0}')",
+        "select parse_json('{\"a\": {\"b\": 1}, \"z\": 0}'):a = parse_json('{\"b\": 1}')",
+        "select parse_json('1') is not distinct from parse_json('1.00')",
+        "select parse_json('{\"n\": \"x\"}'):n = 'x'",
+        "select 3 = parse_json('{\"q\": 3}'):q",
+        "select parse_json('{\"q\": 2.5}'):q > 2",
+        "select parse_json('{\"q\": 2.5}'):q < 2.75",
+        "select parse_json('{\"q\": 12345678901234}'):q = 12345678901234",
+        "select parse_json('3') in (1, 2, 3)",
+        "select object_construct('k', 1) in (parse_json('{\"k\": 1}'))",
+    ] {
+        assert_eq!(rows(sql), ["true"], "{sql}");
+    }
+    assert_eq!(
+        rows("select parse_json('{\"a\": 1}') <> parse_json('{\"a\": 2}')"),
+        ["true"]
+    );
+    assert_eq!(
+        rows(
+            "select to_json(v), count(*) from (values (parse_json('{\"a\":1,\"b\":2}')), \
+             (object_construct('b', 2, 'a', 1)), (parse_json('[1]'))) s(v) group by v order by 2"
+        ),
+        ["[1]|1", "{\"a\":1,\"b\":2}|2"]
+    );
+    assert_eq!(
+        rows(
+            "select count(distinct v) from (values (parse_json('1')), (parse_json('1.0')), \
+             (parse_json('2'))) s(v)"
+        ),
+        ["2"]
+    );
+    assert_eq!(
+        rows(
+            "select count(*) from (select distinct v from (values (parse_json('{\"k\":1}')), \
+             (object_construct('k', 1))) s(v))"
+        ),
+        ["1"]
+    );
+    assert_eq!(
+        rows(
+            "select to_json(a.v) from (select parse_json('{\"k\": 1}') v) a \
+             join (select object_construct('k', 1) v) b on a.v = b.v"
+        ),
+        ["{\"k\":1}"]
+    );
+    assert_eq!(
+        rows(
+            "select to_json(v) from (values (parse_json('10')), (parse_json('\"b\"')), \
+             (parse_json('2')), (parse_json('null')), (parse_json('{\"a\":1}')), \
+             (parse_json('[1]')), (parse_json('true')), (parse_json('2.5')), \
+             (parse_json('\"a\"'))) s(v) order by v"
+        ),
+        [
+            "true",
+            "2",
+            "2.5",
+            "10",
+            "\"a\"",
+            "\"b\"",
+            "[1]",
+            "{\"a\":1}",
+            "null"
+        ]
+    );
+    assert_eq!(
+        fails("select parse_json('1') < parse_json('2')"),
+        ErrorCode::TypeMismatch
+    );
+    // A variant that is not the other side's type fails as CAST does.
+    assert_eq!(
+        fails("select parse_json('{\"n\": \"x\"}'):n = 1"),
+        ErrorCode::InvalidCast
+    );
+}
+
+/// NSQL-EXPR-012: `IS_<TYPE>(VARIANT)` tells the kind of a value; SQL
+/// `NULL` gives `NULL`. `PARSE_JSON` reads a number with a fraction or an
+/// exponent as a `DOUBLE`.
+#[test]
+fn variant_kind_predicates() {
+    assert_eq!(
+        rows(
+            "select j, is_boolean(v), is_integer(v), is_decimal(v), is_double(v), \
+             is_varchar(v), is_date(v), is_binary(v) \
+             from (select j, try_parse_json(j) v from (values ('true'), ('7'), ('7.0'), \
+             ('7.5'), ('1e3'), ('\"t\"'), ('[1]'), ('{bad')) as s(j)) order by j"
+        ),
+        [
+            "\"t\"|false|false|false|false|true|false|false",
+            "1e3|false|false|false|true|false|false|false",
+            "7|false|true|true|true|false|false|false",
+            "7.0|false|false|false|true|false|false|false",
+            "7.5|false|false|false|true|false|false|false",
+            "[1]|false|false|false|false|false|false|false",
+            "true|true|false|false|false|false|false|false",
+            "{bad|NULL|NULL|NULL|NULL|NULL|NULL|NULL",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "select is_date(cast(date '2026-01-02' as variant)), \
+             is_timestamp_ntz(cast(timestamp '2026-01-02 03:04:05' as variant)), \
+             is_time(cast(date '2026-01-02' as variant))"
+        ),
+        ["true|true|false"]
+    );
+    assert_eq!(fails("select is_integer(1)"), ErrorCode::TypeMismatch);
+    assert_eq!(
+        fails("select is_real(parse_json('1'))"),
+        ErrorCode::SynonymNotAllowed
+    );
+}

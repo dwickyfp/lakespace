@@ -34,7 +34,9 @@ async fn notice(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> Option<St
 /// notice with `IF NOT EXISTS`). `DROP DATABASE` refuses it while it holds
 /// a table (`RESTRICT`) and to a role that did not make it; `CASCADE`
 /// removes its record and its Polaris catalog, and the name can be taken
-/// again by an empty database. A configured database is not dropped. Without an
+/// again by an empty database. `UNDROP DATABASE` (NSQL-DDL-031) restores the
+/// database dropped last, with its schemas, table and rows, while the name
+/// is free. A configured database is not dropped. Without an
 /// internal catalog configured, `CREATE DATABASE` is refused with a
 /// message that says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -293,11 +295,94 @@ async fn create_database_makes_an_internal_database_its_role_builds_in() {
             .unwrap()
             .contains("does not exist")
     );
+    // NSQL-DDL-031: the drop is recorded, and UNDROP DATABASE makes the
+    // database again with its schemas, its table and its rows, owned by
+    // the role that made it; a role without CREATE DATABASE may not.
+    let recorded = pg
+        .query(
+            "SELECT owner_role FROM lakespace_engine.dropped_internal_databases \
+             WHERE database_name = $1",
+            &[&db],
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].get::<_, String>(0), "builder");
+    assert_eq!(
+        refused(&mut bob, &format!("undrop database {db}")).await,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        notice(&mut cy, &format!("undrop database {db}")).await,
+        None
+    );
+    assert_eq!(query(&mut cy, &select).await, Ok(vec!["2|29.5".into()]));
+    query(&mut cy, &format!("insert into {table} values (3, 0.5)"))
+        .await
+        .unwrap();
+    assert_eq!(query(&mut cy, &select).await, Ok(vec!["3|30.0".into()]));
+    let shown = query(&mut cy, &format!("show schemas in database {db}"))
+        .await
+        .unwrap();
+    for schema in ["public|", "sales|"] {
+        assert!(shown.iter().any(|r| r.starts_with(schema)), "{shown:?}");
+    }
+    let row = pg
+        .query_one(
+            "SELECT owner_role, state FROM lakespace_engine.internal_databases \
+             WHERE database_name = $1",
+            &[&db],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, String>(0), row.get::<_, String>(1)),
+        ("builder".to_owned(), "ready".to_owned())
+    );
+    assert!(
+        pg.query(
+            "SELECT 1 FROM lakespace_engine.dropped_internal_databases WHERE database_name = $1",
+            &[&db],
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    // A served database holds the name; nothing more is restored.
+    assert_eq!(
+        refused(&mut cy, &format!("undrop database {db}")).await,
+        ErrorCode::ObjectExists
+    );
+    assert_eq!(
+        refused(&mut cy, &format!("undrop database never_{suffix}")).await,
+        ErrorCode::ObjectNotFound
+    );
+    query(&mut cy, &format!("drop database {db} cascade"))
+        .await
+        .unwrap();
     // The name can be taken again, and the new database is empty.
     assert_eq!(
         notice(&mut cy, &format!("create database {db}")).await,
         None
     );
+    assert_eq!(
+        query(&mut cy, &format!("show schemas in database {db}"))
+            .await
+            .map(|rows| rows.iter().any(|r| r.starts_with("sales|"))),
+        Ok(false)
+    );
+    // While it holds the name, the database dropped before stays dropped.
+    assert_eq!(
+        refused(&mut cy, &format!("undrop database {db}")).await,
+        ErrorCode::ObjectExists
+    );
+    query(&mut cy, &format!("drop database {db}"))
+        .await
+        .unwrap();
+    // UNDROP restores the database dropped last: the empty one.
+    query(&mut cy, &format!("undrop database {db}"))
+        .await
+        .unwrap();
     assert_eq!(
         query(&mut cy, &format!("show schemas in database {db}"))
             .await

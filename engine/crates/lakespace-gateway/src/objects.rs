@@ -1713,6 +1713,47 @@ impl ObjectCatalog {
         .await
     }
 
+    /// The schema `schema` of `database` dropped last, with the objects its
+    /// `DROP SCHEMA` dropped: those of the schema, and the views elsewhere
+    /// that read them, all marked in the drop's transaction and so at its
+    /// time. `None` when no dropped schema has that name.
+    pub async fn dropped_schema(
+        &self,
+        database: &str,
+        schema: &str,
+    ) -> Result<Option<(Object, Vec<Object>)>> {
+        let client = self.client().await?;
+        let objects = self.objects();
+        let Some(row) = client
+            .query_opt(
+                &format!(
+                    "SELECT {COLUMNS} FROM {objects} WHERE database_name = $1 AND schema_name = $2 \
+                     AND object_name = $2 AND kind = 'schema' AND dropped_at IS NOT NULL \
+                     ORDER BY dropped_at DESC LIMIT 1"
+                ),
+                &[&database, &schema],
+            )
+            .await
+            .map_err(pg)?
+        else {
+            return Ok(None);
+        };
+        let record = read(&row)?;
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT {COLUMNS} FROM {objects} WHERE database_name = $1 AND kind <> 'schema' \
+                     AND dropped_at = (SELECT dropped_at FROM {objects} WHERE object_id = $3::text::uuid) \
+                     AND (schema_name = $2 OR kind = 'view') ORDER BY schema_name, object_name"
+                ),
+                &[&database, &schema, &record.id],
+            )
+            .await
+            .map_err(pg)?;
+        let members = rows.iter().map(read).collect::<Result<Vec<_>>>()?;
+        Ok(Some((record, members)))
+    }
+
     /// Restores the dropped object `id` at `revision`, under `rename` when
     /// given. A live object holding the name is `LAKESPACE_OBJECT_EXISTS`.
     /// Whether the object is still within its retention is the caller's
@@ -1936,6 +1977,113 @@ async fn locked_live(tx: &Transaction<'_>, objects: &str, id: &str) -> Result<Ob
         .map_err(pg)?
         .ok_or_else(|| not_found("the object"))?;
     read(&row)
+}
+
+/// A table made with `CLONE` (migration `0040_table_clones.sql`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneRecord {
+    pub table_uuid: String,
+    pub source_uuid: String,
+    /// The data folder the clone shares, without a trailing slash.
+    pub data_home: String,
+    /// The name the clone was created under.
+    pub name: ObjectName,
+}
+
+impl ObjectCatalog {
+    fn clones(&self) -> String {
+        format!("{}.table_clones", self.schema)
+    }
+
+    /// Records the clone before it is registered in the catalog.
+    pub async fn record_clone(&self, c: &CloneRecord) -> Result<()> {
+        let client = self.client().await?;
+        client
+            .execute(
+                &format!(
+                    "INSERT INTO {} (table_uuid, source_uuid, data_home, database_name, \
+                       schema_name, table_name) \
+                     VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5, $6)",
+                    self.clones()
+                ),
+                &[
+                    &c.table_uuid,
+                    &c.source_uuid,
+                    &c.data_home,
+                    &c.name.database,
+                    &c.name.schema,
+                    &c.name.name,
+                ],
+            )
+            .await
+            .map_err(pg)?;
+        Ok(())
+    }
+
+    /// Removes the record of a clone the catalog never registered.
+    pub async fn forget_clone(&self, table_uuid: &str) -> Result<()> {
+        let client = self.client().await?;
+        client
+            .execute(
+                &format!(
+                    "DELETE FROM {} WHERE table_uuid = $1::text::uuid",
+                    self.clones()
+                ),
+                &[&table_uuid],
+            )
+            .await
+            .map_err(pg)?;
+        Ok(())
+    }
+
+    /// The clones sharing `data_home` other than the table `except`, each
+    /// with its table's record: the live one, else the latest dropped one,
+    /// else `None` (its creation stopped before its record).
+    pub async fn clones_of(
+        &self,
+        data_home: &str,
+        except: &str,
+    ) -> Result<Vec<(CloneRecord, Option<Object>)>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT table_uuid::text, source_uuid::text, data_home, database_name, \
+                       schema_name, table_name FROM {} \
+                     WHERE data_home = $1 AND table_uuid <> $2::text::uuid ORDER BY created_at",
+                    self.clones()
+                ),
+                &[&data_home, &except],
+            )
+            .await
+            .map_err(pg)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let record = CloneRecord {
+                table_uuid: r.get(0),
+                source_uuid: r.get(1),
+                data_home: r.get(2),
+                name: ObjectName::new(
+                    r.get::<_, &str>(3),
+                    r.get::<_, &str>(4),
+                    r.get::<_, &str>(5),
+                ),
+            };
+            let object = client
+                .query_opt(
+                    &format!(
+                        "SELECT {COLUMNS} FROM {} WHERE table_uuid = $1::text::uuid \
+                         ORDER BY dropped_at IS NULL DESC, dropped_at DESC LIMIT 1",
+                        self.objects()
+                    ),
+                    &[&record.table_uuid],
+                )
+                .await
+                .map_err(pg)?;
+            out.push((record, object.as_ref().map(read).transpose()?));
+        }
+        Ok(out)
+    }
 }
 
 /// Snapshot expiry keeps the offsets of the live streams on a table.

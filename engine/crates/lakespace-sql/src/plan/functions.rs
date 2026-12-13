@@ -105,9 +105,11 @@ fn provision(canonical: &str) -> Provision {
         | "OBJECT_AGG"
         | "VECTOR_COSINE_SIMILARITY" => Lowered,
         "PARSE_JSON" | "TRY_PARSE_JSON" | "TO_JSON" | "VARIANT_TYPE" | "IS_ARRAY" | "IS_OBJECT"
-        | "IS_VARIANT_NULL" | "CURRENT_ROLE" | "CURRENT_USER" | "CURRENT_DATABASE"
-        | "CURRENT_SCHEMA" | "UUID_RANDOM" | "OBJECT_CONSTRUCT" | "OBJECT_KEYS"
-        | "OBJECT_INSERT" | "OBJECT_DELETE" | "CURRENT_QUERY_ID" => LakeSpace,
+        | "IS_VARIANT_NULL" | "IS_BOOLEAN" | "IS_INTEGER" | "IS_DECIMAL" | "IS_DOUBLE"
+        | "IS_VARCHAR" | "IS_DATE" | "IS_TIME" | "IS_TIMESTAMP_NTZ" | "IS_TIMESTAMP_TZ"
+        | "IS_BINARY" | "CURRENT_ROLE" | "CURRENT_USER" | "CURRENT_DATABASE" | "CURRENT_SCHEMA"
+        | "UUID_RANDOM" | "OBJECT_CONSTRUCT" | "OBJECT_KEYS" | "OBJECT_INSERT"
+        | "OBJECT_DELETE" | "CURRENT_QUERY_ID" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
         "FLATTEN" => Table,
         _ => Pending,

@@ -1,7 +1,9 @@
 """The TPC-H gateway harness's comparator and exit gate (W5 R14).
 
 A run passes only with every table loaded, both tracks, all queries and one
-cold plus the warm attempts matching DuckDB; it always writes its report.
+cold plus the warm attempts matching DuckDB, and no answer from the gateway's
+result cache; it always writes its report. A StarRocks baseline must run, but
+its wrong answers only leave queries out of the comparison.
 """
 
 from __future__ import annotations
@@ -121,8 +123,38 @@ LOAD = {"region": {"rows": 5}, "nation": {"rows": 25}}
     (full(), {"region": {"rows": 4}, "nation": {"rows": 25}}, "load region: 4 rows, expected 5"),
 ])
 def test_gate_fails_every_incomplete_or_wrong_run(tracks, load, expected) -> None:
-    failures = tpch.gate(load, TABLES, tracks, 22, 6, [])
+    failures = tpch.gate(load, TABLES, tracks, list(tpch.TRACKS), [], 22, 6, {}, [])
     assert failures == ([] if expected is None else [expected])
+
+
+def test_a_result_cache_answer_fails_the_run() -> None:
+    failures = tpch.gate(LOAD, TABLES, full(), list(tpch.TRACKS), [], 22, 6,
+                         {"gateway": 0, "ballista": 3}, [])
+    assert failures == ["ballista gateway: 3 results came from its result cache"]
+
+
+def test_a_baseline_must_run_but_its_wrong_answers_do_not_fail_the_run() -> None:
+    baselines = list(tpch.BASELINE_TRACKS)
+    tracks = full() | {"starrocks_iceberg": full(("x",))["x"]
+                       | {"Q9": entry(outcome="mismatch", detail="row 1")}}
+    assert tpch.gate(LOAD, TABLES, tracks, list(tpch.TRACKS), baselines, 22, 6, {}, []) == [
+        "baseline starrocks_native: not run"]
+
+
+def test_comparisons_use_only_queries_both_engines_answered() -> None:
+    def timed(ms: float, **fields: Any) -> dict[str, Any]:
+        return entry(cold_ms=ms * 2, warm_p50_ms=ms, **fields)
+
+    tracks = {
+        "iceberg": {"Q1": timed(100), "Q2": timed(50), "Q3": timed(10)},
+        "starrocks_iceberg": {"Q1": timed(200), "Q2": timed(25),
+                              "Q3": timed(1, outcome="mismatch")},
+    }
+    [found] = tpch.comparisons(tracks)
+    assert found["other"] == "starrocks_iceberg" and found["compared"] == 2
+    assert [q["warm_ratio"] for q in found["queries"]] == [2.0, 0.5]
+    assert found["lakespace_faster"] == 1 and found["warm_ratio_geomean"] == 1.0
+    assert found["lakespace_warm_total_s"] == 0.15 and found["other_warm_total_s"] == 0.23
 
 
 def test_partial_totals_are_marked() -> None:
@@ -201,27 +233,82 @@ class Session:
 TABLES_COUNTS = {table: 10 for table in tpch.TABLES}
 
 
-def run_main(tmp_path, monkeypatch, faults,
-             gateway_starts: bool = True) -> tuple[int, dict[str, Any]]:
+class StarRocks:
+    """A MySQL connection that answers like DuckDB, except that Q2 is wrong."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    @contextmanager
+    def cursor(self):
+        yield StarRocksCursor(self)
+
+
+class StarRocksCursor:
+    def __init__(self, connection: StarRocks) -> None:
+        self.connection = connection
+        self.description: list[tuple] | None = None
+        self.rows: list[tuple] = []
+
+    def execute(self, sql: str) -> None:
+        self.connection.statements.append(sql)
+        if sql.startswith("SELECT current_version()"):
+            self.description, self.rows = [("v",)], [("4.2.0",)]
+        elif sql.startswith("SELECT count(*)"):
+            self.description, self.rows = [("n",)], [(10,)]
+        elif sql in QUERIES.values():
+            number = next(n for n, q in QUERIES.items() if q == sql)
+            width = len(CONTRACTS[number].order) or 1
+            self.description = [(f"c{i}",) for i in range(width)]
+            self.rows = [tuple(3 if number == 2 else 1 for _ in range(width))]
+        else:
+            self.description, self.rows = None, []
+
+    def fetchall(self) -> list[tuple]:
+        return self.rows
+
+
+def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
+             extra: tuple[str, ...] = (),
+             values: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
     session = Session(faults)
     client = types.SimpleNamespace(open_session=lambda assertion: session, close=lambda: None)
 
     @contextmanager
-    def fake_gateway(config, work):
+    def fake_gateway(config, work, log="gateway.log"):
         if not gateway_starts:
             raise RuntimeError("the gateway exited before listening")
+        gateways.append(config)
         yield "127.0.0.1:1"
+
+    @contextmanager
+    def fake_ballista(values, database, executors, work):
+        evidence = work / "evidence"
+        evidence.mkdir()
+        yield "127.0.0.1:2", evidence
+
+    @contextmanager
+    def fake_starrocks(image, work, secrets):
+        yield StarRocks()
+
+    gateways: list[dict[str, Any]] = []
 
     monkeypatch.setitem(sys.modules, "duckdb", types.SimpleNamespace(__version__="fake"))
     monkeypatch.setenv("LAKESPACE_INSPECT_TEST_CATALOG", str(tmp_path))
-    monkeypatch.setattr(tpch, "stack_values", lambda directory: {})
-    monkeypatch.setattr(tpch, "iceberg_config", lambda values: {"engine_db": "x"})
+    monkeypatch.setattr(tpch, "stack_values", lambda directory: values or {
+        "LAKESPACE_CATALOG_S3_ENDPOINT": "e"})
+    monkeypatch.setattr(tpch, "iceberg_config", lambda values: {
+        "engine_db": "x", "uri": "u", "warehouse": "w", "credential": "id:secret"})
+    monkeypatch.setattr(tpch, "result_cache_hits", lambda metrics: 0)
+    monkeypatch.setattr(tpch, "ballista", fake_ballista)
+    monkeypatch.setattr(tpch, "starrocks", fake_starrocks)
     monkeypatch.setattr(tpch, "generate", lambda duckdb, scale, directory: (
         Oracle(), dict(TABLES_COUNTS), [QUERIES[n] for n in range(1, 23)]))
     monkeypatch.setattr(tpch, "gateway", fake_gateway)
     monkeypatch.setattr(tpch, "GatewayClient", lambda *a, **k: client)
     monkeypatch.setattr(tpch, "sign_assertion", lambda *a, **k: "assertion")
-    monkeypatch.setattr(sys, "argv", ["tpch", "--warm", "5", "--out", str(tmp_path / "out")])
+    monkeypatch.setattr(sys, "argv", ["tpch", "--warm", "5", "--out", str(tmp_path / "out"),
+                                      *extra])
     code = tpch.main()
     out = tmp_path / "out"
     assert (out / "report.md").is_file() and (out / "raw_results.jsonl").is_file()
@@ -256,3 +343,41 @@ def test_main_still_reports_when_the_run_aborts(tmp_path, monkeypatch) -> None:
                                       "the gateway exited before listening")
     assert "track iceberg: not run" in summary["failures"]
     assert "Not run." in (tmp_path / "out" / "report.md").read_text()
+
+
+def test_main_runs_ballista_and_starrocks_after_the_gateway(tmp_path, monkeypatch) -> None:
+    code, summary = run_main(tmp_path, monkeypatch, {}, extra=(
+        "--ballista", "2", "--starrocks-image", "starrocks/allin1-ubuntu@sha256:0"))
+    assert code == 0, summary["failures"]
+    assert set(summary["tracks"]) == {"iceberg", "parquet", "iceberg_ballista",
+                                      "starrocks_iceberg", "starrocks_native"}
+    ballista = summary["tracks"]["iceberg_ballista"]["queries"]
+    assert all(q["cluster_scans"] == 0 for q in ballista.values())
+    # StarRocks' wrong Q2 is reported and left out of the comparison.
+    assert summary["tracks"]["starrocks_iceberg"]["mismatches"] == 1
+    labels = {c["other"]: c["compared"] for c in summary["comparisons"]}
+    assert labels == {"starrocks_iceberg": 21, "starrocks_native": 21, "iceberg": 22}
+    assert summary["baseline_load"]["native"]["lineitem"]["rows"] == 10
+    assert summary["result_cache_hits"] == {"gateway": 0, "ballista": 0}
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "LakeSpace (gateway) vs StarRocks on the same Iceberg tables" in report
+    assert "PASSED" in report
+
+
+def test_the_starrocks_catalog_secret_never_reaches_the_report(tmp_path, monkeypatch) -> None:
+    def refuse(self, sql):
+        if sql.startswith("CREATE EXTERNAL CATALOG"):
+            raise RuntimeError(f"bad catalog statement: {sql}")
+        original(self, sql)
+
+    original = StarRocksCursor.execute
+    monkeypatch.setattr(StarRocksCursor, "execute", refuse)
+    code, summary = run_main(
+        tmp_path, monkeypatch, {},
+        extra=("--starrocks-image", "starrocks/allin1-ubuntu@sha256:0"),
+        values={"LAKESPACE_PLANNER_CLIENT_SECRET": "secret", "LAKESPACE_CATALOG_S3_ENDPOINT": "e"})
+    assert code == 1
+    assert "baseline starrocks_iceberg: not run" in summary["failures"]
+    out = tmp_path / "out"
+    for name in ("summary.json", "report.md", "raw_results.jsonl"):
+        assert "secret" not in (out / name).read_text()

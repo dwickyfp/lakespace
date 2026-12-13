@@ -29,6 +29,7 @@ pub mod assertion;
 pub mod audit;
 pub mod auth;
 pub mod cancel;
+pub mod clones;
 pub mod config;
 pub mod connection;
 pub mod consume;
@@ -94,6 +95,8 @@ pub const MIGRATIONS: &[&str] = &[
     "lakespace-gateway/0037_internal_databases.sql",
     "lakespace-gateway/0038_connection_scheme.sql",
     "lakespace-gateway/0039_internal_database_drop.sql",
+    "lakespace-gateway/0040_table_clones.sql",
+    "lakespace-gateway/0041_internal_database_undrop.sql",
 ];
 
 pub use auth::{Authenticator, Principal};

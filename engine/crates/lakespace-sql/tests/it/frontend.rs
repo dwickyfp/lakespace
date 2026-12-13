@@ -248,21 +248,42 @@ fn nsql_ddl_011_partition_transforms() {
     );
 }
 
-/// NSQL-DDL-016: `CLONE` is reserved and points to CTAS.
+/// NSQL-DDL-029, NSQL-DDL-030 (frontend half): `CLONE` parses for tables,
+/// schemas and databases, with an optional `AT | BEFORE` point, and prints
+/// back the same.
 #[test]
-fn nsql_ddl_016_clone_is_rejected() {
-    for sql in [
-        "create table t2 clone t",
-        "create schema s2 clone s",
-        "create database d2 clone d",
+fn nsql_ddl_029_clone_parses() {
+    for (sql, canonical) in [
+        ("create table t2 clone t", "CREATE TABLE t2 CLONE t"),
+        (
+            "create or replace table s.t2 clone d.s.t at (snapshot => 7)",
+            "CREATE OR REPLACE TABLE s.t2 CLONE d.s.t AT (SNAPSHOT => 7)",
+        ),
+        (
+            "create table if not exists t2 clone t before (offset => -5 minutes)",
+            "CREATE TABLE IF NOT EXISTS t2 CLONE t BEFORE (OFFSET => -5 MINUTES)",
+        ),
+        ("create schema s2 clone s", "CREATE SCHEMA s2 CLONE s"),
+        ("create database d2 clone d", "CREATE DATABASE d2 CLONE d"),
     ] {
-        let e = rejects_with_hint(
-            sql,
-            ErrorCode::FeatureUnsupported,
-            "CREATE TABLE ... AS SELECT",
+        assert_eq!(sql_of(sql), canonical, "{sql}");
+        let parsed = ok(sql);
+        assert!(
+            parsed[0].features.iter().any(|(f, _)| *f == "ddl.clone"),
+            "{sql}: {:?}",
+            parsed[0].features
         );
-        assert_eq!(e.feature_id.as_deref(), Some("ddl.clone"));
     }
+    // A clone has no columns or query of its own.
+    rejects("create table t2 clone t (a int)", ErrorCode::SyntaxError);
+    rejects(
+        "create table t2 clone t as select 1",
+        ErrorCode::SyntaxError,
+    );
+    rejects(
+        "create database d2 clone d from connection c",
+        ErrorCode::SyntaxError,
+    );
 }
 
 /// NSQL-DDL-017: `CREATE OR ALTER` is rejected, never run as `CREATE`.

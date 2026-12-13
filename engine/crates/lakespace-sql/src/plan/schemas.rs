@@ -40,6 +40,7 @@ impl LakeSpaceSession {
             CreateBody::Database {
                 from_connection: Some(connection),
                 properties,
+                ..
             } => {
                 if !properties.is_empty() || c.or_replace {
                     return Err(LakeSpaceError::new(
@@ -57,12 +58,6 @@ impl LakeSpaceSession {
                     ));
                 }
                 return self.create_internal(c).await;
-            }
-            CreateBody::Schema { clone: Some(_), .. } => {
-                return Err(LakeSpaceError::new(
-                    ErrorCode::FeatureUnsupported,
-                    "CREATE SCHEMA ... CLONE is not served yet",
-                ));
             }
             CreateBody::Schema { properties, .. } => properties,
             _ => return Err(LakeSpaceError::new(ErrorCode::Internal, "not a schema")),
@@ -99,6 +94,32 @@ impl LakeSpaceSession {
             }
             other => other.map(|created| self.leave_created(created)),
         }
+    }
+
+    /// `UNDROP SCHEMA s [RENAME TO ...]`: restores the schema dropped last
+    /// under the name, with the tables and views dropped with it, while it is
+    /// inside its retention. Needs `CREATE` on the database.
+    pub(crate) async fn undrop_schema(&self, u: &crate::ast::Undrop) -> Result<()> {
+        if u.rename_to.is_some() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "UNDROP SCHEMA ... RENAME TO is not served",
+            )
+            .with_hint("restore it under its own name, after renaming or dropping the schema that holds it"));
+        }
+        let (database, schema) = self.schema_name(&u.name)?;
+        self.authorize(
+            policy::Privilege::Create,
+            &policy::Securable::Database(database.clone()),
+        )
+        .await?;
+        let Some(hook) = self.table_ddl.clone() else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                format!("database {database} does not take DDL"),
+            ));
+        };
+        hook.undrop_schema(&database, &schema).await
     }
 
     /// `DROP SCHEMA [IF EXISTS] s [RESTRICT | CASCADE]`.

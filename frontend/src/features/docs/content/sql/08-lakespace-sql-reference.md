@@ -41,6 +41,8 @@ help. Messages never contain the values from your data.
 | --- | --- |
 | `CREATE DATABASE [IF NOT EXISTS] <name>`, `SHOW DATABASES`, `USE DATABASE <name>` | [Create a database](/docs/data/iceberg-catalogs#create-a-database) |
 | `DROP DATABASE [IF EXISTS] <name> [CASCADE \| RESTRICT]` | [Drop a database](/docs/data/iceberg-catalogs#drop-a-database) |
+| `UNDROP DATABASE <name>`, `UNDROP SCHEMA <database>.<schema>` | [Bring back a dropped schema or database](/docs/administration/backup-and-restore#bring-back-a-dropped-schema-or-database) |
+| `CREATE [OR REPLACE] TABLE <name> CLONE <table> [AT (...) \| BEFORE (...)]`, `CREATE SCHEMA <name> CLONE <schema>` | [Copy a table or schema without copying its data](/docs/administration/backup-and-restore#copy-a-table-or-schema-without-copying-its-data) |
 | `CREATE SCHEMA`, `DROP SCHEMA [CASCADE]`, `SHOW SCHEMAS`, `USE SCHEMA <database>.<schema>` | [Create schemas and tables](/docs/sql/databases-and-tables#create-a-schema) |
 | `CREATE [OR REPLACE] TABLE <name> (<columns>) [PARTITION BY (...)] [COMMENT = ...] [RETENTION = <n> DAYS]` | [Create a table](/docs/sql/databases-and-tables#create-a-table) |
 | `CREATE TABLE <name> [(<columns>)] AS <query>` | [Create a table from a query](/docs/sql/databases-and-tables#create-a-table-from-a-query) |
