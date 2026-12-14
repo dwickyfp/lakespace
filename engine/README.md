@@ -135,9 +135,8 @@ in one JSON file, kept outside Git with the deployment's other files:
   not change. With it on, a delete-free range is read a whole row group at a
   time: each projected column chunk comes from this cache or is decoded and
   kept, row groups are still skipped by statistics, and the scan's filters
-  run above it. Strings whose pages are all dictionary-encoded stay
-  dictionaries, and decimals of at most 18 digits are kept as 64-bit
-  integers. It follows the data block rules above: the manifest size, the
+  run above it. Decimals of at most 18 digits are kept as 64-bit integers.
+  It follows the data block rules above: the manifest size, the
   credential's location, no filling by statements that write, the maximum
   age and the drops.
 - `cache_max_age_secs` (default a day) is the longest any cached file is

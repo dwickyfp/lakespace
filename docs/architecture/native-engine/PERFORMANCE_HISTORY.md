@@ -62,10 +62,7 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-<<<<<<< HEAD
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
-
-On top of #799 (strings as `Utf8View`).
 
 - **Why:** with the block cache warm, the gap left is decoding. In a local
   release benchmark on synthetic data (6 M rows, median of 7), Q6 took 44 ms
@@ -83,9 +80,9 @@ On top of #799 (strings as `Utf8View`).
     footer cache and counters unchanged) and kept.
   - Rows are not filtered in the reader on this path; the scan's filters run
     above it. Page-index skipping does not apply.
-  - Chunks are kept small: all-dictionary string columns stay dictionaries,
-    decimals of at most 18 digits are kept as 64-bit integers; both are
-    widened when read.
+  - Chunks are kept small: decimals of at most 18 digits are kept as 64-bit
+    integers and widened when read. Strings stay `Utf8`, the table's type, so
+    reading them back costs nothing.
   - Same rules as the block cache: only files a scan noted at their manifest
     size, only under the location the reading credential covers, no filling
     while a statement writes the file, maximum age, and drops on DROP TABLE,
@@ -94,27 +91,9 @@ On top of #799 (strings as `Utf8View`).
     they still measure data blocks alone.
 - **Tests:** results equal Iceberg Java's reference rows for a table with and
   without deletion vectors; row groups are skipped by an equality; cache
-  admission, size change, write and eviction rules; decimal and dictionary
-  round trips.
+  admission, size change, write and eviction rules; the decimal round trip.
 - **Measured:** CI is running.
 
-### Round 7: Iceberg strings read as `Utf8View` (2026-12-15, open)
-
-[#799](https://github.com/dwickyfp/lakespace/pull/799)
-
-- **Why:** local Parquet tables already read strings as `Utf8View`
-  (DataFusion's `schema_force_view_types`), Iceberg tables as `Utf8`. In a
-  local release benchmark on synthetic data (6 M rows, DataFusion 56, median
-  of 7), a string `IN` filter took 36 ms with `Utf8` and 8.3 ms with
-  `Utf8View`; Q1 took 115 and 103 ms, and Q6 44 and 46–53 ms (no change).
-- **What changed:** top-level string columns of an Iceberg table are read as
-  `Utf8View`, which ADR-002 already gives as VARCHAR's runtime type. Nested
-  strings stay `Utf8`. UPDATE, DELETE and MERGE accept a target column read
-  in either layout; the ML profiler treats views as categorical.
-- **Measured:** CI is running.
-
-=======
->>>>>>> parent of 03df8aa05 (Performance history: Utf8View for Iceberg strings)
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
 The goal of phase A is for LakeSpace with its cache to be no slower than the

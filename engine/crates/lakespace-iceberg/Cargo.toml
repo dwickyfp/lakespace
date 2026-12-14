@@ -53,4 +53,4 @@ path = "tests/it/main.rs"
 # Its own process: it turns the decoded column cache on before any read.
 [[test]]
 name = "decoded"
-path = "tests/decoded.rs"
+path = "tests/decoded/main.rs"

@@ -17,10 +17,8 @@
 //!   after `ParquetSource`. Page-level skipping does not apply to these
 //!   ranges.
 //!
-//! Chunks are kept small: a string column whose pages are all
-//! dictionary-encoded stays a dictionary, and a decimal of at most 18 digits
-//! is kept as 64-bit integers; both are widened to the scan's types when
-//! read (`widen`).
+//! Chunks are kept small: a decimal of at most 18 digits is kept as 64-bit
+//! integers and widened to the scan's type when read (`widen`).
 //!
 //! The cache follows the data block cache's rules (`io_cache`): a file is
 //! served only at the size its manifest records and only to a storage whose
@@ -34,9 +32,7 @@ use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, Int64Array, RecordBatch, RecordBatchOptions,
 };
 use datafusion::arrow::compute::{CastOptions, cast_with_options, concat};
-use datafusion::arrow::datatypes::{
-    DataType, Decimal128Type, Field, FieldRef, Int64Type, Schema as ArrowSchema, SchemaRef,
-};
+use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
 use datafusion::datasource::physical_plan::parquet::{
@@ -46,8 +42,6 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
 use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
-use datafusion::parquet::basic::{Encoding, PageType};
-use datafusion::parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaData};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_optimizer::pruning::{PruningPredicate, PruningPredicateBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
@@ -120,78 +114,6 @@ pub(crate) fn read(
 
 fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
     DataFusionError::ParquetError(Box::new(e))
-}
-
-/// Whether every data page of `chunk` is dictionary-encoded; `false` when
-/// the footer does not say.
-fn all_dictionary(chunk: &ColumnChunkMetaData) -> bool {
-    let dictionary =
-        |e: Encoding| matches!(e, Encoding::PLAIN_DICTIONARY | Encoding::RLE_DICTIONARY);
-    if chunk.dictionary_page_offset().is_none() {
-        return false;
-    }
-    if let Some(stats) = chunk.page_encoding_stats() {
-        return stats
-            .iter()
-            .filter(|s| matches!(s.page_type, PageType::DATA_PAGE | PageType::DATA_PAGE_V2))
-            .all(|s| dictionary(s.encoding));
-    }
-    chunk.page_encoding_stats_mask().is_some_and(|mask| {
-        mask.is_only(Encoding::PLAIN_DICTIONARY) || mask.is_only(Encoding::RLE_DICTIONARY)
-    })
-}
-
-/// The file's schema as the reader decodes it: a top-level string column
-/// whose pages are all dictionary-encoded in every row group as a
-/// dictionary, other strings as `Utf8View` (the type the scan declares).
-fn decode_schema(file: &ArrowSchema, metadata: &ParquetMetaData) -> ArrowSchema {
-    let roots = metadata
-        .file_metadata()
-        .schema_descr()
-        .root_schema()
-        .get_fields();
-    let fields: Vec<FieldRef> = file
-        .fields()
-        .iter()
-        .map(|f| {
-            let string = matches!(f.data_type(), DataType::Utf8 | DataType::LargeUtf8);
-            // A primitive root column's leaf index is its position among the
-            // leaves: count the leaves before it.
-            let leaf = roots
-                .iter()
-                .position(|r| r.name() == f.name() && r.is_primitive())
-                .map(|i| roots[..i].iter().map(|r| leaves(r)).sum::<usize>());
-            let dictionary = string
-                && leaf.is_some_and(|leaf| {
-                    metadata
-                        .row_groups()
-                        .iter()
-                        .all(|rg| all_dictionary(rg.column(leaf)))
-                });
-            if dictionary {
-                Arc::new(
-                    Field::new(
-                        f.name(),
-                        DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
-                        f.is_nullable(),
-                    )
-                    .with_metadata(f.metadata().clone()),
-                )
-            } else {
-                crate::declared::string_view(f.clone())
-            }
-        })
-        .collect();
-    ArrowSchema::new_with_metadata(fields, file.metadata().clone())
-}
-
-/// The leaf columns under `t`.
-fn leaves(t: &datafusion::parquet::schema::types::Type) -> usize {
-    if t.is_primitive() {
-        1
-    } else {
-        t.get_fields().iter().map(|f| leaves(f)).sum()
-    }
 }
 
 /// `array` as the cache keeps it: a decimal of at most 18 digits as 64-bit
@@ -329,8 +251,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
                         metadata.file_metadata().key_value_metadata(),
                     )
                     .map_err(parquet)?;
-                    let options = ArrowReaderOptions::new()
-                        .with_schema(Arc::new(decode_schema(&file, &metadata)));
+                    let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
                     let m =
                         ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
                     decode_meta = Some(m.clone());
@@ -408,11 +329,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::arrow::array::{Decimal128Array, DictionaryArray, StringViewArray};
-    use datafusion::arrow::datatypes::Int32Type;
+    use datafusion::arrow::array::Decimal128Array;
 
     #[test]
-    fn narrow_decimals_and_dictionaries_widen_to_the_scan_types() {
+    fn narrow_decimals_widen_to_the_scan_type() {
         let decimal: ArrayRef = Arc::new(
             Decimal128Array::from(vec![Some(12_345), None, Some(-7)])
                 .with_precision_and_scale(15, 2)
@@ -430,16 +350,5 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(compact(wide.clone()).data_type(), wide.data_type());
-
-        let dictionary: ArrayRef = Arc::new(
-            vec![Some("R"), None, Some("A"), Some("R")]
-                .into_iter()
-                .collect::<DictionaryArray<Int32Type>>(),
-        );
-        let read = widen(compact(dictionary), &DataType::Utf8View).unwrap();
-        assert_eq!(
-            read.as_ref(),
-            &StringViewArray::from(vec![Some("R"), None, Some("A"), Some("R")]) as &dyn Array
-        );
     }
 }
