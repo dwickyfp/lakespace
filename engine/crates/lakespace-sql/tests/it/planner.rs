@@ -1792,3 +1792,87 @@ fn snowflake_spellings_have_snowflake_semantics() {
         ["true|false|true|2024|3|2024-03-06|3|3|bcd|8|2"]
     );
 }
+
+/// Snowflake date and time functions (batch 1 of the Snowflake function
+/// backlog), with Snowflake's numbering and names.
+#[test]
+fn snowflake_date_parts_and_times() {
+    // 2024-12-29 is a Sunday; 2024-12-30 a Monday in ISO week 1 of 2025.
+    assert_eq!(
+        rows(
+            "select date_part(dayofweek, date '2024-12-29') a, \
+             date_part(dayofweekiso, date '2024-12-29') b, \
+             date_part(dayofyear, date '2024-12-29') c, \
+             date_part(weekiso, date '2024-12-30') d, \
+             date_part(yearofweekiso, date '2024-12-30') e, \
+             date_part(yearofweek, date '2024-12-30') f"
+        ),
+        ["0|7|364|1|2025|2025"]
+    );
+    assert_eq!(
+        rows(
+            "select dayofweek(date '2024-12-29') a, dayofweekiso(date '2024-12-29') b, \
+             dayofyear(date '2024-12-29') c, weekiso(date '2024-12-30') d, \
+             yearofweekiso(date '2024-12-30') e, extract(dayofweek from date '2024-12-30') f"
+        ),
+        ["0|7|364|1|2025|1"]
+    );
+    assert_eq!(
+        rows(
+            "select date_part(epoch_second, timestamp '1970-01-02 00:00:01') a, \
+             date_part(epoch_millisecond, timestamp '1970-01-01 00:00:01.5') b, \
+             date_part(epoch_microsecond, date '1970-01-02') c, \
+             date_part(epoch_nanosecond, timestamp '1970-01-01 00:00:00.000001') d, \
+             date_part(epoch_second, timestamp '1969-12-31 23:59:59.5') e"
+        ),
+        ["86401|1500|86400000000|1000|-1"]
+    );
+    assert_eq!(
+        rows(
+            "select monthname(date '2024-03-05') a, dayname(date '2024-03-05') b, \
+             monthname(timestamp '2024-12-01 10:00:00') c"
+        ),
+        ["Mar|Tue|Dec"]
+    );
+    assert_eq!(
+        rows(
+            "select next_day(date '2024-12-30', 'mo') a, next_day(date '2024-12-30', 'Tuesday') b, \
+             previous_day(date '2024-12-30', 'su') c, previous_day(timestamp '2024-12-30 10:00:00', 'MO') d"
+        ),
+        ["2025-01-06|2024-12-31|2024-12-29|2024-12-23"]
+    );
+    assert_eq!(
+        fails("select next_day(date '2024-12-30', 'x')"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        rows(
+            "select time_from_parts(23, 59, 59, 999999999) a, time_from_parts(0, 100, 0) b, \
+             to_time('13:30:05') c, to_time('1:30 PM', '%I:%M %p') d, \
+             try_to_time('x') is null e, time('08:15:00') f, \
+             to_time(timestamp '2024-01-01 07:45:00') g"
+        ),
+        ["23:59:59.999999|01:40:00|13:30:05|13:30:00|true|08:15:00|07:45:00"]
+    );
+    assert_eq!(
+        fails("select time_from_parts(24, 0, 0)"),
+        ErrorCode::InvalidCast
+    );
+    assert_eq!(fails("select to_time('x')"), ErrorCode::InvalidCast);
+    assert_eq!(
+        rows(
+            "select current_time = current_time a, localtime is not null b, current_time() is not null c"
+        ),
+        ["true|true|true"]
+    );
+    // The units belong to DATE_PART only.
+    assert_eq!(
+        fails("select date_trunc(dayofweek, date '2024-12-29')"),
+        ErrorCode::SyntaxError
+    );
+    // TIME stays a type where one is written.
+    assert_eq!(
+        rows("select cast('10:00:00' as time) a, '11:00:00'::time b"),
+        ["10:00:00|11:00:00"]
+    );
+}

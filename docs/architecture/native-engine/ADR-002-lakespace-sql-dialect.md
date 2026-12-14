@@ -511,17 +511,19 @@ same rules and are listed in their own ADR.
 | | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
 | Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `CEILING`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
 | | `RANDOM()` | — (volatile) | `RAND` |
-| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP` | — (stable) | `NOW`, `TODAY` |
+| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` | — (stable) | `NOW`, `TODAY` |
 | | `DATE_TRUNC(unit, t)` | ✓ | `TRUNC` on a date or timestamp |
 | | `DATE_ADD(unit, n, t)` | ✓ | — |
 | | `DATE_DIFF(unit, a, b)` | ✓ | — |
-| | `DATE_PART(unit, t)` | ✓ | `DAYOFWEEK`, `DAYOFYEAR` (until their units land) |
+| | `DATE_PART(unit, t)` | ✓ | — |
+| | `MONTHNAME(t)`, `DAYNAME(t)` | ✓ | — |
+| | `NEXT_DAY(t, day)`, `PREVIOUS_DAY(t, day)` | ✓ | — |
 | | `LAST_DAY(t [, unit])` | ✓ | `EOMONTH` |
-| | `DATE_FROM_PARTS`, `TIMESTAMP_FROM_PARTS` | ✓ | `MAKE_DATE`, `DATEFROMPARTS` |
+| | `DATE_FROM_PARTS`, `TIMESTAMP_FROM_PARTS`, `TIME_FROM_PARTS` | ✓ | `MAKE_DATE`, `DATEFROMPARTS` |
 | | `CONVERT_TIMEZONE(zone, t)` | ✓ | `AT TIME ZONE`, `FROM_UTC_TIMESTAMP` |
 | Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT` |
 | | `TO_VARCHAR(x [, fmt])` | ✓ | `DATE_FORMAT`, `STRFTIME` |
-| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE` |
+| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ`, `TO_TIME` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE` |
 | Variant and nested | `PARSE_JSON`, `TRY_PARSE_JSON` → `VARIANT`; `TO_JSON` → `VARCHAR` | ✓ | `JSON_PARSE`, `JSON_FORMAT` |
 | | `GET_PATH(v, 'a.b[0]')` and path syntax | ✓ | `GET`, `JSON_EXTRACT`, `JSON_EXTRACT_PATH_TEXT`, `GET_JSON_OBJECT`, `JSON_VALUE`, `JSON_QUERY` |
 | | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `{...}` literal |
@@ -568,9 +570,11 @@ id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
 | `TRUNCATE` | `TRUNC` | renamed |
 | `POW` | `POWER` | renamed |
 | `GETDATE`, `SYSDATE`, `SYSTIMESTAMP`, `LOCALTIMESTAMP` | `CURRENT_TIMESTAMP` | renamed |
+| `LOCALTIME` | `CURRENT_TIME` | renamed |
+| `TIME(x)` where a value starts (not a type) | `TO_TIME(x)` | renamed |
 | `DATEADD`, `TIMEADD`, `TIMESTAMPADD` | `DATE_ADD` | renamed |
 | `DATEDIFF`, `TIMEDIFF`, `TIMESTAMPDIFF` | `DATE_DIFF` | renamed |
-| `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `WEEKOFYEAR`, `DAY`, `DAYOFMONTH`, `HOUR`, `MINUTE`, `SECOND` `(t)` | `DATE_PART(unit, t)` | renamed |
+| `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `WEEKOFYEAR`, `DAY`, `DAYOFMONTH`, `HOUR`, `MINUTE`, `SECOND`, `DAYOFWEEK`, `DAYOFWEEKISO`, `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEK`, `YEAROFWEEKISO` `(t)` | `DATE_PART(unit, t)` | renamed |
 | `EXTRACT(unit FROM t)` | `DATE_PART(unit, t)` | renamed |
 | `TO_CHAR` | `TO_VARCHAR` | renamed |
 | `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ` | `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` | renamed |
@@ -913,14 +917,29 @@ Date and time functions (`plan/datetime.rs`) follow these rules:
 - `LAST_DAY` takes `YEAR`, `QUARTER`, `MONTH` (the default) or `WEEK`.
 - `TIMESTAMP_FROM_PARTS` fails on parts out of range instead of carrying
   them over, and truncates nanoseconds to the microseconds a `TIMESTAMP`
-  holds.
+  holds. `TIME_FROM_PARTS(h, m, s [, ns])` carries minutes, seconds and
+  nanoseconds into the next part, as Snowflake does
+  (`TIME_FROM_PARTS(0, 100, 0)` is `01:40:00`), and fails on a time outside
+  one day.
+- `DATE_PART` also takes units no other function takes, with Snowflake's
+  numbering: `DAYOFWEEK` (Sunday is 0), `DAYOFWEEKISO` (Monday is 1, Sunday
+  7), `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEK` and `YEAROFWEEKISO` (the year of
+  the ISO week; `WEEK` is the ISO week too), and `EPOCH_SECOND`,
+  `EPOCH_MILLISECOND`, `EPOCH_MICROSECOND`, `EPOCH_NANOSECOND`: whole units
+  since 1970-01-01 00:00:00 as a `BIGINT`, rounded down.
+- `MONTHNAME` and `DAYNAME` return the three-letter English name (`Mar`,
+  `Tue`). `NEXT_DAY(t, day)` and `PREVIOUS_DAY(t, day)` return the first
+  `DATE` after, or the last before, `t` on `day`, written as its English
+  name or at least its first two letters (`'mo'`).
+- `CURRENT_TIME` is the statement's `CURRENT_TIMESTAMP` as a time of day in
+  the session time zone.
 - `CONVERT_TIMEZONE(zone, t)` returns the wall-clock `TIMESTAMP` in an IANA
   zone. It reads a `TIMESTAMPTZ` as an instant and a `TIMESTAMP` in the
   session time zone (UTC by default). A `TIMESTAMP` that the session zone
   skips or shows twice at a daylight-saving change fails with
   `LAKESPACE_INVALID_CAST`; writing the instant as a `TIMESTAMPTZ` with its offset
   resolves it (NSQL-TYPE-008).
-- With a format, `TO_DATE`, `TO_TIMESTAMP` and `TO_TIMESTAMPTZ` read strftime
+- With a format, `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` and `TO_TIME` read strftime
   fields, as `TO_VARCHAR` writes them. Without one, the call is a cast. The
   `TRY_` forms return `NULL` where the plain forms fail with
   `LAKESPACE_INVALID_CAST`, and the message never contains the text that failed.

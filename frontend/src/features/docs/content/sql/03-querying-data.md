@@ -251,6 +251,21 @@ FROM orders
 ORDER BY order_id;
 ```
 
+`DATE_PART` also takes `DAYOFWEEK` (Sunday is 0), `DAYOFWEEKISO` (Monday
+is 1), `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEKISO` and `EPOCH_SECOND` (seconds
+since 1970), with Snowflake's numbering:
+
+```sql
+SELECT order_id,
+  DATE_PART(DAYOFWEEK, order_date) AS weekday_number,
+  DAYNAME(order_date) AS weekday,
+  MONTHNAME(order_date) AS month_name,
+  NEXT_DAY(order_date, 'mo') AS next_monday,
+  DATE_PART(EPOCH_SECOND, order_date) AS epoch_seconds
+FROM orders
+ORDER BY order_id;
+```
+
 Use `CURRENT_DATE` and `CURRENT_TIMESTAMP` for today and now:
 
 ```sql
@@ -265,7 +280,8 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `REGEXP_LIKE` |
 | Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)` |
 | Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
-| Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
+| Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
+| Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
 | JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
 

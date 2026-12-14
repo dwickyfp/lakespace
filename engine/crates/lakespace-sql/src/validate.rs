@@ -2047,6 +2047,13 @@ fn date_unit_arg(a: &FunctionArg, function: &str, call: Span) -> Result<()> {
         }
     };
     match expr {
+        Expr::Identifier(id)
+            if id.quote_style.is_none()
+                && function == "DATE_PART"
+                && functions::date_part_unit(&id.value).is_some() =>
+        {
+            Ok(())
+        }
         Expr::Identifier(id) if id.quote_style.is_none() => match functions::date_unit(&id.value) {
             Ok(_) => Ok(()),
             Err(Some(canonical)) => Err(synonym(id.span, &id.value.to_lowercase(), canonical)),

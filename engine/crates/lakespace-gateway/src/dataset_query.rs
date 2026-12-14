@@ -397,11 +397,11 @@ mod tests {
             "LOG10",
             // Names that are not LakeSpace functions.
             "STR_TO_DATE",
-            "MONTHNAME",
             "DATE_FORMAT",
             "YEAR",
             // Context, generators and table functions.
             "CURRENT_DATE",
+            "CURRENT_TIME",
             "CURRENT_USER",
             "RANDOM",
             "UUID_RANDOM",
@@ -412,7 +412,16 @@ mod tests {
             assert!(!dataset_function(name), "{name}");
         }
         // Snowflake functions of their own are canonical functions.
-        for name in ["CONCAT_WS", "DECODE", "DIV0", "ADD_MONTHS", "TO_NUMBER"] {
+        for name in [
+            "CONCAT_WS",
+            "DECODE",
+            "DIV0",
+            "ADD_MONTHS",
+            "TO_NUMBER",
+            "MONTHNAME",
+            "NEXT_DAY",
+            "TIME_FROM_PARTS",
+        ] {
             assert!(dataset_function(name), "{name}");
         }
     }

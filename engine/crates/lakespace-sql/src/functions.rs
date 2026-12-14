@@ -138,6 +138,7 @@ pub const FUNCTIONS: &[Function] = &[
     // Date and time
     stable("CURRENT_DATE"),
     stable("CURRENT_TIMESTAMP"),
+    stable("CURRENT_TIME"),
     unit("DATE_TRUNC"),
     unit("DATE_ADD"),
     unit("DATE_DIFF"),
@@ -152,6 +153,13 @@ pub const FUNCTIONS: &[Function] = &[
     scalar("TO_VARCHAR"),
     scalar("TO_DATE"),
     scalar("TO_TIMESTAMP"),
+    scalar("TO_TIME"),
+    scalar("TRY_TO_TIME"),
+    scalar("TIME_FROM_PARTS"),
+    scalar("MONTHNAME"),
+    scalar("DAYNAME"),
+    scalar("NEXT_DAY"),
+    scalar("PREVIOUS_DAY"),
     scalar("TO_TIMESTAMPTZ"),
     scalar("TRY_TO_DATE"),
     scalar("TRY_TO_TIMESTAMP"),
@@ -265,8 +273,6 @@ pub const FUNCTIONS: &[Function] = &[
     scalar("OBJECT_CONSTRUCT_KEEP_NULL"),
 ];
 
-const PART: &str = "DATE_PART(unit, t)";
-
 /// Rejected spellings and the canonical call named in the hint (§4).
 pub const SYNONYMS: &[(&str, &str)] = &[
     ("ISNULL", "COALESCE"),
@@ -291,8 +297,6 @@ pub const SYNONYMS: &[(&str, &str)] = &[
     ("RAND", "RANDOM"),
     ("NOW", "CURRENT_TIMESTAMP"),
     ("TODAY", "CURRENT_DATE"),
-    ("DAYOFWEEK", PART),
-    ("DAYOFYEAR", PART),
     ("EOMONTH", "LAST_DAY"),
     ("MAKE_DATE", "DATE_FROM_PARTS"),
     ("DATEFROMPARTS", "DATE_FROM_PARTS"),
@@ -370,6 +374,8 @@ pub const SPELLINGS: &[(&str, &str)] = &[
     ("TO_CHAR", "TO_VARCHAR"),
     ("TO_TIMESTAMP_NTZ", "TO_TIMESTAMP"),
     ("TO_TIMESTAMP_LTZ", "TO_TIMESTAMPTZ"),
+    ("LOCALTIME", "CURRENT_TIME"),
+    ("TIME", "TO_TIME"),
     ("ARRAY_CAT", "ARRAY_CONCAT"),
     ("TYPEOF", "VARIANT_TYPE"),
     ("IS_NULL_VALUE", "IS_VARIANT_NULL"),
@@ -397,7 +403,40 @@ pub const DATE_PART_SPELLINGS: &[(&str, &str)] = &[
     ("HOUR", "HOUR"),
     ("MINUTE", "MINUTE"),
     ("SECOND", "SECOND"),
+    ("DAYOFWEEK", "DAYOFWEEK"),
+    ("DAYOFWEEKISO", "DAYOFWEEKISO"),
+    ("DAYOFYEAR", "DAYOFYEAR"),
+    ("WEEKISO", "WEEKISO"),
+    ("YEAROFWEEK", "YEAROFWEEK"),
+    ("YEAROFWEEKISO", "YEAROFWEEKISO"),
 ];
+
+/// Units only `DATE_PART` takes (Snowflake's): the day of the week with
+/// Sunday as 0 (`DAYOFWEEK`) or Monday as 1 to Sunday as 7
+/// (`DAYOFWEEKISO`), the day of the year, the ISO week and its year
+/// (`YEAROFWEEK` follows the ISO week, as `WEEK` does), and the time since
+/// 1970-01-01 00:00:00 in whole seconds, milliseconds, microseconds or
+/// nanoseconds.
+pub const DATE_PART_UNITS: &[&str] = &[
+    "DAYOFWEEK",
+    "DAYOFWEEKISO",
+    "DAYOFYEAR",
+    "WEEKISO",
+    "YEAROFWEEK",
+    "YEAROFWEEKISO",
+    "EPOCH_SECOND",
+    "EPOCH_MILLISECOND",
+    "EPOCH_MICROSECOND",
+    "EPOCH_NANOSECOND",
+];
+
+/// Whether `word` is a unit only `DATE_PART` takes ([`DATE_PART_UNITS`]).
+pub fn date_part_unit(word: &str) -> Option<&'static str> {
+    DATE_PART_UNITS
+        .iter()
+        .find(|u| u.eq_ignore_ascii_case(word))
+        .copied()
+}
 
 /// The canonical function a Snowflake spelling is renamed to.
 pub fn spelling(name: &str) -> Option<&'static str> {
@@ -495,7 +534,10 @@ mod tests {
             assert!(lookup(c).is_some(), "{s} points to {c}, not canonical");
         }
         for (s, u) in DATE_PART_SPELLINGS {
-            assert!(DATE_UNITS.contains(u), "{s} points to {u}, not a unit");
+            assert!(
+                DATE_UNITS.contains(u) || DATE_PART_UNITS.contains(u),
+                "{s} points to {u}, not a unit"
+            );
         }
     }
 

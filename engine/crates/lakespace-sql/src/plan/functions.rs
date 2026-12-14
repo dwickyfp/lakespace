@@ -119,7 +119,15 @@ fn provision(canonical: &str) -> Provision {
         | "TO_NUMERIC"
         | "TRY_TO_NUMBER"
         | "TRY_TO_DECIMAL"
-        | "TRY_TO_NUMERIC" => Lowered,
+        | "TRY_TO_NUMERIC"
+        | "MONTHNAME"
+        | "DAYNAME"
+        | "NEXT_DAY"
+        | "PREVIOUS_DAY"
+        | "TIME_FROM_PARTS"
+        | "TO_TIME"
+        | "TRY_TO_TIME"
+        | "CURRENT_TIME" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -260,6 +268,14 @@ fn case_when(condition: Expr, result: Expr, otherwise: Option<Expr>) -> Expr {
 }
 
 /// A date unit argument as DataFusion's unit string.
+/// An unquoted unit keyword, upper-cased.
+fn unit_word(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Identifier(id) if id.quote_style.is_none() => Some(id.value.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
 fn unit_string(e: &Expr, canonical: &str) -> Result<Expr, LakeSpaceError> {
     let unit = match e {
         Expr::Identifier(id) if id.quote_style.is_none() => id.value.to_ascii_uppercase(),
@@ -703,6 +719,33 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
             let pairs = aggregate("array_agg", vec![pair], filter, vec![]);
             call(super::object::OBJECT_FROM_PAIRS, vec![pairs])
         }
+        "DATE_PART"
+            if positional(f, canonical)
+                .ok()
+                .and_then(|a| a.first().and_then(unit_word))
+                .is_some_and(|u| crate::functions::date_part_unit(&u).is_some()) =>
+        {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let unit = unit_word(&a[0]).unwrap_or_default();
+            let t = a.remove(1);
+            match unit.as_str() {
+                "EPOCH_SECOND" | "EPOCH_MILLISECOND" | "EPOCH_MICROSECOND" | "EPOCH_NANOSECOND" => {
+                    call(datetime::EPOCH, vec![string(&unit.to_lowercase()), t])
+                }
+                // DataFusion's parts with Snowflake's numbering.
+                _ => {
+                    let part = match unit.as_str() {
+                        "DAYOFWEEK" => "dow",
+                        "DAYOFWEEKISO" => "isodow",
+                        "DAYOFYEAR" => "doy",
+                        "WEEKISO" => "isoweek",
+                        _ => "isoyear",
+                    };
+                    call("date_part", vec![string(part), t])
+                }
+            }
+        }
         "DATE_TRUNC" | "DATE_PART" => {
             let mut a = positional(f, canonical)?;
             arity(&a, canonical, &[2])?;
@@ -985,6 +1028,65 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
             call(datetime::MONTHS_BETWEEN, a)
         }
         // TO_NUMBER(x [, p [, s]]): a cast to DECIMAL(p, s), (38, 0) by default.
+        // Snowflake's three-letter English names: 'Mar', 'Tue'.
+        "MONTHNAME" | "DAYNAME" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let format = if canonical == "MONTHNAME" { "%b" } else { "%a" };
+            call("to_char", vec![a.remove(0), string(format)])
+        }
+        "NEXT_DAY" | "PREVIOUS_DAY" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let internal = if canonical == "NEXT_DAY" {
+                datetime::NEXT_DAY
+            } else {
+                datetime::PREVIOUS_DAY
+            };
+            call(internal, a)
+        }
+        "TIME_FROM_PARTS" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[3, 4])?;
+            call(datetime::TIME_FROM_PARTS, a)
+        }
+        // Without a format, a cast: text, a TIMESTAMP's or a TIMESTAMPTZ's
+        // time of day (in the session zone).
+        "TO_TIME" | "TRY_TO_TIME" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1, 2])?;
+            if a.len() == 2 {
+                call(datetime::parse_function(canonical).unwrap_or_default(), a)
+            } else {
+                Expr::Cast {
+                    kind: if canonical == "TRY_TO_TIME" {
+                        sqlparser::ast::CastKind::TryCast
+                    } else {
+                        sqlparser::ast::CastKind::Cast
+                    },
+                    expr: Box::new(a.remove(0)),
+                    data_type: sqlparser::ast::DataType::Time(
+                        None,
+                        sqlparser::ast::TimezoneInfo::None,
+                    ),
+                    format: None,
+                }
+            }
+        }
+        // The statement's CURRENT_TIMESTAMP as a time of day in the session
+        // zone, so every row and worker sees one value (NSQL-FN-005).
+        "CURRENT_TIME" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[0])?;
+            let mut now = f.clone();
+            now.name = name("current_timestamp");
+            Expr::Cast {
+                kind: sqlparser::ast::CastKind::Cast,
+                expr: Box::new(Expr::Function(now)),
+                data_type: sqlparser::ast::DataType::Time(None, sqlparser::ast::TimezoneInfo::None),
+                format: None,
+            }
+        }
         "TO_NUMBER" | "TO_DECIMAL" | "TO_NUMERIC" | "TRY_TO_NUMBER" | "TRY_TO_DECIMAL"
         | "TRY_TO_NUMERIC" => {
             let mut a = positional(f, canonical)?;

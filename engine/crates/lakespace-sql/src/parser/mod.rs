@@ -533,6 +533,47 @@ const NAMING_WORDS: &[&str] = &[
     "AS",
 ];
 
+/// Whether a value can start after `t`: an opening parenthesis, a comma,
+/// an operator, or a clause keyword such as `SELECT` or `WHERE`.
+fn starts_value(t: &TokenWithSpan) -> bool {
+    use sqlparser::keywords::Keyword as K;
+    match &t.token {
+        Token::LParen
+        | Token::Comma
+        | Token::Eq
+        | Token::Neq
+        | Token::Lt
+        | Token::Gt
+        | Token::LtEq
+        | Token::GtEq
+        | Token::Plus
+        | Token::Minus
+        | Token::Mul
+        | Token::Div
+        | Token::StringConcat => true,
+        Token::Word(w) if w.quote_style.is_none() => matches!(
+            w.keyword,
+            K::SELECT
+                | K::WHERE
+                | K::AND
+                | K::OR
+                | K::NOT
+                | K::WHEN
+                | K::THEN
+                | K::ELSE
+                | K::ON
+                | K::HAVING
+                | K::BY
+                | K::IN
+                | K::BETWEEN
+                | K::DISTINCT
+                | K::RETURN
+                | K::VALUES
+        ),
+        _ => false,
+    }
+}
+
 fn prev_non_ws(tokens: &[TokenWithSpan], before: usize) -> Option<usize> {
     (0..before).rev().find(|&i| !is_ws(&tokens[i]))
 }
@@ -548,7 +589,7 @@ fn prev_non_ws(tokens: &[TokenWithSpan], before: usize) -> Option<usize> {
 /// - `EXTRACT(unit FROM t)` is `DATE_PART(unit, t)`.
 ///
 /// Only an unquoted, unqualified word followed by `(` is a call
-/// (`LOCALTIMESTAMP` also stands alone); a word that names an object
+/// (`LOCALTIMESTAMP` and `LOCALTIME` also stand alone); a word that names an object
 /// ([`NAMING_WORDS`]) is left as written.
 fn rewrite_spellings(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
     let word_at = |t: &TokenWithSpan, value: &str| TokenWithSpan {
@@ -583,9 +624,16 @@ fn rewrite_spellings(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
                 Token::RParen | Token::Number(..) | Token::SingleQuotedString(_) => true,
                 _ => false,
             });
+        // `TIME(x)` is `TO_TIME(x)` only where a value starts: `c TIME(6)`,
+        // `x::TIME(6)` and `CAST(x AS TIME(6))` are types.
+        let type_position = written.eq_ignore_ascii_case("TIME")
+            && !prev_non_ws(&tokens, i).is_some_and(|p| starts_value(&tokens[p]));
         if let Some(canonical) = crate::functions::spelling(&written)
             && !operator
-            && (open.is_some() || written.eq_ignore_ascii_case("LOCALTIMESTAMP"))
+            && !type_position
+            && (open.is_some()
+                || written.eq_ignore_ascii_case("LOCALTIMESTAMP")
+                || written.eq_ignore_ascii_case("LOCALTIME"))
         {
             tokens[i] = word_at(&tokens[i], canonical);
             i += 1;

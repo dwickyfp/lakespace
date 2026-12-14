@@ -1319,7 +1319,8 @@ fn nsql_fn_008_snowflake_spellings() {
     assert!(listed >= 50, "only {listed} spellings listed");
     for (s, _) in lakespace_sql::functions::SPELLINGS {
         assert!(
-            adr[start..end].contains(&format!("`{s}`")),
+            adr[start..end].contains(&format!("`{s}`"))
+                || adr[start..end].contains(&format!("`{s}(")),
             "{s} is not in the table"
         );
     }
@@ -1341,6 +1342,18 @@ fn nsql_fn_008_snowflake_spellings() {
             "select a from t where a rlike 'x' or rlike(a, 'y')",
             "REGEXP_LIKE(a, 'y')",
         ),
+        (
+            "select dayofweekiso(d), weekiso(d) from t",
+            "DATE_PART(DAYOFWEEKISO, d), DATE_PART(WEEKISO, d)",
+        ),
+        (
+            "select localtime, time('10:00') from t",
+            "CURRENT_TIME, TO_TIME('10:00')",
+        ),
+        (
+            "select extract(epoch_second from d) from t",
+            "DATE_PART(epoch_second, d)",
+        ),
     ] {
         let parsed = lakespace_sql::parser::LakeSpaceParser::new()
             .parse_one(sql)
@@ -1353,6 +1366,9 @@ fn nsql_fn_008_snowflake_spellings() {
     ok("create table nvl (year INT, len VARCHAR)");
     ok("insert into len (year) values (1)");
     ok("select year from t");
+    // TIME stays a type where a type is written.
+    ok("create table times (at TIME)");
+    ok("select cast(a as time), a::time from t");
 }
 
 /// NSQL-FN-003: date units are keywords.

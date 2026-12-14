@@ -9,10 +9,10 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 123 | Same name and behaviour in LakeSpace. |
+| exists | 131 | Same name and behaviour in LakeSpace. |
 | differs | 15 | Same name, different arguments or results. The note says how. |
 | spelling | 71 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 167 | Not in LakeSpace yet. The batch column says when it is planned. |
+| missing | 159 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 103 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
 | out of scope | 38 | Snowflake account, organization or product concepts that LakeSpace does not have. |
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `DAYOFWEEK` and `DAYOFYEAR`, which need batch 1's units, and `JSON_EXTRACT_PATH_TEXT`. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -43,24 +43,24 @@ Implementation order: after the current performance work, on the same branch. Th
 | DATEADD | spelling | DATE_ADD |  |  |
 | DATEDIFF | spelling | DATE_DIFF |  |  |
 | DATE_FROM_PARTS | exists |  |  |  |
-| DATE_PART | differs |  |  | units are a subset (DAYOFWEEK, DAYOFYEAR, WEEKISO, EPOCH_* missing, batch 1); WEEK ignores the Snowflake WEEK_START session parameter |
+| DATE_PART | differs |  |  | Snowflake's units, DAYOFWEEK, DAYOFWEEKISO, DAYOFYEAR, WEEKISO, YEAROFWEEK(ISO) and EPOCH_* included (batch 1); WEEK and DAYOFWEEK ignore the WEEK_START and WEEK_OF_YEAR_POLICY session parameters (their defaults); unit abbreviations (DOW, DOY, EPOCH) are not accepted |
 | DATE_TRUNC | exists |  |  |  |
 | DAY | spelling | DATE_PART |  | DATE_PART(DAY, t) |
-| DAYNAME | missing |  | 1 | three-letter English name (Jan, Mon) |
+| DAYNAME | exists |  |  |  |
 | DAYOFMONTH | spelling | DATE_PART |  | DATE_PART(DAY, t) |
-| DAYOFWEEK | spelling | DATE_PART | 1 | DATE_PART(DAYOFWEEK, t), needs batch 1 unit |
-| DAYOFWEEKISO | spelling | DATE_PART | 1 | new DATE_PART unit in batch 1; the function form is a Snowflake spelling |
-| DAYOFYEAR | spelling | DATE_PART | 1 | DATE_PART(DAYOFYEAR, t), needs batch 1 unit |
+| DAYOFWEEK | spelling | DATE_PART |  | DATE_PART(DAYOFWEEK, t), Sunday is 0 |
+| DAYOFWEEKISO | spelling | DATE_PART |  | DATE_PART(DAYOFWEEKISO, t) |
+| DAYOFYEAR | spelling | DATE_PART |  | DATE_PART(DAYOFYEAR, t) |
 | EXTRACT | spelling | DATE_PART |  | EXTRACT(unit FROM t) lowered to DATE_PART |
 | HOUR | spelling | DATE_PART |  | DATE_PART(HOUR, t) |
 | LAST_DAY | exists |  |  |  |
 | LAST_SUCCESSFUL_SCHEDULED_TIME | out of scope | — |  | alert scheduling context; LakeSpace tasks have their own context |
 | MINUTE | spelling | DATE_PART |  | DATE_PART(MINUTE, t) |
 | MONTH | spelling | DATE_PART |  | DATE_PART(MONTH, t) |
-| MONTHNAME | missing |  | 1 | three-letter English name (Jan, Mon) |
+| MONTHNAME | exists |  |  |  |
 | MONTHS_BETWEEN | spelling | DATE_DIFF |  | returns DOUBLE with Snowflake fractional-month rule; not DATE_DIFF |
-| NEXT_DAY | missing |  | 1 | day-of-week argument as in Snowflake (first two letters) |
-| PREVIOUS_DAY | missing |  | 1 | day-of-week argument as in Snowflake (first two letters) |
+| NEXT_DAY | exists |  |  |  |
+| PREVIOUS_DAY | exists |  |  |  |
 | QUARTER | spelling | DATE_PART |  | DATE_PART(QUARTER, t) |
 | SCHEDULED_TIME | out of scope | — |  | alert scheduling context; LakeSpace tasks have their own context |
 | SECOND | spelling | DATE_PART |  | DATE_PART(SECOND, t) |
@@ -69,14 +69,14 @@ Implementation order: after the current performance work, on the same branch. Th
 | TIMESTAMPADD | spelling | DATE_ADD |  |  |
 | TIMESTAMPDIFF | spelling | DATE_DIFF |  |  |
 | TIMESTAMP_FROM_PARTS | exists |  |  |  |
-| TIME_FROM_PARTS | missing |  | 1 | LakeSpace already has TIME (Time64 µs); TO_TIME takes a strftime format like TO_DATE |
+| TIME_FROM_PARTS | exists |  |  | minutes, seconds and nanoseconds carry over; a time outside one day fails |
 | TIME_SLICE | design | — |  | Snowflake puts the unit last: TIME_SLICE(t, n, 'HOUR'); ADR-002 rule 3 puts units first |
 | WEEK | spelling | DATE_PART |  | DATE_PART(WEEK, t) |
-| WEEKISO | spelling | DATE_PART | 1 | new DATE_PART unit in batch 1; the function form is a Snowflake spelling |
+| WEEKISO | spelling | DATE_PART |  | DATE_PART(WEEKISO, t) |
 | WEEKOFYEAR | spelling | DATE_PART |  | DATE_PART(WEEK, t) |
 | YEAR | spelling | DATE_PART |  | DATE_PART(YEAR, t) |
-| YEAROFWEEK | spelling | DATE_PART | 1 | new DATE_PART unit in batch 1; the function form is a Snowflake spelling |
-| YEAROFWEEKISO | spelling | DATE_PART | 1 | new DATE_PART unit in batch 1; the function form is a Snowflake spelling |
+| YEAROFWEEK | spelling | DATE_PART |  | DATE_PART(YEAROFWEEK, t); follows the ISO week, as WEEK does |
+| YEAROFWEEKISO | spelling | DATE_PART |  | DATE_PART(YEAROFWEEKISO, t) |
 
 ## String and binary (82)
 
@@ -184,7 +184,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | --- | --- | --- | --- | --- |
 | CAST | exists |  |  |  |
 | DATE | design | — |  | a spelling of TO_DATE; also clashes with the DATE literal keyword |
-| TIME | spelling | TO_TIME | 1 | after batch 1 |
+| TIME | spelling | TO_TIME |  | renamed where a value starts; TIME stays a type in a column, CAST or :: |
 | TO_ARRAY | missing |  | 3 | VARIANT conversions |
 | TO_BINARY | missing |  | 3 | HEX (default), BASE64 or UTF-8 decoding |
 | TO_BOOLEAN | missing |  | 3 | Snowflake text values (true/false/yes/no/on/off/t/f/y/n/1/0) |
@@ -198,7 +198,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | TO_NUMBER | spelling | CAST |  | CAST(x AS DECIMAL(p, s)), default (38, 0) |
 | TO_NUMERIC | spelling | CAST |  | same as TO_NUMBER |
 | TO_OBJECT | missing |  | 3 | VARIANT conversions |
-| TO_TIME | missing |  | 1 | LakeSpace already has TIME (Time64 µs); TO_TIME takes a strftime format like TO_DATE |
+| TO_TIME | exists |  |  | the format is strftime, as TO_DATE |
 | TO_TIMESTAMP | differs |  |  | strftime formats, not Snowflake format models |
 | TO_TIMESTAMP_LTZ | spelling | TO_TIMESTAMPTZ |  |  |
 | TO_TIMESTAMP_NTZ | spelling | TO_TIMESTAMP |  |  |
@@ -217,7 +217,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | TRY_TO_IPADDRESS | design | — |  | needs an IP address type or a VARIANT result shape |
 | TRY_TO_NUMBER | spelling | TRY_CAST |  | TRY_CAST(x AS DECIMAL(p, s)) |
 | TRY_TO_NUMERIC | spelling | TRY_CAST |  | TRY_CAST(x AS DECIMAL(p, s)) |
-| TRY_TO_TIME | missing |  | 1 | LakeSpace already has TIME (Time64 µs); TO_TIME takes a strftime format like TO_DATE |
+| TRY_TO_TIME | exists |  |  | the format is strftime, as TO_DATE |
 | TRY_TO_TIMESTAMP | differs |  |  | strftime formats, not Snowflake format models |
 | TRY_TO_TIMESTAMP_LTZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
 | TRY_TO_TIMESTAMP_NTZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
@@ -575,7 +575,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | CURRENT_SECONDARY_ROLES | refused | — |  | returns the secondary roles list; LakeSpace has no secondary roles |
 | CURRENT_SESSION | design | — |  | session/context values: which ones may be read, and whether policies may use them, is a governance decision |
 | CURRENT_STATEMENT | design | — |  | session/context values: which ones may be read, and whether policies may use them, is a governance decision |
-| CURRENT_TIME | missing |  | 1 | CAST(CURRENT_TIMESTAMP AS TIME) in the session time zone |
+| CURRENT_TIME | exists |  |  | the statement's CURRENT_TIMESTAMP in the session time zone |
 | CURRENT_TIMESTAMP | exists |  |  |  |
 | CURRENT_TRANSACTION | design | — |  | session/context values: which ones may be read, and whether policies may use them, is a governance decision |
 | CURRENT_USER | exists |  |  |  |
@@ -594,7 +594,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | IS_ROLE_IN_SESSION | refused | — |  | returns BOOLEAN for a given role; not the same as CURRENT_ROLE |
 | LAST_QUERY_ID | refused | — |  | returns the previous statement's id; CURRENT_QUERY_ID is the current one's |
 | LAST_TRANSACTION | design | — |  | session/context values: which ones may be read, and whether policies may use them, is a governance decision |
-| LOCALTIME | spelling | CURRENT_TIME | 1 | after batch 1 |
+| LOCALTIME | spelling | CURRENT_TIME |  |  |
 | LOCALTIMESTAMP | spelling | CURRENT_TIMESTAMP |  |  |
 | POLICY_CONTEXT | out of scope | — |  | Snowflake account, organization or application concepts LakeSpace does not have |
 | SYSDATE | spelling | CURRENT_TIMESTAMP |  |  |
