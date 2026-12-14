@@ -193,6 +193,45 @@ cache is therefore in memory on `moka`, which iceberg-rust already uses (no
 new crate). The disk tier waits for that decision; for one long-lived
 gateway the memory tier holds the working set of metadata.
 
+Result, CI run 49197152840 (commit 4137d91df), 22 of 22 match. Every
+footer probe of a warm pass now comes from the cache (1 711 hits, no
+footer read, 111 MB less read). The time did not move beyond the run's noise
+(per query within about ±10%, Q17 +28%, Q2 −29%): on a loopback object store
+a footer read is cheap.
+
+| Run | Iceberg warm p50 total | Iceberg / StarRocks on the same Iceberg | Iceberg / local Parquet |
+|---|---:|---:|---:|
+| Phase 0 49195060923 | 8.27 s | 0.90 | 3.21 |
+| Phase 1 49197152840 | 8.61 s | 0.83 | 3.27 |
+
+### Phase 2: DataFusion's Parquet reader for plain ranges
+
+A range with no delete file to apply is plain Parquet. On such ranges the
+scan now uses DataFusion's `ParquetSource` (`parquet_read.rs`): row group
+and page pruning from the scan's predicate, only the projected columns
+decoded, nearby byte ranges fetched together. Ranges with delete files stay
+on iceberg-rust's reader, which applies them.
+
+Design choices:
+
+- **Names must be safe.** DataFusion matches columns by name, iceberg-rust by
+  field id. The planner marks a scan `names_stable` only when the table has
+  only ever had one schema, has no name mapping, reads no row lineage and
+  every column read is a plain type (boolean, integers, floats, decimal,
+  date, timestamps, string). Anything else stays on iceberg-rust's reader:
+  a table with a renamed column never takes the new path (tested).
+- **Same bytes, same credential.** The roadmap asked for an `ObjectStore`
+  adapter over the scan's `FileIO`. A Parquet reader factory over `FileIO`
+  does the same with one `FileRead` per file, so the footer probe, the
+  counters and the footer cache work as on the other path, and the decoded
+  footer is cached too (keyed by file and loaded page indexes).
+- **Row filtering only when selective.** The predicate always prunes row
+  groups and pages. Filtering rows inside the reader (`pushdown_filters`)
+  costs a second decode pass and made Q6 1.7 times slower, so it is on only
+  when the predicate has a top-level equality on a column. Filters still run
+  above the scan.
+- Ranges read this way are counted as `plain_ranges`.
+
 ## Runs
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |

@@ -4,7 +4,8 @@
 //!   and manifests, whole. Iceberg never rewrites these files: a path names
 //!   one content for good, so an entry is never stale.
 //! - **Parquet footers**: the footer probe of each data file (the first
-//!   range read of an opened file, its tail).
+//!   range read of an opened file, its tail), and for the DataFusion reader
+//!   the decoded footer.
 //!
 //! Parquet data pages are never cached here: a data file is read by range,
 //! straight from the store. Both caches are in memory and bounded by bytes
@@ -16,9 +17,10 @@
 //! not the access decision. Keys are full paths (`s3://bucket/...`), so two
 //! lakes never share an entry.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
+use datafusion::parquet::file::metadata::ParquetMetaData;
 use moka::sync::Cache;
 
 /// Bytes kept of metadata files, manifest lists and manifests.
@@ -70,6 +72,33 @@ pub(crate) fn footer_get(key: &FooterKey) -> Option<Bytes> {
 
 pub(crate) fn footer_put(key: FooterKey, bytes: Bytes) {
     footers().insert(key, bytes);
+}
+
+/// Decoded footer key: the file, and whether the column and offset indexes
+/// were loaded with it.
+pub(crate) type ParquetMetadataKey = (String, bool, bool);
+
+fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>> {
+    static DECODED: OnceLock<Cache<ParquetMetadataKey, Arc<ParquetMetaData>>> = OnceLock::new();
+    DECODED.get_or_init(|| {
+        Cache::builder()
+            .name("lakespace-parquet-metadata")
+            .max_capacity(FOOTER_CACHE_BYTES)
+            .weigher(|k: &ParquetMetadataKey, v: &Arc<ParquetMetaData>| {
+                u32::try_from(k.0.len() + v.memory_size()).unwrap_or(u32::MAX)
+            })
+            .build()
+    })
+}
+
+/// A data file's decoded footer, for the DataFusion reader
+/// ([`crate::parquet_read`]).
+pub(crate) fn parquet_metadata_get(key: &ParquetMetadataKey) -> Option<Arc<ParquetMetaData>> {
+    parquet_metadata().get(key)
+}
+
+pub(crate) fn parquet_metadata_put(key: ParquetMetadataKey, metadata: Arc<ParquetMetaData>) {
+    parquet_metadata().insert(key, metadata);
 }
 
 #[cfg(test)]

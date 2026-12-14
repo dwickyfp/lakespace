@@ -48,10 +48,13 @@ pub enum Counter {
     MetadataCacheHits,
     /// Parquet footer probes served from the footer cache.
     FooterCacheHits,
+    /// Delete-free ranges read with DataFusion's Parquet reader
+    /// ([`crate::parquet_read`]); every other range goes through iceberg-rust's.
+    PlainRanges,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 12] = [
+    pub const ALL: [Counter; 13] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -64,6 +67,7 @@ impl Counter {
         Counter::PuffinReads,
         Counter::MetadataCacheHits,
         Counter::FooterCacheHits,
+        Counter::PlainRanges,
     ];
 
     /// The label the gateway exposes it under.
@@ -81,6 +85,7 @@ impl Counter {
             Counter::PuffinReads => "puffin_reads",
             Counter::MetadataCacheHits => "metadata_cache_hits",
             Counter::FooterCacheHits => "footer_cache_hits",
+            Counter::PlainRanges => "plain_ranges",
         }
     }
 }

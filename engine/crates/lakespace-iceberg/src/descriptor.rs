@@ -122,6 +122,11 @@ pub struct ScanDescriptor {
     /// Field ids the reader projects (Iceberg ids, metadata columns included).
     #[prost(int32, repeated, tag = "11")]
     pub read_field_ids: Vec<i32>,
+    /// Every data file's column names are the current schema's (the table has
+    /// only ever had one schema, no name mapping, plain columns): ranges
+    /// without deletes may be read by name ([`crate::parquet_read`]).
+    #[prost(bool, tag = "12")]
+    pub names_stable: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]

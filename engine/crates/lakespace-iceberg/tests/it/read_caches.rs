@@ -9,6 +9,9 @@
 //!   reach `n`, and still returns `n` rows, with or without deletion vectors.
 //! - Metadata files and manifests are read from the store once per process,
 //!   and a data file's footer probe once (`io_cache`).
+//! - Delete-free ranges of a table whose column names never changed are read
+//!   with DataFusion's Parquet reader; ranges with deletes, and every range of
+//!   a table with a renamed column, are not.
 //! - Each kind of read is counted (`io_stats`).
 
 use std::sync::Arc;
@@ -258,4 +261,101 @@ async fn metadata_and_footers_come_from_the_process_cache() {
     assert_eq!(first, second);
     assert!(io_stats::get(Counter::MetadataCacheHits) > hits);
     assert!(io_stats::get(Counter::FooterCacheHits) > footer_hits);
+}
+
+async fn count_rows(m: &Manifest, table: &str, label: Option<&str>, sql_where: &str) -> usize {
+    let t = m.table(table);
+    let profiles = cluster::profiles(&m.warehouse(), "x");
+    let provider = LakeSpaceIcebergTableProvider::bind(
+        &profiles,
+        WAREHOUSE_PROFILE,
+        &format!("lakespace.{table}"),
+        &t.metadata_location,
+        &BindOptions {
+            snapshot_id: label.map(|l| snapshot(t, l)),
+            ..BindOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ctx = SessionContext::new_with_config(
+        SessionConfig::new().with_extension(Arc::new(cluster::profiles(&m.warehouse(), "x"))),
+    );
+    ctx.register_table("t", Arc::new(provider)).unwrap();
+    let batches = ctx
+        .sql(&format!("SELECT * FROM t {sql_where}"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    batches.iter().map(|b| b.num_rows()).sum()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn plain_ranges_go_to_the_datafusion_reader() {
+    let m = Manifest::load();
+    let plain = || io_stats::get(Counter::PlainRanges);
+
+    // No deletes, one schema: every range.
+    let before = plain();
+    assert_eq!(count_rows(&m, TABLE, Some("appended"), "").await, 300_000);
+    assert!(plain() >= before + 12);
+
+    // With a predicate the rows are still exact (filters stay above the
+    // scan), with an equality (row filtering in the reader) or a range.
+    assert_eq!(
+        count_rows(&m, TABLE, Some("appended"), "WHERE id = 1234").await,
+        1
+    );
+    assert_eq!(
+        count_rows(
+            &m,
+            TABLE,
+            Some("appended"),
+            "WHERE id >= 1000 AND id < 2000"
+        )
+        .await,
+        1000
+    );
+    assert_eq!(
+        count_rows(
+            &m,
+            TABLE,
+            Some("appended"),
+            "WHERE region IN ('apac', 'na') AND qty IS NULL"
+        )
+        .await,
+        count_rows(
+            &m,
+            TABLE,
+            Some("appended"),
+            "WHERE region IN ('apac', 'na')"
+        )
+        .await
+            - count_rows(
+                &m,
+                TABLE,
+                Some("appended"),
+                "WHERE region IN ('apac', 'na') AND qty IS NOT NULL"
+            )
+            .await
+    );
+
+    // A table with a renamed column never takes it.
+    let t = m.table("ice005_evolve");
+    let expected = t.snapshots.last().unwrap().rows;
+    let before = plain();
+    assert_eq!(
+        count_rows(
+            &m,
+            "ice005_evolve",
+            Some(&t.snapshots.last().unwrap().label),
+            ""
+        )
+        .await,
+        expected
+    );
+    assert_eq!(plain(), before);
 }

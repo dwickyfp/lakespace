@@ -31,7 +31,7 @@ use ballista_core::execution_plans::plan_algebra::{
     PartitionSliceable, PartitionSliceableResolver,
 };
 
-use crate::descriptor::ScanDescriptor;
+use crate::descriptor::{ScanDescriptor, ScanWork};
 use crate::evidence::{EvidenceSink, ExecutorIdentity, PartitionEvidence, WorkEvidence};
 use crate::planner::{decode_schema, ice};
 use crate::storage::StorageProfiles;
@@ -219,8 +219,28 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         profiles.check_location(&table.storage_profile, &table.metadata_location)?;
 
         let decoder = TaskDecoder::new(&self.descriptor)?;
-        let mut tasks = Vec::with_capacity(part.work.len());
-        for work in &part.work {
+        // Ranges without deletes of a table whose column names cannot have
+        // changed are plain Parquet: DataFusion's reader takes them
+        // (`parquet_read`). The rest go through iceberg-rust's reader.
+        let (direct, applied): (Vec<&ScanWork>, Vec<&ScanWork>) = part
+            .work
+            .iter()
+            .partition(|w| self.descriptor.names_stable && w.delete_indexes.is_empty());
+        let direct: Vec<ScanWork> = direct.into_iter().cloned().collect();
+        let mut tasks = Vec::with_capacity(applied.len());
+        for work in &direct {
+            profiles.check_location(&table.storage_profile, &work.data_file_path)?;
+        }
+        let predicate: Option<iceberg::expr::Predicate> =
+            if direct.is_empty() || self.descriptor.predicate_json.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::from_str(&self.descriptor.predicate_json)
+                        .map_err(|e| DataFusionError::Internal(format!("scan predicate: {e}")))?,
+                )
+            };
+        for work in applied {
             profiles.check_location(&table.storage_profile, &work.data_file_path)?;
             let task = decoder.task(work)?;
             for d in task.deletes() {
@@ -253,16 +273,39 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                 table.table_ident.clone(),
                 table.metadata_location.clone(),
             );
+            let descriptor = self.descriptor.clone();
+            let context = context.clone();
             async move {
                 let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
-                let reader = ArrowReaderBuilder::new(file_io, runtime)
-                    .with_options(options)
-                    .build();
-                let result = reader
-                    .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))
-                    .map_err(ice)?;
-                let _ = scan_metrics.set(result.metrics().clone());
-                Ok::<_, DataFusionError>(result.stream().map_err(ice))
+                let plain = if direct.is_empty() {
+                    None
+                } else {
+                    let works: Vec<&ScanWork> = direct.iter().collect();
+                    Some(crate::parquet_read::read(
+                        &descriptor,
+                        &works,
+                        predicate.as_ref(),
+                        file_io.clone(),
+                        READ_BATCH_ROWS,
+                        FOOTER_PREFETCH_BYTES,
+                        context,
+                    )?)
+                };
+                let applied = if tasks.is_empty() {
+                    None
+                } else {
+                    let reader = ArrowReaderBuilder::new(file_io, runtime)
+                        .with_options(options)
+                        .build();
+                    let result = reader
+                        .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))
+                        .map_err(ice)?;
+                    let _ = scan_metrics.set(result.metrics().clone());
+                    Some(result.stream().map_err(ice))
+                };
+                let plain = stream::iter(plain).flatten();
+                let applied = stream::iter(applied).flatten();
+                Ok::<_, DataFusionError>(plain.chain(applied))
             }
         };
         let batches = Box::pin(stream::once(opened).try_flatten());

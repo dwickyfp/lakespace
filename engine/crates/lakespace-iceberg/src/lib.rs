@@ -17,6 +17,7 @@ pub mod filters;
 pub mod io_cache;
 pub mod io_stats;
 pub mod legacy;
+pub mod parquet_read;
 pub mod planner;
 pub mod provider;
 pub mod stats;

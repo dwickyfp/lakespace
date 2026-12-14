@@ -424,6 +424,13 @@ pub async fn plan_scan_limited(
         ..ScanDescriptor::default()
     };
     encoder.finish(predicate, &mut descriptor)?;
+    descriptor.names_stable = crate::parquet_read::eligible(
+        table.metadata().schemas_iter().count(),
+        snapshot_schema(table, binding)?.as_ref(),
+        &descriptor.read_field_ids,
+        !descriptor.name_mapping_json.is_empty(),
+        binding.row_lineage,
+    );
 
     // Every range must rebuild into exactly the task iceberg-rust planned.
     let decoder = TaskDecoder::new(&descriptor)?;
