@@ -4642,7 +4642,7 @@ mod iceberg_stack {
         );
 
         assert_eq!(query(&mut bob, totals).await, Err(Code::PermissionDenied));
-        assert_eq!(hits(), 2);
+        assert_eq!(hits(), 5);
 
         // Time travel (NSQL-TT-001, -002, -004, -005), under the same policy.
         let at = |point: String| {

@@ -322,6 +322,12 @@ principal under another role, never does.
 - Metrics: hits, lookups that did not reuse by reason (miss, ineligible,
   disabled), results dropped by reason (too large, evicted, expired), and
   the entries and bytes kept.
+- Result, CI run 49219207145 (commit 572fa4521, Snowflake batch 1 and the
+  cache), 22 of 22 match with `USE_CACHED_RESULT = FALSE` (warm passes
+  read Parquet): Iceberg warm p50 5.85 s, against StarRocks on the same
+  Iceberg 9.38 s (0.62) and local Parquet 2.58 s (2.27), within the
+  Phase 3 run's 0.61 and 2.34. The Snowflake spellings change alone (run
+  49215016847, commit 4212c00fd) gave 0.65 and 2.52 on a slower runner.
 - Not done: a `loadTable` that answers "not modified" from the catalog, so
   a hit skips the table load. The gateway loads each table once per
   statement (Phase 0 cache), and whether Polaris answers a conditional load
