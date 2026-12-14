@@ -146,6 +146,7 @@ impl LakeSpaceSession {
             comment: options.comment,
             retention_days: options.retention_days,
             primary_key: vec![],
+            cluster_by: vec![],
         };
         let mut sources = BTreeMap::new();
         for name in views::table_names(&spec.query) {

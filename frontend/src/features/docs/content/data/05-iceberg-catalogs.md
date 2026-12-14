@@ -164,7 +164,10 @@ SHOW TABLE HEALTH IN SCHEMA iceberg_demo.sales;
 
 Each row shows a table's `snapshot_count`, `data_file_count`,
 `small_file_ratio`, `delete_vector_ratio`, `oldest_snapshot_at`,
-`last_optimize_at` and a `recommended_action`.
+`last_optimize_at` and a `recommended_action`. A clustered table also shows
+its `cluster_by` keys and its `clustering_depth`; `OPTIMIZE` reclusters the
+files that overlap
+([Cluster a table](/docs/sql/databases-and-tables#cluster-a-table)).
 
 Then ask LakeSpace to tidy it up. Each statement queues a maintenance job
 and returns its `status` and `job_id`:

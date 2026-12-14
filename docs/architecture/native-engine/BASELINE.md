@@ -232,6 +232,48 @@ Design choices:
   above the scan.
 - Ranges read this way are counted as `plain_ranges`.
 
+### Phase 3: clustering keys and a principal-scoped result cache
+
+**Clustering keys** (`CLUSTER BY`, `crate::clustering` in
+`lakespace-iceberg-write`):
+
+- Kept as the table property `lakespace.cluster-by`, holding Iceberg field
+  ids rather than names, so `RENAME COLUMN` keeps a key and `DROP COLUMN`
+  removes it. Not the Iceberg sort order: other engines would read a sort
+  order as a promise about every file, which a clustered table does not
+  make.
+- `INSERT` and `COPY INTO` sort their rows by the keys in the plan, so the
+  sort spills like any other DataFusion sort (a `COPY` that must keep file
+  order for `ON_ERROR = CONTINUE` does not sort).
+- Health measures overlap and depth per partition from the files' column
+  bounds: two files overlap when their ranges overlap on every key. A sweep on
+  the first key's lower bound keeps it near-linear on clustered tables; at
+  most 20 million pairs are compared, past which the counts are lower bounds
+  (`clustering_exact`). `SHOW TABLE HEALTH` adds `cluster_by` and
+  `clustering_depth`.
+- `OPTIMIZE` (binpack) on a clustered table also selects overlapping files,
+  groups each partition's files in first-key order at most twice the target
+  file size per group, and rewrites each group sorted (one key) or along a
+  Hilbert curve over the keys' ranks (two to four keys; ranks rather than
+  raw values, so skew and text keys spread evenly). Clustering rewrites in
+  the coordinator, which bounds the group size.
+- Files are named after their clustering run, and files of one run never
+  count as overlapping each other. Without that, Hilbert output files, whose
+  bounding boxes always overlap a little, would be rewritten on every run;
+  with it, a run after a clustered state does nothing until a new write
+  overlaps it (tested).
+- Not done: `CREATE TABLE ... AS` with `CLUSTER BY` is refused (add the keys
+  afterwards), dynamic table refreshes and `MERGE` do not sort, and the
+  distributed rewriter is not used for clustering.
+
+**Result cache.** The key no longer holds the session id or the access
+epoch: sessions of one principal under one active role reuse each other's
+results. It still holds the principal, the role, the policy revision, the
+statement, its settings, bound values and the pinned snapshot of every
+input, and the access check still runs at fetch. Tested: another session of
+the same principal reuses; another principal with the same role, or the same
+principal under another role, never does.
+
 ## Runs
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |

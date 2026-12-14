@@ -558,6 +558,7 @@ impl LakeSpaceSession {
     ) -> Result<()> {
         // Read each file as its own plan, shaped to the table.
         let store = self.stage_store(stage).await?;
+        let cluster = hook.cluster_keys(reference).await?;
         let url = ObjectStoreUrl::parse(format!(
             "lakespace-stage://{}",
             uuid::Uuid::now_v7().simple()
@@ -590,7 +591,7 @@ impl LakeSpaceSession {
                 };
                 let ordered = o.on_error == OnError::Continue;
                 let rows = self
-                    .shaped_rows(plan, None, &target.columns, &file_slots, ordered)
+                    .shaped_rows(plan, None, &target.columns, &file_slots, ordered, &cluster)
                     .await?;
                 streams.push(FileRows {
                     rows,

@@ -13,6 +13,8 @@
 //! - planning time: how long reading the manifest list and every manifest
 //!   of the current snapshot (a full-table plan) took;
 //! - statistics: whether the current snapshot has NDV statistics;
+//! - clustering: for a table with clustering keys, the files that overlap
+//!   another on the keys and the clustering depth ([`crate::clustering`]);
 //! - stream lag: for each stream offset the caller passes (the stream's
 //!   last consumed snapshot), the snapshots and milliseconds it is behind,
 //!   or that its snapshot is gone;
@@ -144,6 +146,25 @@ pub struct TableHealth {
     /// Data files a delete-file rewrite would rewrite the deletes of.
     pub delete_rewrite_files: usize,
 
+    /// The clustering keys (column names); empty when the table has none.
+    #[serde(default)]
+    pub cluster_by: Vec<String>,
+    /// Data files that overlap another file of their partition on the keys,
+    /// and their share of the data files.
+    #[serde(default)]
+    pub clustering_overlapping_files: u64,
+    #[serde(default)]
+    pub clustering_overlap_ratio: f64,
+    /// Mean and largest clustering depth (1: no overlap).
+    #[serde(default)]
+    pub clustering_average_depth: f64,
+    #[serde(default)]
+    pub clustering_max_depth: u64,
+    /// The overlap was measured over every pair that can overlap (`false`:
+    /// the counts are lower bounds).
+    #[serde(default)]
+    pub clustering_exact: bool,
+
     /// Last successful (non-dry) run per maintenance kind, epoch ms.
     pub last_maintenance_ms: BTreeMap<String, i64>,
     pub recommendations: Vec<Recommendation>,
@@ -269,6 +290,18 @@ pub async fn collect_health(
             .expect("every bucket is present") += 1;
     }
     h.small_file_ratio = ratio(h.small_file_count, h.data_file_count);
+
+    let keys = crate::clustering::keys(md);
+    if !keys.is_empty() {
+        let ids: Vec<i32> = keys.iter().map(|(id, _)| *id).collect();
+        let o = crate::clustering::overlap(&live.data, &ids);
+        h.cluster_by = keys.into_iter().map(|(_, name)| name).collect();
+        h.clustering_overlapping_files = o.overlapping;
+        h.clustering_overlap_ratio = ratio(o.overlapping, o.files);
+        h.clustering_average_depth = o.average_depth;
+        h.clustering_max_depth = o.max_depth;
+        h.clustering_exact = o.exact;
+    }
 
     let mut touched = std::collections::BTreeSet::new();
     for d in &live.deletes {

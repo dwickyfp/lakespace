@@ -61,7 +61,10 @@ SHOW TABLE HEALTH IN SCHEMA sales.public;
 
 One row per table the role can read: `snapshot_count`, `data_file_count`,
 `small_file_ratio`, `delete_vector_ratio`, `oldest_snapshot_at`,
-`last_optimize_at` and `recommended_action`. `DESCRIBE TABLE` also shows the
+`last_optimize_at`, `recommended_action`, `cluster_by` and
+`clustering_depth`. On a table with clustering keys, `OPTIMIZE` also rewrites
+the files that overlap on the keys, sorted by them (one key) or along a
+Hilbert curve (two to four). `DESCRIBE TABLE` also shows the
 state of a table's maintenance.
 
 ---

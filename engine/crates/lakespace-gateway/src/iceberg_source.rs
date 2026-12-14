@@ -1431,6 +1431,8 @@ impl TableMaintenance for IcebergMaintenance {
                     oldest_snapshot_at_ms: h.oldest_snapshot_at_ms,
                     last_optimize_at_ms: h.last_optimize_at_ms,
                     recommended_action: h.recommended_action,
+                    cluster_by: h.cluster_by,
+                    clustering_depth: h.clustering_depth,
                 }),
                 // A table that cannot be measured now is left out, not
                 // reported with made-up numbers.
@@ -1903,6 +1905,24 @@ fn creation(
     }
     if let Some(days) = definition.retention_days {
         properties.push((RETENTION_PROPERTY.to_owned(), days.to_string()));
+    }
+    if !definition.cluster_by.is_empty() {
+        let ids = definition
+            .cluster_by
+            .iter()
+            .map(|k| {
+                schema.field_by_name(k).map(|f| f.id).ok_or_else(|| {
+                    LakeSpaceError::new(
+                        ErrorCode::ColumnNotFound,
+                        format!("the table has no column {k} to cluster by"),
+                    )
+                })
+            })
+            .collect::<LakeSpaceResult<Vec<_>>>()?;
+        properties.push((
+            lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned(),
+            lakespace_iceberg_write::clustering::property(&ids),
+        ));
     }
     let location = format!(
         "{}/{}/{}_{}",
@@ -2390,6 +2410,51 @@ impl TableDdl for IcebergDdl {
             Ok(false) => return Err(not_found(table)),
             Err(_) => return Err(unavailable("load the table")),
         }
+        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+        match change {
+            TableChange::ClusterBy(keys) => {
+                use lakespace_iceberg_write::clustering;
+                let loaded = writer
+                    .coordinator
+                    .load(&ident)
+                    .await
+                    .map_err(|_| unavailable("load the table"))?;
+                let ids = clustering::resolve(loaded.metadata(), keys).map_err(|e| {
+                    let text = e.message().to_owned();
+                    let code = if text.starts_with("no column") {
+                        ErrorCode::ColumnNotFound
+                    } else if text.contains("named twice") {
+                        ErrorCode::AmbiguousName
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {text}"))
+                })?;
+                let properties = std::collections::BTreeMap::from([(
+                    clustering::CLUSTER_PROPERTY.to_owned(),
+                    clustering::property(&ids),
+                )]);
+                return lakespace_iceberg_write::alter::set_properties(
+                    &writer.coordinator,
+                    &name,
+                    &properties,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| unavailable("change the table"));
+            }
+            TableChange::DropClusterBy => {
+                return lakespace_iceberg_write::alter::remove_properties(
+                    &writer.coordinator,
+                    &name,
+                    &[lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned()],
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| unavailable("change the table"));
+            }
+            _ => {}
+        }
         let change = match change {
             TableChange::AddColumn(c) => {
                 let ty = primitive(&c.data_type)?;
@@ -2418,9 +2483,10 @@ impl TableDdl for IcebergDdl {
                 declared: declared_type(to)?,
             },
             TableChange::DropNotNull(name) => SchemaChange::MakeOptional { name: name.clone() },
-            TableChange::SetProperties(_) => unreachable!("handled above"),
+            TableChange::SetProperties(_)
+            | TableChange::ClusterBy(_)
+            | TableChange::DropClusterBy => unreachable!("handled above"),
         };
-        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         alter_schema(&writer.coordinator, &name, &[change])
             .await
             .map(|_| ())
@@ -2763,6 +2829,7 @@ impl TableDdl for IcebergDdl {
                 .retention_days
                 .and_then(|d| u32::try_from(d).ok()),
             primary_key: vec![],
+            cluster_by: vec![],
         };
         let object_id = crate::lineage::new_target("create_table_clone").await?;
         record_created(writer, target, &ident, &uuid, &definition, object_id).await
@@ -4397,6 +4464,22 @@ impl TableWrite for IcebergDdl {
             }
         })?;
         committed(table, report).map(|()| count)
+    }
+
+    async fn cluster_keys(&self, table: &TableReference) -> LakeSpaceResult<Vec<String>> {
+        // A database that takes no writes refuses the write itself.
+        let Ok((writer, ident)) = self.writer(table) else {
+            return Ok(vec![]);
+        };
+        let loaded = writer
+            .coordinator
+            .load(&ident)
+            .await
+            .map_err(|_| unavailable("load the table"))?;
+        Ok(lakespace_iceberg_write::clustering::keys(loaded.metadata())
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect())
     }
 
     async fn insert_target(

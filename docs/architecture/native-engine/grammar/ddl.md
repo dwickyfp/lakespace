@@ -197,8 +197,13 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
 
 - `CREATE TABLE` always creates a managed Iceberg v3 table. There is no
   `USING`, `ENGINE`, `DISTRIBUTED BY` or free-form `PROPERTIES (...)`.
-- Partition transforms are the Iceberg partition transforms. `CLUSTER BY` sets
-  the table sort order used by writers and `OPTIMIZE`.
+- Partition transforms are the Iceberg partition transforms. `CLUSTER BY`
+  names one to four clustering keys, scalar columns with an order, kept as
+  the table property `lakespace.cluster-by` (their field ids, so a rename
+  keeps a key and a drop removes it). `INSERT` and `COPY INTO` (not with
+  `ON_ERROR = CONTINUE`, which keeps file order) sort their rows by the keys; `OPTIMIZE` rewrites the files that overlap on
+  them, sorted (one key) or along a Hilbert curve (two to four). Not with
+  `AS SELECT`.
 - `ADD COLUMN ... DEFAULT v` sets both the Iceberg `initial-default` (value
   for existing rows) and `write-default`. `SET DEFAULT` changes only
   `write-default`.
