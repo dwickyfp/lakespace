@@ -2,8 +2,8 @@
  "generated_by": "backend/scripts/generate_route_manifest.py",
  "sample_parameter": "00000000-0000-4000-8000-000000000000",
  "counts": {
-  "routes": 752,
-  "public": 737,
+  "routes": 753,
+  "public": 738,
   "private": 15
  },
  "routes": [
@@ -22,6 +22,7 @@
  {"method": "POST", "path": "/api/v1/access-control/row-conditions", "module": "app.modules.access_control.router", "visibility": "public", "upstream": "web"},
  {"method": "GET", "path": "/api/v1/agents", "module": "app.modules.agents.router", "visibility": "public", "upstream": "execution"},
  {"method": "POST", "path": "/api/v1/agents", "module": "app.modules.agents.router", "visibility": "public", "upstream": "execution"},
+ {"method": "POST", "path": "/api/v1/agents/context/preview", "module": "app.modules.agents.router", "visibility": "public", "upstream": "execution"},
  {"method": "GET", "path": "/api/v1/agents/custom-tools", "module": "app.modules.agents.studio_router", "visibility": "public", "upstream": "execution"},
  {"method": "POST", "path": "/api/v1/agents/custom-tools", "module": "app.modules.agents.studio_router", "visibility": "public", "upstream": "execution"},
  {"method": "DELETE", "path": "/api/v1/agents/custom-tools/{tool_id}", "module": "app.modules.agents.studio_router", "visibility": "public", "upstream": "execution"},

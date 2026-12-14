@@ -1152,6 +1152,66 @@ async def _skill_figures(views: list[SkillView], user: dict) -> None:
         view.uses_30d = usage.get(view.name, 0)
 
 
+class ContextPreviewRequest(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=128)
+    agent_context: dict[str, Any]
+    text: str = Field(default="", max_length=2000)
+
+
+@router.post("/context/preview")
+async def preview_agent_context(
+    body: ContextPreviewRequest, user: dict = Depends(get_current_user),
+):
+    """What an unsaved context would answer from, as the caller, and how a
+    sample question's business terms would resolve in it. Meaning only: no
+    data is read and nothing is saved."""
+    from app.modules.agents.context_scope import build_scope
+    from app.modules.ontology.resolver import resolve_in_scope
+
+    if body.agent_id:
+        await _require_agent(body.agent_id, user["username"])
+    fields: dict[str, Any] = {"agent_context": body.agent_context}
+    await normalize_agent_context(
+        fields, provided={"agent_context"}, user=user, agent_id=body.agent_id,
+    )
+    if fields["agent_context"] is None:
+        return {"scope": {"context_mode": "LEGACY"}, "resolution": None}
+    draft = {"agent_id": body.agent_id, "owner_name": user["username"], **fields}
+    scope = await build_scope(draft, user, run_id="preview", surface="studio")
+    resolution: dict[str, Any] | None = None
+    if body.text.strip() and scope.pins:
+        try:
+            found = await resolve_in_scope(body.text, user, scope.pins, scope.view_ids)
+        except LookupError:
+            raise HTTPException(409, "A pinned ontology release changed") from None
+        resolution = {
+            "code": {"none": "NO_GROUNDED_CONCEPT", "ambiguous": "CLARIFICATION_REQUIRED",
+                     "resolved": "RESOLVED_DEFINITION"}[found.status],
+            "concepts": [
+                {key: concept[key] for key in ("id", "ontology_id", "release_id",
+                                               "qualified_name", "label", "definition")}
+                | {"semantic_views": sorted({
+                    item.semantic.view_id for item in found.bindings.get(concept["id"], [])
+                })}
+                for concept in found.concepts
+            ],
+            "ambiguities": [
+                {"term": item.term, "candidates": [
+                    {key: candidate[key] for key in ("id", "ontology_id", "qualified_name",
+                                                     "label")}
+                    for candidate in item.candidates
+                ]}
+                for item in found.ambiguities
+            ],
+        }
+    elif body.text.strip():
+        # No ontology to read: unreadable ones stop the run; none pinned
+        # means questions go straight to the pinned views.
+        resolution = {"code": "CONTEXT_UNAVAILABLE" if scope.withheld else None,
+                      "concepts": [], "ambiguities": []}
+    return {"scope": scope.public(), "resolution": resolution}
+
+
 @router.post("/skills", response_model=SkillView, status_code=201)
 async def create_skill(
     body: SkillCreateRequest,
