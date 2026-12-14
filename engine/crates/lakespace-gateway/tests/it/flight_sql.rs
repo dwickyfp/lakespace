@@ -2041,6 +2041,9 @@ fn dataset_binding_keeps_values_out_of_the_sql_and_refuses_non_reads() {
             ("SELECT v FROM t WHERE v = :unknown", vec![], false),
             ("SELECT * FROM @stage/file", vec![], false),
             ("SELECT v FROM absent_table", vec![], false),
+            // Rejected spellings and session context are refused.
+            ("SELECT IFNULL(v, 0) AS z FROM t", vec![], false),
+            ("SELECT CURRENT_DATE AS d FROM t", vec![], false),
         ] {
             let request = serde_json::json!({"format":"lakespace-dataset-query/1","sql":sql,
                 "parameters":parameters});
@@ -2067,6 +2070,59 @@ fn dataset_binding_keeps_values_out_of_the_sql_and_refuses_non_reads() {
                 assert!(result.is_err(), "{sql}");
             }
         }
+    });
+}
+
+/// A dataset written with the functions Dataviz calculations lower to is
+/// described on the caller's session.
+#[test]
+fn dataset_binding_accepts_canonical_functions() {
+    with_gateway(|channel| async move {
+        let alice = signed_in(&channel, "alice", "alice-pw").await;
+        let token = alice.token().unwrap();
+        let sql = "SELECT v, IFF(v > 1, 'many', 'one') AS size, \
+            COALESCE(NULLIF(v, 2), 0) AS z, TO_VARCHAR(v) AS label, \
+            DATE_PART(MONTH, DATE_ADD(DAY, v, CAST('2026-01-30' AS DATE))) AS m, \
+            DATE_DIFF(DAY, CAST('2026-01-01' AS DATE), CAST('2026-02-01' AS DATE)) AS days, \
+            DATE_TRUNC(MONTH, CAST('2026-03-14' AS DATE)) AS month_start, \
+            TRUNC(v / 2) AS half, LOG(10, v) AS lg, REGEXP_LIKE(TO_VARCHAR(v), '^[12]$') AS small, \
+            ROW_NUMBER() OVER (ORDER BY v) AS r, SUM(v) OVER () AS total \
+            FROM t WHERE v >= :low";
+        let request = serde_json::json!({"format":"lakespace-dataset-query/1","sql":sql,
+            "parameters":[{"name":"low","kind":"integer"}]});
+        let result = raw_action(
+            &channel,
+            token,
+            "PrepareDatasetQuery",
+            request.to_string().into_bytes(),
+        )
+        .await
+        .unwrap();
+        let output: serde_json::Value = serde_json::from_slice(&result[0].body).unwrap();
+        let names: Vec<&str> = output["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "v",
+                "size",
+                "z",
+                "label",
+                "m",
+                "days",
+                "month_start",
+                "half",
+                "lg",
+                "small",
+                "r",
+                "total"
+            ]
+        );
+        assert_eq!(output["slots"], serde_json::json!([["low", 0]]));
     });
 }
 

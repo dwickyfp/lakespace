@@ -433,11 +433,13 @@ findings. In particular:
   backslashes; ontology sketches use `MD5` instead of `murmur_hash3_32`; the
   guard's `DROP GLOBAL FUNCTION` rules, dead `engine_code` checks,
   `proxy/engine_errors.py` and `pipes/runner.py` are removed; assistant
-  knowledge, skills and `docs/sql_docs` teach only LakeSpace SQL. Open:
-  - The gateway dataset-query allowlist (`dataset_query.rs`) still lists
-    earlier-engine names (`ifnull`, `datediff`, `str_to_date`, `monthname`,
-    `char_length`, …) and lacks canonical ones (`date_part`, `date_diff`,
-    `regexp_like`, `to_varchar`, `iff`, ranking functions).
+  knowledge, skills and `docs/sql_docs` teach only LakeSpace SQL. The
+  gateway's dataset-query function check (`dataset_query.rs`) now reads the
+  canonical registry (`lakespace_sql::functions`): scalar, aggregate and
+  window functions that return the same value for the same arguments are
+  allowed, and rejected spellings, session context, generators and table
+  functions are refused (unit tests plus the gateway's
+  `dataset_binding_accepts_canonical_functions`). Open:
   - `sql_guard.split_sql_statements` and `strip_sql_comments` still treat a
     backslash as an escape, so statement boundaries can differ from the
     engine's; the proxy does not report `SERVER_STATUS_NO_BACKSLASH_ESCAPES`
