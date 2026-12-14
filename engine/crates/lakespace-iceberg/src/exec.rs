@@ -234,10 +234,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         for work in part.work.iter() {
             crate::io_cache::note_data_file(&work.data_file_path, work.file_size_in_bytes);
         }
-        let fills = context
-            .session_config()
-            .get_extension::<crate::io_cache::CacheFill>()
-            .is_none_or(|fill| fill.0);
+        let fills = scan_fills(&self.descriptor, context.session_config());
         let writing = (!fills).then(|| {
             crate::io_cache::reading_for_write(part.work.iter().map(|w| w.data_file_path.as_str()))
         });
@@ -586,5 +583,40 @@ mod tests {
         let only = exec.restrict_to_partitions(vec![], &[0]).unwrap();
         assert_eq!(only.properties().partitioning.partition_count(), 1);
         assert!(exec.restrict_to_partitions(vec![], &[1]).is_err());
+    }
+}
+
+/// Whether a scan may add data blocks to the cache: not when it feeds a
+/// write, as the plan says on an executor ([`ScanDescriptor::for_write`]) and
+/// the session says on the gateway.
+fn scan_fills(descriptor: &ScanDescriptor, config: &datafusion::prelude::SessionConfig) -> bool {
+    !descriptor.for_write
+        && config
+            .get_extension::<crate::io_cache::CacheFill>()
+            .is_none_or(|fill| fill.0)
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn a_write_scan_does_not_fill_on_an_executor() {
+        // An executor's session has no CacheFill: the plan carries it.
+        let executor = datafusion::prelude::SessionConfig::new();
+        let read = ScanDescriptor::default();
+        assert!(scan_fills(&read, &executor));
+        let write = ScanDescriptor {
+            for_write: true,
+            ..ScanDescriptor::default()
+        };
+        let shipped = ScanDescriptor::decode(write.encode_to_vec().as_slice()).unwrap();
+        assert!(shipped.for_write);
+        assert!(!scan_fills(&shipped, &executor));
+        // The gateway's own session still decides for a local plan.
+        let gateway = datafusion::prelude::SessionConfig::new()
+            .with_extension(Arc::new(crate::io_cache::CacheFill(false)));
+        assert!(!scan_fills(&read, &gateway));
     }
 }

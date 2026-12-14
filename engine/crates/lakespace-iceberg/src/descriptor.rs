@@ -134,6 +134,11 @@ pub struct ScanDescriptor {
     /// without deletes may be read by name ([`crate::parquet_read`]).
     #[prost(bool, tag = "12")]
     pub names_stable: bool,
+    /// The scan feeds a write: it is served cached data blocks but adds none.
+    /// Set on the gateway from the statement's [`crate::io_cache::CacheFill`],
+    /// which stays in the gateway's session; executors read it here.
+    #[prost(bool, tag = "13")]
+    pub for_write: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]

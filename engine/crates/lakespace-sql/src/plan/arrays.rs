@@ -1,6 +1,14 @@
 //! Snowflake's array and vector functions (batch 6 of the Snowflake function
-//! backlog) on typed `ARRAY(T)` values. A `VARIANT` holding an array is cast
-//! first (`v::ARRAY(T)`).
+//! backlog) on typed `ARRAY(T)` values and on `VARIANT`s holding arrays.
+//!
+//! - A `VARIANT` array argument is read as an array of `VARIANT` elements, as
+//!   Snowflake's `ARRAY` is; a function given one returns its array as a
+//!   `VARIANT`. Elements compare as `=` compares variants (`1` equals `1.0`).
+//!   A `VARIANT` that is not an array is refused; a JSON `null` element is a
+//!   `NULL` element. The vector functions take typed arrays only.
+//! - `ARRAY_MAX` and `ARRAY_MIN` return a `VARIANT`, as Snowflake does. Among
+//!   `VARIANT` elements of different kinds the order is `ORDER BY`'s:
+//!   booleans, numbers, text, dates and times.
 //!
 //! The functions are registered under `lakespace$` names: DataFusion has
 //! functions of the same names with other semantics (1-based positions, set
@@ -36,7 +44,8 @@ use parquet_variant_compute::{VariantArray, VariantArrayBuilder, cast_to_variant
 use crate::error::{ErrorCode, LakeSpaceError};
 
 use super::semantics::lakespace;
-use super::types::{is_variant, variant_field};
+use super::types::{VARIANT_STORAGE, is_variant, variant_field};
+use super::variant_order::{append_canonical, rank};
 
 /// The most elements `ARRAY_GENERATE_RANGE` and `ARRAY_REPEAT` produce in
 /// one array.
@@ -191,6 +200,39 @@ impl Op {
             Op::Zip => (&[], &[]),
         }
     }
+
+    /// The arguments that are values compared with or put into the array.
+    fn value_args(self) -> &'static [usize] {
+        match self {
+            Op::Position => &[0],
+            Op::Prepend | Op::Remove => &[1],
+            Op::Insert => &[2],
+            _ => &[],
+        }
+    }
+
+    fn is_vector(self) -> bool {
+        matches!(
+            self,
+            Op::InnerProduct | Op::L1Distance | Op::Normalize | Op::Truncate
+        )
+    }
+
+    /// Whether the function returns an array of the input's elements.
+    fn returns_elements(self) -> bool {
+        matches!(
+            self,
+            Op::Compact
+                | Op::Except
+                | Op::Intersection
+                | Op::Insert
+                | Op::Prepend
+                | Op::Remove
+                | Op::RemoveAt
+                | Op::Reverse
+                | Op::Flatten
+        )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -240,6 +282,9 @@ impl ArrayFn {
             if f.data_type().is_null() {
                 continue;
             }
+            if is_variant(f) && !self.op.is_vector() {
+                continue;
+            }
             if is_variant(f) || element(f.data_type()).is_none() {
                 return Err(lakespace(
                     LakeSpaceError::new(ErrorCode::TypeMismatch, format!("{name} takes ARRAYs"))
@@ -247,7 +292,13 @@ impl ArrayFn {
                 ));
             }
         }
-        let elem = |i: usize| element(fields[i].data_type()).map(|f| f.data_type().clone());
+        let elem = |i: usize| {
+            if is_variant(&fields[i]) {
+                None
+            } else {
+                element(fields[i].data_type()).map(|f| f.data_type().clone())
+            }
+        };
         let integer = |i: usize| {
             let t = fields[i].data_type();
             t.is_integer() || t.is_null()
@@ -295,6 +346,18 @@ impl ArrayFn {
         Ok(())
     }
 
+    /// Whether an array argument is a `VARIANT`: the arrays are then read as
+    /// arrays of `VARIANT` elements and an array result is a `VARIANT`.
+    fn variant_mode(&self, fields: &[FieldRef]) -> bool {
+        let (_, arrays) = self.op.shape();
+        match self.op {
+            Op::Zip | Op::ToObject => false,
+            _ => arrays
+                .iter()
+                .any(|&i| fields.get(i).is_some_and(|f| is_variant(f))),
+        }
+    }
+
     fn return_type_of(&self, fields: &[FieldRef]) -> DataType {
         let first = fields[0].data_type();
         let elem0 = || {
@@ -316,7 +379,7 @@ impl ArrayFn {
                 Some(f) => list_of(f.data_type()),
                 None => list_of(&DataType::Null),
             },
-            Op::Max | Op::Min => elem0(),
+            Op::Max | Op::Min => variant_field("").data_type().clone(),
             Op::Overlap => DataType::Boolean,
             Op::GenerateRange => list_of(&DataType::Int64),
             Op::Position => DataType::Int64,
@@ -345,27 +408,58 @@ impl ScalarUDFImpl for ArrayFn {
         let fields = args.arg_fields;
         self.check(fields)?;
         let name = self.op.shown();
-        Ok(Arc::new(match self.op {
-            Op::Zip | Op::ToObject => variant_field(&name),
-            _ => Field::new(name, self.return_type_of(fields), true),
+        let variant_out = matches!(self.op, Op::Zip | Op::ToObject | Op::Max | Op::Min)
+            || (self.variant_mode(fields) && self.op.returns_elements());
+        Ok(Arc::new(if variant_out {
+            variant_field(&name)
+        } else {
+            Field::new(name, self.return_type_of(fields), true)
         }))
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
         let rows = args.number_rows;
-        let arrays: Vec<ArrayRef> = args
+        let mut arrays: Vec<ArrayRef> = args
             .args
             .iter()
             .map(|a| a.to_array(rows))
             .collect::<DfResult<_>>()?;
-        let out_type = args.return_field.data_type().clone();
+        let fields = &args.arg_fields;
+        let name = self.op.shown();
+        let variant_mode = self.variant_mode(fields);
+        if variant_mode {
+            for &i in self.op.shape().1 {
+                arrays[i] = Arc::new(variant_lists(&arrays[i], is_variant(&fields[i]), &name)?);
+            }
+            for &i in self.op.value_args() {
+                arrays[i] = canonical_variants(&arrays[i], is_variant(&fields[i]))?;
+            }
+        }
+        if matches!(self.op, Op::Zip | Op::ToObject) {
+            for (i, f) in fields.iter().enumerate() {
+                if is_variant(f) {
+                    arrays[i] = Arc::new(variant_lists(&arrays[i], true, &name)?);
+                }
+            }
+        }
         let out = match self.op {
             Op::Zip => zip(&arrays, rows)?,
             Op::ToObject => to_object(&arrays, rows)?,
             Op::GenerateRange => generate_range(&arrays, rows)?,
-            Op::Repeat => repeat(&arrays, rows, &out_type)?,
+            Op::Repeat => repeat(&arrays, rows, args.return_field.data_type())?,
             Op::InnerProduct | Op::L1Distance => distance(self.op, &arrays, rows)?,
-            _ => per_row(self.op, &arrays, rows, &out_type)?,
+            Op::Max | Op::Min if variant_mode => variant_extreme(self.op, &arrays[0], rows)?,
+            Op::Max | Op::Min => {
+                let typed = per_row(self.op, &arrays, rows, &DataType::Null)?;
+                variant_column_of(&typed)?
+            }
+            Op::Flatten if variant_mode => variant_flatten(&arrays[0], rows)?,
+            _ if variant_mode && self.op.returns_elements() => {
+                let internal = list_of(&VARIANT_STORAGE);
+                let lists = per_row(self.op, &arrays, rows, &internal)?;
+                list_to_variant(lists.as_list::<i32>())?
+            }
+            _ => per_row(self.op, &arrays, rows, args.return_field.data_type())?,
         };
         Ok(ColumnarValue::Array(out))
     }
@@ -770,7 +864,250 @@ fn distance(op: Op, arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
 
 /// The elements of an array column as variants, by position in its values.
 fn element_variants(list: &ListArray) -> DfResult<VariantArray> {
+    if list.values().data_type() == &*VARIANT_STORAGE {
+        return Ok(VariantArray::try_new(list.values().as_ref())?);
+    }
     Ok(cast_to_variant(list.values().as_ref())?)
+}
+
+/// A built variant column in the storage type `VARIANT` columns have.
+fn finish_variants(b: VariantArrayBuilder) -> DfResult<ArrayRef> {
+    let array: ArrayRef = Arc::new(b.build().into_inner());
+    Ok(if array.data_type() == &*VARIANT_STORAGE {
+        array
+    } else {
+        cast(&array, &VARIANT_STORAGE)?
+    })
+}
+
+/// A column of values as canonical variants (`NULL` and JSON `null` are
+/// `NULL`), so equal values compare equal.
+fn canonical_variants(a: &ArrayRef, variant: bool) -> DfResult<ArrayRef> {
+    let mut out = VariantArrayBuilder::new(a.len());
+    if a.data_type().is_null() {
+        for _ in 0..a.len() {
+            out.append_null();
+        }
+        return finish_variants(out);
+    }
+    let values = if variant {
+        VariantArray::try_new(a.as_ref())?
+    } else {
+        cast_to_variant(a.as_ref())?
+    };
+    for i in 0..values.len() {
+        match (!values.is_null(i)).then(|| values.value(i)) {
+            None | Some(Variant::Null) => out.append_null(),
+            Some(v) => append_canonical(&mut out, v)?,
+        }
+    }
+    finish_variants(out)
+}
+
+/// An array argument as a list of canonical variant elements: a `VARIANT`
+/// holding an array, or a typed array.
+fn variant_lists(a: &ArrayRef, variant: bool, name: &str) -> DfResult<ListArray> {
+    let rows = a.len();
+    let mut offsets = Vec::with_capacity(rows + 1);
+    offsets.push(0i32);
+    let mut valid = Vec::with_capacity(rows);
+    let mut out = VariantArrayBuilder::new(rows);
+    let mut count = 0i32;
+    fn push(out: &mut VariantArrayBuilder, v: Option<Variant<'_, '_>>) -> DfResult<()> {
+        match v {
+            None | Some(Variant::Null) => out.append_null(),
+            Some(v) => append_canonical(out, v)?,
+        }
+        Ok(())
+    }
+    if a.data_type().is_null() {
+        valid.resize(rows, false);
+        offsets.resize(rows + 1, 0);
+    } else if variant {
+        let values = VariantArray::try_new(a.as_ref())?;
+        for r in 0..rows {
+            match (!values.is_null(r)).then(|| values.value(r)) {
+                None | Some(Variant::Null) => valid.push(false),
+                Some(Variant::List(l)) => {
+                    for v in l.iter() {
+                        push(&mut out, Some(v))?;
+                        count += 1;
+                    }
+                    valid.push(true);
+                }
+                Some(_) => {
+                    return Err(lakespace(
+                        LakeSpaceError::new(
+                            ErrorCode::TypeMismatch,
+                            format!("{name} takes ARRAYs; a VARIANT argument is not an array"),
+                        )
+                        .with_hint("check the value with IS_ARRAY first"),
+                    ));
+                }
+            }
+            offsets.push(count);
+        }
+    } else {
+        let t = match element(a.data_type()) {
+            Some(f) => list_of(f.data_type()),
+            None => list_of(&DataType::Null),
+        };
+        let list = lists(a, &t)?;
+        let elements = element_variants(&list)?;
+        let o = list.value_offsets();
+        for r in 0..rows {
+            if !list.is_null(r) {
+                for i in o[r] as usize..o[r + 1] as usize {
+                    push(&mut out, (!elements.is_null(i)).then(|| elements.value(i)))?;
+                    count += 1;
+                }
+            }
+            valid.push(!list.is_null(r));
+            offsets.push(count);
+        }
+    }
+    let values = finish_variants(out)?;
+    Ok(ListArray::try_new(
+        Arc::new(Field::new("item", VARIANT_STORAGE.clone(), true)),
+        arrow::buffer::OffsetBuffer::new(offsets.into()),
+        values,
+        Some(arrow::buffer::NullBuffer::from(valid)),
+    )?)
+}
+
+/// A list of variant elements as one `VARIANT` array per row.
+fn list_to_variant(list: &ListArray) -> DfResult<ArrayRef> {
+    let values = element_variants(list)?;
+    let mut out = VariantArrayBuilder::new(list.len());
+    let o = list.value_offsets();
+    for r in 0..list.len() {
+        if list.is_null(r) {
+            out.append_null();
+            continue;
+        }
+        let mut l = out.new_list();
+        for i in o[r] as usize..o[r + 1] as usize {
+            if values.is_null(i) {
+                l.append_value(Variant::Null);
+            } else {
+                l.append_value(values.value(i));
+            }
+        }
+        l.finish();
+    }
+    finish_variants(out)
+}
+
+/// Typed values as a `VARIANT` column.
+fn variant_column_of(a: &ArrayRef) -> DfResult<ArrayRef> {
+    canonical_variants(a, false)
+}
+
+/// A number's value, for ordering.
+fn number(v: &Variant<'_, '_>) -> Option<f64> {
+    match v {
+        Variant::Int8(_) | Variant::Int16(_) | Variant::Int32(_) | Variant::Int64(_) => {
+            v.as_int64().map(|n| n as f64)
+        }
+        Variant::Decimal4(d) => Some(f64::from(d.integer()) / 10f64.powi(i32::from(d.scale()))),
+        Variant::Decimal8(d) => Some(d.integer() as f64 / 10f64.powi(i32::from(d.scale()))),
+        Variant::Decimal16(d) => Some(d.integer() as f64 / 10f64.powi(i32::from(d.scale()))),
+        Variant::Float(f) => Some(f64::from(*f)),
+        Variant::Double(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// `ORDER BY`'s order of two variants: by kind, then numbers by value and
+/// text, booleans, dates and times by their own order. Other values of one
+/// kind (binary, arrays, objects) are not ordered among themselves.
+fn variant_order(a: &Variant<'_, '_>, b: &Variant<'_, '_>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    rank(a).cmp(&rank(b)).then_with(|| {
+        if let (Some(x), Some(y)) = (number(a), number(b)) {
+            return x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+        }
+        if let (Some(x), Some(y)) = (a.as_string(), b.as_string()) {
+            return x.cmp(y);
+        }
+        match (a, b) {
+            (Variant::BooleanFalse | Variant::BooleanTrue, _) => {
+                matches!(a, Variant::BooleanTrue).cmp(&matches!(b, Variant::BooleanTrue))
+            }
+            (Variant::Date(x), Variant::Date(y)) => x.cmp(y),
+            (Variant::Time(x), Variant::Time(y)) => x.cmp(y),
+            (Variant::TimestampMicros(x), Variant::TimestampMicros(y))
+            | (Variant::TimestampNanos(x), Variant::TimestampNanos(y)) => x.cmp(y),
+            (Variant::TimestampNtzMicros(x), Variant::TimestampNtzMicros(y))
+            | (Variant::TimestampNtzNanos(x), Variant::TimestampNtzNanos(y)) => x.cmp(y),
+            _ => Ordering::Equal,
+        }
+    })
+}
+
+/// `ARRAY_MAX` / `ARRAY_MIN` of lists of variant elements.
+fn variant_extreme(op: Op, a: &ArrayRef, rows: usize) -> DfResult<ArrayRef> {
+    let list = a.as_list::<i32>();
+    let values = element_variants(list)?;
+    let o = list.value_offsets();
+    let mut out = VariantArrayBuilder::new(rows);
+    for r in 0..rows {
+        let mut best: Option<Variant<'_, '_>> = None;
+        if !list.is_null(r) {
+            for i in o[r] as usize..o[r + 1] as usize {
+                if values.is_null(i) {
+                    continue;
+                }
+                let v = values.value(i);
+                let better = best.as_ref().is_none_or(|b| {
+                    let o = variant_order(&v, b);
+                    if op == Op::Max { o.is_gt() } else { o.is_lt() }
+                });
+                if better {
+                    best = Some(v);
+                }
+            }
+        }
+        match best {
+            Some(v) => out.append_value(v),
+            None => out.append_null(),
+        }
+    }
+    finish_variants(out)
+}
+
+/// `ARRAY_FLATTEN` of lists of variant elements: each element must be an
+/// array (a `NULL` element makes the result `NULL`).
+fn variant_flatten(a: &ArrayRef, rows: usize) -> DfResult<ArrayRef> {
+    let list = a.as_list::<i32>();
+    let values = element_variants(list)?;
+    let o = list.value_offsets();
+    let mut out = VariantArrayBuilder::new(rows);
+    for r in 0..rows {
+        let range = o[r] as usize..o[r + 1] as usize;
+        if list.is_null(r) || range.clone().any(|i| values.is_null(i)) {
+            out.append_null();
+            continue;
+        }
+        let mut flat = out.new_list();
+        for i in range {
+            match values.value(i) {
+                Variant::List(inner) => {
+                    for v in inner.iter() {
+                        flat.append_value(v);
+                    }
+                }
+                _ => {
+                    return Err(fail(
+                        ErrorCode::TypeMismatch,
+                        "array_flatten takes an ARRAY of ARRAYs",
+                    ));
+                }
+            }
+        }
+        flat.finish();
+    }
+    finish_variants(out)
 }
 
 fn zip(arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
@@ -816,8 +1153,37 @@ fn zip(arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
     Ok(Arc::new(out.build().into_inner()))
 }
 
+/// A list of variant keys as a list of text; a key that is not text is refused.
+fn variant_keys(list: &ListArray) -> DfResult<ListArray> {
+    let values = element_variants(list)?;
+    let keys: arrow::array::StringArray = (0..values.len())
+        .map(|i| {
+            if values.is_null(i) {
+                return Ok(None);
+            }
+            match values.value(i).as_string() {
+                Some(s) => Ok(Some(s.to_string())),
+                None => Err(fail(
+                    ErrorCode::TypeMismatch,
+                    "arrays_to_object takes an ARRAY of VARCHAR keys",
+                )),
+            }
+        })
+        .collect::<DfResult<_>>()?;
+    Ok(ListArray::try_new(
+        Arc::new(Field::new("item", DataType::Utf8, true)),
+        list.offsets().clone(),
+        Arc::new(keys),
+        list.nulls().cloned(),
+    )?)
+}
+
 fn to_object(arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
-    let keys = lists(&arrays[0], &list_of(&DataType::Utf8))?;
+    let keys = if arrays[0].data_type() == &list_of(&VARIANT_STORAGE) {
+        variant_keys(arrays[0].as_list::<i32>())?
+    } else {
+        lists(&arrays[0], &list_of(&DataType::Utf8))?
+    };
     let value_type = match element(arrays[1].data_type()) {
         Some(f) => list_of(f.data_type()),
         None => list_of(&DataType::Null),

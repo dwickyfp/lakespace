@@ -147,8 +147,13 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
             self.binding.snapshot_id,
             planned.metrics
         );
+        let mut descriptor = planned.descriptor;
+        descriptor.for_write = state
+            .config()
+            .get_extension::<crate::io_cache::CacheFill>()
+            .is_some_and(|fill| !fill.0);
         Ok(Arc::new(
-            LakeSpaceDistributedIcebergScanExec::try_new(planned.descriptor)?
+            LakeSpaceDistributedIcebergScanExec::try_new(descriptor)?
                 .with_statistics(planned.statistics)?,
         ))
     }

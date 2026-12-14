@@ -2703,10 +2703,43 @@ fn snowflake_array_and_semistructured_functions() {
     );
     assert_eq!(
         arr(
-            "array_max(array_construct(20, 0, null, 10, null)), array_min(array_construct(20, 0, null, 10, null)), \
-             array_max(cast(array_construct() as array(int))), array_max(cast(array_construct(null, null) as array(int)))"
+            "to_json(array_max(array_construct(20, 0, null, 10, null))), to_json(array_min(array_construct(20, 0, null, 10, null))), \
+             array_max(cast(array_construct() as array(int))) is null, array_max(cast(array_construct(null, null) as array(int))) is null"
         ),
-        ["20|0|NULL|NULL"]
+        ["20|0|true|true"]
+    );
+    // ARRAY_MAX and ARRAY_MIN return VARIANTs; a VARIANT holding an array is
+    // read as an array of VARIANTs, and an array result is a VARIANT.
+    assert_eq!(
+        arr("is_integer(array_max(array_construct(1, 2))), \
+             to_json(array_max(parse_json('[1, 2.5, \"a\", null, 2]'))), \
+             to_json(array_min(parse_json('[3, 2.5, true, null]'))), \
+             to_json(array_compact(parse_json('[1, null, 3]'))), \
+             array_position(1, parse_json('[2.0, 1.0]')), \
+             array_position(1, array_construct(2, 1)), \
+             to_json(array_except(parse_json('[1, 2, 2, \"x\"]'), array_construct(2))), \
+             to_json(array_intersection(parse_json('[{\"a\":1,\"b\":2}]'), parse_json('[{\"b\":2,\"a\":1}]'))), \
+             arrays_overlap(parse_json('[1, 2]'), parse_json('[2.0]')), \
+             to_json(array_flatten(parse_json('[[1], [2, [3]]]'))), \
+             to_json(array_prepend(parse_json('[2]'), 1)), \
+             to_json(array_insert(parse_json('[1, 3]'), 1, 'two')), \
+             to_json(array_remove_at(parse_json('[1, 2, 3]'), -1)), \
+             to_json(array_reverse(parse_json('[1, 2]'))), \
+             to_json(array_remove(parse_json('[1, 2, 1]'), 1)), \
+             to_json(arrays_to_object(parse_json('[\"k\", \"v\"]'), parse_json('[1, 2]'))), \
+             to_json(arrays_zip(parse_json('[1, 2]'), array_construct('a'))), \
+             array_compact(parse_json('null')) is null"),
+        [
+            r#"true|"a"|true|[1,3]|1|1|[1,2,"x"]|[{"a":1,"b":2}]|true|[1,2,[3]]|[1,2]|[1,"two",3]|[1,2]|[2,1]|[2]|{"k":1,"v":2}|[{"$1":1,"$2":"a"},{"$1":2,"$2":null}]|true"#
+        ]
+    );
+    assert_eq!(
+        fails("select array_compact(parse_json('{\"a\": 1}'))"),
+        ErrorCode::TypeMismatch
+    );
+    assert_eq!(
+        fails("select vector_normalize(parse_json('[1, 2]'))"),
+        ErrorCode::TypeMismatch
     );
     // ARRAYS_ZIP and ARRAYS_TO_OBJECT return VARIANTs.
     assert_eq!(
@@ -2823,9 +2856,10 @@ fn snowflake_array_and_semistructured_functions() {
     // CHECK_JSON, GET_IGNORE_CASE, OBJECT_PICK and STRIP_NULL_VALUE.
     assert_eq!(
         arr("check_json('{\"ValidKey1\": \"ValidValue1\"}'), \
-             check_json('{\"Malformed -- Missing value\": }') is not null, \
-             check_json(cast(null as varchar)), check_json(to_variant('[1')) is not null"),
-        ["NULL|true|NULL|true"]
+             check_json('{\"Malformed -- Missing value\": }'), \
+             check_json(cast(null as varchar)), check_json(to_variant('[1')) is not null, \
+             check_json(to_variant('{\"Malformed -- Missing value\": }')) as v"),
+        ["NULL|misplaced }, pos 32|NULL|true|misplaced }, pos 32"]
     );
     assert_eq!(
         arr(

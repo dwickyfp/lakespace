@@ -360,7 +360,7 @@ fn check_json(args: &ScalarFunctionArgs) -> DfResult<ArrayRef> {
     let message = |text: &str| -> Option<String> {
         serde_json::from_str::<serde_json::Value>(text)
             .err()
-            .map(|e| e.to_string())
+            .map(|e| json_error(text, &e))
     };
     if variant {
         let variants = VariantArray::try_new(input.as_ref())?;
@@ -381,6 +381,35 @@ fn check_json(args: &ScalarFunctionArgs) -> DfResult<ArrayRef> {
         }
     }
     Ok(Arc::new(out.finish()))
+}
+
+/// A JSON parse error in Snowflake's form, `<what>, pos <n>`, with the
+/// 1-based character position. A closing bracket where a value belongs is
+/// `misplaced }` (or `]`), as Snowflake words it; other errors keep the
+/// parser's wording.
+fn json_error(text: &str, e: &serde_json::Error) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let before: usize = lines
+        .iter()
+        .take(e.line().saturating_sub(1))
+        .map(|l| l.len() + 1)
+        .sum();
+    let mut at = (before + e.column().saturating_sub(1)).min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let pos = text[..at].chars().count() + 1;
+    let what = match text[at..].chars().next() {
+        Some(c @ ('}' | ']')) if e.is_syntax() => format!("misplaced {c}"),
+        _ => {
+            let full = e.to_string();
+            match full.rfind(" at line ") {
+                Some(i) => full[..i].to_string(),
+                None => full,
+            }
+        }
+    };
+    format!("{what}, pos {pos}")
 }
 
 fn strings(a: &ArrayRef) -> DfResult<StringArray> {

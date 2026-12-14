@@ -9,8 +9,8 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 256 | Same name and behaviour in LakeSpace. |
-| differs | 42 | Same name, different arguments or results. The note says how. |
+| exists | 257 | Same name and behaviour in LakeSpace. |
+| differs | 41 | Same name, different arguments or results. The note says how. |
 | spelling | 76 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
 | missing | 0 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 104 | Needs a design decision before it can be built. |
@@ -444,16 +444,16 @@ Implementation order: after the current performance work, on the same branch. Th
 | ARRAY_DISTINCT | exists |  |  |  |
 | ARRAY_EXCEPT | exists |  |  | multiset, NULL-safe, in the first array's order |
 | ARRAY_FLATTEN | exists |  |  | typed ARRAY; 0-based positions |
-| ARRAY_GENERATE_RANGE | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_GENERATE_RANGE | differs |  |  | typed ARRAY; 0-based positions; at most 10,000,000 elements (deliberate memory bound, LAKESPACE_INVALID_PROPERTY) |
 | ARRAY_INSERT | differs |  |  | a negative position before the start is an error |
 | ARRAY_INTERSECTION | exists |  |  | multiset, NULL-safe, in the first array's order |
-| ARRAY_MAX | differs |  |  | returns the element type, not VARIANT |
-| ARRAY_MIN | differs |  |  | returns the element type, not VARIANT |
+| ARRAY_MAX | exists |  |  | VARIANT result; VARIANT elements of different kinds in ORDER BY order |
+| ARRAY_MIN | exists |  |  | VARIANT result; VARIANT elements of different kinds in ORDER BY order |
 | ARRAY_POSITION | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_PREPEND | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_REMOVE | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_REMOVE_AT | exists |  |  | typed ARRAY; 0-based positions |
-| ARRAY_REPEAT | differs |  |  | returns ARRAY(T), not an ARRAY of VARIANT; at most 10,000,000 elements |
+| ARRAY_REPEAT | differs |  |  | returns ARRAY(T) for a typed value; at most 10,000,000 elements (deliberate memory bound, LAKESPACE_INVALID_PROPERTY) |
 | ARRAY_REVERSE | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_SIZE | exists |  |  |  |
 | ARRAY_SLICE | differs |  |  | mapped to DataFusion array_slice (1-based, end included); Snowflake is 0-based, end excluded; needs a test |
@@ -475,7 +475,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | AS_TIMESTAMP_NTZ | exists |  |  |  |
 | AS_TIMESTAMP_TZ | exists |  |  |  |
 | AS_VARCHAR | exists |  |  |  |
-| CHECK_JSON | differs |  |  | the parser's message differs from Snowflake's |
+| CHECK_JSON | differs |  |  | `<problem>, pos <n>` as in Snowflake; `misplaced }` matches Snowflake's documented example, other problems keep the parser's wording |
 | CHECK_XML | design | — |  | XML values are not in the LakeSpace type system |
 | FILTER | design | — |  | lambdas and semantic-view metrics: LakeSpace SQL has no lambda syntax (validator rejects it) |
 | GET | refused | — |  | takes a key or index, not a path like GET_PATH |

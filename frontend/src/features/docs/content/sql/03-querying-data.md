@@ -329,7 +329,7 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `MODE`, `LISTAGG`, `ARRAY_AGG`, `ARRAY_UNIQUE_AGG`, `APPROX_TOP_K`, `CORR`, `COVAR_SAMP`, `REGR_SLOPE` and the other `REGR_` functions, `SKEW`, `KURTOSIS` |
 | JSON | `v:field`, `GET_PATH(v, 'a.b')`, `GET_IGNORE_CASE(v, 'Name')`, `PARSE_JSON(text)`, `CHECK_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `OBJECT_PICK(v, 'a', 'b')`, `STRIP_NULL_VALUE(v)`, `IS_INTEGER(v)` and the other `IS_` checks, `AS_INTEGER(v)` and the other `AS_` reads, `FLATTEN` |
-| Arrays | `ARRAY_CONSTRUCT(1, 2)`, `ARRAY_SIZE`, `ARRAY_CONTAINS`, `ARRAY_POSITION`, `ARRAY_INSERT`, `ARRAY_REMOVE`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_GENERATE_RANGE`, `ARRAY_FLATTEN`, `ARRAYS_ZIP`, `ARRAY_MAX`, `ARRAY_MIN` and others; positions count from 0 |
+| Arrays | `ARRAY_CONSTRUCT(1, 2)`, `ARRAY_SIZE`, `ARRAY_CONTAINS`, `ARRAY_POSITION`, `ARRAY_INSERT`, `ARRAY_REMOVE`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_GENERATE_RANGE`, `ARRAY_FLATTEN`, `ARRAYS_ZIP`, `ARRAY_MAX`, `ARRAY_MIN` and others, on arrays and on JSON arrays such as `PARSE_JSON('[1, 2]')`; positions count from 0 |
 | Vectors | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_L2_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, and the aggregates `VECTOR_SUM`, `VECTOR_AVG`, `VECTOR_MIN`, `VECTOR_MAX`, on arrays of numbers |
 
 Snowflake's names for these functions work too, so Snowflake SQL runs as

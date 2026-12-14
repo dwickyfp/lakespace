@@ -929,14 +929,23 @@ variant's key order, and `NULL` for a variant that is not an object.
 Semi-structured, array and vector functions from Snowflake
 (`plan/arrays.rs`, `plan/semistructured.rs` and the element-wise aggregates
 in `plan/aggregates.rs`, batch 6 of the Snowflake function backlog).
-- The array functions take typed `ARRAY(T)` values; a `VARIANT` array is
-  cast first (`v::ARRAY(T)`). Positions are 0-based and a negative one
+- The array functions take typed `ARRAY(T)` values and `VARIANT`s holding
+  arrays, as Snowflake does. A `VARIANT` array is read as an array of
+  `VARIANT` elements that compare as `=` compares variants (`1` equals
+  `1.0`), a JSON `null` element is a `NULL` element, and an array result is
+  a `VARIANT`; a `VARIANT` that is not an array is
+  `LAKESPACE_TYPE_MISMATCH`. Positions are 0-based and a negative one
   counts from the end. Elements compare `NULL`-safe. `ARRAY_EXCEPT` and
   `ARRAY_INTERSECTION` are multiset operations in the first array's order.
-  `ARRAY_MAX` and `ARRAY_MIN` return the element type (Snowflake: `VARIANT`).
-  `ARRAY_INSERT` before the start of the array is
+  `ARRAY_MAX` and `ARRAY_MIN` return a `VARIANT`, as Snowflake does; among
+  `VARIANT` elements of different kinds they follow `ORDER BY`'s order
+  (booleans, numbers, text, dates and times). `ARRAY_INSERT` before the start of the array is
   `LAKESPACE_INVALID_PROPERTY`. `ARRAY_GENERATE_RANGE` (step not 0) and
-  `ARRAY_REPEAT` make at most 10,000,000 elements. They are registered under
+  `ARRAY_REPEAT` make at most 10,000,000 elements, a deliberate difference
+  from Snowflake that bounds one row's memory: more is
+  `LAKESPACE_INVALID_PROPERTY` ("array_generate_range makes at most
+  10000000 elements", "array_repeat makes at most 10000000 elements"). The
+  vector functions take typed arrays only. They are registered under
   `lakespace$` names, because DataFusion has functions of the same names with
   other semantics.
 - `ARRAYS_ZIP` and `ARRAYS_TO_OBJECT` return `VARIANT`s, as Snowflake does;
@@ -950,8 +959,10 @@ in `plan/aggregates.rs`, batch 6 of the Snowflake function backlog).
 - `AS_<type>(v)` returns the value when the variant holds that type and
   `NULL` otherwise. `AS_DECIMAL(v [, p [, s]])` takes whole and decimal
   numbers, rounding to the scale; a value that does not fit is
-  `LAKESPACE_NUMERIC_OUT_OF_RANGE`. `CHECK_JSON` returns the JSON parser's
-  message, which gives a position (Snowflake's own messages differ).
+  `LAKESPACE_NUMERIC_OUT_OF_RANGE`. `CHECK_JSON` returns `<problem>, pos <n>`
+  with the 1-based character position, as Snowflake does; a closing bracket
+  where a value belongs is `misplaced }` (or `]`), Snowflake's documented
+  wording, and other problems keep the JSON parser's wording.
   `GET_IGNORE_CASE` matches exactly first, then the first key in key order
   that matches ignoring case.
 - `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` take positional arguments and
