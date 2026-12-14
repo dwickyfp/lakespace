@@ -30,7 +30,11 @@ def profile_table(table: pa.Table, columns: list[str]) -> list[FeatureProfile]:
             kind = "numeric"
         elif pa.types.is_date(data_type) or pa.types.is_timestamp(data_type):
             kind = "datetime"
-        elif pa.types.is_string(data_type) or pa.types.is_large_string(data_type):
+        elif (
+            pa.types.is_string(data_type)
+            or pa.types.is_large_string(data_type)
+            or pa.types.is_string_view(data_type)
+        ):
             kind = "categorical"
         else:
             kind = "unsupported"
