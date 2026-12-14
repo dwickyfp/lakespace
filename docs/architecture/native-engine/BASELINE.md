@@ -336,7 +336,17 @@ OpenDAL's FoyerLayer: foyer is used inside `io_cache`, behind the seal.
   by a current table) and within the age limit.
 - TPC-H: `iceberg_small_cache` (64 MiB memory) and `iceberg_data_disk` (the
   same plus 2 GiB disk) compare the tier on and off at equal memory.
-  Result: not measured yet (the next CI run).
+  Result, CI run 49246496640 (commit e0ec43069, SF1, one shared CI host,
+  one run, 6 attempts per query; timings are not gated and one run is not
+  a trend): all 22 queries matched the reference with the tier on and off.
+  Warm p50 with the disk tier was lower on 21 of 22 queries, geometric mean
+  speed 1.48 (warm p50 totals 5.44 s on, 8.19 s off; cold 6.19 s and
+  8.84 s); Q11 was 1% slower. Over the run the tier served 13,090 blocks,
+  wrote 314 and skipped 7,655 evicted blocks because its write queue (8)
+  was full, so it holds far less than its 2 GiB: the gain comes from the
+  blocks it did keep. The same run measured the 512 MiB memory cache
+  against no cache at 1.42 (20 of 22 faster). These are one machine's
+  numbers, not a promise of the same ratio elsewhere.
 - Tested in unit tests: an evicted block is written sealed (not in the
   clear), read back from disk and then from memory without a store read; an
   altered entry is a counted miss and is removed; a new size and a dropped
