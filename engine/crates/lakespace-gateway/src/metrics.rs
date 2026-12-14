@@ -273,6 +273,16 @@ pub fn exposition(metrics: &Metrics, sessions: &Sessions) -> String {
             "lakespace_gateway_scan_io_total{{kind=\"{kind}\"}} {n}"
         );
     }
+    body.push_str(
+        "# HELP lakespace_gateway_statement_stage_micros_total Time statements that return rows spent in each stage, in microseconds: prepare (admission, parsing, authorization, catalog loads, planning), handoff (until the client asks for the rows), first_batch, execute, transfer (encoding, sending and the client reading); statements counts them.\n\
+         # TYPE lakespace_gateway_statement_stage_micros_total counter\n",
+    );
+    for (stage, n) in crate::stages::snapshot() {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_statement_stage_micros_total{{stage=\"{stage}\"}} {n}"
+        );
+    }
     body
 }
 

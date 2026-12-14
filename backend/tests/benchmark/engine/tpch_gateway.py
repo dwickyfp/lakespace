@@ -370,14 +370,18 @@ def result_cache_hits(metrics: str) -> int:
 
 
 def scan_io(metrics: str) -> dict[str, int]:
-    """The gateway's scan reads so far, by kind (catalog loads, metadata files,
-    manifests, Parquet opens, footer probes and bytes), from its metrics."""
+    """The gateway's scan reads so far, by kind (catalog loads and their time,
+    metadata files, manifests, Parquet opens, footer probes and bytes, row
+    groups planned and skipped), and its statements' time per stage
+    (``stage_<name>``, microseconds), from its metrics."""
     reads: dict[str, int] = {}
     with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
         for line in response.read().decode().splitlines():
             if line.startswith('lakespace_gateway_scan_io_total{kind="'):
                 kind = line.split('"')[1]
                 reads[kind] = int(float(line.split()[-1]))
+            elif line.startswith('lakespace_gateway_statement_stage_micros_total{stage="'):
+                reads["stage_" + line.split('"')[1]] = int(float(line.split()[-1]))
     return reads
 
 
@@ -742,6 +746,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 reads = io_delta(io_before, io())
                 record["io"] = reads
                 entry["io_cold" if attempt == 0 else "io_warm"] = reads
+                if attempt:
+                    entry["io_warm_ms"] = round(elapsed, 1)
             verdict = compare(rows, answers[number - 1], CONTRACTS[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
@@ -1474,6 +1480,7 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                       "attempts); pool figures are sampled every 100 ms."]
         if any("io_cold" in e for e in track["queries"].values()):
             lines += io_lines(track)
+            lines += stage_lines(track)
         if cluster:
             gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
@@ -1559,6 +1566,66 @@ def io_lines(track: dict[str, Any]) -> list[str]:
                      f"{cells(entry.get('io_warm'))} |")
     lines.append(f"| Total | {cells(track.get('io_cold_total'))} | "
                  f"{cells(track.get('io_warm_total'))} |")
+    return lines
+
+
+#: Gateway stages the report shows, in this order (microsecond counters).
+STAGES = ("prepare", "handoff", "first_batch", "execute", "transfer")
+
+
+def stage_lines(track: dict[str, Any]) -> list[str]:
+    """Where the last warm attempt of each query spent its time, measured on
+    the gateway, beside the client's time for that attempt; and what the
+    scans planned and skipped."""
+    def ms(reads: dict[str, int], key: str) -> str:
+        return "—" if key not in reads else str(round(reads[key] / 1000, 1))
+
+    def mib(n: int | None) -> str:
+        return "—" if n is None else str(round(n / 1048576, 1))
+
+    lines = ["", "Time per stage, last warm attempt, ms (measured on the gateway): prepare "
+             "covers admission, parsing, authorization, catalog loads and planning, and the "
+             "catalog column is its catalog share; handoff waits for the client to ask for "
+             "the rows; execute includes first batch; transfer is encoding, sending and "
+             "the client reading; other is the client's time not covered by those (network "
+             "and client work). Row groups: planned / skipped by statistics, bloom filters "
+             "or a limit / skipped by dynamic filters; pages and rows skipped by the page "
+             "index; rows decoded / removed by the reader's row filter / returned by the "
+             "reader; data MiB as uncompressed bytes (delete-free ranges only).", "",
+             "| Query | Client | Prepare | Catalog | Handoff | First batch | Execute | "
+             "Transfer | Other | Row groups | Pages / rows skipped | Rows decoded / "
+             "filtered / out | Data MiB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|"]
+    totals: dict[str, float] = {}
+    for query, entry in track["queries"].items():
+        reads = entry.get("io_warm") or {}
+        if "stage_statements" not in reads:
+            continue
+        client = entry.get("io_warm_ms")
+        measured = sum(reads.get(f"stage_{s}", 0) for s in ("prepare", "handoff", "execute",
+                                                             "transfer")) / 1000
+        other = round(client - measured, 1) if client is not None else "—"
+        row = {"client": client or 0.0, "catalog": reads.get("catalog_micros", 0) / 1000}
+        row |= {s: reads.get(f"stage_{s}", 0) / 1000 for s in STAGES}
+        for key, value in row.items():
+            totals[key] = totals.get(key, 0.0) + value
+        lines.append(
+            f"| {query} | {client if client is not None else '—'} | "
+            f"{ms(reads, 'stage_prepare')} | {ms(reads, 'catalog_micros')} | "
+            + " | ".join(ms(reads, f"stage_{s}") for s in STAGES[1:])
+            + f" | {other} | {reads.get('row_groups_planned', '—')} / "
+            f"{reads.get('row_groups_pruned', '—')} / "
+            f"{reads.get('row_groups_pruned_dynamic', '—')} | "
+            f"{reads.get('pages_pruned', '—')} / {reads.get('page_rows_pruned', '—')} | "
+            f"{reads.get('rows_decoded', '—')} / {reads.get('filter_rows_pruned', '—')} / "
+            f"{reads.get('rows_out', '—')} | "
+            f"{mib(reads.get('decompressed_bytes'))} |")
+    if not totals:
+        return []
+    if totals:
+        lines.append("| Total | " + " | ".join(
+            str(round(totals[k], 1))
+            for k in ("client", "prepare", "catalog", *STAGES[1:])) + " | | | | | |")
     return lines
 
 

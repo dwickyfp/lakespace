@@ -276,8 +276,14 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             )
             .build();
         let scan_metrics: Arc<OnceLock<ScanMetrics>> = Arc::new(OnceLock::new());
+        let plain_plan: Arc<OnceLock<Arc<dyn ExecutionPlan>>> = Arc::new(OnceLock::new());
+        crate::io_stats::add(
+            crate::io_stats::Counter::RowGroupsPlanned,
+            part.work.iter().map(|w| u64::from(w.row_group_count)).sum(),
+        );
         let opened = {
             let scan_metrics = scan_metrics.clone();
+            let plain_plan = plain_plan.clone();
             let (profile, ident, location) = (
                 table.storage_profile.clone(),
                 table.table_ident.clone(),
@@ -291,7 +297,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                     None
                 } else {
                     let works: Vec<&ScanWork> = direct.iter().collect();
-                    Some(crate::parquet_read::read(
+                    let (stream, plan) = crate::parquet_read::read(
                         &descriptor,
                         &works,
                         predicate.as_ref(),
@@ -299,7 +305,9 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,
                         context,
-                    )?)
+                    )?;
+                    let _ = plain_plan.set(plan);
+                    Some(stream)
                 };
                 let applied = if tasks.is_empty() {
                     None
@@ -330,6 +338,17 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         let baseline = BaselineMetrics::new(&self.metrics, partition);
         let wall = MetricBuilder::new(&self.metrics).subset_time("scan_wall_time", partition);
         let bytes = MetricBuilder::new(&self.metrics).counter("bytes_scanned", partition);
+        // What DataFusion's reader skipped in the delete-free ranges; shown
+        // by EXPLAIN ANALYZE on this scan.
+        let pruned_metrics = [
+            "row_groups_pruned",
+            "row_groups_pruned_dynamic",
+            "page_index_rows_pruned",
+            "row_filter_rows_pruned",
+            "page_index_pages_pruned",
+            "rows_decoded",
+        ]
+        .map(|name| MetricBuilder::new(&self.metrics).counter(name, partition));
         let counted = {
             let schema = schema.clone();
             let rows = rows.clone();
@@ -388,6 +407,20 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         };
         let finish = stream::once(async move {
             let bytes_read = scan_metrics.get().map_or(0, ScanMetrics::bytes_read);
+            if let Some(plan) = plain_plan.get() {
+                let pruned = crate::parquet_read::Pruned::of(plan.as_ref());
+                pruned.count();
+                for (metric, n) in pruned_metrics.iter().zip([
+                    pruned.row_groups,
+                    pruned.row_groups_dynamic,
+                    pruned.page_rows,
+                    pruned.filter_rows,
+                    pruned.pages,
+                    pruned.rows_decoded(),
+                ]) {
+                    metric.add(n as usize);
+                }
+            }
             wall.add_duration(started.elapsed());
             bytes.add(bytes_read as usize);
             baseline.done();
