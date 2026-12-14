@@ -130,3 +130,38 @@ async fn predicates_skip_row_groups_and_keep_answers() {
     .await;
     assert_eq!(by_region.len(), 2, "{by_region:?}");
 }
+
+/// A join's build-side keys reach the decoded scan of its probe side: they
+/// drop the probe rows that cannot match, and the answer is the join's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn join_keys_drop_probe_rows_and_keep_answers() {
+    let _turn = COUNTERS.lock().await;
+    let m = Manifest::load();
+    let ctx = context(&m, "appended").await;
+    let dropped = io_stats::get(Counter::DynamicRowsPruned);
+    let sql = "SELECT t.id, t.region FROM t \
+               JOIN (SELECT id FROM t WHERE id IN (7, 1234, 250000)) s ON t.id = s.id \
+               ORDER BY t.id";
+    let joined = rows(&ctx, sql).await;
+    let direct = rows(
+        &ctx,
+        "SELECT id, region FROM t WHERE id IN (7, 1234, 250000) ORDER BY id",
+    )
+    .await;
+    assert_eq!(joined.len(), 3, "{joined:?}");
+    assert_eq!(joined, direct);
+    assert!(
+        io_stats::get(Counter::DynamicRowsPruned) - dropped > 250_000,
+        "the probe scan dropped the rows no build key matches"
+    );
+
+    // A filter on a column of another type, or with no build rows, keeps
+    // answers too.
+    let none = rows(
+        &ctx,
+        "SELECT t.id FROM t JOIN (SELECT id FROM t WHERE id < 0) s ON t.id = s.id",
+    )
+    .await;
+    assert!(none.is_empty());
+}

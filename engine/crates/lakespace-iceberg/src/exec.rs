@@ -11,10 +11,14 @@ use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::Statistics;
 use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::config::ConfigOptions;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
-use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_expr::{DynamicFilterTracking, EquivalenceProperties, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::filter_pushdown::{
+    ChildPushdownResult, FilterPushdownPhase, FilterPushdownPropagation,
+};
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet,
 };
@@ -50,6 +54,12 @@ pub struct LakeSpaceDistributedIcebergScanExec {
     metrics: ExecutionPlanMetricsSet,
     /// Planner statistics; unknown for an exec decoded from the wire.
     statistics: Arc<Statistics>,
+    /// Dynamic filters a parent pushed down (a hash join's build-side keys,
+    /// a TopK's bound), over this exec's output columns. They prune the
+    /// delete-free ranges' row groups and pages only; the parent still
+    /// applies them. They stay in this process: an exec sent to an executor
+    /// is decoded without them.
+    dynamic: Vec<Arc<dyn PhysicalExpr>>,
 }
 
 impl LakeSpaceDistributedIcebergScanExec {
@@ -93,7 +103,27 @@ impl LakeSpaceDistributedIcebergScanExec {
             schema,
             properties: Arc::new(properties),
             metrics: ExecutionPlanMetricsSet::new(),
+            dynamic: Vec::new(),
         })
+    }
+
+    /// The dynamic filters pushed down to this scan.
+    pub fn dynamic_filters(&self) -> &[Arc<dyn PhysicalExpr>] {
+        &self.dynamic
+    }
+
+    /// This scan with `filters` added to its dynamic filters, fresh metrics.
+    fn with_dynamic(&self, filters: Vec<Arc<dyn PhysicalExpr>>) -> Self {
+        let mut dynamic = self.dynamic.clone();
+        dynamic.extend(filters);
+        Self {
+            descriptor: self.descriptor.clone(),
+            schema: self.schema.clone(),
+            properties: self.properties.clone(),
+            metrics: ExecutionPlanMetricsSet::new(),
+            statistics: self.statistics.clone(),
+            dynamic,
+        }
     }
 
     /// Attaches the planner's statistics for the optimizer. They must have
@@ -140,7 +170,11 @@ impl DisplayAs for LakeSpaceDistributedIcebergScanExec {
             t.snapshot_id,
             self.descriptor.partitions.len(),
             works
-        )
+        )?;
+        if !self.dynamic.is_empty() {
+            write!(f, ", dynamic_filters={}", self.dynamic.len())?;
+        }
+        Ok(())
     }
 }
 
@@ -185,6 +219,32 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         _: ReplaceChildrenOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         Ok(self)
+    }
+
+    /// Keeps the dynamic filters a parent pushes down after optimization
+    /// (`FilterPushdownPhase::Post`) to prune with; reports every filter as
+    /// not applied, so the parent keeps applying it.
+    fn handle_child_pushdown_result(
+        &self,
+        phase: FilterPushdownPhase,
+        child_pushdown_result: ChildPushdownResult,
+        _config: &ConfigOptions,
+    ) -> Result<FilterPushdownPropagation<Arc<dyn ExecutionPlan>>> {
+        let dynamic: Vec<Arc<dyn PhysicalExpr>> = if phase == FilterPushdownPhase::Post {
+            child_pushdown_result
+                .parent_filters
+                .iter()
+                .map(|f| f.filter.clone())
+                .filter(|f| DynamicFilterTracking::classify(f).contains_dynamic_filter())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut propagation = FilterPushdownPropagation::all_unsupported(child_pushdown_result);
+        if !dynamic.is_empty() {
+            propagation.updated_node = Some(Arc::new(self.with_dynamic(dynamic)) as _);
+        }
+        Ok(propagation)
     }
 
     fn with_new_children(
@@ -290,6 +350,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                 table.metadata_location.clone(),
             );
             let descriptor = self.descriptor.clone();
+            let (dynamic, output) = (self.dynamic.clone(), self.schema.clone());
             let context = context.clone();
             async move {
                 let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
@@ -301,6 +362,8 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         &descriptor,
                         &works,
                         predicate.as_ref(),
+                        &dynamic,
+                        &output,
                         file_io.clone(),
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,
@@ -616,6 +679,68 @@ mod tests {
         let only = exec.restrict_to_partitions(vec![], &[0]).unwrap();
         assert_eq!(only.properties().partitioning.partition_count(), 1);
         assert!(exec.restrict_to_partitions(vec![], &[1]).is_err());
+    }
+
+    /// After optimization the scan keeps the dynamic filters a parent pushes
+    /// down, and only those, and reports none as applied so the parent keeps
+    /// applying every filter.
+    #[test]
+    fn the_scan_keeps_dynamic_filters_and_reports_none_applied() {
+        use datafusion::physical_expr::expressions::{
+            Column, DynamicFilterPhysicalExpr, lit as plit,
+        };
+        use datafusion::physical_plan::filter_pushdown::{ChildFilterPushdownResult, PushedDown};
+        let schema = Schema::new(vec![Field::new("id", DataType::Int64, true)]);
+        let exec = LakeSpaceDistributedIcebergScanExec::try_new(ScanDescriptor {
+            table: Some(TableBinding::default()),
+            arrow_schema: encode_schema(&schema).unwrap(),
+            ..ScanDescriptor::default()
+        })
+        .unwrap();
+        let id: Arc<dyn PhysicalExpr> = Arc::new(Column::new("id", 0));
+        let dynamic: Arc<dyn PhysicalExpr> =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![id.clone()], plit(true)));
+        let fixed: Arc<dyn PhysicalExpr> =
+            Arc::new(datafusion::physical_expr::expressions::IsNullExpr::new(id));
+        let result = |filters: &[Arc<dyn PhysicalExpr>]| ChildPushdownResult {
+            parent_filters: filters
+                .iter()
+                .map(|f| ChildFilterPushdownResult {
+                    filter: f.clone(),
+                    child_results: vec![],
+                })
+                .collect(),
+            self_filters: vec![],
+        };
+        let config = ConfigOptions::default();
+        let both = [fixed.clone(), dynamic.clone()];
+
+        let post = exec
+            .handle_child_pushdown_result(FilterPushdownPhase::Post, result(&both), &config)
+            .unwrap();
+        assert!(post.filters.iter().all(|p| matches!(p, PushedDown::No)));
+        assert_eq!(post.filters.len(), 2);
+        let node = post.updated_node.expect("the scan kept the dynamic filter");
+        let scan = node
+            .downcast_ref::<LakeSpaceDistributedIcebergScanExec>()
+            .unwrap();
+        assert_eq!(scan.dynamic_filters().len(), 1);
+        assert!(
+            datafusion::physical_plan::displayable(node.as_ref())
+                .one_line()
+                .to_string()
+                .contains("dynamic_filters=1")
+        );
+
+        // Before optimization, or with no dynamic filter, nothing changes.
+        let pre = exec
+            .handle_child_pushdown_result(FilterPushdownPhase::Pre, result(&both), &config)
+            .unwrap();
+        assert!(pre.updated_node.is_none());
+        let fixed_only = exec
+            .handle_child_pushdown_result(FilterPushdownPhase::Post, result(&[fixed]), &config)
+            .unwrap();
+        assert!(fixed_only.updated_node.is_none());
     }
 }
 

@@ -13,9 +13,13 @@
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
 //!   as the rest of the scan, then kept.
-//! - Rows are not filtered here: the scan's filters run above it, as they do
-//!   after `ParquetSource`. Page-level skipping does not apply to these
-//!   ranges.
+//! - The scan's own filters run above it, as they do after `ParquetSource`.
+//!   Page-level skipping does not apply to these ranges.
+//! - Dynamic filters a parent pushed to the scan (a hash join's build-side
+//!   keys, a TopK's bound) skip row groups by their statistics and drop rows
+//!   of each row group before it goes up, with the values known when the
+//!   range or row group is read. The operator that made them still applies
+//!   them.
 //!
 //! Chunks are kept small: integers, and decimals of at most 18 digits as
 //! their unscaled values, are kept in the narrowest integer type their values
@@ -32,9 +36,11 @@ use std::sync::Arc;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::{
-    CastOptions, cast, cast_with_options, concat, max as arrow_max, min as arrow_min,
+    CastOptions, cast, cast_with_options, concat, filter_record_batch, max as arrow_max,
+    min as arrow_min,
 };
 use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
+use datafusion::common::ScalarValue;
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
 use datafusion::datasource::physical_plan::parquet::{
@@ -44,7 +50,10 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
 use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
-use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr::expressions::Literal;
+use datafusion::physical_expr::utils::reassign_expr_columns;
+use datafusion::physical_expr::{PhysicalExpr, conjunction_opt};
+use datafusion::physical_expr_common::physical_expr::snapshot_physical_expr;
 use datafusion::physical_optimizer::pruning::{PruningPredicate, PruningPredicateBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
@@ -72,17 +81,24 @@ struct Shared {
     /// The projected columns' names and types, in output order.
     output: SchemaRef,
     pruning: Option<PruningPredicate>,
+    /// Dynamic filters over `table_schema`, for row group statistics.
+    dynamic: Vec<Arc<dyn PhysicalExpr>>,
+    /// The same filters over `output`, for rows.
+    dynamic_rows: Option<Arc<dyn PhysicalExpr>>,
     batch_size: usize,
     footer_hint: usize,
 }
 
 /// The rows of `ranges`, projected to `projection` of `table_schema`.
+/// `dynamic` are dynamic filters over `table_schema`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
     file_io: FileIO,
     ranges: Vec<Range>,
     table_schema: SchemaRef,
     projection: &[usize],
     predicate: Option<Arc<dyn PhysicalExpr>>,
+    dynamic: Vec<Arc<dyn PhysicalExpr>>,
     batch_size: usize,
     footer_hint: usize,
 ) -> Result<SendableRecordBatchStream> {
@@ -96,11 +112,19 @@ pub(crate) fn read(
                 .ok()
         })
         .filter(|p| !p.always_true());
+    // A filter reading a column the scan does not output drops no rows here.
+    let dynamic_rows = conjunction_opt(
+        dynamic
+            .iter()
+            .filter_map(|f| reassign_expr_columns(f.clone(), &output).ok()),
+    );
     let shared = Arc::new(Shared {
         file_io,
         table_schema,
         output: output.clone(),
         pruning,
+        dynamic,
+        dynamic_rows,
         batch_size: batch_size.max(1),
         footer_hint,
     });
@@ -112,6 +136,46 @@ pub(crate) fn read(
         .map_ok(|batches| stream::iter(batches.into_iter().map(Ok)))
         .try_flatten();
     Ok(Box::pin(RecordBatchStreamAdapter::new(output, batches)))
+}
+
+/// The dynamic filters' current values as a statistics predicate; `None`
+/// while they cannot skip anything (not built yet, or not usable).
+fn dynamic_pruning(shared: &Shared) -> Result<Option<PruningPredicate>> {
+    let snapshots = shared
+        .dynamic
+        .iter()
+        .map(|f| snapshot_physical_expr(f.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(conjunction_opt(snapshots)
+        .and_then(|p| {
+            PruningPredicateBuilder::new()
+                .with_file_schema(shared.table_schema.clone())
+                .try_build(p)
+                .ok()
+        })
+        .filter(|p| !p.always_true()))
+}
+
+/// The rows of `batch` that `filter`'s current value keeps (a null is not
+/// kept, as in a filter).
+fn keep_matching(filter: &Arc<dyn PhysicalExpr>, batch: RecordBatch) -> Result<RecordBatch> {
+    let current = snapshot_physical_expr(filter.clone())?;
+    if let Some(literal) = current.downcast_ref::<Literal>()
+        && literal.value() == &ScalarValue::Boolean(Some(true))
+    {
+        return Ok(batch);
+    }
+    let keep = current.evaluate(&batch)?.into_array(batch.num_rows())?;
+    let keep = keep.as_boolean_opt().ok_or_else(|| {
+        DataFusionError::Internal(format!(
+            "a dynamic filter returned {} instead of booleans",
+            keep.data_type()
+        ))
+    })?;
+    if keep.true_count() == batch.num_rows() {
+        return Ok(batch);
+    }
+    Ok(filter_record_batch(&batch, keep)?)
 }
 
 fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
@@ -214,8 +278,25 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
             &ParquetFileMetrics::new(0, &range.path, &metrics),
         );
     }
+    let plan = filter.build();
+    let after_static = plan.row_group_indexes().len();
+    add(Counter::RowGroupsPruned, (in_range - after_static) as u64);
+    let mut filter = RowGroupAccessPlanFilter::new(plan);
+    if let Some(pruning) = dynamic_pruning(shared)? {
+        let metrics = ExecutionPlanMetricsSet::new();
+        filter.prune_by_statistics(
+            &shared.table_schema,
+            &schema_descr,
+            groups,
+            &pruning,
+            &ParquetFileMetrics::new(0, &range.path, &metrics),
+        );
+    }
     let kept = filter.build().row_group_indexes();
-    add(Counter::RowGroupsPruned, (in_range - kept.len()) as u64);
+    add(
+        Counter::RowGroupsPrunedDynamic,
+        (after_static - kept.len()) as u64,
+    );
 
     // Each output column's index in the file, by name: these ranges come
     // from tables whose names never changed (`parquet_read::eligible`).
@@ -343,6 +424,15 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
             arrays,
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )?;
+        let (batch, rows) = match &shared.dynamic_rows {
+            Some(filter) => {
+                let batch = keep_matching(filter, batch)?;
+                let kept = batch.num_rows();
+                add(Counter::DynamicRowsPruned, (rows - kept) as u64);
+                (batch, kept)
+            }
+            None => (batch, rows),
+        };
         add(Counter::RowsOut, rows as u64);
         let mut offset = 0;
         while offset < rows {

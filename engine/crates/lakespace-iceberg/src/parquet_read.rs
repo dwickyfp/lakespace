@@ -22,12 +22,18 @@
 //! 1.7 times slower, so it is used only when the predicate has an equality
 //! on a column ([`selective`]). Filters are applied again above the scan
 //! either way.
+//!
+//! Dynamic filters (a hash join's build-side keys, a TopK's current bound)
+//! that reached the scan join the predicate here, so they prune row groups
+//! and pages with the values known when a file is opened. They are used for
+//! pruning only: the operator that made them still applies them.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{DFSchema, ScalarValue};
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::object_store::ObjectStoreUrl;
@@ -45,8 +51,10 @@ use datafusion::parquet::errors::ParquetError;
 use datafusion::parquet::file::metadata::{
     PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
 };
-use datafusion::physical_expr::create_physical_expr;
 use datafusion::physical_expr::execution_props::ExecutionProps;
+use datafusion::physical_expr::expressions::Column;
+use datafusion::physical_expr::utils::reassign_expr_columns;
+use datafusion::physical_expr::{PhysicalExpr, conjunction_opt, create_physical_expr};
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::{ExecutionPlan, SendableRecordBatchStream};
 use futures::future::BoxFuture;
@@ -206,6 +214,30 @@ fn scalar(datum: &Datum, ty: &DataType) -> Option<ScalarValue> {
     // A literal that does not fit the column's type exactly is left out.
     let cast = value.cast_to(ty).ok()?;
     (cast.cast_to(&value.data_type()).ok()? == value).then_some(cast)
+}
+
+/// A filter over the scan's output columns rewritten over the file's
+/// columns, when every column it reads has the same name and type in both.
+/// Otherwise `None`: the filter is not used for pruning.
+fn over_table(
+    filter: &Arc<dyn PhysicalExpr>,
+    output: &SchemaRef,
+    table: &SchemaRef,
+) -> Option<Arc<dyn PhysicalExpr>> {
+    let mut same = true;
+    let _ = filter.apply(|e| {
+        if let Some(column) = e.downcast_ref::<Column>() {
+            let o = output.fields().get(column.index());
+            let t = table.field_with_name(column.name()).ok();
+            same &= matches!((o, t), (Some(o), Some(t))
+                if o.name() == column.name() && o.data_type() == t.data_type());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if !same {
+        return None;
+    }
+    reassign_expr_columns(filter.clone(), table).ok()
 }
 
 /// Where a range's bytes come from: the data file's full path, which the
@@ -474,11 +506,15 @@ impl Pruned {
 /// Reads `works` (delete-free ranges) of a scan described by `descriptor`
 /// through `file_io`, projected to the descriptor's columns in order. The
 /// plan is returned with its stream so its metrics can be read once the
-/// stream ends ([`Pruned::of`]).
+/// stream ends ([`Pruned::of`]). `dynamic` are the dynamic filters pushed to
+/// the scan, over its `output` columns.
+#[allow(clippy::too_many_arguments)]
 pub fn read(
     descriptor: &ScanDescriptor,
     works: &[&ScanWork],
     predicate: Option<&Predicate>,
+    dynamic: &[Arc<dyn PhysicalExpr>],
+    output: &SchemaRef,
     file_io: FileIO,
     batch_size: usize,
     footer_hint: usize,
@@ -511,6 +547,10 @@ pub fn read(
         }
         None => None,
     };
+    let dynamic: Vec<Arc<dyn PhysicalExpr>> = dynamic
+        .iter()
+        .filter_map(|f| over_table(f, output, &table_schema))
+        .collect();
     add(Counter::PlainRanges, works.len() as u64);
     if crate::io_cache::decoded_cache_on() {
         let ranges = works
@@ -528,6 +568,7 @@ pub fn read(
             table_schema.clone(),
             &projection,
             physical,
+            dynamic,
             batch_size,
             footer_hint,
         )?;
@@ -542,10 +583,12 @@ pub fn read(
         .with_metadata_size_hint(footer_hint)
         .with_enable_page_index(true)
         .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory { file_io }));
-    if let (Some(p), Some(physical)) = (predicate, physical) {
+    let row_filter = predicate.is_some_and(selective);
+    let filters: Vec<Arc<dyn PhysicalExpr>> = physical.into_iter().chain(dynamic).collect();
+    if let Some(predicate) = conjunction_opt(filters) {
         source = source
-            .with_predicate(physical)
-            .with_pushdown_filters(selective(p))
+            .with_predicate(predicate)
+            .with_pushdown_filters(row_filter)
             .with_reorder_filters(true);
     }
     let files = works
@@ -585,6 +628,47 @@ mod tests {
             ])
             .build()
             .unwrap()
+    }
+
+    /// A filter over the scan's columns is moved onto the file's columns by
+    /// name; one reading a column whose type differs is not used.
+    #[test]
+    fn filters_move_onto_the_file_columns_by_name() {
+        use datafusion::arrow::datatypes::{Field, Schema as ArrowSchema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, lit as plit};
+        let table: SchemaRef = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, true),
+        ]));
+        let output: SchemaRef = Arc::new(ArrowSchema::new(vec![Field::new(
+            "name",
+            DataType::Utf8,
+            true,
+        )]));
+        let on = || -> Arc<dyn PhysicalExpr> {
+            Arc::new(BinaryExpr::new(
+                Arc::new(Column::new("name", 0)),
+                Operator::Eq,
+                plit(ScalarValue::Utf8(Some("a".into()))),
+            ))
+        };
+        let moved = over_table(&on(), &output, &table).expect("same type");
+        let mut columns = vec![];
+        let _ = moved.apply(|e| {
+            if let Some(c) = e.downcast_ref::<Column>() {
+                columns.push((c.name().to_owned(), c.index()));
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        assert_eq!(columns, vec![("name".to_owned(), 1)]);
+
+        let viewed: SchemaRef = Arc::new(ArrowSchema::new(vec![Field::new(
+            "name",
+            DataType::Utf8View,
+            true,
+        )]));
+        assert!(over_table(&on(), &viewed, &table).is_none());
     }
 
     #[test]
