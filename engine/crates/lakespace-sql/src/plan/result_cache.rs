@@ -39,8 +39,12 @@ struct Entry {
     batches: Vec<RecordBatch>,
 }
 
-/// Shared by a gateway's sessions. A session's random identity is part of
-/// every key, including for users with the same role and policy revision.
+/// Shared by a gateway's sessions. Every key holds the principal, the active
+/// role and the policy revision, with the statement, its session settings
+/// and its plan after governance, bound parameters and the pinned snapshot
+/// of every table it reads: sessions of one principal under one role reuse
+/// each other's results; no other principal or role ever does. The access
+/// check still runs when the rows are fetched.
 pub struct ResultCache {
     entries: Mutex<VecDeque<Entry>>,
     captures: AtomicUsize,
@@ -322,7 +326,7 @@ impl LakeSpaceSession {
         before: Option<&str>,
         sql: &str,
     ) -> Result<Option<Candidate>> {
-        let (Some((cache, session)), Some(provider), Some(user), Some(role), Some(revision)) = (
+        let (Some((cache, _session)), Some(provider), Some(user), Some(role), Some(revision)) = (
             &self.result_cache,
             &self.policy,
             &self.user,
@@ -352,7 +356,7 @@ impl LakeSpaceSession {
             h.update((s.len() as u64).to_le_bytes());
             h.update(s);
         };
-        for part in [session.as_str(), user, role, revision, sql] {
+        for part in [user, role, revision, sql] {
             add(part.as_bytes());
         }
         let (db, schema) = self.current();
@@ -369,7 +373,6 @@ impl LakeSpaceSession {
                 add(v.to_string().as_bytes());
             }
         }
-        add(&access.at.to_le_bytes());
         add(&bytes);
         Ok(Some(Candidate {
             plan,

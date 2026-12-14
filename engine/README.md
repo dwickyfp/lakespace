@@ -264,10 +264,12 @@ in one JSON file, kept outside Git with the deployment's other files:
   `ownership` on it (`alter`, `drop` and maintenance) alongside the
   configured `privileges`; DDL fails with `LAKESPACE_STORAGE_UNAVAILABLE` when
   the store cannot answer.
-- A signed-in session can reuse a small, fully read SELECT for 60 seconds.
+- A small, fully read SELECT is reused for 60 seconds by the sessions of the
+  same user under the same active role, never by another user or role.
   Every lookup binds the query and applies its current row filters and masks.
-  The cache key covers the session, user, active role, policy revision, bound
-  values, database, schema, session settings and each Iceberg input snapshot.
+  The cache key covers the user, active role, policy revision, statement,
+  bound values, database, schema, session settings and each Iceberg input
+  snapshot.
   An append changes the binding for a current read. A role change invalidates
   outstanding cached rows. Each fetch checks the active role and policy revision.
   Reuse covers deterministic projections, filters, sorts and count/min/max
