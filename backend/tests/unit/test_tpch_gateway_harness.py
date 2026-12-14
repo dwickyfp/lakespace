@@ -270,6 +270,47 @@ class StarRocksCursor:
         return self.rows
 
 
+class Duck:
+    """DuckDB with the iceberg extension: answers like the oracle, except
+    that Q3 is wrong; records every statement."""
+
+    statements: list[str] = []
+
+    def execute(self, sql: str, *args: Any) -> Duck:
+        Duck.statements.append(sql)
+        self.rows: list[tuple] = []
+        if sql.startswith("SELECT extension_version"):
+            self.rows = [("abc123",)]
+        elif sql.startswith("SELECT current_setting"):
+            self.rows = [(4,)]
+        elif sql.startswith("SELECT count(*)"):
+            self.rows = [(10,)]
+        elif sql in QUERIES.values():
+            number = next(n for n, q in QUERIES.items() if q == sql)
+            width = len(CONTRACTS[number].order) or 1
+            self.rows = [tuple(3 if number == 3 else 1 for _ in range(width))]
+        return self
+
+    def fetchall(self) -> list[tuple]:
+        return self.rows
+
+    def fetchone(self) -> tuple | None:
+        return self.rows[0] if self.rows else None
+
+    def close(self) -> None:
+        pass
+
+
+VENDED = {"s3.access-key-id": "AKIDBENCH", "s3.secret-access-key": "vended-secret",
+          "s3.session-token": "vended-token", "s3.endpoint": "http://127.0.0.1:9000"}
+
+
+def fake_polaris(values, schema):
+    return {table: {"metadata": f"s3://lake/warehouse/{schema}/{table}/metadata/00001-x"
+                                ".metadata.json", "storage": dict(VENDED)}
+            for table in tpch.TABLES}
+
+
 def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
              extra: tuple[str, ...] = (),
              values: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
@@ -295,7 +336,10 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
 
     gateways: list[dict[str, Any]] = []
 
-    monkeypatch.setitem(sys.modules, "duckdb", types.SimpleNamespace(__version__="fake"))
+    Duck.statements = []
+    monkeypatch.setitem(sys.modules, "duckdb",
+                        types.SimpleNamespace(__version__="fake", connect=Duck))
+    monkeypatch.setattr(tpch, "polaris_tables", fake_polaris)
     monkeypatch.setenv("LAKESPACE_INSPECT_TEST_CATALOG", str(tmp_path))
     monkeypatch.setattr(tpch, "stack_values", lambda directory: values or {
         "LAKESPACE_CATALOG_S3_ENDPOINT": "e"})
@@ -465,3 +509,85 @@ def test_stage_times_show_per_query_beside_the_client_time() -> None:
     assert lines[-1].startswith("| Total | 100.0 | 12.0 | 9.5 | 1.0 | 30.0 | 80.0 | 2.0 |")
     # A gateway without stage counters adds nothing.
     assert tpch.stage_lines({"queries": {"Q2": {"io_warm": {"catalog_loads": 1}}}}) == []
+
+
+def test_duckdb_reads_the_same_iceberg_tables_as_a_baseline(tmp_path, monkeypatch) -> None:
+    code, summary = run_main(tmp_path, monkeypatch, {}, extra=(
+        "--duckdb-iceberg", "--starrocks-image", "starrocks/allin1-ubuntu@sha256:0"))
+    assert code == 0, summary["failures"]
+    assert summary["required"]["baselines"] == ["starrocks_iceberg", "starrocks_native",
+                                                "duckdb_iceberg"]
+    duck = summary["tracks"]["duckdb_iceberg"]
+    # Its wrong Q3 is reported, does not fail the run, and is left out.
+    assert duck["mismatches"] == 1 and duck["passed"] == 21
+    pair = next(c for c in summary["comparisons"] if c["other"] == "duckdb_iceberg")
+    assert pair["lakespace"] == "iceberg" and pair["compared"] == 21
+    # Each table is a view over its current metadata file, with a secret
+    # scoped to the table's location from the vended credentials.
+    views = [s for s in Duck.statements if s.startswith("CREATE VIEW")]
+    assert len(views) == 8 and "iceberg_scan('s3://lake/warehouse/" in views[0]
+    secret = next(s for s in Duck.statements if s.startswith("CREATE SECRET bench_0"))
+    assert "ENDPOINT '127.0.0.1:9000'" in secret and "USE_SSL false" in secret
+    assert "SCOPE 's3://lake/warehouse/" in secret and "SESSION_TOKEN 'vended-token'" in secret
+    # The queries ran in DuckDB's own text, as the planner principal's snapshot.
+    assert QUERIES[1] in Duck.statements
+    environment = json.loads((tmp_path / "out" / "environment.json").read_text())
+    assert environment["duckdb"]["iceberg_extension"] == "abc123"
+    assert summary["baseline_load"]["duckdb_iceberg"]["lineitem"] == {"rows": 10,
+                                                                      "expected": 10}
+    # Memory during its track is this process's, not the idle gateway's.
+    assert set(duck["queries"]["Q1"]["memory"]["rss_peak_mib"]) == {"duckdb"}
+    assert "duckdb" not in summary["tracks"]["iceberg"]["queries"]["Q1"]["memory"]["rss_peak_mib"]
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "## Every engine, warm p50 ms" in report
+    assert ("| Query | LakeSpace | DuckDB on Iceberg | StarRocks on Iceberg | "
+            "StarRocks native | Fastest |") in report
+    assert "| Q3 | " in report and "LakeSpace (gateway) vs DuckDB on the same Iceberg" in report
+    assert "DuckDB (CI-only baseline): version fake, iceberg extension abc123" in report
+    for name in ("summary.json", "report.md", "raw_results.jsonl", "environment.json"):
+        text = (tmp_path / "out" / name).read_text()
+        assert "vended-secret" not in text and "vended-token" not in text
+
+
+def test_a_duckdb_setup_failure_never_shows_the_vended_secret(tmp_path, monkeypatch) -> None:
+    def refuse(self, sql, *args):
+        if sql.startswith("CREATE SECRET"):
+            raise RuntimeError(f"bad secret: {sql}")
+        return original(self, sql, *args)
+
+    original = Duck.execute
+    monkeypatch.setattr(Duck, "execute", refuse)
+    code, summary = run_main(tmp_path, monkeypatch, {}, extra=("--duckdb-iceberg",))
+    assert code == 1
+    assert "baseline duckdb_iceberg: not run" in summary["failures"]
+    for name in ("summary.json", "report.md", "raw_results.jsonl"):
+        text = (tmp_path / "out" / name).read_text()
+        assert "vended-secret" not in text and "vended-token" not in text
+
+
+def test_polaris_tables_read_each_table_with_vended_credentials(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, str] | None, dict[str, str] | None]] = []
+
+    def fake_http(url, token=None, form=None, headers=None):
+        calls.append((url, form, headers))
+        if url.endswith("/oauth/tokens"):
+            return {"access_token": "t"}
+        if "/config?" in url:
+            return {"overrides": {"prefix": "lake cat"}}
+        table = url.rsplit("/", 1)[-1]
+        return {"metadata-location": f"s3://b/{table}/metadata/1.metadata.json",
+                "config": {"s3.endpoint": "http://e:9000"},
+                "storage-credentials": [{"prefix": "s3://b", "config": {
+                    "s3.access-key-id": "k", "s3.secret-access-key": "s"}}]}
+
+    monkeypatch.setattr(tpch, "http_json", fake_http)
+    monkeypatch.setattr(tpch, "iceberg_config", lambda values: {
+        "uri": "http://polaris/api/catalog/", "warehouse": "lake", "credential": "id:sec"})
+    found = tpch.polaris_tables({}, "tpch")
+    assert found["orders"] == {"metadata": "s3://b/orders/metadata/1.metadata.json",
+                               "storage": {"s3.endpoint": "http://e:9000",
+                                           "s3.access-key-id": "k",
+                                           "s3.secret-access-key": "s"}}
+    assert calls[0][1]["scope"] == "PRINCIPAL_ROLE:ALL"
+    assert calls[2][0] == "http://polaris/api/catalog/v1/lake%20cat/namespaces/tpch/tables/region"
+    assert calls[2][2] == {"X-Iceberg-Access-Delegation": "vended-credentials"}
