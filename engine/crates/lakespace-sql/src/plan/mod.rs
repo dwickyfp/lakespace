@@ -57,6 +57,7 @@ mod params;
 pub mod pipes;
 mod pivot;
 pub mod policy;
+mod prefetch;
 pub mod progress;
 pub mod queries;
 pub mod references;
@@ -1266,7 +1267,15 @@ impl LakeSpaceSession {
             }
             state.register_catalog_list(Arc::new(catalogs));
         }
-        let plan = state
+        // The statement's tables load together; the planner is given them.
+        let mut planning = state.clone();
+        if let Some(loaded) = prefetch::tables_loaded(&state, &statement)
+            .await
+            .map_err(engine_error)?
+        {
+            planning.register_catalog_list(loaded);
+        }
+        let plan = planning
             .statement_to_plan(statement)
             .await
             .map_err(engine_error)?;
