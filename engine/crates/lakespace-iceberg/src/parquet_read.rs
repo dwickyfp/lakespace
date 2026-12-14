@@ -312,6 +312,7 @@ impl AsyncFileReader for FileIoReader {
             let column = options.map_or(PageIndexPolicy::Skip, |o| o.column_index_policy());
             let offset = options.map_or(PageIndexPolicy::Skip, |o| o.offset_index_policy());
             let key = (
+                crate::io_cache::scope(self.file_io.config()),
                 self.path.clone(),
                 column != PageIndexPolicy::Skip,
                 offset != PageIndexPolicy::Skip,

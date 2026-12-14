@@ -176,8 +176,12 @@ Every storage profile's `FileIO` reads through one process cache
   Iceberg never rewrites these files, so a path always names the same bytes
   and an entry is never stale. The cache answers only reads made with a
   profile's live credential after the statement was authorized; a hit saves
-  the store's round trip, not the access decision. Keys are full paths, so
-  two lakes never share an entry.
+  the store's round trip, not the access decision. Every key starts with a
+  scope: a per-process keyed digest of the storage's configuration and
+  credentials. Only a `FileIO` holding the same credentials as the one that
+  read a file gets its entry, so a credential vended for one table never
+  reads another table's cached files (see the Phase 3 result for the defect
+  this fixed).
 - **Parquet footers**: the first range read of each opened data file (its
   footer probe), keyed by file and range, up to 128 MiB, separate from the
   metadata cache. Data pages are never cached: no whole-file cache for
@@ -286,6 +290,25 @@ statement, its settings, bound values and the pinned snapshot of every
 input, and the access check still runs at fetch. Tested: another session of
 the same principal reuses; another principal with the same role, or the same
 principal under another role, never does.
+
+Result, CI run 49202369077 (commit 80eedad12), 22 of 22 match, no result
+cache hit in the benchmark. The TPC-H tables are not clustered, so Phase 3
+should not change the time: Iceberg / local Parquet is 2.34 against 2.37
+(the runner was about 9% faster for every track; per query from 0.75× to
+1.13×, within the run's noise).
+
+The same run's stack gates failed, and the failure was in Phase 1:
+`vended::executors_load_their_own_vended_credentials` re-creates a table at
+a new location and checks that the new table's credential cannot read the
+old table's metadata file. It could, from the metadata cache, which was
+keyed by path alone. The caches are now keyed by credential scope as
+described in Phase 1, and the decoded-footer cache of Phase 2 the same way.
+A credential refresh therefore starts empty cache entries for that table.
+
+| Run | Iceberg warm p50 total | Geomean | Iceberg / StarRocks on the same Iceberg | Iceberg / local Parquet |
+|---|---:|---:|---:|---:|
+| Phase 2 49199900478 | 6.47 s | 248.5 ms | 0.66 | 2.37 |
+| Phase 3 49202369077 | 5.80 s | 219.2 ms | 0.61 | 2.34 |
 
 ## Runs
 

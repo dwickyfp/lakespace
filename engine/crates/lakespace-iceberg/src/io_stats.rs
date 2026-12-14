@@ -173,8 +173,10 @@ impl CountedFactory {
 impl StorageFactory for CountedFactory {
     fn build(&self, config: &StorageConfig) -> iceberg::Result<Arc<dyn Storage>> {
         let inner = self.inner.build(config)?;
+        let scope = crate::io_cache::scope(config);
         Ok(Arc::new_cyclic(|me| CountedStorage {
             inner,
+            scope,
             me: me.clone(),
         }))
     }
@@ -184,6 +186,8 @@ impl StorageFactory for CountedFactory {
 /// never serialized (its factory is).
 struct CountedStorage {
     inner: Arc<dyn Storage>,
+    /// The credentials this storage reads with; its cache entries are its own.
+    scope: crate::io_cache::Scope,
     /// Itself, for the input files it hands out to read through it.
     me: Weak<CountedStorage>,
 }
@@ -235,7 +239,7 @@ impl Storage for CountedStorage {
     async fn read(&self, path: &str) -> iceberg::Result<Bytes> {
         let kind = classify(path);
         if kind.cached()
-            && let Some(bytes) = crate::io_cache::metadata_get(path)
+            && let Some(bytes) = crate::io_cache::metadata_get(self.scope, path)
         {
             add(Counter::MetadataCacheHits, 1);
             return Ok(bytes);
@@ -243,7 +247,7 @@ impl Storage for CountedStorage {
         count_whole_read(kind);
         let bytes = self.inner.read(path).await?;
         if kind.cached() {
-            crate::io_cache::metadata_put(path, bytes.clone());
+            crate::io_cache::metadata_put(self.scope, path, bytes.clone());
         }
         if kind == FileKind::Parquet {
             add(Counter::ParquetOpens, 1);
@@ -256,7 +260,7 @@ impl Storage for CountedStorage {
     async fn reader(&self, path: &str) -> iceberg::Result<Box<dyn FileRead>> {
         let kind = classify(path);
         if kind.cached()
-            && let Some(bytes) = crate::io_cache::metadata_get(path)
+            && let Some(bytes) = crate::io_cache::metadata_get(self.scope, path)
         {
             add(Counter::MetadataCacheHits, 1);
             return Ok(Box::new(CachedRead(bytes)));
@@ -269,6 +273,7 @@ impl Storage for CountedStorage {
         add(Counter::ParquetOpens, 1);
         Ok(Box::new(CountedRead {
             inner,
+            scope: self.scope,
             path: path.to_string(),
             first: AtomicBool::new(true),
         }))
@@ -324,6 +329,7 @@ impl FileRead for CachedRead {
 /// probe, which the footer cache keeps; every other read goes to the store.
 struct CountedRead {
     inner: Box<dyn FileRead>,
+    scope: crate::io_cache::Scope,
     path: String,
     first: AtomicBool,
 }
@@ -332,7 +338,7 @@ struct CountedRead {
 impl FileRead for CountedRead {
     async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
         let footer = self.first.swap(false, Ordering::Relaxed);
-        let key = (self.path.clone(), range.start, range.end);
+        let key = (self.scope, self.path.clone(), range.start, range.end);
         if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
             return Ok(bytes);
