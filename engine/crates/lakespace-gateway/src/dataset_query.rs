@@ -426,6 +426,9 @@ mod tests {
             "REGEXP_INSTR",
             "TO_BOOLEAN",
             "TO_DOUBLE",
+            "WIDTH_BUCKET",
+            "BOOLAND",
+            "BITAND",
         ] {
             assert!(dataset_function(name), "{name}");
         }

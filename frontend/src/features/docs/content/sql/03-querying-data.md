@@ -281,8 +281,10 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Patterns | `REGEXP_LIKE`, `REGEXP_SUBSTR`, `REGEXP_SUBSTR_ALL`, `REGEXP_INSTR`, `REGEXP_COUNT` |
 | Conversion | `TO_BOOLEAN('yes')`, `TO_DOUBLE('2.5')`, `TO_BINARY(text, 'HEX')`, `TO_UUID(text)`, `TO_VARIANT`, `TO_ARRAY`, `TO_OBJECT`, and `TRY_TO_BOOLEAN`, `TRY_TO_DOUBLE`, `TRY_TO_BINARY`, `TRY_TO_UUID`, which return `NULL` instead of failing |
 | Encoding | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `HEX_ENCODE`, `HEX_DECODE_STRING` and their `TRY_` forms, `MD5`, `MD5_NUMBER_LOWER64` |
-| Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)` |
-| Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
+| Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)`, `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS` |
+| Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `SQUARE`, `CBRT`, `FACTORIAL`, `WIDTH_BUCKET`, `SIN`, `COS`, `ATAN2` and the other trigonometric functions, `PI()`, `CAST('42' AS INT)`, `TRY_CAST` |
+| Bits | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` on whole numbers |
+| Test data | `UNIFORM(1, 10, RANDOM())`, `NORMAL(0, 1, RANDOM())`, `ZIPF(1, 10, RANDOM())`, `RANDSTR(8, RANDOM())`; a fixed last argument gives the same value on every row |
 | Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
 | Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
@@ -317,6 +319,18 @@ SELECT name,
   REGEXP_INSTR(city, 'a', 1, 2) AS second_a
 FROM customers
 ORDER BY customer_id;
+```
+
+`WIDTH_BUCKET` sorts values into buckets of equal width, and
+`GREATEST_IGNORE_NULLS` picks the largest value that is not missing:
+
+```sql
+SELECT order_id, amount,
+  WIDTH_BUCKET(amount, 0, 400, 4) AS amount_band,
+  GREATEST_IGNORE_NULLS(amount, NULL, 100) AS at_least_100,
+  UNIFORM(1, 6, RANDOM()) AS dice_roll
+FROM orders
+ORDER BY order_id;
 ```
 
 Snowflake's conversion functions read text the way Snowflake does. A

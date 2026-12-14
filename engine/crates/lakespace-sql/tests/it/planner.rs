@@ -2201,3 +2201,165 @@ fn snowflake_conversion_functions() {
         ["\"Skiing is fun!\"|3.14|[\"San Mateo\",\"Seattle\",\"Berlin\"]|BIGINT"]
     );
 }
+
+/// Snowflake's numeric, bitwise, conditional and data generation functions
+/// (batch 4 of the Snowflake function backlog), with the examples of
+/// Snowflake's function reference.
+#[test]
+fn snowflake_numeric_functions() {
+    // Boolean logic on numbers: rounded, three-valued.
+    assert_eq!(
+        rows(
+            "select booland(1, -2) a, booland(0, 0) b, booland(0, null) c, \
+             booland(null, 3) is null d, booland(null, null) is null e, booland(2, 0.3) f, \
+             booland(-0.4, 5) g"
+        ),
+        ["true|false|false|true|true|false|false"]
+    );
+    assert_eq!(
+        rows(
+            "select boolnot(0) a, boolnot(10) b, boolnot(null) is null c, boolnot(0.3) d, \
+             boolnot(-0.4) e, boolnot(ceil(0.3)) f"
+        ),
+        ["true|false|true|true|true|false"]
+    );
+    assert_eq!(
+        rows(
+            "select boolor(1, 2) a, boolor(0, 2) b, boolor(3, null) c, boolor(0, 0) d, \
+             boolor(null, 0) is null e, boolor(null, null) is null f, boolor(0.4, 0.3) g, \
+             boolor(-0.4, null) is null h"
+        ),
+        ["true|true|true|false|true|true|false|true"]
+    );
+    assert_eq!(
+        rows(
+            "select boolxor(2, 0) a, boolxor(1, -1) b, boolxor(0, 0) c, \
+             boolxor(null, 3) is null d, boolxor(2, 0.3) e, boolxor(0, 0.3) f, \
+             boolxor(floor(-0.4), 5) g"
+        ),
+        ["true|false|false|true|true|false|false"]
+    );
+
+    // GREATEST_IGNORE_NULLS and LEAST_IGNORE_NULLS skip NULLs.
+    assert_eq!(
+        rows(
+            "select greatest_ignore_nulls(1, 2, 3, 4.25) a, \
+             greatest_ignore_nulls(2, 4, -1, cast(null as double)) b, \
+             least_ignore_nulls(3, 6, cast(null as int), -2.75) c, \
+             least_ignore_nulls(cast(null as int), cast(null as int)) is null d, \
+             greatest(1, cast(null as int)) is null e"
+        ),
+        ["4.25|4.0|-2.75|true|true"]
+    );
+
+    // REGR_VALX and REGR_VALY.
+    assert_eq!(
+        rows(
+            "select regr_valx(null, 10) is null a, regr_valx(1, null) is null b, \
+             regr_valx(1, 10) c, regr_valy(null, 10) is null d, regr_valy(1, null) is null e, \
+             regr_valy(1, 10) f"
+        ),
+        ["true|true|10.0|true|true|1.0"]
+    );
+
+    // Math.
+    assert_eq!(
+        rows(
+            "select factorial(0) a, factorial(1) b, factorial(5) c, factorial(10) d, \
+             factorial(33) e, round(cot(pi() / 3), 10) f, round(square(3.15), 4) g, \
+             square(-2) h, round(cbrt(2), 8) i, round(cbrt(-10), 8) j, \
+             round(atan2(5, 5), 10) k, round(degrees(pi() / 3), 6) l, \
+             round(radians(180), 9) m, round(acos(0.5), 6) n, round(sinh(1), 6) o"
+        ),
+        [
+            "1|1|120|3628800|8683317618811886495518194401280000000|0.5773502692|9.9225|4.0|\
+             1.25992105|-2.15443469|0.7853981634|60.0|3.141592654|1.047198|1.175201"
+        ]
+    );
+    assert_eq!(fails("select factorial(34)"), ErrorCode::InvalidProperty);
+    assert_eq!(fails("select factorial(2.5)"), ErrorCode::TypeMismatch);
+    assert_eq!(
+        rows(
+            "select width_bucket(290000.00, 200000, 600000, 4) a, \
+             width_bucket(320000.00, 200000, 600000, 4) b, \
+             width_bucket(399999.99, 200000, 600000, 4) c, \
+             width_bucket(400000.00, 200000, 600000, 4) d, \
+             width_bucket(470000.00, 200000, 600000, 4) e, \
+             width_bucket(510000.00, 200000, 600000, 4) f, \
+             width_bucket(100, 200000, 600000, 4) g, width_bucket(600000, 200000, 600000, 4) h, \
+             width_bucket(9, 10, 0, 5) i, width_bucket(null, 0, 1, 2) is null j"
+        ),
+        ["1|2|2|3|3|4|0|5|1|true"]
+    );
+    assert_eq!(
+        fails("select width_bucket(1, 0, 10, 0)"),
+        ErrorCode::InvalidProperty
+    );
+
+    // Bitwise, on integers.
+    assert_eq!(
+        sorted(
+            "select bit1 || '|' || bit2 || '|' || bitand(bit1, bit2) || '|' || \
+             bitor(bit1, bit2) || '|' || bitxor(bit1, bit2) || '|' || bitnot(bit1) || '|' || \
+             bitnot(bit2) || '|' || bitshiftleft(bit1, 1) || '|' || bitshiftright(bit2, 1) \
+             from (values (1, 1), (2, 4), (4, 2), (16, 24), (0, 65504)) as b(bit1, bit2)"
+        ),
+        [
+            "0|65504|0|65504|65504|-1|-65505|0|32752",
+            "16|24|16|24|8|-17|-25|32|12",
+            "1|1|1|1|0|-2|-2|2|0",
+            "2|4|0|6|6|-3|-5|4|2",
+            "4|2|0|6|6|-5|-3|8|1",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "select getbit(11, 100) a, getbit(11, 3) b, getbit(11, 2) c, getbit(11, 1) d, \
+             getbit(11, 0) e, getbit(-1, 127) f, bitand(null, 1) is null g, \
+             bitshiftright(-8, 1) h, bitshiftleft(1, 64) i"
+        ),
+        ["0|1|0|1|1|1|true|-4|0"]
+    );
+    assert_eq!(fails("select getbit(1, 128)"), ErrorCode::InvalidProperty);
+    assert_eq!(
+        fails("select bitshiftleft(1, -1)"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        fails("select bitand(hex_decode_binary('10'), hex_decode_binary('01'))"),
+        ErrorCode::FeatureUnsupported
+    );
+    assert_eq!(
+        fails("select bitand(1, 2, 'LEFT')"),
+        ErrorCode::FeatureUnsupported
+    );
+
+    // Generators: a constant gen gives one value on every row, RANDOM() not.
+    let same = |sql: &str| {
+        let r = sorted(sql);
+        assert_eq!(r.len(), 5, "{sql}");
+        r.iter().all(|v| v == &r[0])
+    };
+    let five = "from (values (1), (2), (3), (4), (5)) as t(i)";
+    assert!(same(&format!("select uniform(1, 10, 1234) {five}")));
+    assert!(same(&format!("select normal(0, 1, 1234) {five}")));
+    assert!(same(&format!("select zipf(1, 10, 1234) {five}")));
+    assert!(same(&format!("select randstr(5, 1234) {five}")));
+    assert!(!same(&format!("select uniform(1, 10, i) {five}")));
+    assert_eq!(
+        rows(&format!(
+            "select min(u) >= 1 and max(u) <= 10 and count(distinct u) > 1 a, \
+             min(f) >= 0 and max(f) <= 1 b, min(z) >= 1 and max(z) <= 10 c, \
+             min(length(s)) = 5 and max(length(s)) = 5 d, bool_and(regexp_like(s, '[0-9a-zA-Z]{{5}}')) e \
+             from (select uniform(1, 10, random()) u, uniform(0::double, 1::double, random()) f, \
+             zipf(1, 10, random()) z, randstr(5, random()) s {five})"
+        )),
+        ["true|true|true|true|true"]
+    );
+    assert_eq!(
+        rows("select uniform(null, 10, 1) is null a, randstr(0, 1) = '' b"),
+        ["true|true"]
+    );
+    assert_eq!(fails("select zipf(1, 0, 1)"), ErrorCode::InvalidProperty);
+    assert_eq!(fails("select randstr(-1, 1)"), ErrorCode::InvalidProperty);
+}

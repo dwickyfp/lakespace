@@ -9,10 +9,10 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 165 | Same name and behaviour in LakeSpace. |
-| differs | 20 | Same name, different arguments or results. The note says how. |
+| exists | 195 | Same name and behaviour in LakeSpace. |
+| differs | 30 | Same name, different arguments or results. The note says how. |
 | spelling | 72 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 117 | Not in LakeSpace yet. The batch column says when it is planned. |
+| missing | 77 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 104 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
 | out of scope | 39 | Snowflake account, organization or product concepts that LakeSpace does not have. |
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion) and batch 4 (numeric, bitwise, conditional and data generation) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -229,15 +229,15 @@ Implementation order: after the current performance work, on the same branch. Th
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
 | BETWEEN | exists |  |  | syntax |
-| BOOLAND | missing |  | 4 | boolean logic on numbers (non-zero is TRUE) |
-| BOOLNOT | missing |  | 4 | boolean logic on numbers (non-zero is TRUE) |
-| BOOLOR | missing |  | 4 | boolean logic on numbers (non-zero is TRUE) |
-| BOOLXOR | missing |  | 4 | boolean logic on numbers (non-zero is TRUE) |
+| BOOLAND | exists |  |  | numbers rounded; SQL three-valued logic |
+| BOOLNOT | exists |  |  | numbers rounded; SQL three-valued logic |
+| BOOLOR | exists |  |  | numbers rounded; SQL three-valued logic |
+| BOOLXOR | exists |  |  | numbers rounded; SQL three-valued logic |
 | CASE | exists |  |  | syntax |
 | COALESCE | exists |  |  |  |
 | DECODE | spelling | CASE ... END |  | lowered to CASE; NULL matches NULL (unlike CASE) |
 | GREATEST | exists |  |  |  |
-| GREATEST_IGNORE_NULLS | missing |  | 4 | DataFusion greatest/least already skip NULLs; LakeSpace GREATEST/LEAST return NULL, so these lower to the DataFusion form |
+| GREATEST_IGNORE_NULLS | exists |  |  | DataFusion's NULL-skipping greatest and least |
 | IFF | exists |  |  |  |
 | IFNULL | spelling | COALESCE |  |  |
 | IN | exists |  |  | syntax |
@@ -245,13 +245,13 @@ Implementation order: after the current performance work, on the same branch. Th
 | IS NULL | exists |  |  | syntax |
 | IS_NULL_VALUE | spelling | IS_VARIANT_NULL |  |  |
 | LEAST | exists |  |  |  |
-| LEAST_IGNORE_NULLS | missing |  | 4 | DataFusion greatest/least already skip NULLs; LakeSpace GREATEST/LEAST return NULL, so these lower to the DataFusion form |
+| LEAST_IGNORE_NULLS | exists |  |  | DataFusion's NULL-skipping greatest and least |
 | NULLIF | exists |  |  |  |
 | NULLIFZERO | spelling | NULLIF |  | NULLIF(x, 0) |
 | NVL | spelling | COALESCE |  |  |
 | NVL2 | spelling | IFF |  |  |
-| REGR_VALX | missing |  | 4 | CASE: NULL when either argument is NULL |
-| REGR_VALY | missing |  | 4 | CASE: NULL when either argument is NULL |
+| REGR_VALX | exists |  |  | DOUBLE; NULL when either argument is NULL |
+| REGR_VALY | exists |  |  | DOUBLE; NULL when either argument is NULL |
 | ZEROIFNULL | spelling | COALESCE |  | COALESCE(x, 0) |
 | [ NOT ] EQUAL_NULL | exists |  |  | syntax |
 
@@ -260,54 +260,54 @@ Implementation order: after the current performance work, on the same branch. Th
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
 | ABS | exists |  |  |  |
-| ACOS | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ACOSH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ASIN | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ASINH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ATAN | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ATAN2 | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| ATANH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| CBRT | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| ACOS | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ACOSH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ASIN | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ASINH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ATAN | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ATAN2 | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| ATANH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| CBRT | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | CEIL | exists |  |  |  |
-| COS | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| COSH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| COT | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| DEGREES | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| COS | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| COSH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| COT | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| DEGREES | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | DIV0 | spelling | IFF |  | IFF(d = 0, 0, n / d) |
 | DIV0NULL | spelling | IFF |  | 0 when d is 0 or NULL, else n / d |
 | EXP | exists |  |  |  |
-| FACTORIAL | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| FACTORIAL | exists |  |  | 0 to 33; DECIMAL(38, 0) |
 | FLOOR | exists |  |  |  |
 | LN | exists |  |  |  |
 | LOG | exists |  |  |  |
 | MOD | exists |  |  |  |
-| PI | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| PI | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | POW | spelling | POWER |  |  |
 | POWER | exists |  |  |  |
-| RADIANS | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| RADIANS | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | ROUND | exists |  |  |  |
 | SIGN | exists |  |  |  |
-| SIN | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| SINH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| SIN | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| SINH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | SQRT | exists |  |  |  |
-| SQUARE | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| TAN | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
-| TANH | missing |  | 4 | DataFusion math functions; SQUARE is x * x |
+| SQUARE | exists |  |  | x * x as DOUBLE |
+| TAN | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
+| TANH | exists |  |  | DataFusion's; DOUBLE; outside the domain NaN |
 | TRUNC | differs |  |  | numbers only; TRUNC(date, unit) is rejected with a hint to DATE_TRUNC |
 | TRUNCATE | spelling | TRUNC |  |  |
-| WIDTH_BUCKET | missing |  | 4 |  |
+| WIDTH_BUCKET | exists |  |  | 0 below min, n + 1 at or above max |
 
 ## Bitwise (7)
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| BITAND | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| BITNOT | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| BITOR | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| BITSHIFTLEFT | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| BITSHIFTRIGHT | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| BITXOR | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
-| GETBIT | missing |  | 4 | DataFusion bitwise operators (& / # ~ << >>) |
+| BITAND | differs |  |  | integers only; BINARY arguments and padside are not supported yet |
+| BITNOT | differs |  |  | integers only; BINARY arguments and padside are not supported yet |
+| BITOR | differs |  |  | integers only; BINARY arguments and padside are not supported yet |
+| BITSHIFTLEFT | differs |  |  | 64-bit BIGINT result (Snowflake: 128-bit); integers only |
+| BITSHIFTRIGHT | differs |  |  | 64-bit BIGINT result (Snowflake: 128-bit); integers only |
+| BITXOR | differs |  |  | integers only; BINARY arguments and padside are not supported yet |
+| GETBIT | exists |  |  | positions 0 to 127; past 63 reads the sign of the 64-bit value |
 
 ## Hash (1)
 
@@ -543,15 +543,15 @@ Implementation order: after the current performance work, on the same branch. Th
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| NORMAL | missing |  | 4 | Snowflake generators take a seed (gen) argument; volatile |
+| NORMAL | differs |  |  | a pure function of gen; the value for a given gen is LakeSpace's own, not Snowflake's |
 | RANDOM | differs |  |  | mapped to DataFusion random(): a DOUBLE in 0..1; Snowflake RANDOM([seed]) returns a 64-bit integer |
-| RANDSTR | missing |  | 4 | Snowflake generators take a seed (gen) argument; volatile |
+| RANDSTR | differs |  |  | a pure function of gen; the value for a given gen is LakeSpace's own, not Snowflake's |
 | SEQ1 | design | — |  | sequence values are tied to GENERATOR row order |
 | SEQ2 | design | — |  | sequence values are tied to GENERATOR row order |
 | SEQ4 | design | — |  | sequence values are tied to GENERATOR row order |
 | SEQ8 | design | — |  | sequence values are tied to GENERATOR row order |
-| UNIFORM | missing |  | 4 | Snowflake generators take a seed (gen) argument; volatile |
-| ZIPF | missing |  | 4 | Snowflake generators take a seed (gen) argument; volatile |
+| UNIFORM | differs |  |  | a pure function of gen; the value for a given gen is LakeSpace's own, not Snowflake's |
+| ZIPF | differs |  |  | a pure function of gen; the value for a given gen is LakeSpace's own, not Snowflake's |
 
 ## Context (42)
 

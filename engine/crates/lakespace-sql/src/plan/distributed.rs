@@ -35,7 +35,7 @@ use datafusion_proto::protobuf;
 use prost::Message;
 
 use super::{
-    context, conversion, datetime, flatten, object, sample, semantics, strings, variant,
+    context, conversion, datetime, flatten, numeric, object, sample, semantics, strings, variant,
     variant_order,
 };
 
@@ -53,6 +53,7 @@ fn shippable() -> Vec<ScalarUDF> {
         .chain(datetime::udfs())
         .chain(strings::udfs())
         .chain(conversion::udfs())
+        .chain(numeric::udfs())
         .chain(object::udfs())
         .chain(flatten::udfs())
         .chain(flatten::internal())

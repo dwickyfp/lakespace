@@ -63,7 +63,9 @@ fn provision(canonical: &str) -> Provision {
         | "AVG" | "MIN" | "MAX" | "ARRAY_AGG" | "STDDEV_SAMP" | "STDDEV_POP" | "VAR_SAMP"
         | "VAR_POP" | "MEDIAN" | "PERCENTILE_CONT" | "ANY_VALUE" | "BOOL_AND" | "BOOL_OR"
         | "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" | "NTILE" | "LAG"
-        | "LEAD" | "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "MD5" | "GROUPING" => Same,
+        | "LEAD" | "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "MD5" | "GROUPING" | "ACOS"
+        | "ACOSH" | "ASIN" | "ASINH" | "ATAN" | "ATAN2" | "ATANH" | "CBRT" | "COS" | "COSH"
+        | "COT" | "DEGREES" | "PI" | "RADIANS" | "SIN" | "SINH" | "TAN" | "TANH" => Same,
         "SPLIT" => Renamed("string_to_array"),
         "ARRAY_CONSTRUCT" => Renamed("make_array"),
         "ARRAY_SIZE" => Renamed("cardinality"),
@@ -162,7 +164,14 @@ fn provision(canonical: &str) -> Provision {
         | "TRY_TO_DOUBLE"
         | "TO_UUID"
         | "TRY_TO_UUID"
-        | "TO_VARIANT" => Lowered,
+        | "TO_VARIANT"
+        | "BOOLAND"
+        | "BOOLOR"
+        | "BOOLXOR"
+        | "BOOLNOT"
+        | "REGR_VALX"
+        | "REGR_VALY"
+        | "SQUARE" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -194,7 +203,22 @@ fn provision(canonical: &str) -> Provision {
         | "TO_BOOLEAN"
         | "TRY_TO_BOOLEAN"
         | "TO_ARRAY"
-        | "TO_OBJECT" => LakeSpace,
+        | "TO_OBJECT"
+        | "GREATEST_IGNORE_NULLS"
+        | "LEAST_IGNORE_NULLS"
+        | "FACTORIAL"
+        | "WIDTH_BUCKET"
+        | "BITAND"
+        | "BITOR"
+        | "BITXOR"
+        | "BITNOT"
+        | "BITSHIFTLEFT"
+        | "BITSHIFTRIGHT"
+        | "GETBIT"
+        | "UNIFORM"
+        | "NORMAL"
+        | "ZIPF"
+        | "RANDSTR" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
         "FLATTEN" => Table,
         _ => Pending,
@@ -286,6 +310,16 @@ fn call(fname: &str, args: Vec<Expr>) -> Expr {
     };
     set_args(&mut f, args);
     Expr::Function(f)
+}
+
+/// `CAST(e AS DOUBLE)`.
+fn double(e: Expr) -> Expr {
+    Expr::Cast {
+        kind: sqlparser::ast::CastKind::Cast,
+        expr: Box::new(e),
+        data_type: sqlparser::ast::DataType::Double(sqlparser::ast::ExactNumberInfo::None),
+        format: None,
+    }
 }
 
 fn number(n: &str) -> Expr {
@@ -1240,6 +1274,64 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
             arity(&a, canonical, &allowed)?;
             let a = with_defaults(a, &defaults, required);
             call(strings_fn(canonical)?, a)
+        }
+        // Snowflake's boolean logic on numbers: a number is true when it
+        // rounds to anything but 0, with SQL's three-valued AND, OR and NOT.
+        "BOOLAND" | "BOOLOR" | "BOOLXOR" | "BOOLNOT" => {
+            let a = positional(f, canonical)?;
+            arity(
+                &a,
+                canonical,
+                if canonical == "BOOLNOT" { &[1] } else { &[2] },
+            )?;
+            let truth = |e: Expr, op: BinaryOperator| Expr::BinaryOp {
+                left: Box::new(call("round", vec![e])),
+                op,
+                right: Box::new(number("0")),
+            };
+            let mut a = a.into_iter();
+            let first = a.next().unwrap_or(Expr::value(Value::Null));
+            if canonical == "BOOLNOT" {
+                nested(truth(first, BinaryOperator::Eq))
+            } else {
+                let second = a.next().unwrap_or(Expr::value(Value::Null));
+                nested(Expr::BinaryOp {
+                    left: Box::new(nested(truth(first, BinaryOperator::NotEq))),
+                    op: match canonical {
+                        "BOOLAND" => BinaryOperator::And,
+                        "BOOLOR" => BinaryOperator::Or,
+                        _ => BinaryOperator::NotEq,
+                    },
+                    right: Box::new(nested(truth(second, BinaryOperator::NotEq))),
+                })
+            }
+        }
+        // REGR_VALX(y, x) is x as a DOUBLE, NULL when either is NULL;
+        // REGR_VALY(y, x) is y.
+        "REGR_VALX" | "REGR_VALY" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let (y, x) = (a.remove(0), a.remove(0));
+            let (other, value) = if canonical == "REGR_VALX" {
+                (y, x)
+            } else {
+                (x, y)
+            };
+            case_when(
+                Expr::IsNull(Box::new(nested(other))),
+                Expr::value(Value::Null),
+                Some(double(value)),
+            )
+        }
+        "SQUARE" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let x = double(a.remove(0));
+            nested(Expr::BinaryOp {
+                left: Box::new(x.clone()),
+                op: BinaryOperator::Multiply,
+                right: Box::new(x),
+            })
         }
         // Casts: TO_VARIANT, TO_UUID and TO_DOUBLE (without a format).
         "TO_VARIANT" | "TO_UUID" | "TRY_TO_UUID" | "TO_DOUBLE" | "TRY_TO_DOUBLE" => {

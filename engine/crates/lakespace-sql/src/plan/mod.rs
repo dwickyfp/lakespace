@@ -49,6 +49,7 @@ pub mod maintenance;
 pub mod materialized;
 pub mod merge;
 pub mod ml_functions;
+mod numeric;
 mod object;
 mod params;
 pub mod pipes;
@@ -251,6 +252,7 @@ impl LakeSpaceSession {
             .chain(datetime::udfs())
             .chain(strings::udfs())
             .chain(conversion::udfs())
+            .chain(numeric::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())
         {

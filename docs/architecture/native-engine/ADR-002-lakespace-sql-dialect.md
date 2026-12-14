@@ -514,6 +514,10 @@ same rules and are listed in their own ADR.
 | Binary and hash | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `BASE64_DECODE_BINARY`, `HEX_ENCODE`, `HEX_DECODE_STRING`, `HEX_DECODE_BINARY` and the `TRY_` decode forms; `MD5_NUMBER_LOWER64`, `MD5_NUMBER_UPPER64` | ✓ | — |
 | Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `CEILING`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
 | | `RANDOM()` | — (volatile) | `RAND` |
+| | `ACOS`, `ACOSH`, `ASIN`, `ASINH`, `ATAN`, `ATAN2(y, x)`, `ATANH`, `COS`, `COSH`, `COT`, `SIN`, `SINH`, `TAN`, `TANH`, `CBRT`, `DEGREES`, `RADIANS`, `PI()`, `SQUARE`, `FACTORIAL`, `WIDTH_BUCKET` | ✓ | — |
+| | `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS`, `REGR_VALX`, `REGR_VALY`, `BOOLAND`, `BOOLOR`, `BOOLXOR`, `BOOLNOT` | ✓ | — |
+| Bitwise | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` (integers) | ✓ | — |
+| Data generation | `UNIFORM`, `NORMAL`, `ZIPF`, `RANDSTR` (`gen` decides the value) | ✓ | — |
 | Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` | — (stable) | `NOW`, `TODAY` |
 | | `DATE_TRUNC(unit, t)` | ✓ | `TRUNC` on a date or timestamp |
 | | `DATE_ADD(unit, n, t)` | ✓ | — |
@@ -911,6 +915,33 @@ variant's key order, and `NULL` for a variant that is not an object.
   characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+Numeric, bitwise, conditional and data generation functions from
+Snowflake (`plan/numeric.rs` and lowerings, batch 4 of the Snowflake
+function backlog):
+- `BOOLAND`, `BOOLOR`, `BOOLXOR` and `BOOLNOT` take numbers, true when they
+  round to anything but 0 (`BOOLAND(2, 0.3)` is false), with SQL's
+  three-valued logic: `BOOLAND(0, NULL)` is false, `BOOLOR(3, NULL)` true,
+  `BOOLXOR` with a `NULL` is `NULL`.
+- `GREATEST_IGNORE_NULLS` and `LEAST_IGNORE_NULLS` skip `NULL`s and are
+  `NULL` only when every argument is. `REGR_VALX(y, x)` is `x` and
+  `REGR_VALY(y, x)` is `y`, as `DOUBLE`, `NULL` when either is `NULL`.
+- The trigonometric functions, `CBRT`, `DEGREES`, `RADIANS` and `SQUARE`
+  return `DOUBLE`; a value outside a function's domain (`ACOS(2)`) gives
+  NaN. `FACTORIAL` takes an integer from 0 to 33 and returns
+  `DECIMAL(38, 0)`. `WIDTH_BUCKET(x, min, max, n)` is 0 below `min` and
+  `n + 1` at or above `max`; `n` must be positive and the bounds different.
+- The bit functions take integers, round other numbers, and return
+  `BIGINT`. Snowflake's shifts return 128-bit integers; LakeSpace's are
+  64-bit (a left shift of 64 or more is 0, a right shift keeps the sign).
+  `GETBIT` takes positions 0 to 127, a position past 63 reading the sign.
+  `BINARY` arguments and `padside` fail as not supported yet; a negative
+  shift fails.
+- `UNIFORM(min, max, gen)` (an integer when both bounds are, inclusive),
+  `NORMAL(mean, stddev, gen)`, `ZIPF(s, n, gen)` (`n` from 1 to 16777215,
+  `s` positive) and `RANDSTR(length, gen)` (0-9, a-z, A-Z) are a function
+  of `gen`: a constant gives one value on every row, `RANDOM()` a new one.
+  The value for a given `gen` is LakeSpace's own, not Snowflake's.
 
 Conversion functions from Snowflake (`plan/conversion.rs` and casts,
 batch 3 of the Snowflake function backlog):
