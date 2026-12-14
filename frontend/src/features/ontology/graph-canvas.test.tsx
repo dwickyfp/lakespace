@@ -146,6 +146,7 @@ it('shows a focused concept, its relations and the data that stands for it as yo
 })
 
 it('publishes the draft release by preparing then publishing it, for an administrator only', async () => {
+  vi.spyOn(ontologyApi, 'ontologies').mockResolvedValue([])
   vi.spyOn(ontologyApi, 'releaseDraft').mockResolvedValue({
     sequence: 4, can_publish: true, checks: { passed: true, issues: [], unbound: [] },
     changes: [{ kind: 'added', text: 'Added concept Shipment to Supply' }],
@@ -162,13 +163,16 @@ it('publishes the draft release by preparing then publishing it, for an administ
   await expect.element(screen.getByText('Added concept Shipment to Supply')).toBeVisible()
   await expect.element(screen.getByText('7 concepts · 7 relations · 4 domains')).toBeVisible()
   await screen.getByRole('button', { name: 'Publish v4' }).click()
-  await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('r4'))
-  expect(prepare).toHaveBeenCalledWith('Release v4')
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('ont_legacy', 'r4', {
+    operation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), expected_base_release_id: 'r3',
+  }))
+  expect(prepare).toHaveBeenCalledWith('ont_legacy', 'Release v4')
   await screen.getByRole('button', { name: 'Roll back' }).click()
-  await vi.waitFor(() => expect(rollback).toHaveBeenCalledWith('r2', 'Roll back to v2'))
+  await vi.waitFor(() => expect(rollback).toHaveBeenCalledWith('ont_legacy', 'r2', 'Roll back to v2'))
 })
 
 it('hides publishing and rolling back from a steward the server does not allow', async () => {
+  vi.spyOn(ontologyApi, 'ontologies').mockResolvedValue([])
   vi.spyOn(ontologyApi, 'releaseDraft').mockResolvedValue({
     sequence: 4, can_publish: false, checks: { passed: true, issues: [], unbound: [] }, changes: [{ kind: 'added', text: 'Added X' }],
   })

@@ -17,6 +17,8 @@ export function toAgentDraft(agent: Agent): AgentCreateInput {
     ...draft,
     default_tools: (agent.default_tools ?? []).filter((name) => name !== "query_execute"),
     semantic_view_ids: agent.semantic_view_ids ?? [],
+    // No context saved is a legacy agent; the draft says so explicitly.
+    agent_context: agent.agent_context ?? null,
     harness_mode: "auto",
   };
 }

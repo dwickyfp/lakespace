@@ -52,11 +52,59 @@ export type Agent = {
   semantic_model_ids: string[];
   /** Published Semantic Views available to this agent. */
   semantic_view_ids?: string[];
+  /**
+   * Which ontology releases and Semantic View versions the agent answers from.
+   * `null` is a legacy agent: the deployment's current ontology release and its bound views.
+   */
+  agent_context?: AgentContext | null;
   visibility: "private" | "shared";
   /** Standing rules, tool guidance and declarative guards around the model. */
   harness_policy?: HarnessPolicy;
   created_at: string;
   updated_at: string;
+};
+
+/** A published release of one ontology, pinned by an Explicit agent. */
+export type OntologyPin = { ontology_id: string; release_id: string };
+/** One version of a Semantic View, pinned by an Explicit agent. */
+export type ViewPin = { view_id: string; version: number };
+export type AgentContext = {
+  context_mode: "EXPLICIT" | "LEGACY";
+  ontology_pins: OntologyPin[];
+  semantic_views: ViewPin[];
+};
+
+export type ContextResolutionCode =
+  | "RESOLVED_DEFINITION"
+  | "CLARIFICATION_REQUIRED"
+  | "NO_GROUNDED_CONCEPT"
+  | "CONTEXT_UNAVAILABLE";
+
+/** What a draft context answers from, as the caller, and how a sample question resolves in it. */
+export type AgentContextPreview = {
+  scope: {
+    context_mode: "EXPLICIT" | "LEGACY";
+    scope_hash?: string;
+    ontologies?: { ontology_id: string; release_id: string; manifest_hash: string; label: string }[];
+    semantic_views?: { view_id: string; version: number; fingerprint: string }[];
+    withheld_ontologies?: number;
+  };
+  resolution: null | {
+    code: ContextResolutionCode | null;
+    concepts: {
+      id: string;
+      ontology_id: string;
+      release_id: string;
+      qualified_name: string;
+      label: string;
+      definition: string;
+      semantic_views: string[];
+    }[];
+    ambiguities: {
+      term: string;
+      candidates: { id: string; ontology_id: string; qualified_name: string; label: string }[];
+    }[];
+  };
 };
 
 /** Questions in the last 30 days (and the 30 before), ratings and median answer time. */
@@ -258,6 +306,9 @@ export const agentsApi = {
       "/agents?studio=true",
     ),
   get: (id: string) => api.get<Agent>(`/agents/${encodeURIComponent(id)}`),
+  /** Meaning only: no data is read and nothing is saved. */
+  previewContext: (body: { agent_id?: string; agent_context: AgentContext | null; text?: string }) =>
+    api.post<AgentContextPreview>("/agents/context/preview", body),
   create: (body: AgentCreateInput) => api.post<Agent>("/agents", body),
   update: (id: string, body: Partial<AgentCreateInput>) =>
     api.put<Agent>(`/agents/${encodeURIComponent(id)}`, body),

@@ -28,6 +28,7 @@ import { api } from '@/lib/api-client'
 import { useAuthStore } from '@/stores/auth-store'
 import { agentsApi, type AgentCreateInput, type ResourceBindings, type TableBinding } from '../api'
 import { metadataApi, splitDatabase } from '../metadata-api'
+import { AgentContextConfig } from './configuration-context'
 import { AgentResourceBindings } from './resource-bindings'
 
 type SetDraft = <K extends keyof AgentCreateInput>(key: K, value: AgentCreateInput[K]) => void
@@ -253,6 +254,7 @@ export function AgentDataConfig({ agentId, draft, set }: { agentId: string; draf
   const bindings = draft.resource_bindings ?? EMPTY
   const tables = bindings.tables ?? []
   const viewIds = draft.semantic_view_ids ?? []
+  const explicit = draft.agent_context?.context_mode === 'EXPLICIT'
   const setBindings = (next: ResourceBindings) => set('resource_bindings', next)
   const saveTable = (binding: TableBinding) => {
     const rest = tables.filter((item) => item.table !== binding.table)
@@ -266,6 +268,10 @@ export function AgentDataConfig({ agentId, draft, set }: { agentId: string; draf
         The agent reads data as the role of the person asking. It can only use the sources listed here, and only rows that role can see.
       </Callout>
 
+      <AgentContextConfig agentId={agentId} draft={draft} set={set} />
+
+      {/* Explicit context pins its views above; the plain picker is the legacy path. */}
+      {explicit ? null : <>
       <SectionHeading as='h3' title='Semantic views' count={viewIds.length}
         description='Used first. Metrics are defined once, so answers match dashboards.'
         right={<AddView selected={viewIds} onAdd={(id) => set('semantic_view_ids', [...viewIds, id])} />} />
@@ -312,6 +318,7 @@ export function AgentDataConfig({ agentId, draft, set }: { agentId: string; draf
       ) : (
         <p className='type-caption text-muted-foreground'>No views added. Publish a semantic view, then add it here.</p>
       )}
+      </>}
 
       <SectionHeading as='h3' title='Tables' count={tables.length}
         description='Used when a question needs a column no view has. The agent shows its SQL.'

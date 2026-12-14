@@ -26,8 +26,16 @@ import { LoadingLines } from '@/components/ui/loading-overlay'
 import { StatusBadge } from '@/components/ui/status-badge'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import { ontologyApi, type ReleaseSummary } from './api'
-import { formatDate, useIsAdmin, useOntologyKey } from './model'
+import { LEGACY_ONTOLOGY, ontologyApi, operationId, type ReleaseSummary } from './api'
+import {
+  formatDate,
+  publishError,
+  useCanRelease,
+  useIsAdmin,
+  useOntologyId,
+  useOntologyKey,
+  useSelectedOntology,
+} from './model'
 
 const STATUS_LABEL: Record<ReleaseSummary['status'], string> = {
   PREPARED: 'Ready to publish',
@@ -52,15 +60,21 @@ function counts(release: ReleaseSummary): string {
 
 export function ReleasesTab() {
   const isAdmin = useIsAdmin()
+  const ontologyId = useOntologyId()
+  const ontology = useSelectedOntology()
+  const canRelease = useCanRelease()
   const queryClient = useQueryClient()
   const prefix = useOntologyKey()
   const [note, setNote] = useState('')
   const [rollbackTo, setRollbackTo] = useState<ReleaseSummary | null>(null)
   const current = useQuery({
-    queryKey: useOntologyKey('releases', 'current'),
-    queryFn: ontologyApi.currentRelease,
+    queryKey: useOntologyKey('releases', ontologyId, 'current'),
+    queryFn: () => ontologyApi.currentRelease(ontologyId),
   })
-  const releases = useQuery({ queryKey: useOntologyKey('releases'), queryFn: ontologyApi.releases })
+  const releases = useQuery({
+    queryKey: useOntologyKey('releases', ontologyId),
+    queryFn: () => ontologyApi.releases(ontologyId),
+  })
   const refresh = () => queryClient.invalidateQueries({ queryKey: prefix })
   const onError = (error: Error) => toast.error(error.message)
 
@@ -82,7 +96,7 @@ export function ReleasesTab() {
     onError: (error: Error) => toast.error(error.message),
   })
   const prepare = useMutation({
-    mutationFn: () => ontologyApi.prepareRelease(note.trim()),
+    mutationFn: () => ontologyApi.prepareRelease(ontologyId, note.trim()),
     onSuccess: (release) => {
       setNote('')
       toast[release.status === 'BLOCKED' ? 'error' : 'success'](
@@ -94,16 +108,20 @@ export function ReleasesTab() {
     },
     onError,
   })
+  const currentId = current.data?.release?.id ?? null
   const publish = useMutation({
-    mutationFn: (releaseId: string) => ontologyApi.publishRelease(releaseId),
+    // One operation id per click; the base is the live release this page showed.
+    mutationFn: (releaseId: string) =>
+      ontologyApi.publishRelease(ontologyId, releaseId, {
+        operation_id: operationId(),
+        expected_base_release_id: currentId,
+      }),
     onSuccess: (release) => {
       toast.success(`${release.id} is now used by Studio`)
       refresh()
     },
-    onError,
+    onError: (error: Error) => toast.error(publishError(error)),
   })
-
-  const currentId = current.data?.release?.id ?? null
   const drafts = (releases.data ?? []).filter((release) => release.status !== 'PUBLISHED')
   const published = (releases.data ?? []).filter((release) => release.status === 'PUBLISHED')
   // One primary button per view: the newest draft that can still be published.
@@ -119,7 +137,8 @@ export function ReleasesTab() {
         ) : current.data?.release ? (
           <>
             <p className='type-body text-foreground'>
-              Studio uses <span className='type-body-medium'>{current.data.release.id}</span>,
+              {ontologyId === LEGACY_ONTOLOGY ? 'Studio uses' : 'The current release is'}{' '}
+              <span className='type-body-medium'>{current.data.release.id}</span>,
               published {formatDate(current.data.release.published_at)}
             </p>
             <p className='type-caption text-muted-foreground'>{counts(current.data.release)}</p>
@@ -137,7 +156,11 @@ export function ReleasesTab() {
         )}
       </section>
 
-      {isAdmin ? (
+      {ontology?.status === 'ARCHIVED' ? (
+        <p className='type-caption text-muted-foreground'>
+          This ontology is archived. Its releases stay readable and take no new changes.
+        </p>
+      ) : canRelease ? (
         <div className='flex flex-wrap items-end gap-2'>
           <div className='grid min-w-56 flex-1 gap-1.5 sm:max-w-md'>
             <Label htmlFor='release-note'>Release note</Label>
@@ -151,13 +174,17 @@ export function ReleasesTab() {
           <Button variant='outline' size='lg' disabled={prepare.isPending} onClick={() => prepare.mutate()}>
             {prepare.isPending ? 'Preparing' : 'Prepare a release'}
           </Button>
-          <Button variant='ghost' size='lg' disabled={exportOsi.isPending} onClick={() => exportOsi.mutate()}>
-            {exportOsi.isPending ? 'Exporting' : 'Export as OSI'}
-          </Button>
+          {isAdmin && ontologyId === LEGACY_ONTOLOGY ? (
+            <Button variant='ghost' size='lg' disabled={exportOsi.isPending} onClick={() => exportOsi.mutate()}>
+              {exportOsi.isPending ? 'Exporting' : 'Export as OSI'}
+            </Button>
+          ) : null}
         </div>
       ) : (
         <p className='type-caption text-muted-foreground'>
-          ACCOUNTADMIN prepares and publishes releases after the stewards approve the changes.
+          {ontologyId === LEGACY_ONTOLOGY
+            ? 'ACCOUNTADMIN prepares and publishes releases after the stewards approve the changes.'
+            : 'ACCOUNTADMIN or a steward role of this ontology prepares and publishes its releases.'}
         </p>
       )}
 
@@ -222,7 +249,7 @@ export function ReleasesTab() {
                     {formatDate(release.created_at)}
                   </p>
                 ) : null}
-                {isAdmin && release.status === 'PREPARED' ? (
+                {canRelease && release.status === 'PREPARED' ? (
                   <div className='flex flex-wrap items-center gap-2 pt-1'>
                     <Button
                       size='sm'
@@ -268,7 +295,7 @@ export function ReleasesTab() {
                     </div>
                     {release.id === currentId ? (
                       <StatusBadge tone='success'>Live</StatusBadge>
-                    ) : isAdmin ? (
+                    ) : canRelease ? (
                       <Button size='sm' variant='ghost' onClick={() => setRollbackTo(release)}>
                         Roll back
                       </Button>
@@ -281,7 +308,12 @@ export function ReleasesTab() {
         </>
       )}
 
-      <RollbackDialog release={rollbackTo} onClose={() => setRollbackTo(null)} onDone={refresh} />
+      <RollbackDialog
+        ontologyId={ontologyId}
+        release={rollbackTo}
+        onClose={() => setRollbackTo(null)}
+        onDone={refresh}
+      />
     </div>
   )
 }
@@ -313,17 +345,19 @@ function ReleaseLine({
 }
 
 function RollbackDialog({
+  ontologyId,
   release,
   onClose,
   onDone,
 }: {
+  ontologyId: string
   release: ReleaseSummary | null
   onClose: () => void
   onDone: () => void
 }) {
   const [reason, setReason] = useState('')
   const rollback = useMutation({
-    mutationFn: () => ontologyApi.rollback(release!.id, reason.trim()),
+    mutationFn: () => ontologyApi.rollback(ontologyId, release!.id, reason.trim()),
     onSuccess: () => {
       toast.success(`Studio uses ${release!.id} again`)
       setReason('')

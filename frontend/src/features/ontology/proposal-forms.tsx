@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Shapes } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -20,11 +21,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { semanticViewsApi } from '@/features/intelligence/semantic-views-api'
 import {
   ontologyApi,
   operationId,
+  type BootstrapAction,
+  type BootstrapPreview as BootstrapPreviewResult,
   type Change,
   type Classification,
   type Concept,
@@ -664,23 +668,40 @@ export function BootstrapDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='sm:max-w-2xl'>
         {open ? <BootstrapForm onOpenChange={onOpenChange} /> : null}
       </DialogContent>
     </Dialog>
   )
 }
 
+const MAX_BOOTSTRAP_VIEWS = 16
+
+const BOOTSTRAP_GROUPS: { action: BootstrapAction; title: string }[] = [
+  { action: 'create', title: 'Create' },
+  { action: 'exists', title: 'Already bound' },
+  { action: 'collision', title: 'Collision' },
+]
+
+/**
+ * Draft concepts from up to 16 published Semantic Views: Preview shows, per
+ * metric, whether it becomes a new concept, is already bound or collides with
+ * an existing name. Only the new ones are proposed, in one proposal.
+ */
 function BootstrapForm({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
   const domains = useDomains()
   const views = usePublishedViews()
   const queryClient = useQueryClient()
   const prefix = useOntologyKey()
   const [domainId, setDomainId] = useState('')
-  const [viewId, setViewId] = useState('')
+  const [viewIds, setViewIds] = useState<string[]>([])
   const [key] = useState(operationId)
+  const preview = useMutation({
+    mutationFn: () => ontologyApi.bootstrapPreview({ view_ids: viewIds, domain_id: domainId }),
+    onError: (error) => toast.error(errorMessage(error)),
+  })
   const draft = useMutation({
-    mutationFn: () => ontologyApi.bootstrap({ view_id: viewId, domain_id: domainId, operation_id: key }),
+    mutationFn: () => ontologyApi.bootstrap({ view_ids: viewIds, domain_id: domainId, operation_id: key }),
     onSuccess: (proposal) => {
       const count = proposal.changes.filter((item) => item.target === 'concept').length
       toast.success(`${count} draft concept${count === 1 ? '' : 's'} sent for review`)
@@ -689,37 +710,53 @@ function BootstrapForm({ onOpenChange }: { onOpenChange: (open: boolean) => void
     },
     onError: (error) => toast.error(errorMessage(error)),
   })
+  // A changed choice makes the shown diff stale.
+  const resetPreview = () => preview.reset()
+  const toggleView = (viewId: string, on: boolean) => {
+    resetPreview()
+    setViewIds((current) => (on ? [...current, viewId] : current.filter((item) => item !== viewId)))
+  }
+  const diff = preview.data
+  const creating = diff?.counts.create ?? 0
+  const none = views.data?.length === 0
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Draft from a Semantic View</DialogTitle>
+        <DialogTitle>Draft from Semantic Views</DialogTitle>
         <DialogDescription>
           Every public metric not yet named in the domain becomes a draft concept bound to that
-          metric. A steward reviews and edits the definitions before approving.
+          metric. Preview the result, then propose the new concepts. A steward reviews and edits
+          the definitions before approving.
         </DialogDescription>
       </DialogHeader>
-      {views.data?.length === 0 ? (
-        <p className='text-sm text-muted-foreground'>{NO_VIEWS}</p>
-      ) : null}
-      <div className={views.data?.length === 0 ? 'hidden' : 'grid gap-4'}>
-        <Field id='bootstrap-view' label='Semantic View'>
-          <Select value={viewId} onValueChange={setViewId}>
-            <SelectTrigger id='bootstrap-view' className='w-full'>
-              <SelectValue
-                placeholder={views.isLoading ? 'Loading views' : 'Choose a published view'}
-              />
-            </SelectTrigger>
-            <SelectContent>
-              {(views.data ?? []).map((view) => (
-                <SelectItem key={view.id} value={view.id}>
-                  {view.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+      {none ? <p className='text-sm text-muted-foreground'>{NO_VIEWS}</p> : null}
+      <div className={none ? 'hidden' : 'grid min-w-0 gap-4'}>
+        <fieldset className='grid min-w-0 gap-1.5'>
+          <legend className='mb-1.5 type-body-medium text-foreground'>Semantic Views</legend>
+          <div className='flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-lg border border-border p-2'>
+            {views.isLoading ? <p className='type-caption text-muted-foreground'>Loading views</p> : null}
+            {(views.data ?? []).map((view) => {
+              const checked = viewIds.includes(view.id)
+              const id = `bootstrap-view-${view.id}`
+              return (
+                <label key={view.id} htmlFor={id} className='flex min-h-7 items-center gap-2 type-body'>
+                  <Checkbox
+                    id={id}
+                    checked={checked}
+                    disabled={!checked && viewIds.length >= MAX_BOOTSTRAP_VIEWS}
+                    onCheckedChange={(on) => toggleView(view.id, on === true)}
+                  />
+                  <span className='min-w-0 flex-1 truncate'>{view.name}</span>
+                </label>
+              )
+            })}
+          </div>
+          <p className='type-caption text-muted-foreground'>
+            {viewIds.length} of up to {MAX_BOOTSTRAP_VIEWS} chosen
+          </p>
+        </fieldset>
         <Field id='bootstrap-domain' label='Domain'>
-          <Select value={domainId} onValueChange={setDomainId}>
+          <Select value={domainId} onValueChange={(value) => { resetPreview(); setDomainId(value) }}>
             <SelectTrigger id='bootstrap-domain' className='w-full'>
               <SelectValue placeholder='Choose a domain' />
             </SelectTrigger>
@@ -734,16 +771,81 @@ function BootstrapForm({ onOpenChange }: { onOpenChange: (open: boolean) => void
             </SelectContent>
           </Select>
         </Field>
+        {diff ? <BootstrapDiff preview={diff} /> : null}
       </div>
       <DialogFooter>
         <Button variant='outline' onClick={() => onOpenChange(false)}>
           Cancel
         </Button>
-        <Button disabled={!viewId || !domainId || draft.isPending} onClick={() => draft.mutate()}>
-          {draft.isPending ? 'Drafting' : 'Draft concepts'}
+        <Button
+          variant={diff ? 'outline' : 'default'}
+          disabled={!viewIds.length || !domainId || preview.isPending}
+          onClick={() => preview.mutate()}
+        >
+          {preview.isPending ? 'Previewing' : 'Preview'}
         </Button>
+        {diff ? (
+          <Button disabled={creating === 0 || draft.isPending} onClick={() => draft.mutate()}>
+            {draft.isPending
+              ? 'Proposing'
+              : `Propose ${creating} concept${creating === 1 ? '' : 's'}`}
+          </Button>
+        ) : null}
       </DialogFooter>
     </>
+  )
+}
+
+/** The preview grouped by what bootstrapping would do with each metric. */
+function BootstrapDiff({ preview }: { preview: BootstrapPreviewResult }) {
+  return (
+    <section aria-label='Preview' className='flex max-h-72 min-w-0 flex-col gap-3 overflow-y-auto'>
+      {preview.rows.length === 0 ? (
+        <p className='type-caption text-muted-foreground'>These views have no public metrics.</p>
+      ) : null}
+      {BOOTSTRAP_GROUPS.map(({ action, title }) => {
+        const rows = preview.rows.filter((row) => row.action === action)
+        if (!rows.length) return null
+        const headingId = `bootstrap-${action}`
+        return (
+          <div key={action} className='flex min-w-0 flex-col gap-1.5'>
+            <h3 id={headingId} className='flex items-center gap-2 type-body-medium text-foreground'>
+              {title}
+              <span className='type-caption text-muted-foreground tabular-nums'>{rows.length}</span>
+            </h3>
+            <div className='overflow-hidden rounded-lg border border-border'>
+              <Table aria-labelledby={headingId} className='table-fixed [&_td]:h-[34px] [&_th]:h-[29px]'>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Metric</TableHead>
+                    <TableHead>Concept</TableHead>
+                    {action === 'collision' ? <TableHead>Reason</TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row) => (
+                    <TableRow key={`${row.view_id}.${row.metric}`}>
+                      <TableCell className='truncate type-mono'>
+                        {row.view_name}.{row.metric}
+                      </TableCell>
+                      <TableCell className='truncate'>
+                        {row.label}
+                        {row.unit ? <span className='text-muted-foreground'> ({row.unit})</span> : null}
+                      </TableCell>
+                      {action === 'collision' ? (
+                        <TableCell className='whitespace-normal text-muted-foreground'>
+                          {row.reason ?? 'A concept with this name exists'}
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        )
+      })}
+    </section>
   )
 }
 
