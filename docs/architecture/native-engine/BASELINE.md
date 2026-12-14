@@ -370,6 +370,39 @@ a footer read is cheap.
 | Phase 0 49195060923 | 8.27 s | 0.90 | 3.21 |
 | Phase 1 49197152840 | 8.61 s | 0.83 | 3.27 |
 
+#### Exact COUNT, MIN and MAX from metadata (data cache plan, step 4)
+
+A scan returns every row of every kept file when it has no delete files,
+no predicate, no limit and no file list. Only then are its manifest
+statistics marked exact: the row count, the null counts, and the bounds of
+integer, date, timestamp (microsecond), decimal and boolean columns that
+every file records. DataFusion's own `aggregate_statistics` rule then
+answers `COUNT(*)`, `COUNT(col)`, `MIN(col)` and `MAX(col)` without reading
+data. Everything else scans as before:
+- delete files of any kind (position, equality, deletion vectors);
+- a filter, including a row access policy's; a limit; an expression over the
+  column, including a masking policy's (a mask's statistics are unknown, so
+  a masked column's raw minimum never answers);
+- string and binary bounds (truncated), float bounds (NaN is not in them),
+  nanosecond timestamps, a column whose type was promoted since a file was
+  written, and a column a file predates (no bounds or null count: a default
+  value is not in the manifest).
+- One aggregate that cannot be answered sends the whole statement to the
+  scan.
+
+This takes a writer's integer bounds as the column's actual minimum and
+maximum, as Iceberg Java, iceberg-rust and Spark write them, and as
+Iceberg's own Spark aggregate pushdown reads them; the Iceberg spec only
+requires them to be bounds.
+
+Tested (`lakespace-iceberg` fixture gate `metadata_aggregates`, Iceberg Java
+fixtures): 38 statements over every snapshot of ICE-001 to ICE-006, and
+ICE-005 and ICE-006 again under the current schema, each equal to a scan
+of the same snapshot. The integer aggregates of the six first snapshots
+came from metadata. Every statement over a snapshot with deletes, and every
+filter, limit, expression, string or float case, was scanned. Not
+measured: the time saved (no TPC-H query is a bare aggregate).
+
 ### Phase 2: DataFusion's Parquet reader for plain ranges
 
 A range with no delete file to apply is plain Parquet. On such ranges the

@@ -141,5 +141,5 @@ BASELINE.
    BASELINE; the TPC-H result and the decoded-footer budget are open).
 3. Disk tier for blocks, off by default, with age limit and `remove` hooks
    (built: written when the memory tier evicts, see BASELINE).
-4. Exact metadata aggregates with differential tests.
+4. Exact metadata aggregates with differential tests (built, see BASELINE).
 5. Later: executor affinity by file path; refill of OPTIMIZE output.

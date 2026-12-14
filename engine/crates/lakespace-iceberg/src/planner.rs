@@ -60,7 +60,8 @@ pub struct PlanMetrics {
 pub struct PlannedScan {
     pub descriptor: ScanDescriptor,
     pub schema: SchemaRef,
-    /// Optimizer statistics of the kept files (manifest metadata, inexact).
+    /// Optimizer statistics of the kept files (manifest metadata; exact
+    /// only for a scan of every row, see [`crate::stats`]).
     pub statistics: datafusion::common::Statistics,
     pub metrics: PlanMetrics,
 }
@@ -425,8 +426,13 @@ pub async fn plan_scan_limited(
         .iter()
         .filter_map(|t| file_stats.get(t.data_file_path()))
         .collect();
+    // Exact only when the scan returns every row of every kept file.
+    let exact = predicate.is_none()
+        && limit.is_none()
+        && binding.data_files.is_empty()
+        && tasks.iter().all(|t| t.deletes().is_empty());
     let statistics = if kept.len() == tasks.len() {
-        scan_statistics(&schema, &projected_field_ids, &kept)
+        scan_statistics(&schema, &projected_field_ids, &kept, exact)
     } else {
         datafusion::common::Statistics::new_unknown(&schema)
     };
