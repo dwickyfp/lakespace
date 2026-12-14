@@ -18,7 +18,7 @@ from pydantic import Field
 from app.modules.intelligence.contracts import Contract, fingerprint
 from app.modules.ontology import access
 from app.modules.ontology.contracts import (
-    CURRENT_ALIAS,
+    LEGACY_ONTOLOGY,
     Actor,
     Alias,
     Change,
@@ -32,6 +32,8 @@ from app.modules.ontology.contracts import (
     Representation,
     RepresentationChange,
     Review,
+    alias_id,
+    ontology_of,
     relation_id,
 )
 from app.modules.ontology.relations import graph_issues
@@ -66,6 +68,8 @@ class Plan:
     writes: list[tuple[str, OntologyRecord, int]] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
     domain_ids: set[str] = field(default_factory=set)
+    #: The one ontology every domain of the plan belongs to.
+    ontology_id: str = LEGACY_ONTOLOGY
 
 
 async def load_state(repository: OntologyRepository) -> State:
@@ -172,7 +176,47 @@ async def plan_changes(
                 f"Revoke representation {representation.id} before deprecating its concept"
             )
     plan.writes = concept_writes + relation_writes + representation_writes
+    _stamp_ontology(plan, state.domains, concepts)
     return plan
+
+
+def _stamp_ontology(plan: Plan, domains: dict[str, Domain], concepts: dict[str, Concept]) -> None:
+    """Keep a plan inside one ontology and give every record its domain's.
+
+    A concept belongs to its domain's ontology, a representation to its
+    concept's, and a relation joins two concepts of one ontology. The row
+    guard of revision 0143 refuses the same writes; this check names them.
+    """
+
+    def of_concept(concept_id: str) -> str:
+        concept = concepts.get(concept_id)
+        return ontology_of(domains.get(concept.domain_id)) if concept else LEGACY_ONTOLOGY
+
+    owners = {ontology_of(domains.get(item)) for item in plan.domain_ids}
+    if len(owners) > 1:
+        plan.issues.append("A proposal changes one ontology; split it per ontology")
+        return
+    plan.ontology_id = next(iter(owners), LEGACY_ONTOLOGY)
+    stamped: list[tuple[str, OntologyRecord, int]] = []
+    for kind, record, expected in plan.writes:
+        if isinstance(record, Concept):
+            owner = ontology_of(domains.get(record.domain_id))
+        elif isinstance(record, Representation):
+            owner = of_concept(record.concept_id)
+        elif isinstance(record, Relation):
+            owner = of_concept(record.source_id)
+            if of_concept(record.target_id) != owner:
+                plan.issues.append(
+                    f"{record.type.value} {record.source_id} -> {record.target_id} joins "
+                    "two ontologies; a relation stays within one"
+                )
+                continue
+        else:
+            owner = plan.ontology_id
+        stamped.append((kind, record.model_copy(
+            update={"ontology_id": None if owner == LEGACY_ONTOLOGY else owner}
+        ), expected))
+    plan.writes = stamped
 
 
 def _plan_concept(
@@ -413,10 +457,11 @@ class StewardshipService:
                 raise HTTPException(status_code=404, detail=access.NOT_FOUND)
         base = body.base_release_id
         if base is None:
-            alias = await self.repository.latest("aliases", CURRENT_ALIAS, Alias)
+            alias = await self.repository.latest("aliases", alias_id(plan.ontology_id), Alias)
             base = alias.release_id if alias else None
         proposal = Proposal(
             id=proposal_id, actor=actor, title=body.title, rationale=body.rationale,
+            ontology_id=None if plan.ontology_id == LEGACY_ONTOLOGY else plan.ontology_id,
             source=source, base_release_id=base, changes=changes,
             domain_ids=sorted(plan.domain_ids), submitter=actor.principal,
             operation_id=body.operation_id, request_digest=digest,

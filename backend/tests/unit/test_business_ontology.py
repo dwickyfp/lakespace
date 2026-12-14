@@ -849,9 +849,9 @@ async def test_published_release_snapshots_are_cached_by_release(world, monkeypa
     reads = []
     original = world.repository.current
 
-    async def counting(kind, model):
+    async def counting(kind, model, **scope):
         reads.append(kind)
-        return await original(kind, model)
+        return await original(kind, model, **scope)
 
     monkeypatch.setattr(world.repository, "current", counting)
     await world.reads.snapshot("current")

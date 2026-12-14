@@ -64,15 +64,25 @@ class OntologyRepository:
         async with self._repository(read_only=True) as repository:
             return await repository.history(kind, record_id, model)
 
-    async def current(self, kind: str, model: type[R]) -> list[R]:
-        async with self._repository(read_only=True) as repository:
-            return await repository.current(kind, model)
-
-    async def current_matching(
-        self, kind: str, model: type[R], field: str, value: str, *, limit: int = 200
+    async def current(
+        self, kind: str, model: type[R], *, ontology_id: str | None = None
     ) -> list[R]:
         async with self._repository(read_only=True) as repository:
-            return await repository.current_matching(kind, model, field, value, limit=limit)
+            return await repository.current(kind, model, ontology_id=ontology_id)
+
+    async def current_matching(
+        self, kind: str, model: type[R], field: str, value: str, *, limit: int = 200,
+        ontology_id: str | None = None,
+    ) -> list[R]:
+        async with self._repository(read_only=True) as repository:
+            return await repository.current_matching(
+                kind, model, field, value, limit=limit, ontology_id=ontology_id,
+            )
+
+    async def lock_ontology(self, ontology_id: str) -> None:
+        """Hold one ontology's release lock for the caller's open transaction."""
+        async with self._repository(read_only=False) as repository:
+            await repository.lock_ontology(ontology_id)
 
     async def save(self, kind: str, record: R, *, expected_revision: int = 0) -> R:
         """Append ``record`` as the next revision; unchanged content is a no-op."""

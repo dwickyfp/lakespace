@@ -21,6 +21,7 @@ from app.modules.ontology.metadata_repository import (
     OntologyMetadataRepository,
     OntologyReadBoundExceeded,
 )
+from app.modules.ontology.registry import OntologyRegistryService
 from app.modules.ontology.releases import ReleaseService
 from app.modules.ontology.repository import OntologyRepository
 from app.modules.ontology.representations import PublishedView, SemanticViewCatalog
@@ -66,8 +67,10 @@ def row(record, branches=1):
 def test_the_migrator_installs_the_ontology_tables():
     from app.core.metadata_schema import load_migrations
 
-    migration = next(item for item in load_migrations() if item.version == 20)
-    assert all(name.lower() in migration.statement for name in ONTOLOGY_TABLES.values())
+    statements = "".join(
+        item.statement for item in load_migrations() if item.version in {20, 143}
+    )
+    assert all(name.lower() in statements for name in ONTOLOGY_TABLES.values())
 
 
 async def test_save_inserts_the_next_revision(sql):
@@ -260,6 +263,7 @@ def client(monkeypatch, fake_metadata_db):
         router_module, "stewardship_service", StewardshipService(repository, catalog)
     )
     monkeypatch.setattr(router_module, "release_service", ReleaseService(repository, catalog))
+    monkeypatch.setattr(router_module, "ontology_registry", OntologyRegistryService(repository))
 
     async def audit(**_):
         return "audit"

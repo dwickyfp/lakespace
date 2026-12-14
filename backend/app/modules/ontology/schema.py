@@ -7,6 +7,8 @@ metadata migrator.
 """
 
 ONTOLOGY_TABLES = {
+    # Ontologies: independent release namespaces (revision 0143).
+    "registry": "CONFIG_ONTOLOGY_REGISTRY",
     "domains": "CONFIG_ONTOLOGY_DOMAINS",
     "concepts": "CONFIG_ONTOLOGY_CONCEPTS",
     "relations": "CONFIG_ONTOLOGY_RELATIONS",
@@ -22,4 +24,10 @@ ONTOLOGY_TABLES = {
     "eval_runs": "CONFIG_ONTOLOGY_EVAL_RUNS",
     "eval_results": "CONFIG_ONTOLOGY_EVAL_RESULTS",
 }
+
+#: Kinds whose table stores the ontology of each row (revision 0143), so a
+#: read can select one ontology before payloads are fetched.
+ONTOLOGY_SCOPED = frozenset({
+    "domains", "concepts", "relations", "representations", "proposals", "releases", "aliases",
+})
 

@@ -19,6 +19,8 @@ from pydantic import Field
 from app.modules.intelligence.contracts import Contract, fingerprint
 from app.modules.ontology import access
 from app.modules.ontology.contracts import (
+    LEGACY_ONTOLOGY,
+    ONTOLOGY_ID,
     Actor,
     Concept,
     Domain,
@@ -28,7 +30,9 @@ from app.modules.ontology.contracts import (
     Relation,
     Release,
     Representation,
+    ontology_of,
 )
+from app.modules.ontology.registry import OntologyRegistryService
 from app.modules.ontology.relations import RULES, neighbourhood
 from app.modules.ontology.releases import ReleaseService
 from app.modules.ontology.repository import OntologyRepository, ontology_repository
@@ -40,6 +44,8 @@ R = TypeVar("R", bound=OntologyRecord)
 
 
 class DomainCreate(Contract):
+    #: The ontology the domain belongs to, for good.
+    ontology_id: str = Field(default=LEGACY_ONTOLOGY, pattern=ONTOLOGY_ID.pattern)
     name: str = Field(min_length=1, max_length=64)
     parent_id: str | None = Field(default=None, max_length=64)
     description: str = Field(default="", max_length=2000)
@@ -77,19 +83,25 @@ class OntologyService:
         self.repository = repository
         self.catalog: SemanticCatalog = catalog or SemanticViewCatalog()
         self.releases = ReleaseService(repository, self.catalog)
+        self.registry = OntologyRegistryService(repository)
         #: Published releases are immutable, so their pinned records are cached
         #: by release id. Visibility is applied per caller after the cache.
         self._released: OrderedDict[str, Snapshot] = OrderedDict()
 
     # --- domains -------------------------------------------------------------
 
-    async def _domains(self) -> dict[str, Domain]:
-        return {item.id: item for item in await self.repository.current("domains", Domain)}
+    async def _domains(self, ontology_id: str | None = None) -> dict[str, Domain]:
+        """Domains of one ontology, or of every ontology when ``None``."""
+        return {
+            item.id: item
+            for item in await self.repository.current("domains", Domain, ontology_id=ontology_id)
+        }
 
     def _domain_view(self, domain: Domain, domains: dict[str, Domain], user: dict) -> dict:
         return {
             "id": domain.id,
             "revision": domain.revision,
+            "ontology_id": ontology_of(domain),
             "name": domain.name,
             "qualified_path": access.qualified_path(domain, domains),
             "parent_id": domain.parent_id,
@@ -103,9 +115,17 @@ class OntologyService:
             "updated_at": domain.updated_at,
         }
 
-    async def list_domains(self, user: dict) -> list[dict]:
-        domains = await self._domains()
-        visible = [item for item in domains.values() if access.can_see(item, domains, user)]
+    async def list_domains(self, user: dict, *, ontology_id: str | None = None) -> list[dict]:
+        """Visible domains of one ontology, or of every ontology the role may read."""
+        domains = await self._domains(ontology_id)
+        readable = {
+            key for key, item in (await self.registry.all()).items()
+            if access.can_read_ontology(item, user)
+        }
+        visible = [
+            item for item in domains.values()
+            if ontology_of(item) in readable and access.can_see(item, domains, user)
+        ]
         return sorted(
             (self._domain_view(item, domains, user) for item in visible),
             key=lambda item: item["qualified_path"].casefold(),
@@ -113,13 +133,24 @@ class OntologyService:
 
     async def create_domain(self, body: DomainCreate, user: dict) -> dict:
         await access.require_admin("CREATE_DOMAIN", "ONTOLOGY_DOMAIN", body.name, user)
-        domains = await self._domains()
+        legacy = body.ontology_id == LEGACY_ONTOLOGY
+        if not legacy:
+            ontology = await self.registry.get(body.ontology_id)
+            if ontology is None or ontology.status != "ACTIVE":
+                raise HTTPException(status_code=422, detail="The ontology is not an active one")
+        domains = await self._domains(body.ontology_id)
         if body.parent_id is not None and body.parent_id not in domains:
-            raise HTTPException(status_code=422, detail="The parent domain does not exist")
+            raise HTTPException(
+                status_code=422, detail="The parent domain does not exist in this ontology",
+            )
+        # A legacy domain keeps the id formula it always had; another
+        # ontology's includes the ontology, so two may both have "sales".
+        key = [body.parent_id, body.name.casefold()]
         domain = Domain(
-            id="dom_" + fingerprint([body.parent_id, body.name.casefold()])[:32],
+            id="dom_" + fingerprint(key if legacy else [body.ontology_id, *key])[:32],
             actor=Actor.from_user(user),
-            **body.model_dump(),
+            **body.model_dump(exclude={"ontology_id"}),
+            ontology_id=None if legacy else body.ontology_id,
         )
         existing = domains.get(domain.id)
         if existing is not None:
@@ -155,8 +186,13 @@ class OntologyService:
 
     # --- snapshots -------------------------------------------------------------
 
-    async def _pinned(self, kind: str, model: type[R], pins: dict[str, int]) -> list[R]:
-        latest = {item.id: item for item in await self.repository.current(kind, model)}
+    async def _pinned(
+        self, kind: str, model: type[R], pins: dict[str, int], ontology_id: str,
+    ) -> list[R]:
+        latest = {
+            item.id: item
+            for item in await self.repository.current(kind, model, ontology_id=ontology_id)
+        }
         records = []
         for record_id, revision in pins.items():
             record = latest.get(record_id)
@@ -166,20 +202,30 @@ class OntologyService:
                 records.append(record)
         return records
 
-    async def snapshot(self, scope: Scope, *, release_id: str | None = None) -> Snapshot:
-        """The ``working`` state, the ``current`` release, or one named release."""
+    async def snapshot(
+        self, scope: Scope, *, release_id: str | None = None,
+        ontology_id: str = LEGACY_ONTOLOGY,
+    ) -> Snapshot:
+        """One ontology's ``working`` state or ``current`` release, or one named
+        release (which names its own ontology)."""
         if scope == "working":
             return Snapshot(
                 release=None,
-                domains=await self._domains(),
+                domains=await self._domains(ontology_id),
                 concepts={
-                    item.id: item for item in await self.repository.current("concepts", Concept)
+                    item.id: item for item in await self.repository.current(
+                        "concepts", Concept, ontology_id=ontology_id,
+                    )
                 },
-                relations=await self.repository.current("relations", Relation),
-                representations=await self.repository.current("representations", Representation),
+                relations=await self.repository.current(
+                    "relations", Relation, ontology_id=ontology_id,
+                ),
+                representations=await self.repository.current(
+                    "representations", Representation, ontology_id=ontology_id,
+                ),
             )
         if release_id is None:
-            alias = await self.releases.alias()
+            alias = await self.releases.alias(ontology_id)
             if alias is None:
                 return Snapshot(None, {}, {}, [], [])
             release_id = alias.release_id
@@ -202,18 +248,20 @@ class OntologyService:
         }
         for member in release.members:
             pins[member.kind][member.id] = member.revision
+        owner = ontology_of(release)
         return Snapshot(
             release=release,
             domains={
-                item.id: item for item in await self._pinned("domains", Domain, pins["domain"])
+                item.id: item
+                for item in await self._pinned("domains", Domain, pins["domain"], owner)
             },
             concepts={
                 item.id: item
-                for item in await self._pinned("concepts", Concept, pins["concept"])
+                for item in await self._pinned("concepts", Concept, pins["concept"], owner)
             },
-            relations=await self._pinned("relations", Relation, pins["relation"]),
+            relations=await self._pinned("relations", Relation, pins["relation"], owner),
             representations=await self._pinned(
-                "representations", Representation, pins["representation"]
+                "representations", Representation, pins["representation"], owner,
             ),
         )
 
@@ -263,12 +311,13 @@ class OntologyService:
         user: dict,
         *,
         scope: Scope = "current",
+        ontology_id: str = LEGACY_ONTOLOGY,
         domain_id: str | None = None,
         query: str | None = None,
         include_deprecated: bool = False,
         limit: int = 200,
     ) -> dict:
-        snapshot = await self.snapshot(scope)
+        snapshot = await self.snapshot(scope, ontology_id=ontology_id)
         needle = " ".join((query or "").split()).casefold()
         concepts = []
         for concept in self.visible_in(snapshot, scope, user).values():
@@ -289,14 +338,15 @@ class OntologyService:
         }
 
     async def find(
-        self, reference: str, user: dict, *, release_id: str | None = None
+        self, reference: str, user: dict, *, release_id: str | None = None,
+        ontology_id: str = LEGACY_ONTOLOGY,
     ) -> dict:
         """A released concept by id or qualified name, as a model may read it.
 
         Only the agent tools call this, so a concept whose classification keeps
         it out of model prompts is refused exactly like a missing one.
         """
-        snapshot = await self.snapshot("current", release_id=release_id)
+        snapshot = await self.snapshot("current", release_id=release_id, ontology_id=ontology_id)
         visible = {
             concept_id: concept
             for concept_id, concept in self.visible_concepts(snapshot, user).items()
@@ -337,8 +387,9 @@ class OntologyService:
     async def get_concept(
         self, concept_id: str, user: dict, *, scope: Scope = "current",
         release_id: str | None = None, include_history: bool = True,
+        ontology_id: str = LEGACY_ONTOLOGY,
     ) -> dict:
-        snapshot = await self.snapshot(scope, release_id=release_id)
+        snapshot = await self.snapshot(scope, release_id=release_id, ontology_id=ontology_id)
         concept = await self._visible(concept_id, snapshot, user, scope)
         if not include_history:
             return {
@@ -353,7 +404,7 @@ class OntologyService:
             # Others see only what was released, and not who changed it.
             released = {
                 member.revision
-                for release in await self.releases.list()
+                for release in await self.releases.list(ontology_of(concept))
                 if release.status == "PUBLISHED"
                 for member in release.members
                 if member.kind == "concept" and member.id == concept_id
@@ -380,8 +431,9 @@ class OntologyService:
     async def related(
         self, concept_id: str, user: dict, *, scope: Scope = "current", depth: int = 1,
         release_id: str | None = None,
+        ontology_id: str = LEGACY_ONTOLOGY,
     ) -> dict:
-        snapshot = await self.snapshot(scope, release_id=release_id)
+        snapshot = await self.snapshot(scope, release_id=release_id, ontology_id=ontology_id)
         await self._visible(concept_id, snapshot, user, scope)
         visible = self.visible_in(snapshot, scope, user)
         reached, edges = neighbourhood(
@@ -408,8 +460,9 @@ class OntologyService:
     async def representations(
         self, concept_id: str, user: dict, *, scope: Scope = "current",
         release_id: str | None = None,
+        ontology_id: str = LEGACY_ONTOLOGY,
     ) -> dict:
-        snapshot = await self.snapshot(scope, release_id=release_id)
+        snapshot = await self.snapshot(scope, release_id=release_id, ontology_id=ontology_id)
         await self._visible(concept_id, snapshot, user, scope)
         bindings = []
         for item in snapshot.representations:
