@@ -40,6 +40,7 @@ export type Domain = {
   updated_at: string
   icon?: DomainIcon | null
   tone?: DomainTone | null
+  ontology_id?: string
 }
 
 export type ConceptBody = {
@@ -202,6 +203,49 @@ export type ReleaseSummary = {
   /** Present only for ACCOUNTADMIN. */
   issues?: string[]
   warnings?: string[]
+  ontology_id?: string
+}
+
+/** One ontology in the registry. ``ont_legacy`` holds every record from before ontologies were separate. */
+export type Ontology = {
+  id: string
+  revision: number
+  slug: string
+  label: string
+  description: string
+  status: 'ACTIVE' | 'ARCHIVED'
+  legacy: boolean
+  steward_roles: string[]
+  reader_roles: string[]
+  /** The active role may prepare, publish and roll back this ontology's releases. */
+  can_release: boolean
+  updated_at: string
+}
+
+export const LEGACY_ONTOLOGY = 'ont_legacy'
+
+export type BootstrapAction = 'create' | 'exists' | 'collision'
+
+export type BootstrapRow = {
+  view_id: string
+  view_name: string
+  version: number
+  metric: string
+  slug: string
+  label: string
+  unit: string | null
+  description: string
+  synonyms: string[]
+  action: BootstrapAction
+  concept_id?: string | null
+  reason?: string | null
+}
+
+export type BootstrapPreview = {
+  domain_id: string
+  ontology_id: string
+  counts: Record<BootstrapAction, number>
+  rows: BootstrapRow[]
 }
 
 export type CurrentRelease = {
@@ -212,6 +256,8 @@ export type CurrentRelease = {
 }
 
 export type DomainCreate = {
+  /** Defaults to ``ont_legacy`` on the server. */
+  ontology_id?: string
   name: string
   parent_id: string | null
   description: string
@@ -564,13 +610,22 @@ export function operationId(): string {
 }
 
 export const ontologyApi = {
-  domains: () => api.get<Domain[]>('/ontology/domains'),
+  ontologies: () => api.get<Ontology[]>('/ontology/ontologies'),
+  domains: (ontologyId: string = LEGACY_ONTOLOGY) =>
+    api.get<Domain[]>(`/ontology/domains?ontology_id=${id(ontologyId)}`),
   createDomain: (body: DomainCreate) => api.post<Domain>('/ontology/domains', body),
   updateDomain: (domainId: string, body: DomainUpdate) =>
     api.put<Domain>(`/ontology/domains/${id(domainId)}`, body),
 
-  concepts: (params: { scope: Scope; domainId?: string; q?: string; includeDeprecated?: boolean }) => {
+  concepts: (params: {
+    scope: Scope
+    domainId?: string
+    q?: string
+    includeDeprecated?: boolean
+    ontologyId?: string
+  }) => {
     const query = new URLSearchParams({ scope: params.scope })
+    if (params.ontologyId) query.set('ontology_id', params.ontologyId)
     if (params.domainId) query.set('domain_id', params.domainId)
     if (params.q) query.set('q', params.q)
     if (params.includeDeprecated) query.set('include_deprecated', 'true')
@@ -593,7 +648,9 @@ export const ontologyApi = {
     changes: Change[]
     operation_id: string
   }) => api.post<Proposal>('/ontology/proposals', body),
-  bootstrap: (body: { view_id: string; domain_id: string; operation_id: string }) =>
+  bootstrapPreview: (body: { view_ids: string[]; domain_id: string }) =>
+    api.post<BootstrapPreview>('/ontology/bootstrap/preview', body),
+  bootstrap: (body: { view_ids: string[]; domain_id: string; operation_id: string }) =>
     api.post<Proposal>('/ontology/bootstrap', body),
   review: (
     proposalId: string,
@@ -640,14 +697,29 @@ export const ontologyApi = {
   joinCheck: (relationId: string) => api.get<JoinCheck>(`/ontology/relations/${id(relationId)}/check`),
   releaseDraft: () => api.get<ReleaseDraft>('/ontology/releases/draft'),
 
-  releases: () => api.get<ReleaseSummary[]>('/ontology/releases'),
-  currentRelease: () => api.get<CurrentRelease>('/ontology/releases/current'),
-  prepareRelease: (note: string) => api.post<ReleaseSummary>('/ontology/releases', { note }),
-  publishRelease: (releaseId: string) =>
-    api.post<ReleaseSummary>(`/ontology/releases/${id(releaseId)}/publish`),
-  rollback: (releaseId: string, reason: string) =>
+  // Releases of one ontology; the legacy ``/ontology/releases`` routes serve ``ont_legacy`` only.
+  releases: (ontologyId: string) =>
+    api.get<ReleaseSummary[]>(`/ontology/ontologies/${id(ontologyId)}/releases`),
+  currentRelease: (ontologyId: string) =>
+    api.get<CurrentRelease>(`/ontology/ontologies/${id(ontologyId)}/releases/current`),
+  prepareRelease: (ontologyId: string, note: string) =>
+    api.post<ReleaseSummary>(`/ontology/ontologies/${id(ontologyId)}/releases/prepare`, { note }),
+  /**
+   * ``expectedBase`` is the current release the person saw; the server answers
+   * 409 when another release was published since.
+   */
+  publishRelease: (
+    ontologyId: string,
+    releaseId: string,
+    body: { operation_id: string; expected_base_release_id: string | null }
+  ) =>
+    api.post<ReleaseSummary>(
+      `/ontology/ontologies/${id(ontologyId)}/releases/${id(releaseId)}/publish`,
+      body
+    ),
+  rollback: (ontologyId: string, releaseId: string, reason: string) =>
     api.post<{ release_id: string; previous_release_id: string | null }>(
-      `/ontology/releases/${id(releaseId)}/rollback`,
+      `/ontology/ontologies/${id(ontologyId)}/releases/${id(releaseId)}/rollback`,
       { reason }
     ),
 }

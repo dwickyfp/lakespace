@@ -31,6 +31,51 @@ sources. An agent's configuration does not grant access to the owner's data.
 The runtime adjusts its own routing and recovery. **Analysis depth** controls
 the amount of analysis the agent can do; it is not a choice between agents.
 
+## Choose the business context
+
+The **Business context** section on the **Data** tab sets which business
+definitions the agent answers from.
+
+- **Legacy** answers from the current published Business Ontology and the
+  Semantic Views listed below it. When someone publishes a new release, the
+  agent's meaning changes with it.
+- **Explicit** answers only from the releases and view versions you pin here.
+  A new release does not change the agent until you pin it and publish the
+  agent again.
+
+To pin an explicit context:
+
+1. Under **Business context**, click **Explicit**.
+2. Under **Ontologies**, click **Add ontology** and choose one. In **Release**,
+   choose the published release the agent uses. Repeat for each ontology.
+3. Under **Semantic Views**, click **Add view**, choose a view and pick its
+   **Version**.
+4. In **Try a question**, type a question and click **Preview** to see what the
+   agent would answer from. The preview reads definitions only; it runs no
+   query.
+5. Click **Save**, then publish the agent as described below.
+
+The preview says one of:
+
+- **Answers with** a definition and its ontology: the agent answers with it.
+- **Will ask which one is meant**: two pinned ontologies use the same name. In
+  Studio the agent asks the user to choose and runs nothing until they do.
+  Naming the ontology or the full term in the question, such as
+  `Sales BookedRevenue`, avoids the question.
+- **Names no business term this agent knows; it will not query**: the
+  question matches no definition in the pinned releases, so the agent stops
+  instead of guessing.
+- **Your role cannot read this agent's ontologies**: ask an administrator for
+  the reader role of one of them.
+
+When the agent runs, each person sees only the pinned ontologies their active
+role may read; the others are left out and named only as a count. If a question
+needs metrics from two different Semantic Views, the agent stops and says a
+reconciliation is needed, rather than combining them.
+
+To go back, click **Legacy** and then **Clear pins**. The pins are removed
+from the draft; publish the agent to apply it.
+
 ## Save and publish
 
 1. Click **Save** after editing the configuration.

@@ -32,7 +32,7 @@ import { ContextChip, IconTile, ListRow, ListRows, toneFor } from '@/features/in
 import { Segmented } from '@/features/native-dataviz/lake-kit'
 import { ontologyApi, type ConceptKind, type Scope } from './api'
 import { ConceptSheet } from './concept-detail'
-import { KIND_LABELS, useDomains, useOntologyKey } from './model'
+import { KIND_LABELS, useDomains, useOntologyId, useOntologyKey } from './model'
 import { BootstrapDialog, ConceptDialog } from './proposal-forms'
 
 const ALL = '__all__'
@@ -60,11 +60,13 @@ export function ConceptsTab() {
   const [drafting, setDrafting] = useState(false)
   const query = useDeferredValue(search.trim())
   const domains = useDomains()
+  const ontologyId = useOntologyId()
   const concepts = useQuery({
-    queryKey: useOntologyKey('concepts', scope, domainId, query, showDeprecated),
+    queryKey: useOntologyKey('concepts', ontologyId, scope, domainId, query, showDeprecated),
     queryFn: () =>
       ontologyApi.concepts({
         scope,
+        ontologyId,
         domainId: domainId === ALL ? undefined : domainId,
         q: query || undefined,
         includeDeprecated: showDeprecated,
@@ -124,7 +126,7 @@ export function ConceptsTab() {
         ) : null}
         <div className='flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto'>
           <Button variant='outline' onClick={() => setDrafting(true)}>
-            Draft from a Semantic View
+            Draft from Semantic Views
           </Button>
           <Button variant='outline' onClick={() => setProposing(true)}>Propose a metric</Button>
         </div>

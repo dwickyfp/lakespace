@@ -33,13 +33,15 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { ontologyApi, type Domain } from './api'
-import { splitList, useDomains, useIsAdmin, useOntologyKey } from './model'
+import { splitList, useDomains, useIsAdmin, useOntologyId, useOntologyKey, useSelectedOntology } from './model'
 
 const TOP = '__top__'
 
 export function DomainsTab() {
   const isAdmin = useIsAdmin()
   const domains = useDomains()
+  // An archived ontology takes no new domains.
+  const archived = useSelectedOntology()?.status === 'ARCHIVED'
   const [editing, setEditing] = useState<Domain | 'new' | null>(null)
 
   return (
@@ -49,7 +51,7 @@ export function DomainsTab() {
           A domain owns its concepts. Its steward roles approve changes; its reader roles decide
           who sees the concepts.
         </p>
-        {isAdmin ? <Button variant='outline' onClick={() => setEditing('new')}>New domain</Button> : null}
+        {isAdmin && !archived ? <Button variant='outline' onClick={() => setEditing('new')}>New domain</Button> : null}
       </div>
 
       {domains.isLoading ? (
@@ -149,6 +151,7 @@ function DomainForm({
 }) {
   const queryClient = useQueryClient()
   const prefix = useOntologyKey()
+  const ontologyId = useOntologyId()
   const [name, setName] = useState('')
   const [parentId, setParentId] = useState(TOP)
   const [description, setDescription] = useState(domain?.description ?? '')
@@ -166,6 +169,7 @@ function DomainForm({
             expected_revision: domain.revision,
           })
         : ontologyApi.createDomain({
+            ontology_id: ontologyId,
             name: name.trim(),
             parent_id: parentId === TOP ? null : parentId,
             description: description.trim(),

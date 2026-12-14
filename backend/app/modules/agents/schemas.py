@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
+from app.modules.agents.context import AgentContext
 from app.modules.agents.harness import HarnessPolicy
 from app.modules.agents.resources import ResourceBindings
 
@@ -171,6 +172,9 @@ class AgentView(BaseModel):
     release_manifest_id: str | None = None
     harness_policy: HarnessPolicy = Field(default_factory=HarnessPolicy)
     evaluation_status: str = "unevaluated"
+    #: The ontology releases and view versions an explicit agent answers
+    #: from; ``None`` is a legacy agent.
+    agent_context: AgentContext | None = None
 
 
 class AgentAccessGap(BaseModel):
@@ -215,6 +219,9 @@ class AgentCreateRequest(BaseModel):
     semantic_view_ids: list[str] = Field(default_factory=list)
     visibility: Visibility = "private"
     harness_policy: HarnessPolicy = Field(default_factory=HarnessPolicy)
+    #: ``None`` or ``LEGACY``: the agent answers as before. ``EXPLICIT``: only
+    #: from the pinned ontology releases and Semantic View versions.
+    agent_context: AgentContext | None = None
 
 
 class AgentUpdateRequest(BaseModel):
@@ -249,6 +256,7 @@ class AgentUpdateRequest(BaseModel):
     semantic_view_ids: list[str] | None = None
     visibility: Visibility | None = None
     harness_policy: HarnessPolicy | None = None
+    agent_context: AgentContext | None = None
 
 
 class SemanticModelView(BaseModel):

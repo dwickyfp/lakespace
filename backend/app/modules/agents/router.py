@@ -29,7 +29,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -43,6 +43,7 @@ from app.core.metadata_db import MetadataPermissionDenied
 from app.core.metadata_scope import metadata_transaction
 from app.modules.agents.access import has_verified_access
 from app.modules.agents.automations import AutomationCreate, AutomationUpdate
+from app.modules.agents.context import normalize_agent_context
 from app.modules.agents.dataviz_assistant import (
     dataviz_assistant_config,
     is_dataviz_assistant,
@@ -579,6 +580,7 @@ async def create_agent(
 
     await validate_resources(fields, user)
     await _normalize_view_binding(fields, provided=body.model_fields_set, user=user)
+    await normalize_agent_context(fields, provided=body.model_fields_set, user=user)
     # Keep accepting legacy clients that send a mode, but never persist a
     # user-selected strategy. Provider capabilities and turn risk decide it.
     fields["harness_mode"] = "auto"
@@ -1150,6 +1152,66 @@ async def _skill_figures(views: list[SkillView], user: dict) -> None:
         view.uses_30d = usage.get(view.name, 0)
 
 
+class ContextPreviewRequest(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=128)
+    agent_context: dict[str, Any]
+    text: str = Field(default="", max_length=2000)
+
+
+@router.post("/context/preview")
+async def preview_agent_context(
+    body: ContextPreviewRequest, user: dict = Depends(get_current_user),
+):
+    """What an unsaved context would answer from, as the caller, and how a
+    sample question's business terms would resolve in it. Meaning only: no
+    data is read and nothing is saved."""
+    from app.modules.agents.context_scope import build_scope
+    from app.modules.ontology.resolver import resolve_in_scope
+
+    if body.agent_id:
+        await _require_agent(body.agent_id, user["username"])
+    fields: dict[str, Any] = {"agent_context": body.agent_context}
+    await normalize_agent_context(
+        fields, provided={"agent_context"}, user=user, agent_id=body.agent_id,
+    )
+    if fields["agent_context"] is None:
+        return {"scope": {"context_mode": "LEGACY"}, "resolution": None}
+    draft = {"agent_id": body.agent_id, "owner_name": user["username"], **fields}
+    scope = await build_scope(draft, user, run_id="preview", surface="studio")
+    resolution: dict[str, Any] | None = None
+    if body.text.strip() and scope.pins:
+        try:
+            found = await resolve_in_scope(body.text, user, scope.pins, scope.view_ids)
+        except LookupError:
+            raise HTTPException(409, "A pinned ontology release changed") from None
+        resolution = {
+            "code": {"none": "NO_GROUNDED_CONCEPT", "ambiguous": "CLARIFICATION_REQUIRED",
+                     "resolved": "RESOLVED_DEFINITION"}[found.status],
+            "concepts": [
+                {key: concept[key] for key in ("id", "ontology_id", "release_id",
+                                               "qualified_name", "label", "definition")}
+                | {"semantic_views": sorted({
+                    item.semantic.view_id for item in found.bindings.get(concept["id"], [])
+                })}
+                for concept in found.concepts
+            ],
+            "ambiguities": [
+                {"term": item.term, "candidates": [
+                    {key: candidate[key] for key in ("id", "ontology_id", "qualified_name",
+                                                     "label")}
+                    for candidate in item.candidates
+                ]}
+                for item in found.ambiguities
+            ],
+        }
+    elif body.text.strip():
+        # No ontology to read: unreadable ones stop the run; none pinned
+        # means questions go straight to the pinned views.
+        resolution = {"code": "CONTEXT_UNAVAILABLE" if scope.withheld else None,
+                      "concepts": [], "ambiguities": []}
+    return {"scope": scope.public(), "resolution": resolution}
+
+
 @router.post("/skills", response_model=SkillView, status_code=201)
 async def create_skill(
     body: SkillCreateRequest,
@@ -1289,6 +1351,9 @@ async def update_agent(
 
     await validate_resources(fields, user)
     await _normalize_view_binding(fields, provided=body.model_fields_set, user=user)
+    await normalize_agent_context(
+        fields, provided=body.model_fields_set, user=user, agent_id=agent_id,
+    )
     fields["harness_mode"] = "auto"
     # A partial update keeps the tools it does not mention.
     if "default_tools" in fields:
@@ -1365,6 +1430,11 @@ async def save_agent_draft(
         raise HTTPException(409, "Agent changed. Reload before saving a draft.")
     fields = body.configuration.model_dump(exclude_unset=True)
     await _normalize_view_binding(fields, provided=body.configuration.model_fields_set, user=user)
+    # A draft is a whole configuration: no context in it is a legacy agent.
+    await normalize_agent_context(
+        fields, provided={*body.configuration.model_fields_set, "agent_context"}, user=user,
+        agent_id=agent_id,
+    )
     await validate_resources(fields, user)
     if _unknown_tools(fields.get("default_tools") or []):
         raise HTTPException(422, "Unknown agent tool")
@@ -1414,6 +1484,9 @@ async def publish_agent_version(
         exclude_unset=True
     )
     await _normalize_view_binding(fields, provided=set(fields), user=user)
+    await normalize_agent_context(
+        fields, provided={*fields, "agent_context"}, user=user, agent_id=agent_id,
+    )
     await validate_resources(fields, user)
     if _unknown_tools(fields.get("default_tools") or []) or await _unavailable_mcp_tools(
         fields.get("default_tools") or []
@@ -2206,7 +2279,9 @@ async def replay_agent_run(
     )
 
 
-async def _business_terms_note(text: str, user: dict, views: list[str]) -> str:
+async def _business_terms_note(
+    text: str, user: dict, views: list[str], *, scope: Any = None,
+) -> str:
     """Name a term with several approved meanings in this agent's business.
 
     Read in the agent's own Semantic Views (its business), so only meanings it
@@ -2215,10 +2290,16 @@ async def _business_terms_note(text: str, user: dict, views: list[str]) -> str:
     """
     if not text.strip() or not views:
         return ""
-    from app.modules.ontology.resolver import concept_resolver
+    from app.modules.ontology.resolver import concept_resolver, resolve_in_scope
 
     try:
-        resolution = await concept_resolver.resolve(text, user, scope_views=views)
+        if scope is not None and scope.explicit:
+            # Only the pinned releases, as the scope's role; never current.
+            resolution: Any = await resolve_in_scope(
+                text, {**user, "active_role": scope.active_role}, scope.pins, scope.view_ids,
+            )
+        else:
+            resolution = await concept_resolver.resolve(text, user, scope_views=views)
     except Exception as exc:  # noqa: BLE001 - a hint only; grounding still fails closed
         logger.info("Business-term check unavailable: %s", type(exc).__name__)
         return ""
@@ -2337,6 +2418,7 @@ async def send_agent_message(
     dataviz_question_back = False
     dataviz_aliases: dict[str, str] = {}
     dashboard_tools: tuple[str, ...] = ()
+    context_scope: Any = None
     if agent_id == SKILL_AUTHOR_ID or is_skill_authoring(body.content, history):
         from app.modules.agents.prompt import build_system_prompt
 
@@ -2382,7 +2464,24 @@ async def send_agent_message(
             system_prompt += "\n\n" + studio_artifacts.PROMPT
             if body.artifact is not None:
                 system_prompt += await studio_artifacts.brief(user, body.artifact.turn_hints())
-        system_prompt += await _business_terms_note(body.content, user, bound_view_ids(agent))
+        # The run's business context, built once as the caller after their
+        # access is checked and before the first hint; every ontology read
+        # of the run uses it.
+        from app.modules.agents.context_scope import build_scope
+
+        try:
+            context_scope = await build_scope(
+                agent, user, run_id=str(uuid4()),
+                manifest=getattr(registry, "release_manifest", None),
+                surface="dataviz" if is_dataviz_assistant(agent_id) else "studio",
+            )
+        except HTTPException as exc:
+            raise HTTPException(
+                409, f"CONTEXT_UNAVAILABLE: {exc.detail}",
+            ) from None
+        system_prompt += await _business_terms_note(
+            body.content, user, bound_view_ids(agent), scope=context_scope,
+        )
         try:
             from app.modules.agents.memory import ALL_CHATS_AGENT
 
@@ -2428,7 +2527,7 @@ async def send_agent_message(
         for row in history
     ]
 
-    run_id = str(uuid4())
+    run_id = context_scope.run_id if context_scope is not None else str(uuid4())
     await run_journal.start(
         run_id=run_id,
         owner_name=user_name,
@@ -2517,6 +2616,8 @@ async def send_agent_message(
         semantic_model_id=agent.get("semantic_model_id"),
         semantic_model_ids=agent.get("semantic_model_ids") or [],
         semantic_view_ids=bound_view_ids(agent),
+        context_scope=context_scope,
+        context_agent=agent,
         model_provider_id=agent.get("model_provider_id"),
         model_name=agent.get("model_name"),
         harness_mode="auto",

@@ -26,6 +26,25 @@ from app.modules.intelligence.contracts import Contract, SemanticRef, fingerprin
 SLUG = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 ROLE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
 CURRENT_ALIAS = "current"
+#: Every record written before ontologies were separate (migration 0143).
+LEGACY_ONTOLOGY = "ont_legacy"
+ONTOLOGY_SLUG = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+ONTOLOGY_ID = re.compile(r"^ont_[a-z][a-z0-9_]{0,39}$")
+
+
+def alias_id(ontology_id: str | None) -> str:
+    """The alias that names an ontology's current release.
+
+    ``ont_legacy`` keeps the deployment-wide ``current`` alias, so its meaning
+    is unchanged; another ontology moves ``current:<ontology id>``.
+    """
+    ontology = ontology_id or LEGACY_ONTOLOGY
+    return CURRENT_ALIAS if ontology == LEGACY_ONTOLOGY else f"{CURRENT_ALIAS}:{ontology}"
+
+
+def ontology_of(record: Any) -> str:
+    """The ontology a record belongs to; a record without one is ``ont_legacy``."""
+    return getattr(record, "ontology_id", None) or LEGACY_ONTOLOGY
 
 
 def new_id(prefix: str) -> str:
@@ -170,8 +189,69 @@ def _roles(values: list[str]) -> list[str]:
     return cleaned
 
 
-class Domain(OntologyRecord, LaterFields):
-    LATER = frozenset({"icon", "tone"})
+def _ontology_id(value: str | None) -> str | None:
+    """A record of ``ont_legacy`` stores no ontology id, so its payload,
+    fingerprint and every hash over it stay as they were before 0143."""
+    if value is None or value == LEGACY_ONTOLOGY:
+        return None
+    if not ONTOLOGY_ID.match(value):
+        raise ValueError("Name an ontology by its id, such as ont_sales")
+    return value
+
+
+class OntologyMember(LaterFields):
+    """The ontology a record belongs to, for good. Unset is ``ont_legacy``,
+    which stores nothing, so a legacy payload, its fingerprint and every hash
+    over it stay as they were before ontologies were separate."""
+
+    LATER = frozenset({"ontology_id"})
+
+    ontology_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("ontology_id")
+    @classmethod
+    def valid_ontology(cls, value: str | None) -> str | None:
+        return _ontology_id(value)
+
+
+class Ontology(OntologyRecord):
+    """An independent release namespace: its own domains, releases and pointer.
+
+    ACCOUNTADMIN creates and changes it; its steward roles publish and roll
+    back its releases; its reader roles (none: everyone) may see it.
+    """
+
+    slug: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    status: Literal["ACTIVE", "ARCHIVED"] = "ACTIVE"
+    steward_roles: list[str] = Field(min_length=1, max_length=16)
+    reader_roles: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("slug")
+    @classmethod
+    def valid_slug(cls, value: str) -> str:
+        if not ONTOLOGY_SLUG.match(value):
+            raise ValueError("Ontology slugs are lowercase letters, digits and underscores")
+        return value
+
+    @field_validator("steward_roles", "reader_roles")
+    @classmethod
+    def clean_roles(cls, values: list[str]) -> list[str]:
+        return _roles(values)
+
+    @model_validator(mode="after")
+    def id_from_slug(self):
+        if self.id != f"ont_{self.slug}":
+            raise ValueError("An ontology's id is ont_ followed by its slug")
+        if not self.steward_roles:
+            raise ValueError("An ontology needs at least one steward role")
+        return self
+
+
+class Domain(OntologyRecord, OntologyMember):
+    LATER = frozenset({"icon", "tone", "ontology_id"})
+
 
     name: str = Field(min_length=1, max_length=64)
     parent_id: str | None = Field(default=None, max_length=64)
@@ -186,6 +266,7 @@ class Domain(OntologyRecord, LaterFields):
     @classmethod
     def clean_roles(cls, values: list[str]) -> list[str]:
         return _roles(values)
+
 
     @model_validator(mode="after")
     def has_steward(self):
@@ -245,8 +326,10 @@ class ConceptBody(LaterFields):
         return sorted(seen.values(), key=str.casefold)
 
 
-class Concept(OntologyRecord, ConceptBody):
+class Concept(OntologyRecord, ConceptBody, OntologyMember):
     """One approved version of a concept; every revision is immutable."""
+
+    LATER = ConceptBody.LATER | {"ontology_id"}
 
     status: Literal["APPROVED", "DEPRECATED"] = "APPROVED"
     proposal_id: str = Field(min_length=1, max_length=64)
@@ -287,7 +370,9 @@ class RelationWording(LaterFields):
         return value
 
 
-class Relation(OntologyRecord, RelationWording):
+class Relation(OntologyRecord, RelationWording, OntologyMember):
+    LATER = RelationWording.LATER | {"ontology_id"}
+
     source_id: str = Field(min_length=1, max_length=64)
     type: RelationType
     target_id: str = Field(min_length=1, max_length=64)
@@ -296,7 +381,7 @@ class Relation(OntologyRecord, RelationWording):
     proposal_id: str = Field(min_length=1, max_length=64)
 
 
-class Representation(OntologyRecord):
+class Representation(OntologyRecord, OntologyMember):
     """A validated binding of a concept to one published semantic metric."""
 
     concept_id: str = Field(min_length=1, max_length=64)
@@ -386,7 +471,9 @@ class Review(Contract):
     at: datetime = Field(default_factory=utc_now)
 
 
-class Proposal(OntologyRecord):
+class Proposal(OntologyRecord, OntologyMember):
+    """Changes to domains of one ontology, applied once their stewards approve."""
+
     title: str = Field(min_length=1, max_length=200)
     rationale: str = Field(min_length=1, max_length=4000)
     source: Literal["USER", "BOOTSTRAP", "AGENT", "AUTOPILOT", "NEWS", "ENGINE"] = "USER"
@@ -410,7 +497,23 @@ class ReleaseMember(Contract):
     fingerprint: str = Field(min_length=64, max_length=64)
 
 
-class Release(OntologyRecord):
+class Release(OntologyRecord, OntologyMember):
+    """An immutable manifest of exact revisions of one ontology.
+
+    A release of ``ont_legacy`` keeps the v1 shape: a deployment-wide
+    sequence and a manifest hash without the ontology. Any other ontology's
+    release has a per-ontology sequence and a v2 hash that includes its id.
+    """
+
+    LATER = frozenset({
+        "ontology_id", "hash_version", "publish_operation_id", "publish_digest",
+    })
+
+    #: 2 for a release that is not ``ont_legacy``; unset is v1.
+    hash_version: Literal[2] | None = None
+    #: The publish request that published it, for an idempotent retry.
+    publish_operation_id: str | None = Field(default=None, min_length=8, max_length=64)
+    publish_digest: str | None = Field(default=None, min_length=64, max_length=64)
     sequence: int = Field(ge=1)
     base_release_id: str | None = Field(default=None, max_length=64)
     members: list[ReleaseMember] = Field(max_length=20000)
@@ -422,15 +525,28 @@ class Release(OntologyRecord):
     published_at: datetime | None = None
 
 
-class Alias(OntologyRecord):
-    """Which release is current. Moving it is an optimistic compare-and-swap."""
+class Alias(OntologyRecord, OntologyMember):
+    """Which release of an ontology is current. Moving it is an optimistic
+    compare-and-swap; its id is :func:`alias_id` of the ontology."""
 
     release_id: str = Field(min_length=1, max_length=64)
     previous_release_id: str | None = Field(default=None, max_length=64)
     reason: str = Field(min_length=1, max_length=2000)
 
 
-def manifest_hash(members: list[ReleaseMember]) -> str:
-    return fingerprint(
-        sorted((member.kind, member.id, member.revision, member.fingerprint) for member in members)
+def manifest_hash(members: list[ReleaseMember], ontology_id: str | None = None) -> str:
+    """v1 for ``ont_legacy`` (unchanged), v2 with the ontology id otherwise."""
+    rows = sorted(
+        (member.kind, member.id, member.revision, member.fingerprint) for member in members
     )
+    ontology = ontology_id or LEGACY_ONTOLOGY
+    if ontology == LEGACY_ONTOLOGY:
+        return fingerprint(rows)
+    return fingerprint(["ontology-manifest/v2", ontology, rows])
+
+
+def release_hash_matches(release: Release) -> bool:
+    """Recompute a release's manifest hash with the formula it was written with."""
+    if release.hash_version == 2:
+        return manifest_hash(release.members, release.ontology_id) == release.manifest_hash
+    return manifest_hash(release.members) == release.manifest_hash

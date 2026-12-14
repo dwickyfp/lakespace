@@ -123,6 +123,13 @@ _PARAMETERS = {
                 "is available."
             ),
         },
+        "choice_id": {
+            "type": "string",
+            "description": (
+                "When a previous call asked which definition is meant, the choice_id of "
+                "the definition the user chose."
+            ),
+        },
     },
     "required": ["question"],
 }
@@ -169,6 +176,10 @@ class SemanticQueryTool:
 
     async def run(self, invocation: ToolInvocation, context: Any) -> ToolOutcome:
         outcome = await self._run(invocation, context)
+        code = _terminal_code(outcome)
+        outcome.metadata["terminal_code"] = code
+        if isinstance(getattr(context, "quality_facts", None), dict):
+            context.quality_facts["terminal_code"] = code
         if outcome.metadata.get("evidence_health"):
             return outcome
         trace = outcome.trace_detail or {}
@@ -237,10 +248,30 @@ class SemanticQueryTool:
             context, "requested_semantic_view"
         ):
             context.requested_semantic_view = requested_view.strip()
-        from app.modules.agents.semantic.access import load_authorized_models
-        from app.modules.ontology.grounding import ground, missing_metrics
+        from fastapi import HTTPException
 
-        grounding = await ground(question, context, lambda: load_authorized_models(context))
+        from app.modules.agents.context_scope import checked_scope
+        from app.modules.agents.semantic.access import load_authorized_models
+        from app.modules.ontology.grounding import ground, ground_explicit, missing_metrics
+
+        try:
+            # Checked again before every query: a role change builds it anew.
+            scope = await checked_scope(context)
+        except HTTPException as exc:
+            return ToolOutcome(ok=False, summary="", error=str(exc.detail),
+                               error_class="CONTEXT_UNAVAILABLE")
+        if scope is not None and scope.explicit:
+            if getattr(context, "context_scope", None) is not scope:
+                context.authorized_semantic_models = None
+            choice = invocation.arguments.get("choice_id")
+            grounding = await ground_explicit(
+                question, context, scope, lambda: load_authorized_models(context),
+                choice_ids=(choice,) if isinstance(choice, str) and choice else (),
+            )
+        else:
+            grounding = await ground(
+                question, context, lambda: load_authorized_models(context),
+            )
         if isinstance(getattr(context, "quality_facts", None), dict):
             context.quality_facts["concept_grounding"] = {
                 "status": grounding.status,
@@ -351,7 +382,8 @@ class SemanticQueryTool:
             elif material:
                 _spend_turn_plan(context)
                 return _clarification(semantic_ir, material)
-            if grounding.status == "none":
+            if grounding.status == "none" and not (scope is not None and scope.explicit):
+                # Legacy only: an explicit agent never reads another release.
                 official = await _official_view(plan, model_id, context)
                 if official is not None:
                     # The planned measure is, by its exact name, an approved concept
@@ -1789,3 +1821,24 @@ def _semantic_trace(
         ),
     }
     return payload
+
+
+def _terminal_code(outcome: ToolOutcome) -> str:
+    """The outcome code of one governed business question."""
+    from app.modules.agents.context_scope import TERMINAL_CODES
+
+    if outcome.error_class in TERMINAL_CODES:
+        return str(outcome.error_class)
+    mapped = {
+        "ONTOLOGY_UNAVAILABLE": "CONTEXT_UNAVAILABLE",
+        "CATALOG_UNSUPPORTED": "CLARIFICATION_REQUIRED",
+        "VIEW_CHOICE_REQUIRED": "CLARIFICATION_REQUIRED",
+        "OFFICIAL_VIEW_REQUIRED": "CLARIFICATION_REQUIRED",
+        "OUTSIDE_DATA_WINDOW": "NO_ROWS",
+    }.get(str(outcome.error_class))
+    if mapped:
+        return mapped
+    if outcome.ok:
+        rows = (outcome.data or {}).get("row_count") if isinstance(outcome.data, dict) else None
+        return "NO_ROWS" if rows == 0 else "EXECUTED"
+    return "EXECUTION_FAILED"

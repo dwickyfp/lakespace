@@ -8,7 +8,7 @@ from itertools import count
 from fastapi import HTTPException
 
 from app.modules.intelligence.contracts import fingerprint
-from app.modules.ontology.contracts import OntologyRecord
+from app.modules.ontology.contracts import OntologyRecord, ontology_of
 from app.modules.ontology.repository import _UNCHANGED
 from app.modules.ontology.representations import PublishedView
 from tests.benchmark.news import warehouse
@@ -58,11 +58,12 @@ class FakeRepository:
     async def history(self, kind, record_id, model, *, actor=None):
         return [copy.deepcopy(item) for item in reversed(self._records(kind, record_id))]
 
-    async def current(self, kind, model, *, actor=None):
+    async def current(self, kind, model, *, actor=None, ontology_id=None):
+        self.scoped_reads = getattr(self, "scoped_reads", []) + [(kind, ontology_id)]
         return [
             copy.deepcopy(records[-1])
             for _, records in sorted(self.rows.get(kind, {}).items())
-            if records
+            if records and (ontology_id is None or ontology_of(records[-1]) == ontology_id)
         ]
 
     async def latest_many(self, kind, record_ids, model, *, actor=None):
@@ -73,11 +74,16 @@ class FakeRepository:
                 found[record_id] = record
         return found
 
-    async def current_matching(self, kind, model, field, value, *, limit=200, actor=None):
+    async def current_matching(
+        self, kind, model, field, value, *, limit=200, actor=None, ontology_id=None,
+    ):
         return [
-            item for item in await self.current(kind, model)
+            item for item in await self.current(kind, model, ontology_id=ontology_id)
             if str(getattr(item, field)) == value
         ][:limit]
+
+    async def lock_ontology(self, ontology_id):
+        self.locks = getattr(self, "locks", []) + [ontology_id]
 
     async def save(self, kind, record, *, expected_revision=0, actor=None):
         records = self._records(kind, record.id)

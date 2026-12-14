@@ -9,6 +9,7 @@ import {
   type ConceptList,
   type DerivedItem,
   type Domain,
+  type Ontology,
   type OntologyMetrics,
   type Proposal,
   type ReleaseSummary,
@@ -119,7 +120,16 @@ function mount(node: React.ReactNode) {
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>)
 }
 
+function legacyOntology(canRelease: boolean): Ontology {
+  return {
+    id: 'ont_legacy', revision: 1, slug: 'legacy', label: 'Legacy ontology', description: '',
+    status: 'ACTIVE', legacy: true, steward_roles: ['ACCOUNTADMIN'], reader_roles: [],
+    can_release: canRelease, updated_at: '2026-11-06T00:00:00Z',
+  }
+}
+
 beforeEach(() => {
+  vi.spyOn(ontologyApi, 'ontologies').mockResolvedValue([legacyOntology(false)])
   vi.spyOn(ontologyApi, 'domains').mockResolvedValue([finance])
   vi.spyOn(semanticViewsApi, 'list').mockResolvedValue([])
 })
@@ -275,6 +285,7 @@ it('lets a steward approve a proposal and keeps the submitter from reviewing', a
 
 it('publishes a prepared release and refuses one prepared before the current release', async () => {
   signIn('lakespace_admin', 'ACCOUNTADMIN')
+  vi.spyOn(ontologyApi, 'ontologies').mockResolvedValue([legacyOntology(true)])
   vi.spyOn(ontologyApi, 'currentRelease').mockResolvedValue({
     release: release(),
     previous_release_id: null,
@@ -296,7 +307,12 @@ it('publishes a prepared release and refuses one prepared before the current rel
     .element(screen.getByText('Another release was published after this one was prepared', { exact: false }))
     .toBeVisible()
   await publishButtons.nth(0).click()
-  await expect.poll(() => publish.mock.calls[0]?.[0]).toBe('ont_rel_0003')
+  await expect.poll(() => publish.mock.calls[0]?.[1]).toBe('ont_rel_0003')
+  expect(publish.mock.calls[0][0]).toBe('ont_legacy')
+  expect(publish.mock.calls[0][2]).toEqual({
+    operation_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    expected_base_release_id: 'ont_rel_0001',
+  })
 })
 
 it('shows releases read-only to a non-administrator', async () => {
@@ -323,6 +339,7 @@ it('creates a domain with steward and reader roles', async () => {
   await screen.getByRole('button', { name: 'Save' }).click()
   await expect.poll(() => create.mock.calls.length).toBe(1)
   expect(create.mock.calls[0][0]).toEqual({
+    ontology_id: 'ont_legacy',
     name: 'Sales',
     parent_id: null,
     description: '',
@@ -352,11 +369,11 @@ it('explains why there is nothing to draft from when no view is published', asyn
   vi.spyOn(semanticViewsApi, 'list').mockResolvedValue([])
   const screen = await mount(<ConceptsTab />)
 
-  await screen.getByRole('button', { name: 'Draft from a Semantic View' }).click()
+  await screen.getByRole('button', { name: 'Draft from Semantic Views' }).click()
   await expect
     .element(screen.getByText('No published Semantic View is available to your role', { exact: false }))
     .toBeVisible()
-  await expect.element(screen.getByRole('button', { name: 'Draft concepts' })).toBeDisabled()
+  await expect.element(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
 })
 
 function derived(overrides: Partial<DerivedItem>): DerivedItem {

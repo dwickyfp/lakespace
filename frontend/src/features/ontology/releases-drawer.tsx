@@ -6,8 +6,8 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { StatusBadge } from '@/components/ui/status-badge'
 import { IconTile } from '@/features/intelligence/lake-kit'
 import { cn } from '@/lib/utils'
-import { ontologyApi, type ReleaseSummary } from './api'
-import { useOntologyKey } from './model'
+import { LEGACY_ONTOLOGY, ontologyApi, operationId, type ReleaseSummary } from './api'
+import { publishError, useCanRelease, useOntologyId, useOntologyKey, useSelectedOntology } from './model'
 
 const day = (value: string | null) =>
   value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: '2-digit' }) : ''
@@ -26,43 +26,61 @@ function summary(release: ReleaseSummary): string {
  */
 export function ReleasesDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient()
+  const ontologyId = useOntologyId()
+  const ontology = useSelectedOntology()
+  const legacy = ontologyId === LEGACY_ONTOLOGY
+  // The draft summary is drawn from the legacy graph; other ontologies prepare from their working state.
   const draft = useQuery({
     queryKey: useOntologyKey('release-draft'),
     queryFn: ontologyApi.releaseDraft,
-    enabled: open,
+    enabled: open && legacy,
     retry: false,
   })
-  const releases = useQuery({ queryKey: useOntologyKey('releases'), queryFn: ontologyApi.releases, enabled: open })
-  const current = useQuery({ queryKey: useOntologyKey('release-current'), queryFn: ontologyApi.currentRelease, enabled: open })
+  const releases = useQuery({
+    queryKey: useOntologyKey('releases', ontologyId),
+    queryFn: () => ontologyApi.releases(ontologyId),
+    enabled: open,
+  })
+  const current = useQuery({
+    queryKey: useOntologyKey('releases', ontologyId, 'current'),
+    queryFn: () => ontologyApi.currentRelease(ontologyId),
+    enabled: open,
+  })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['ontology'] })
-  const next = draft.data
-  // The server decides who publishes and rolls back (administrators).
-  const admin = next?.can_publish ?? false
+  const next = legacy ? draft.data : undefined
+  // The server decides who publishes and rolls back: ACCOUNTADMIN, or a steward of a non-legacy ontology.
+  const canRelease = useCanRelease()
+  const admin = legacy ? Boolean(next?.can_publish) : canRelease
+  const liveId = current.data?.release?.id ?? null
   const publish = useMutation({
     mutationFn: async () => {
-      const prepared = await ontologyApi.prepareRelease(`Release v${next?.sequence ?? ''}`.trim())
+      const prepared = await ontologyApi.prepareRelease(ontologyId, next ? `Release v${next.sequence}` : '')
       if (prepared.status === 'BLOCKED') throw new Error(prepared.issues?.[0] ?? 'The release has blocking issues')
-      return ontologyApi.publishRelease(prepared.id)
+      return ontologyApi.publishRelease(ontologyId, prepared.id, {
+        operation_id: operationId(),
+        expected_base_release_id: liveId,
+      })
     },
     onSuccess: (release) => { toast.success(`v${release.sequence} is live`); void refresh() },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(publishError(error)),
   })
   const rollback = useMutation({
-    mutationFn: (release: ReleaseSummary) => ontologyApi.rollback(release.id, `Roll back to v${release.sequence}`),
+    mutationFn: (release: ReleaseSummary) =>
+      ontologyApi.rollback(ontologyId, release.id, `Roll back to v${release.sequence}`),
     onSuccess: (_moved, release) => { toast.success(`v${release.sequence} is live again`); void refresh() },
     onError: (error: Error) => toast.error(error.message),
   })
-  const liveId = current.data?.release?.id ?? null
   const published = (releases.data ?? []).filter((release) => release.status === 'PUBLISHED')
     .sort((a, b) => b.sequence - a.sequence)
   const pending = next && next.changes.length > 0
+  const ready = legacy ? Boolean(pending && next?.checks.passed) : true
 
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent side='right' className='sm:max-w-[460px]'>
       <SheetHeader className='flex-row items-center justify-start gap-2.5'>
         <IconTile icon={GitBranch} tone='lake' />
         <div className='flex min-w-0 flex-col'>
-          <SheetDescription>Business Ontology</SheetDescription>
+          <SheetDescription>{ontology?.label ?? 'Business Ontology'}</SheetDescription>
           <SheetTitle>Releases</SheetTitle>
         </div>
       </SheetHeader>
@@ -85,7 +103,8 @@ export function ReleasesDrawer({ open, onOpenChange }: { open: boolean; onOpenCh
                 : [...next.checks.issues, ...next.checks.unbound.map((name) => `${name} has no bound metric`)][0]}
             </span>
           </p>
-        </section> : next ? <p className='type-caption text-muted-foreground'>Nothing new since the live release.</p> : null}
+        </section> : next ? <p className='type-caption text-muted-foreground'>Nothing new since the live release.</p>
+          : !legacy ? <p className='type-caption text-muted-foreground'>Publishing freezes the approved definitions of this ontology as its next release.</p> : null}
 
         <h3 className='flex h-[18px] items-center type-title-section text-foreground'>Published</h3>
         {published.length ? <ul aria-label='History' className='overflow-hidden rounded-xl border border-border'>
@@ -102,8 +121,8 @@ export function ReleasesDrawer({ open, onOpenChange }: { open: boolean; onOpenCh
       </div>
       <SheetFooter className='justify-between'>
         <span className='type-caption text-muted-foreground'>Agents and Astro read the live release</span>
-        {next ? <Button className={cn(!admin && 'hidden')} disabled={!admin || !pending || !next.checks.passed || publish.isPending}
-          onClick={() => publish.mutate()}>Publish v{next.sequence}</Button> : null}
+        {next || !legacy ? <Button className={cn(!admin && 'hidden')} disabled={!admin || !ready || publish.isPending}
+          onClick={() => publish.mutate()}>{next ? `Publish v${next.sequence}` : 'Publish a release'}</Button> : null}
       </SheetFooter>
     </SheetContent>
   </Sheet>

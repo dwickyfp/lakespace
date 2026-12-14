@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from app.common import roles
 from app.common.audit import write_audit_log
 from app.core.metadata_scope import MetadataScope, acting_as, actor_for, metadata_transaction
-from app.modules.ontology.contracts import Actor, Domain
+from app.modules.ontology.contracts import LEGACY_ONTOLOGY, Actor, Domain, Ontology
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -91,6 +91,38 @@ def stewards_path(domain: Domain | None, domains: dict[str, Domain], user: dict)
 
 def stewards_any(domains: dict[str, Domain], user: dict) -> bool:
     return is_admin(user) or any(stewards(item, user) for item in domains.values())
+
+
+def can_read_ontology(ontology: Ontology | None, user: dict) -> bool:
+    """Whether the active role may see an ontology and anything in it.
+
+    An ontology with no reader roles is open to every role, as a domain with
+    no visibility roles is; its steward roles always read it. Domain
+    visibility still applies inside it. ``ont_legacy`` before it is
+    registered has no record and is open.
+    """
+    if ontology is None:
+        return False
+    if is_admin(user):
+        return True
+    if ontology.status != "ACTIVE":
+        return False
+    role = active_role(user)
+    return not ontology.reader_roles or role in ontology.reader_roles or (
+        role in ontology.steward_roles
+    )
+
+
+def releases_ontology(ontology: Ontology | None, user: dict) -> bool:
+    """Whether the active role may prepare, publish and roll back its releases:
+    ACCOUNTADMIN, or a steward role of an active ontology other than
+    ``ont_legacy`` (which stays ACCOUNTADMIN only)."""
+    if is_admin(user):
+        return True
+    return (
+        ontology is not None and ontology.id != LEGACY_ONTOLOGY
+        and ontology.status == "ACTIVE" and active_role(user) in ontology.steward_roles
+    )
 
 
 #: Classifications a model may read for anyone, and for stewards only.

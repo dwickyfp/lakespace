@@ -49,6 +49,112 @@ def _agent_views(context) -> set[str] | None:
     return set(_context_ids(context))
 
 
+def _explicit_scope(context):
+    """The run's explicit scope, or ``None`` for a legacy run."""
+    scope = getattr(context, "context_scope", None)
+    return scope if scope is not None and scope.explicit else None
+
+
+async def _resolve_scoped(text: str, context, scope) -> ToolOutcome:
+    from fastapi.encoders import jsonable_encoder
+
+    from app.modules.agents.context_scope import choice_id
+    from app.modules.ontology.resolver import resolve_in_scope
+
+    user = {**context.user, "active_role": scope.active_role}
+    resolution = await resolve_in_scope(text, user, scope.pins, scope.view_ids)
+    thread = getattr(context, "thread_id", None)
+    ambiguities = []
+    for item in resolution.ambiguities:
+        options = []
+        for candidate in item.candidates:
+            identifier = choice_id(scope, thread, item.term, candidate["id"])
+            scope.choices[identifier] = {"term": item.term, "concept_id": candidate["id"]}
+            options.append({**candidate, "choice_id": identifier})
+        ambiguities.append({
+            "term": item.term, "candidates": options,
+            "question": "Which definition is meant: "
+            + " or ".join(option["qualified_name"] for option in options) + "?",
+        })
+    data = jsonable_encoder({
+        "status": resolution.status,
+        "scope_hash": scope.scope_hash,
+        "concepts": [
+            {**concept, "representations": [
+                {"id": item.id, "semantic_view": item.semantic.view_id,
+                 "version": item.semantic.version, "metric": item.metric,
+                 "purpose": item.purpose}
+                for item in resolution.bindings.get(concept["id"], [])
+            ]}
+            for concept in resolution.concepts
+        ],
+        "ambiguities": ambiguities,
+    })
+    summary = {
+        "none": "The text names no approved business concept in this agent's ontologies.",
+        "resolved": f"{len(resolution.concepts)} approved concept(s) found.",
+        "ambiguous": "A term has several approved definitions; ask which one is meant.",
+    }[resolution.status]
+    if not scope.pins:
+        summary = "This agent answers from its Semantic Views; no business ontology is pinned."
+    return ToolOutcome(ok=True, summary=summary, data=data, evidence={
+        "source": "business_ontology", "scope_hash": scope.scope_hash,
+        "releases": sorted({pin.release_id for pin in scope.pins}),
+    })
+
+
+async def _explain_scoped(body, context, scope) -> ToolOutcome:
+    """One concept from the pinned releases only; a name in two is ambiguous."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.modules.ontology.service import ontology_service
+
+    user = {**context.user, "active_role": scope.active_role}
+    found = []
+    for pin in scope.pins:
+        try:
+            concept = await ontology_service.find(body.concept, user, release_id=pin.release_id)
+        except HTTPException:
+            continue
+        found.append((pin, concept))
+    if not found:
+        return ToolOutcome(ok=False, summary="", error="Concept not found in this agent's "
+                           "business ontologies.")
+    if len(found) > 1:
+        return ToolOutcome(ok=False, summary="", error=(
+            "That name is defined in more than one of this agent's ontologies: "
+            + ", ".join(pin.label for pin, _ in found) + ". Name the ontology."
+        ), error_class="CLARIFICATION_REQUIRED", recoverable=True)
+    pin, concept = found[0]
+    detail = await ontology_service.get_concept(
+        concept["id"], user, release_id=pin.release_id, include_history=False,
+    )
+    bindings = await ontology_service.representations(
+        concept["id"], user, release_id=pin.release_id,
+    )
+    related = (
+        await ontology_service.related(concept["id"], user, release_id=pin.release_id)
+        if body.include_related else None
+    )
+    views = set(scope.view_ids)
+    result = {
+        "ontology_id": pin.ontology_id,
+        "release_id": pin.release_id,
+        "concept": detail["concept"],
+        "representations": [
+            item for item in bindings["representations"] if item["semantic"]["view_id"] in views
+        ],
+        "related": await _model_related(related, concept["id"], user),
+    }
+    return ToolOutcome(
+        ok=True,
+        summary=f"Official definition of {detail['concept']['qualified_name']}.",
+        data=jsonable_encoder(result),
+        evidence={"source": "business_ontology", "release_id": pin.release_id,
+                  "scope_hash": scope.scope_hash},
+    )
+
+
 def _failure(exc: Exception) -> ToolOutcome:
     return ToolOutcome(ok=False, summary="", error=str(getattr(exc, "detail", exc)))
 
@@ -74,6 +180,13 @@ class OntologyResolveTool:
     async def run(self, invocation, context):
         from app.modules.ontology.resolver import concept_resolver
 
+        scope = _explicit_scope(context)
+        if scope is not None:
+            try:
+                body = ResolveRequest.model_validate(invocation.arguments)
+                return await _resolve_scoped(body.text, context, scope)
+            except (HTTPException, ValueError, ValidationError, LookupError) as exc:
+                return _failure(exc)
         try:
             body = ResolveRequest.model_validate(invocation.arguments)
             # A term means what it means in this agent's business (its views).
@@ -126,6 +239,14 @@ class OntologyExplainTool:
     async def run(self, invocation, context):
         from app.modules.ontology.service import ontology_service
 
+        scope = _explicit_scope(context)
+        if scope is not None:
+            try:
+                return await _explain_scoped(
+                    ExplainRequest.model_validate(invocation.arguments), context, scope,
+                )
+            except (HTTPException, ValueError, ValidationError) as exc:
+                return _failure(exc)
         try:
             body = ExplainRequest.model_validate(invocation.arguments)
             release_id = _release(context)

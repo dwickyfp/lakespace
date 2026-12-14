@@ -12,14 +12,16 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { LoadingOverlay } from '@/components/ui/loading-overlay'
 import { PageHeader } from '@/components/ui/page-header'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { StatusBadge } from '@/components/ui/status-badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ontologyApi } from './api'
+import { LEGACY_ONTOLOGY, ontologyApi } from './api'
 import { ChecksTab } from './checks-tab'
 import { ConceptsTab } from './concepts-tab'
 import { DerivedTab } from './derived-tab'
 import { DomainsTab } from './domains-tab'
 import { EvaluationTab } from './evaluation-tab'
-import { useOntologyKey } from './model'
+import { SelectedOntologyProvider, useOntologies, useOntologyKey } from './model'
 import { Segmented } from '@/features/native-dataviz/lake-kit'
 import { OverviewTab } from './overview-tab'
 import { ProposalsTab } from './proposals-tab'
@@ -36,32 +38,84 @@ const ONTOLOGY_TABS = [
 
 export type OntologyTab = (typeof ONTOLOGY_TABS)[number]
 
+/** Tabs drawn from the legacy ontology only (its graph, metrics, derived layer and evaluation). */
+const LEGACY_ONLY_TABS: readonly OntologyTab[] = ['overview', 'derived', 'checks', 'evaluation']
+
 const route = getRouteApi('/_authenticated/business-ontology')
 
 /** The routed page: the open tab is kept in the URL. */
 export function BusinessOntologyPage() {
-  const { tab } = route.useSearch()
+  const { tab, ontology } = route.useSearch()
   const navigate = route.useNavigate()
   return (
     <BusinessOntology
       tab={tab}
+      ontologyId={ontology}
       onTabChange={(next) =>
-        navigate({ search: { tab: next === 'overview' ? undefined : next }, replace: true })
+        navigate({
+          search: (prev) => ({ ...prev, tab: next === 'overview' ? undefined : next }),
+          replace: true,
+        })
+      }
+      onOntologyChange={(next) =>
+        navigate({
+          search: (prev) => ({ ...prev, ontology: next === LEGACY_ONTOLOGY ? undefined : next }),
+          replace: true,
+        })
       }
     />
   )
 }
 
+/**
+ * The ontology selector of the page header. The list holds only ontologies the
+ * active role may read; the legacy one is always first.
+ */
+function OntologySelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const ontologies = useOntologies()
+  const items = ontologies.data ?? []
+  // Before the list loads, or for an id the role cannot read, the trigger still names the choice.
+  const known = items.some((item) => item.id === value)
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger aria-label='Ontology' className='w-48'>
+        <SelectValue placeholder='Ontology' />
+      </SelectTrigger>
+      <SelectContent>
+        {known ? null : <SelectItem value={value}>{value === LEGACY_ONTOLOGY ? 'Legacy ontology' : value}</SelectItem>}
+        {items.map((item) => (
+          <SelectItem key={item.id} value={item.id}>
+            {item.status === 'ARCHIVED' ? `${item.label} (archived)` : item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 export function BusinessOntology({
   tab: initial = 'overview',
+  ontologyId: initialOntology = LEGACY_ONTOLOGY,
   onTabChange,
+  onOntologyChange,
 }: {
   tab?: OntologyTab
+  ontologyId?: string
   onTabChange?: (tab: OntologyTab) => void
+  onOntologyChange?: (ontologyId: string) => void
 }) {
-  const [tab, setTab] = useState<OntologyTab>(initial)
+  const [ontologyId, setOntologyId] = useState(initialOntology)
+  const legacy = ontologyId === LEGACY_ONTOLOGY
+  const [tab, setTab] = useState<OntologyTab>(
+    legacy || !LEGACY_ONLY_TABS.includes(initial) ? initial : 'concepts'
+  )
+  const ontologies = useOntologies()
+  const ontology = ontologies.data?.find((item) => item.id === ontologyId)
+  const archived = ontology?.status === 'ARCHIVED'
   // The canvas is the page (frame 16); List keeps the governance tabs.
-  const [view, setView] = useState<CanvasView>(initial === 'overview' ? 'graph' : 'list')
+  const [canvasView, setView] = useState<CanvasView>(initial === 'overview' ? 'graph' : 'list')
+  // The canvas draws the legacy ontology only; any other one opens in List.
+  const view: CanvasView = legacy ? canvasView : 'list'
   const [proposing, setProposing] = useState(false)
   const [releasesOpen, setReleasesOpen] = useState(false)
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -83,11 +137,19 @@ export function BusinessOntology({
     setTab(value as OntologyTab)
     onTabChange?.(value as OntologyTab)
   }
+  const chooseOntology = (next: string) => {
+    if (next === ontologyId) return
+    setOntologyId(next)
+    setFocusId(null)
+    // Another ontology opens on its concepts: the overview, canvas and checks describe the legacy one.
+    if (next !== LEGACY_ONTOLOGY && LEGACY_ONLY_TABS.includes(tab)) change('concepts')
+    onOntologyChange?.(next)
+  }
   useAstroSurface({
     id: 'business_ontology',
     route: '/business-ontology',
     title: 'Business Ontology',
-    context: () => ({ view: { activeTab: view === 'graph' ? 'graph' : tab, focus: focus?.label ?? null, filters: { proposalsInReview: inReview } } }),
+    context: () => ({ view: { activeTab: view === 'graph' ? 'graph' : tab, focus: focus?.label ?? null, filters: { ontology: ontology?.label ?? ontologyId, proposalsInReview: inReview } } }),
     capabilities: [
       defineAstroCapability({
         name: 'tab.open', risk: 'safe',
@@ -119,17 +181,21 @@ export function BusinessOntology({
     <PageHeader
       className='shrink-0 px-5 pt-4 pb-3.5'
       title='Business Ontology'
+      badge={archived ? <StatusBadge tone='neutral'>Archived</StatusBadge> : null}
       description='What the business means by each term, how terms relate, and which data stands for them.'
       actions={
         <>
+          <OntologySelect value={ontologyId} onChange={chooseOntology} />
           <Button variant='outline' onClick={() => setReleasesOpen(true)}>
             <GitBranch />
             Releases
           </Button>
-          <Button onClick={() => setProposing(true)}>
-            <Plus />
-            New concept
-          </Button>
+          {legacy ? (
+            <Button onClick={() => setProposing(true)}>
+              <Plus />
+              New concept
+            </Button>
+          ) : null}
         </>
       }
     />
@@ -139,22 +205,24 @@ export function BusinessOntology({
     <Tabs value={tab} onValueChange={change} className='flex min-h-0 flex-1 flex-col gap-0'>
       <div className='flex shrink-0 items-center gap-3 pe-5'>
         <TabsList className='h-8 min-w-0 flex-1 justify-start gap-[18px] overflow-x-auto px-5 [scrollbar-width:none] [&>[role=tab]]:flex-none'>
-          <TabsTrigger value='overview'>Overview</TabsTrigger>
+          {legacy ? <TabsTrigger value='overview'>Overview</TabsTrigger> : null}
           <TabsTrigger value='concepts'>Concepts</TabsTrigger>
-          <TabsTrigger value='derived'>Derived</TabsTrigger>
-          <TabsTrigger value='checks'>Checks</TabsTrigger>
+          {legacy ? <TabsTrigger value='derived'>Derived</TabsTrigger> : null}
+          {legacy ? <TabsTrigger value='checks'>Checks</TabsTrigger> : null}
           <TabsTrigger value='proposals'>
             Proposals
             {inReview ? (
               <span className='type-caption text-muted-foreground tabular-nums'>{inReview}</span>
             ) : null}
           </TabsTrigger>
-          <TabsTrigger value='evaluation'>Evaluation</TabsTrigger>
+          {legacy ? <TabsTrigger value='evaluation'>Evaluation</TabsTrigger> : null}
           <TabsTrigger value='releases'>Releases</TabsTrigger>
           <TabsTrigger value='domains'>Domains</TabsTrigger>
         </TabsList>
-        <Segmented<CanvasView> label='View' role='tablist' value={view} onChange={setView}
-          items={[{ value: 'graph', label: 'Graph' }, { value: 'list', label: 'List' }]} />
+        {legacy ? (
+          <Segmented<CanvasView> label='View' role='tablist' value={view} onChange={setView}
+            items={[{ value: 'graph', label: 'Graph' }, { value: 'list', label: 'List' }]} />
+        ) : null}
       </div>
       <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-border px-5 pt-4 pb-5'>
         <TabsContent value='overview'>
@@ -203,7 +271,7 @@ export function BusinessOntology({
   )
 
   return (
-    <>
+    <SelectedOntologyProvider value={ontologyId}>
       <Header fixed />
       <Main fixed fluid className='p-0'>
         <div className='flex min-h-0 flex-1 flex-col lg:flex-row'>
@@ -221,6 +289,6 @@ export function BusinessOntology({
         <ReleasesDrawer open={releasesOpen} onOpenChange={setReleasesOpen} />
         {focus ? <RelationDialog source={focus} open={relating} onOpenChange={setRelating} /> : null}
       </Main>
-    </>
+    </SelectedOntologyProvider>
   )
 }

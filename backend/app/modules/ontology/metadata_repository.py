@@ -33,7 +33,7 @@ from app.core.metadata_db import MetadataConflict, MetadataPermissionDenied
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.intelligence.contracts import fingerprint, utc_now
 from app.modules.ontology.contracts import OntologyRecord
-from app.modules.ontology.schema import ONTOLOGY_TABLES
+from app.modules.ontology.schema import ONTOLOGY_SCOPED, ONTOLOGY_TABLES
 
 R = TypeVar("R", bound=OntologyRecord)
 
@@ -65,6 +65,15 @@ def _table(kind: str) -> str:
         return "lakespace_meta." + TABLES[kind]
     except KeyError:
         raise ValueError("Unknown ontology kind") from None
+
+
+def _scope(kind: str, ontology_id: str | None) -> tuple[str, tuple[Any, ...]]:
+    """The stored-column condition that keeps one ontology's rows, if asked."""
+    if ontology_id is None:
+        return "", ()
+    if kind not in ONTOLOGY_SCOPED:
+        raise ValueError("This ontology kind is not scoped by ontology")
+    return " AND r.ontology_id=%s", (ontology_id,)
 
 
 def _branched(rows: list[dict[str, Any]]) -> None:
@@ -152,14 +161,21 @@ class OntologyMetadataRepository:
         )
         return [model.model_validate(row["payload"]) for row in rows]
 
-    async def current(self, kind: str, model: type[R]) -> list[R]:
-        """The newest revision of every record of one kind."""
+    async def current(
+        self, kind: str, model: type[R], *, ontology_id: str | None = None,
+    ) -> list[R]:
+        """The newest revision of every record of one kind, of one ontology if named.
+
+        The ontology is selected on the stored ``ontology_id`` column, so the
+        rows of other ontologies are never fetched.
+        """
         await self._bound()
+        scope, scope_params = _scope(kind, ontology_id)
         rows = await self._rows(
             f"SELECT r.payload,h.branches FROM lakespace_meta.config_ontology_heads h "
             f"JOIN {_table(kind)} r ON r.id=h.id AND r.revision=h.revision "
-            "WHERE h.kind=%s ORDER BY h.id,r.operation_id LIMIT %s",
-            (TABLES[kind], MAX_CURRENT + 1),
+            f"WHERE h.kind=%s{scope} ORDER BY h.id,r.operation_id LIMIT %s",
+            (TABLES[kind], *scope_params, MAX_CURRENT + 1),
         )
         if len(rows) > MAX_CURRENT:
             raise OntologyReadBoundExceeded("The ontology exceeds its read bound")
@@ -168,11 +184,13 @@ class OntologyMetadataRepository:
 
     async def current_matching(
         self, kind: str, model: type[R], field: str, value: str, *, limit: int = 200,
+        ontology_id: str | None = None,
     ) -> list[R]:
         """The newest revision of every record whose top-level ``field`` equals ``value``."""
         await self._bound()
         if not field.isidentifier():
             raise ValueError("Unsupported field")
+        scope, scope_params = _scope(kind, ontology_id)
         if kind == "eval_results" and field == "run_id":
             # The stored run_id column is indexed (config_ontology_eval_results_run).
             query = (
@@ -187,9 +205,10 @@ class OntologyMetadataRepository:
             query = (
                 f"SELECT r.payload,h.branches FROM lakespace_meta.config_ontology_heads h "
                 f"JOIN {_table(kind)} r ON r.id=h.id AND r.revision=h.revision "
-                "WHERE h.kind=%s AND r.payload->>%s=%s ORDER BY h.id,r.operation_id LIMIT %s"
+                f"WHERE h.kind=%s{scope} AND r.payload->>%s=%s "
+                "ORDER BY h.id,r.operation_id LIMIT %s"
             )
-            params = (TABLES[kind], field, value, limit + 1)
+            params = (TABLES[kind], *scope_params, field, value, limit + 1)
         rows = await self._rows(query, params)
         if len(rows) > limit:
             raise OntologyReadBoundExceeded("Too many matching records")
@@ -205,6 +224,15 @@ class OntologyMetadataRepository:
         return await self._rows(
             "SELECT id,revision,branches FROM lakespace_meta.config_ontology_heads "
             "WHERE kind=%s AND branches>1 ORDER BY id", (TABLES[kind],),
+        )
+
+    async def lock_ontology(self, ontology_id: str) -> None:
+        """Serialize publish and rollback of one ontology until this
+        transaction ends; other ontologies are not blocked."""
+        await self._bound()
+        await self.connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("lakespace.ontology_release:" + ontology_id,),
         )
 
     # ── Writes ────────────────────────────────────────────────────────────

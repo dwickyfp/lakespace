@@ -53,7 +53,22 @@ async def load_authorized_models(context: Any) -> list[dict[str, Any]]:
     from app.modules.intelligence.semantic_views import semantic_view_service
 
     ids = _context_ids(context)
-    if ids:
+    context_scope = getattr(context, "context_scope", None)
+    if context_scope is not None and context_scope.explicit:
+        # An explicit agent reads exactly its pinned view versions, checked
+        # against their frozen fingerprints, never a view's active version.
+        from fastapi import HTTPException
+
+        records = []
+        for ref in context_scope.effective_view_refs:
+            try:
+                records.append(await semantic_view_service.get_version_for_agent(
+                    ref.view_id, ref.version, ref.fingerprint, user,
+                    agent_id=getattr(context, "agent_id", None),
+                ))
+            except HTTPException:
+                continue  # unauthorized or drifted: its concepts become unbound
+    elif ids:
         records = []
         for view_id in ids:
             manifest = getattr(context, "release_manifest", None)

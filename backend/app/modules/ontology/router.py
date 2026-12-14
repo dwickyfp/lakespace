@@ -11,8 +11,14 @@ from app.core.deps import get_current_user
 from app.core.metadata_scope import declare_actor
 from app.modules.intelligence.contracts import Contract
 from app.modules.ontology import access
-from app.modules.ontology.bootstrap import BootstrapRequest, bootstrap
-from app.modules.ontology.contracts import Actor, Proposal, Release
+from app.modules.ontology.bootstrap import BootstrapPreview, BootstrapRequest, bootstrap, diff
+from app.modules.ontology.contracts import (
+    LEGACY_ONTOLOGY,
+    ONTOLOGY_ID,
+    Actor,
+    Proposal,
+    Release,
+)
 from app.modules.ontology.derived import compile_view, visible_layer
 from app.modules.ontology.enrichment import EnrichRequest, enrich
 from app.modules.ontology.evaluation.service import (
@@ -27,7 +33,13 @@ from app.modules.ontology.graph import ontology_graph
 from app.modules.ontology.learning import LearnRequest
 from app.modules.ontology.osi import OsiImport
 from app.modules.ontology.promotion import PromotionRequest, propose_from_derived
-from app.modules.ontology.releases import AliasMove, ReleasePrepare, release_service
+from app.modules.ontology.registry import OntologyCreate, OntologyUpdate, ontology_registry
+from app.modules.ontology.releases import (
+    AliasMove,
+    ReleasePrepare,
+    ReleasePublish,
+    release_service,
+)
 from app.modules.ontology.service import DomainCreate, DomainUpdate, Scope, ontology_service
 from app.modules.ontology.stewardship import ProposalCreate, ReviewRequest, stewardship_service
 
@@ -45,17 +57,21 @@ async def _metadata_actor(user: CurrentUser) -> None:
 
 router = APIRouter(dependencies=[Depends(_metadata_actor)])
 ScopeQuery = Annotated[Scope, Query()]
+OntologyQuery = Annotated[str, Query(pattern=ONTOLOGY_ID.pattern)]
 
 
 def _proposal(proposal: Proposal) -> dict:
     return proposal.model_dump(mode="json", exclude={"request_digest"})
 
 
-def _release(release: Release, user: dict) -> dict:
-    """Member ids are visible to administrators only; others see counts."""
-    summary = release.model_dump(mode="json", exclude={"members"})
+def _release(release: Release, user: dict, *, releaser: bool = False) -> dict:
+    """Member ids are visible to those who release it; others see counts."""
+    summary = release.model_dump(
+        mode="json", exclude={"members", "publish_operation_id", "publish_digest"},
+    )
+    summary["ontology_id"] = release.ontology_id or LEGACY_ONTOLOGY
     summary["member_counts"] = dict(Counter(member.kind for member in release.members))
-    if access.is_admin(user):
+    if releaser or access.is_admin(user):
         summary["members"] = [member.model_dump() for member in release.members]
     else:
         summary.pop("issues", None)
@@ -89,9 +105,82 @@ async def release_draft(user: CurrentUser):
     return await ontology_graph.draft(user)
 
 
+@router.get("/ontologies")
+async def list_ontologies(user: CurrentUser):
+    """The ontologies the active role may read; ``ont_legacy`` first."""
+    return await ontology_registry.list(user)
+
+
+@router.post("/ontologies", status_code=201)
+async def create_ontology(body: OntologyCreate, user: CurrentUser):
+    return await ontology_registry.create(body, user)
+
+
+@router.put("/ontologies/{ontology_id}")
+async def update_ontology(ontology_id: str, body: OntologyUpdate, user: CurrentUser):
+    return await ontology_registry.update(ontology_id, body, user)
+
+
+async def _releaser(ontology_id: str, user: dict) -> bool:
+    ontology = await ontology_registry.readable(ontology_id, user)
+    return access.releases_ontology(ontology, user)
+
+
+@router.get("/ontologies/{ontology_id}/releases")
+async def list_ontology_releases(ontology_id: str, user: CurrentUser):
+    releaser = await _releaser(ontology_id, user)
+    return [
+        _release(item, user, releaser=releaser)
+        for item in await release_service.list(ontology_id)
+    ]
+
+
+@router.get("/ontologies/{ontology_id}/releases/current")
+async def current_ontology_release(ontology_id: str, user: CurrentUser):
+    releaser = await _releaser(ontology_id, user)
+    alias = await release_service.alias(ontology_id)
+    if alias is None:
+        return {"release": None, "previous_release_id": None}
+    release = await release_service.get(alias.release_id, ontology_id)
+    return {
+        "release": _release(release, user, releaser=releaser),
+        "previous_release_id": alias.previous_release_id,
+        "reason": alias.reason,
+        "moved_at": alias.updated_at,
+    }
+
+
+@router.post("/ontologies/{ontology_id}/releases/prepare", status_code=201)
+async def prepare_ontology_release(ontology_id: str, body: ReleasePrepare, user: CurrentUser):
+    release = await release_service.prepare(body, user, ontology_id)
+    return _release(release, user, releaser=True)
+
+
+@router.get("/ontologies/{ontology_id}/releases/{release_id}")
+async def get_ontology_release(ontology_id: str, release_id: str, user: CurrentUser):
+    releaser = await _releaser(ontology_id, user)
+    return _release(await release_service.get(release_id, ontology_id), user, releaser=releaser)
+
+
+@router.post("/ontologies/{ontology_id}/releases/{release_id}/publish")
+async def publish_ontology_release(
+    ontology_id: str, release_id: str, body: ReleasePublish, user: CurrentUser,
+):
+    release = await release_service.publish(release_id, user, ontology_id, body)
+    return _release(release, user, releaser=True)
+
+
+@router.post("/ontologies/{ontology_id}/releases/{release_id}/rollback")
+async def rollback_ontology_release(
+    ontology_id: str, release_id: str, body: AliasMove, user: CurrentUser,
+):
+    alias = await release_service.rollback(release_id, body, user, ontology_id)
+    return {"release_id": alias.release_id, "previous_release_id": alias.previous_release_id}
+
+
 @router.get("/domains")
-async def list_domains(user: CurrentUser):
-    return await ontology_service.list_domains(user)
+async def list_domains(user: CurrentUser, ontology_id: OntologyQuery | None = None):
+    return await ontology_service.list_domains(user, ontology_id=ontology_id)
 
 
 @router.post("/domains", status_code=201)
@@ -112,10 +201,12 @@ async def list_concepts(
     q: Annotated[str | None, Query(max_length=200)] = None,
     include_deprecated: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    ontology_id: OntologyQuery = LEGACY_ONTOLOGY,
 ):
+    await ontology_registry.readable(ontology_id, user)
     return await ontology_service.list_concepts(
         user, scope=scope, domain_id=domain_id, query=q,
-        include_deprecated=include_deprecated, limit=limit,
+        include_deprecated=include_deprecated, limit=limit, ontology_id=ontology_id,
     )
 
 
@@ -356,6 +447,12 @@ async def propose_derived(body: PromotionRequest, user: CurrentUser):
     return await propose_from_derived(body, user, stewardship_service)
 
 
+@router.post("/bootstrap/preview")
+async def bootstrap_preview(body: BootstrapPreview, user: CurrentUser):
+    """What bootstrapping would propose: create, exists or collision per metric."""
+    return await diff(body.view_ids, body.domain_id, user, stewardship_service)
+
+
 @router.post("/bootstrap", status_code=201)
 async def bootstrap_proposal(body: BootstrapRequest, user: CurrentUser):
     return _proposal(await bootstrap(body, user, stewardship_service))
@@ -407,7 +504,7 @@ async def prepare_release(body: ReleasePrepare, user: CurrentUser):
 
 @router.get("/releases/{release_id}")
 async def get_release(release_id: str, user: CurrentUser):
-    return _release(await release_service.get(release_id), user)
+    return _release(await release_service.get(release_id, LEGACY_ONTOLOGY), user)
 
 
 @router.post("/releases/{release_id}/publish")

@@ -250,6 +250,11 @@ class LoopContext:
     agent_id: str | None = None
     agent_owner_name: str | None = None
     semantic_view_ids: list[str] | None = None
+    #: The run's business context (``agents.context_scope.ContextScope``):
+    #: built before the first hint, used by every ontology read of the run.
+    context_scope: Any = None
+    #: The agent the scope was built for, to build it again after a role change.
+    context_agent: dict[str, Any] | None = field(default=None, repr=False)
     #: Astro only: re-lists the Semantic Views the caller can open after a role
     #: switch inside the turn, so the new role's views (and only those) are used.
     readable_views: Callable[[LoopContext], Awaitable[list[str]]] | None = field(
