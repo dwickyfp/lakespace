@@ -1,0 +1,262 @@
+# LakeSpace performance history
+
+This page records the work done to make LakeSpace faster, in order, with what
+was measured. It keeps the history in one place, so the next change can be
+compared with the last and a dropped idea is not tried again blind.
+
+[BASELINE.md](BASELINE.md) holds the full benchmark method and the detailed
+write-up of rounds 0 to 3. This page summarizes those and records everything
+after them.
+
+**Each performance pull request adds an entry here**, newest first, in the
+form described in [How to add an entry](#how-to-add-an-entry).
+
+## How to read the numbers
+
+- The benchmark is TPC-H at scale factor 1 in CI (job `engine-tpch`, artifact
+  `tpch-sf1-gateway`). Each query runs one cold pass and 5 warm passes, one
+  statement at a time. Every answer is checked against DuckDB; a run that
+  gets a query wrong fails.
+- Each run happens on one shared GitHub runner (4 CPUs, 15.6 GiB), with the
+  catalog, the object store, the gateway and the client on that one host.
+  Runner speed varies by up to about a third between runs: the same code took
+  5.88 s in one run and 7.81 s in another. **Compare runs by ratios taken
+  within each run** (LakeSpace against StarRocks on the same Iceberg tables,
+  or against StarRocks native), not by totals across runs.
+- "Warm total" is the sum of the 22 queries' median warm times.
+- "Geomean vs native" is the geometric mean, over the 22 queries, of
+  StarRocks-native time divided by LakeSpace time. 1.0 means equal and higher
+  is faster.
+- "Cache off" is the Iceberg track with the data block cache off. "Cache on"
+  is the same track with the 512 MiB in-memory data cache.
+- Result caches are off on every engine (`USE_CACHED_RESULT = FALSE` for
+  LakeSpace). StarRocks runs on its default settings. Nothing is tuned per
+  query.
+- Single runs only. Where a run is the only one, it shows a direction, not a
+  trend.
+
+## Totals over time
+
+| Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-14 | 49334712296 (#794) | a94eb3dc9 | 6.61 s | 4.51 s | 9.74 s | 2.20 s | not measured | 0.323 / 0.470 |
+| 2026-12-14 | 49311579453 (#793) | 2986d56eb | 5.88 s | 4.40 s | 9.31 s | 2.44 s | not measured | 0.381 / 0.515 |
+| 2026-12-14 | 49305537651 (#792, slower runner) | 84ae76ea2 | 7.81 s | 5.56 s | 11.71 s | 2.91 s | 16.61 s | 0.364 / 0.504 |
+| 2026-12-14 | 49272722907 (#790 final) | 0ef00bcaf | 6.08 s | 4.53 s | 9.83 s | 2.61 s | not measured | 0.395 / 0.537 |
+| 2026-12-14 | 49246496640 (data disk tier) | e0ec43069 | see [BASELINE](BASELINE.md#data-block-disk-tier-data-cache-plan-step-3) | — | — | — | not measured | — |
+| 2026-12-14 | 49227914843 (data cache in memory) | 643b7870e | 5.91 s | 5.37 s | — | — | not measured | — |
+| 2026-12-14 | 49202369077 (phase 3) | 80eedad12 | 5.80 s | not built | ratio 0.61 | — | not measured | — |
+| 2026-12-14 | 49199900478 (phase 2) | dbc6dd868 | 6.47 s | not built | ratio 0.66 | — | not measured | — |
+| 2026-12-14 | 49197152840 (phase 1) | 4137d91df | 8.61 s | not built | ratio 0.83 | — | not measured | — |
+| 2026-12-14 | 49195060923 (phase 0) | 35ecc4a6d | 8.27 s | not built | ratio 0.90 | 2.37 s | not measured | — |
+| 2026-12-14 | 49149673830 (roadmap start) | 769228905 | 7.75 s | not built | ratio 0.93 | 1.59 s | not measured | — |
+| 2026-12-07 | 47771873869 (first signed run) | 409410457 | 16.06 s | not built | not run | not run | not run | — |
+
+"Ratio" in the StarRocks-on-Iceberg column means LakeSpace's warm total
+divided by StarRocks on Iceberg's, in the same run, as BASELINE.md recorded
+it then. Below 1.0, LakeSpace was faster.
+
+The DuckDB, StarRocks-on-Iceberg and StarRocks-native tracks exist only from
+the runs that added them. The DuckDB track exists only from #792, so runs on
+branches cut before #792 merged don't have it.
+
+## Entries
+
+### Round 7, phase A: rows skipped before decode (2026-12-14, open)
+
+The goal of phase A is for LakeSpace with its cache to be no slower than the
+same queries over local Parquet files in the same run, and for row groups to
+be skipped in Q14, Q15 and Q18. The plan's own estimate is about 4.40 s down
+to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
+
+- **A1, more scan counters**
+  ([#793](https://github.com/dwickyfp/lakespace/pull/793), second commit).
+  - Counts pages skipped by the page index, rows decoded against rows
+    returned, and uncompressed bytes. Uncompressed bytes are estimated from
+    each column chunk's compressed-to-uncompressed ratio.
+  - The TPC-H report shows them per query.
+  - Measurement only; no behaviour changes.
+- **A2, join filters filter rows in the reader**
+  ([#797](https://github.com/dwickyfp/lakespace/pull/797), on top of #794).
+  - When a scan has no static predicate, its dynamic filters are also used as
+    a row filter inside the Parquet reader, so columns of rows a join would
+    drop are not decoded.
+  - A static range predicate still keeps row filtering off; see round 2.
+  - Measurement: CI is running.
+- **A3, write layout** ([#796](https://github.com/dwickyfp/lakespace/pull/796)).
+  - A table that names no codec is written with Snappy instead of zstd.
+  - Row groups hold at most 128 Ki rows; the writer's own limit was about
+    1 Mi. Pages hold at most 20 000 rows.
+  - Existing files are not rewritten.
+  - Measurement: CI is running.
+- **A4, a query's tables load together**
+  ([#795](https://github.com/dwickyfp/lakespace/pull/795)).
+  - DataFusion's planner loads a statement's tables one after another. Now
+    all of them are loaded from the catalog at once before planning.
+  - Every load still goes to the catalog, so freshness is unchanged.
+  - The plan also proposed a snapshot cache invalidated on commit. It was set
+    aside, because tables written by other engines would be read stale until
+    the cache noticed.
+  - Measurement: CI is running.
+- **A5, a cache of decoded Arrow data**: not started.
+
+### Round 6, item 3: dynamic filters reach the Iceberg scan (2026-12-14, open)
+
+[#794](https://github.com/dwickyfp/lakespace/pull/794)
+
+- **What changed:**
+  - A hash join's build-side bounds and a TopK's running bound now reach the
+    Iceberg scan, in DataFusion's post-optimization filter pushdown.
+  - They prune row groups and pages when each file is opened.
+  - They are reported as not applied, so the join or TopK still applies them
+    and answers cannot change.
+  - The same PR fixed an older bug: a scan task with an `IN` list could fail
+    its round-trip check (`WHERE id IN (7, 1234, 250000)`). iceberg-rust keeps
+    the list in a hash set, so its order changed between runs.
+- **Measured** (run 49334712296, merge commit a94eb3dc9):
+  - Cache off: 6.61 s warm.
+  - Cache on: 4.51 s warm.
+  - StarRocks on Iceberg: 9.74 s; StarRocks native: 2.20 s.
+  - LakeSpace cache off divided by StarRocks on Iceberg: 0.679, against
+    0.632 and 0.667 for the unchanged code in runs 49311579453 and
+    49305537651. So there is no measurable gain.
+  - Q12 was 330 ms, against 216 ms and 277 ms in those runs.
+  - My unproven guess for Q12 is the cost of checking the dynamic filter as
+    each file opens.
+- **Status:** the rule is to keep an item only if it helps. This one is kept
+  open only because A2 is built on it; both are decided on A2's run.
+
+### Round 6, item 11: time per statement stage (2026-12-14, open)
+
+[#793](https://github.com/dwickyfp/lakespace/pull/793)
+
+- **What changed:**
+  - The gateway adds up each statement's time per stage in
+    `lakespace_gateway_statement_stage_micros_total{stage}`. The stages are
+    prepare (admission, parsing, authorization, catalog loads and planning),
+    handoff to the client, first batch, execute and transfer.
+  - The catalog's share is counted separately.
+  - Scans count row groups planned and skipped by statistics, by dynamic
+    filters and by the page index.
+  - The TPC-H report prints a stage table.
+- **Measured** (run 49311579453, commit 2986d56eb), over 22 statements:
+  - client time 5657 ms;
+  - prepare 558 ms, of which catalog 266 ms;
+  - execute 4997 ms;
+  - transfer under 1 ms;
+  - no row group skipped by statistics in any query.
+- **What this showed:** execution is where the time goes, and the catalog is
+  about 5% of it. TPC-H's files are not sorted on the filtered columns, so a
+  file's statistics rarely exclude anything. That is what round 7 phase A
+  works on.
+
+### TPC-H harness: DuckDB on the same Iceberg tables (2026-12-14, merged)
+
+[#792](https://github.com/dwickyfp/lakespace/pull/792), merge commit bf193fab6
+
+- **What changed:** a new track runs DuckDB 1.1.3 with its Iceberg extension
+  over the same Iceberg tables LakeSpace reads, as a second baseline.
+- **Measured** (run 49305537651, a slower runner):
+  - DuckDB on Iceberg: 16.61 s warm, geomean 0.161 vs native.
+  - LakeSpace on the same tables: 7.81 s with the cache off, 5.56 s with it on.
+
+### Read caches, exact metadata aggregates, result cache v2 (2026-12-14, merged)
+
+[#790](https://github.com/dwickyfp/lakespace/pull/790). Details are in
+[BASELINE.md](BASELINE.md#read-performance-roadmap-2026-12-14).
+
+- **Phase 0: count reads, then stop rereading.**
+  - Scan I/O counters.
+  - One metadata load per statement; one manifest pass per snapshot.
+  - 8 192-row batches with page selection; writers record page indexes.
+  - Unfiltered `LIMIT` stops at the files it needs.
+- **Phase 1: a process cache for metadata and Parquet footers.**
+  - Keyed by credential scope.
+  - Later given an encrypted disk tier (AES-256-GCM) for metadata only, which
+    survives restarts.
+  - Measured: the warm pass read no footers, but times did not move beyond
+    noise.
+- **Phase 2: DataFusion's Parquet reader for delete-free ranges.**
+  - Gives row group and page pruning, projected columns only, and merged
+    nearby reads.
+  - Measured: warm 8.61 s to 6.47 s, and every query was faster. Bytes read
+    went from 1.92 GB to 0.97 GB.
+- **Phase 3: clustering keys and a result cache shared by one principal's
+  sessions.**
+  - Neither touches TPC-H: its tables are not clustered and the result cache
+    is off.
+  - Measured: 5.80 s, within noise.
+- **Data block cache:**
+  - aligned 1 MiB blocks in memory, taken from the query memory pool;
+  - an optional encrypted disk tier;
+  - writes never fill it;
+  - age and eviction limits for deleted data.
+
+  Measured, cache on against off in one run: 5.37 s against 5.91 s in run
+  49227914843, and a geomean speedup of 1.42 in run 49246496640. In that same
+  run the disk tier at 64 MiB of memory gave a geomean speedup of 1.48.
+- **Exact `COUNT`, `MIN` and `MAX` from manifest statistics** for delete-free,
+  unfiltered scans. Not measured: no TPC-H query is a bare aggregate.
+- **Result cache v2:**
+  - keyed on each table's data snapshot;
+  - kept for an hour after last use;
+  - switched with `USE_CACHED_RESULT`.
+
+  Off in the benchmark.
+
+### First signed TPC-H run (2026-12-07)
+
+Run 47771873869, commit 409410457. All 22 queries match on Iceberg and on
+local Parquet:
+
+- Iceberg: 16.06 s warm.
+- Local Parquet: 3.44 s.
+
+This is the start of the record.
+
+## Tried and dropped, or found slower
+
+| What | Result | Source |
+|---|---|---|
+| Filtering rows inside the Parquet reader for every static predicate | Q6 1.7 times slower: a second decode pass for a predicate that keeps most rows. Now on only for a top-level equality (round 2), or for dynamic filters alone (A2) | BASELINE.md phase 2 |
+| A foyer cache for Parquet data with OpenDAL's FoyerLayer | Not used: Parquet is never cached as whole files. Blocks are cached inside `io_cache`, sealed | BASELINE.md phase 1 |
+| Checking an object's ETag before serving a cached block | Not built: the read that fills a block does not return the ETag, and an extra request per read was ruled out | BASELINE.md data cache |
+| Dynamic filters that only prune (item 3 alone) | No measurable gain; Q12 slower in one run | Run 49334712296 |
+| A metadata cache invalidated on commit (A4 as first planned) | Set aside: tables written by other engines would be read stale | #795 |
+
+## Open risks
+
+- Every number above comes from single runs on shared runners; per-query
+  times move ±10% or more between runs.
+- The defaults chosen in A3 (Snappy, 128 Ki-row groups) make files larger on
+  disk. The size difference is not measured yet.
+- Dynamic filter pushdown depends on DataFusion's filter pushdown, which
+  has an open upstream bug (apache/datafusion#25244).
+- StarRocks native is still about twice as fast as LakeSpace with its cache
+  (geomean 0.470–0.537). **LakeSpace is not yet faster than StarRocks native.**
+
+## Planned
+
+From the round 7 plan
+([LakeSpace performance roadmap](https://claude.ai/artifact/54bhghAKXkgHWBtbUxvjAa)):
+
+- **Phase A**, the entry above:
+  - A5, a cache of decoded Arrow data, with a memory cap and an encrypted
+    disk tier;
+  - then the phase gate.
+- **Phase B** follows phase A, after its gate is checked.
+
+## How to add an entry
+
+Add an entry at the top of [Entries](#entries), and a row to
+[Totals over time](#totals-over-time), with:
+
+- the date, the pull request and the commit;
+- what changed technically and why;
+- what was measured: the run id, the warm totals for every track, and the
+  geomean vs StarRocks native, with the runner caveat if the run was slow;
+- anything tried and dropped, in the table above;
+- open risks.
+
+Only measured numbers. Label every estimate as an estimate, and name the run
+each number comes from.

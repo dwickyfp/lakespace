@@ -24,6 +24,7 @@ records describe the state on the date they give.
 - [Analytical SQL research and acceptance cases](analytical-sql.md) and
   [prioritized dialect backlog](../production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-sql-dialect-delivery-order).
 - [Benchmark harness](BASELINE.md): TPC-H SF1 on the gateway.
+- [Performance history](PERFORMANCE_HISTORY.md): every performance change, newest first, with its measured TPC-H result. A performance pull request adds an entry.
 - [M1 exit record](M1_EXIT.md): distributed Iceberg reads, work items and
   ICE acceptance cases mapped to their tests.
 - [M3 exit record](M3_EXIT.md): row-level DML and DDL, work items mapped

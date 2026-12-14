@@ -305,10 +305,34 @@ async fn plain_ranges_go_to_the_datafusion_reader() {
 
     // With a predicate the rows are still exact (filters stay above the
     // scan), with an equality (row filtering in the reader) or a range.
+    let skipped = || {
+        [
+            Counter::RowGroupsPruned,
+            Counter::RowGroupsPrunedDynamic,
+            Counter::PageRowsPruned,
+            Counter::FilterRowsPruned,
+        ]
+        .map(io_stats::get)
+        .iter()
+        .sum::<u64>()
+    };
+    let (skipped_before, planned_before) = (skipped(), io_stats::get(Counter::RowGroupsPlanned));
     assert_eq!(
         count_rows(&m, TABLE, Some("appended"), "WHERE id = 1234").await,
         1
     );
+    // One row of 300 000: the reader skipped row groups, pages or rows, and
+    // says so; every planned row group is counted.
+    assert!(
+        skipped() > skipped_before,
+        "the reader reported nothing skipped"
+    );
+    assert!(io_stats::get(Counter::RowGroupsPlanned) > planned_before);
+    // Every row returned was decoded, and fetched data is counted as its
+    // uncompressed size.
+    assert!(io_stats::get(Counter::RowsDecoded) >= io_stats::get(Counter::RowsOut));
+    assert!(io_stats::get(Counter::RowsOut) > 0);
+    assert!(io_stats::get(Counter::DecompressedBytes) > 0);
     assert_eq!(
         count_rows(
             &m,
