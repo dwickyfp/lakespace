@@ -52,6 +52,14 @@ async def run_agent_turn(
 
     registry, system_prompt, seconds, token_budget = await agent_service.build_loop_inputs(agent)
     limits = loop_limits(agent)
+    from uuid import uuid4
+
+    from app.modules.agents.context_scope import build_scope
+
+    context_scope = await build_scope(
+        agent, user, run_id=str(uuid4()),
+        manifest=getattr(registry, "release_manifest", None), surface="automation",
+    )
     context = LoopContext(
         user_name=user["username"],
         execution_timezone=(
@@ -62,6 +70,9 @@ async def run_agent_turn(
         agent_id=agent["agent_id"],
         agent_owner_name=agent.get("owner_name"),
         semantic_view_ids=bound_view_ids(agent),
+        context_scope=context_scope,
+        context_agent=agent,
+        run_id=context_scope.run_id,
         model_provider_id=agent.get("model_provider_id"),
         model_name=agent.get("model_name"),
         instructions=system_prompt,

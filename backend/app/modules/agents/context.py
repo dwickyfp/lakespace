@@ -104,6 +104,15 @@ async def _pinned_release(pin: OntologyPin, user: dict, *, status: int):
     return release
 
 
+async def _readable(ontology_id: str, user: dict) -> bool:
+    from app.modules.ontology import access
+    from app.modules.ontology.registry import ontology_registry
+
+    ontology = await ontology_registry.get(ontology_id)
+    # A missing ontology is not "unreadable": the pin itself is broken (409).
+    return ontology is None or access.can_read_ontology(ontology, user)
+
+
 async def _view_fingerprint(pin: ViewPin, user: dict, agent_id: str | None, *, status: int) -> str:
     from app.modules.intelligence.semantic_views import semantic_view_service
 
@@ -144,14 +153,23 @@ async def normalize_agent_context(
     fields["semantic_view_ids"] = [view.view_id for view in context.semantic_views]
 
 
-async def freeze_agent_context(agent: dict, user: dict) -> dict | None:
+async def freeze_agent_context(
+    agent: dict, user: dict, *, withhold_unreadable: bool = False,
+) -> dict | None:
     """The concrete pins a release manifest stores: each release's manifest
-    hash and each view version's fingerprint, written by the server."""
+    hash and each view version's fingerprint, written by the server.
+
+    ``withhold_unreadable`` (a run of an unreleased draft): a pinned ontology
+    the caller may not read is left out, as a run of a release leaves it out,
+    instead of stopping the run.
+    """
     context = stored_context(agent.get("agent_context"))
     if context is None:
         return None
     pins = []
     for pin in sorted(context.ontology_pins, key=lambda item: item.ontology_id):
+        if withhold_unreadable and not await _readable(pin.ontology_id, user):
+            continue
         release = await _pinned_release(pin, user, status=409)
         pins.append({
             "ontology_id": pin.ontology_id, "release_id": release.id,

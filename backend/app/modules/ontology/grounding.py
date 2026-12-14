@@ -49,6 +49,8 @@ class Grounding:
     user_message: str = "The business metric cannot be answered here."
     #: The question as asked; a mention's neighbouring words can explain it.
     question: str = ""
+    #: An explicit agent's scope identity and the releases the answer used.
+    scope: dict[str, Any] | None = None
 
     @property
     def blocking(self) -> bool:
@@ -66,7 +68,23 @@ class Grounding:
         ]
 
     def provenance(self) -> dict[str, Any] | None:
-        if self.resolution is None or self.status != "grounded":
+        if self.status != "grounded":
+            return None
+        if self.scope is not None:
+            return {
+                **self.scope,
+                "concepts": [
+                    {
+                        "id": item["id"], "revision": item["revision"],
+                        "ontology_id": item["ontology_id"], "release_id": item["release_id"],
+                        "qualified_name": item["qualified_name"], "label": item["label"],
+                        "definition": item["definition"], "metric": metric,
+                        "representation_id": item["representation_id"],
+                    }
+                    for metric, item in self.required.items()
+                ],
+            }
+        if self.resolution is None:
             return None
         return {
             "ontology_release_id": self.resolution.release_id,
@@ -322,3 +340,186 @@ def _unit_of(terms: set[str], question: str, description: str) -> str | None:
         if f" per {term} " in asked and units & {word for word in term.split() if len(word) > 3}:
             return term
     return None
+
+
+# ── Explicit agent context ──────────────────────────────────────────────────
+
+
+def _blocked(code: str, user_message: str, detail: str, **extra: Any) -> Grounding:
+    return Grounding(status=code.lower(), error_class=code, user_message=user_message,
+                     detail=detail, **extra)
+
+
+async def ground_explicit(
+    question: str,
+    context: Any,
+    scope: Any,
+    load_models: Callable[[], Awaitable[list[dict[str, Any]]]],
+    *,
+    choice_ids: tuple[str, ...] = (),
+) -> Grounding:
+    """Ground a question in an explicit agent's scope; never outside it.
+
+    No ontology pinned: the agent answers from its pinned views only. Pinned
+    ontologies none of which the caller may read: CONTEXT_UNAVAILABLE. No
+    approved concept named: NO_GROUNDED_CONCEPT, and no query runs. Then, as
+    for a legacy agent, ambiguity, missing or stale bindings and metrics in
+    different views each stop the query with their own code.
+    """
+    from app.modules.agents.context_scope import choice_id
+    from app.modules.ontology.resolver import resolve_in_scope
+
+    user = {**(getattr(context, "user", None) or {}), "active_role": scope.active_role}
+    if not scope.pins:
+        if scope.withheld:
+            return _blocked(
+                "CONTEXT_UNAVAILABLE",
+                "This agent's business definitions are not available to your role.",
+                "The agent's pinned business ontologies are not readable under the caller's "
+                "role. Say the question cannot be answered with this role; do not query.",
+            )
+        return Grounding(status="none")
+    thread = getattr(context, "thread_id", None)
+    try:
+        resolution = await resolve_in_scope(question, user, scope.pins, scope.view_ids)
+        chosen: list[str] = []
+        if resolution.status == "ambiguous" and choice_ids:
+            for item in resolution.ambiguities:
+                for candidate in item.candidates:
+                    if choice_id(scope, thread, item.term, candidate["id"]) in choice_ids:
+                        chosen.append(candidate["id"])
+            if chosen:
+                resolution = await resolve_in_scope(
+                    question, user, scope.pins, scope.view_ids, chosen=chosen,
+                )
+        metrics = resolution
+        if resolution.status == "resolved":
+            metrics = await resolve_in_scope(
+                question, user, scope.pins, scope.view_ids, kinds=METRIC_KINDS,
+                purpose=scope.purpose, chosen=chosen,
+            )
+    except Exception as exc:  # noqa: BLE001 - an unreadable scope must not answer wrongly
+        logger.warning("Scoped ontology grounding failed: %s", type(exc).__name__)
+        return _blocked(
+            "CONTEXT_UNAVAILABLE",
+            "Official business definitions cannot be checked right now, so this question "
+            "cannot be answered safely. Try again later.",
+            "The agent's pinned business ontology could not be read. Tell the user and do "
+            "not answer with a guessed metric.",
+        )
+    provenance_scope = {"scope_hash": scope.scope_hash, "context_mode": "EXPLICIT"}
+    if resolution.status == "none":
+        return _blocked(
+            "NO_GROUNDED_CONCEPT",
+            "This question names no business term this agent is set up to answer.",
+            "The question names no approved concept in the agent's pinned business "
+            "ontologies. Ask the user which business measure they mean, naming the ones "
+            "this agent knows (ontology_resolve lists them); do not query a view directly.",
+            repair=provenance_scope,
+        )
+    if resolution.status == "ambiguous":
+        choices: list[dict[str, Any]] = []
+        for ambiguity in resolution.ambiguities:
+            offered: list[dict[str, Any]] = []
+            for candidate in ambiguity.candidates:
+                identifier = choice_id(scope, thread, ambiguity.term, candidate["id"])
+                scope.choices[identifier] = {"term": ambiguity.term,
+                                             "concept_id": candidate["id"]}
+                offered.append({**candidate, "choice_id": identifier})
+            choices.append({
+                "term": ambiguity.term, "candidates": offered,
+                "question": "Which definition is meant: "
+                + " or ".join(option["qualified_name"] for option in offered) + "?",
+            })
+        return _blocked(
+            "CLARIFICATION_REQUIRED",
+            "The question needs clarification.",
+            "The question uses a business term with more than one approved definition in "
+            "this agent's ontologies: " + "; ".join(
+                f"'{choice['term']}' can mean "
+                + " or ".join(option["qualified_name"] for option in choice["candidates"])
+                for choice in choices
+            ) + ". Ask the user which one they mean, naming the choices. Do not pick one. "
+            "When they choose, call again with the chosen choice_id.",
+            repair={**provenance_scope, "ambiguities": choices},
+        )
+    if metrics.status != "resolved":
+        # Only entities or dimensions named: the query runs in a pinned view,
+        # with no official metric to require.
+        return Grounding(status="grounded", question=question, scope=provenance_scope)
+    if metrics.stale:
+        names = [item["qualified_name"] for item in metrics.concepts if item["id"] in metrics.stale]
+        return _blocked(
+            "STALE_DEPENDENCY",
+            ", ".join(names) + " is bound to a Semantic View that changed since it was "
+            "validated, so it cannot be answered until a steward validates it again.",
+            ", ".join(names) + " has only stale bindings. Say so; do not substitute a metric.",
+            repair={**provenance_scope, "concepts": names},
+        )
+    models = await load_models()
+    by_view: dict[str, dict[str, dict[str, Any]]] = {}
+    unbound = []
+    for concept in metrics.concepts:
+        options = []
+        for binding in metrics.bindings.get(concept["id"], []):
+            for model in models:
+                if str(model.get("semantic_model_id")) != binding.semantic.view_id:
+                    continue
+                claim = public_metrics(model.get("definition") or {}).get(binding.metric)
+                if claim is not None and claim.fingerprint == binding.claim_fingerprint:
+                    options.append(binding)
+        if not options:
+            unbound.append(concept["qualified_name"])
+            continue
+        for binding in options:
+            by_view.setdefault(binding.semantic.view_id, {})[binding.metric] = {
+                **concept, "representation_id": binding.id,
+                "matched_terms": metrics.terms.get(concept["id"], []),
+            }
+    if unbound:
+        return _blocked(
+            "NO_AUTHORIZED_REPRESENTATION",
+            ", ".join(unbound) + " has an approved business definition, but no validated "
+            "metric in this agent's Semantic Views available to you computes it, so it "
+            "cannot be answered here.",
+            ", ".join(unbound) + " has an approved definition, but no validated metric this "
+            "agent and user may use computes it. Name the concept; do not substitute.",
+            repair={**provenance_scope, "concepts": unbound},
+        )
+    wanted = {item["id"] for item in metrics.concepts}
+    complete = [
+        view_id for view_id, found in by_view.items()
+        if {item["id"] for item in found.values()} == wanted
+    ]
+    if not complete:
+        return _blocked(
+            "RECONCILIATION_REQUIRED",
+            "These business metrics are defined in different Semantic Views and no certified "
+            "view reconciles them, so they cannot be combined in one answer.",
+            "The named metrics are computed in different Semantic Views and no certified "
+            "reconciliation view exists. Say so and offer to answer each one separately.",
+            repair={**provenance_scope,
+                    "concepts": sorted(item["qualified_name"] for item in metrics.concepts)},
+        )
+    requested = getattr(context, "requested_semantic_view", None)
+    view_id = next(
+        (vid for vid in complete for model in models
+         if str(model.get("semantic_model_id")) == vid
+         and requested in {vid, str(model.get("name"))}),
+        sorted(complete)[0],
+    )
+    required: dict[str, dict[str, Any]] = {}
+    for metric, entry in sorted(by_view[view_id].items()):
+        if entry["id"] not in {chosen_item["id"] for chosen_item in required.values()}:
+            required[metric] = entry
+    return Grounding(status="grounded", view_id=view_id, required=required,
+                     question=question, scope=provenance_scope)
+
+
+def terminal_code(grounding: Grounding) -> str:
+    """The pre-execution outcome code of a grounding."""
+    if grounding.error_class:
+        return {"ONTOLOGY_UNAVAILABLE": "CONTEXT_UNAVAILABLE"}.get(
+            grounding.error_class, grounding.error_class,
+        )
+    return "RESOLVED_DEFINITION"

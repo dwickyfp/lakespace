@@ -533,6 +533,12 @@ class MissionService:
                 dict(agent), user
             ):
                 raise HTTPException(status_code=409, detail="Pinned agent resources changed")
+            from app.modules.agents.context_scope import build_scope
+
+            # A resumed Mission answers from the same explicit context, checked
+            # again for the caller as they are now (a 409 when it is unusable).
+            await build_scope(dict(agent), user, run_id=mission.mission_id,
+                              manifest=manifest, surface="mission")
         references = {a.semantic.model_dump_json(): a.semantic for a in mission.semantic_anchors}
         references.update(
             {c.semantic.model_dump_json(): c.semantic for c in mission.execution_contexts}

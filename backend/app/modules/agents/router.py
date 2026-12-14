@@ -29,7 +29,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -2219,7 +2219,9 @@ async def replay_agent_run(
     )
 
 
-async def _business_terms_note(text: str, user: dict, views: list[str]) -> str:
+async def _business_terms_note(
+    text: str, user: dict, views: list[str], *, scope: Any = None,
+) -> str:
     """Name a term with several approved meanings in this agent's business.
 
     Read in the agent's own Semantic Views (its business), so only meanings it
@@ -2228,10 +2230,16 @@ async def _business_terms_note(text: str, user: dict, views: list[str]) -> str:
     """
     if not text.strip() or not views:
         return ""
-    from app.modules.ontology.resolver import concept_resolver
+    from app.modules.ontology.resolver import concept_resolver, resolve_in_scope
 
     try:
-        resolution = await concept_resolver.resolve(text, user, scope_views=views)
+        if scope is not None and scope.explicit:
+            # Only the pinned releases, as the scope's role; never current.
+            resolution: Any = await resolve_in_scope(
+                text, {**user, "active_role": scope.active_role}, scope.pins, scope.view_ids,
+            )
+        else:
+            resolution = await concept_resolver.resolve(text, user, scope_views=views)
     except Exception as exc:  # noqa: BLE001 - a hint only; grounding still fails closed
         logger.info("Business-term check unavailable: %s", type(exc).__name__)
         return ""
@@ -2350,6 +2358,7 @@ async def send_agent_message(
     dataviz_question_back = False
     dataviz_aliases: dict[str, str] = {}
     dashboard_tools: tuple[str, ...] = ()
+    context_scope: Any = None
     if agent_id == SKILL_AUTHOR_ID or is_skill_authoring(body.content, history):
         from app.modules.agents.prompt import build_system_prompt
 
@@ -2395,7 +2404,24 @@ async def send_agent_message(
             system_prompt += "\n\n" + studio_artifacts.PROMPT
             if body.artifact is not None:
                 system_prompt += await studio_artifacts.brief(user, body.artifact.turn_hints())
-        system_prompt += await _business_terms_note(body.content, user, bound_view_ids(agent))
+        # The run's business context, built once as the caller after their
+        # access is checked and before the first hint; every ontology read
+        # of the run uses it.
+        from app.modules.agents.context_scope import build_scope
+
+        try:
+            context_scope = await build_scope(
+                agent, user, run_id=str(uuid4()),
+                manifest=getattr(registry, "release_manifest", None),
+                surface="dataviz" if is_dataviz_assistant(agent_id) else "studio",
+            )
+        except HTTPException as exc:
+            raise HTTPException(
+                409, f"CONTEXT_UNAVAILABLE: {exc.detail}",
+            ) from None
+        system_prompt += await _business_terms_note(
+            body.content, user, bound_view_ids(agent), scope=context_scope,
+        )
         try:
             from app.modules.agents.memory import ALL_CHATS_AGENT
 
@@ -2441,7 +2467,7 @@ async def send_agent_message(
         for row in history
     ]
 
-    run_id = str(uuid4())
+    run_id = context_scope.run_id if context_scope is not None else str(uuid4())
     await run_journal.start(
         run_id=run_id,
         owner_name=user_name,
@@ -2530,6 +2556,8 @@ async def send_agent_message(
         semantic_model_id=agent.get("semantic_model_id"),
         semantic_model_ids=agent.get("semantic_model_ids") or [],
         semantic_view_ids=bound_view_ids(agent),
+        context_scope=context_scope,
+        context_agent=agent,
         model_provider_id=agent.get("model_provider_id"),
         model_name=agent.get("model_name"),
         harness_mode="auto",
