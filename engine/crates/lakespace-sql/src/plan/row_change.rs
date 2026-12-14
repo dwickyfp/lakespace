@@ -359,12 +359,6 @@ pub(super) fn cast_row_column(column: &ArrayRef, field: &Field) -> Result<ArrayR
     })
 }
 
-/// A string in any of Arrow's layouts: Iceberg strings are read as
-/// `Utf8View` and may be written or bound as `Utf8`; the value is the same.
-fn is_string(t: &DataType) -> bool {
-    matches!(t, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View)
-}
-
 /// The only physical widening of a declared read type is SMALLINT to int,
 /// including inside containers. Nested fields keep their names and nullability.
 fn matches_storage_type(read: &DataType, stored: &DataType) -> bool {
@@ -414,7 +408,6 @@ impl Evaluator {
                     )
                 })?;
                 if column.data_type() != f.data_type()
-                    && !(is_string(column.data_type()) && is_string(f.data_type()))
                     && !(matches_storage_type(f.data_type(), column.data_type())
                         && storage
                             .iter()
@@ -717,54 +710,5 @@ impl LakeSpaceSession {
             input: Arc::new(read.as_arrow().clone()),
             exprs: compiled,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use datafusion::arrow::array::{StringArray, StringViewArray};
-    use datafusion::arrow::datatypes::Schema;
-    use datafusion::physical_expr::expressions::Column;
-
-    /// Rows read back as `Utf8` or `Utf8View` evaluate against columns bound
-    /// as the other: the layouts differ, the strings do not.
-    #[test]
-    fn strings_in_either_layout_match_their_bound_column() {
-        for (bound, read) in [
-            (DataType::Utf8View, DataType::Utf8),
-            (DataType::Utf8, DataType::Utf8View),
-        ] {
-            let input = Arc::new(Schema::new(vec![Field::new("note", bound.clone(), true)]));
-            let evaluator = Evaluator {
-                input: input.clone(),
-                exprs: vec![Arc::new(Column::new("note", 0))],
-            };
-            let column: ArrayRef = match read {
-                DataType::Utf8 => Arc::new(StringArray::from(vec![Some("a"), None])),
-                _ => Arc::new(StringViewArray::from(vec![Some("a"), None])),
-            };
-            let batch = RecordBatch::try_new(
-                Arc::new(Schema::new(vec![Field::new("note", read, true)])),
-                vec![column],
-            )
-            .unwrap();
-            let out = evaluator.evaluate(&batch, &[]).unwrap();
-            assert_eq!(out[0].data_type(), &bound);
-            assert_eq!(out[0].len(), 2);
-        }
-        // Another type is still a conflict.
-        let evaluator = Evaluator {
-            input: Arc::new(Schema::new(vec![Field::new("n", DataType::Utf8View, true)])),
-            exprs: vec![Arc::new(Column::new("n", 0))],
-        };
-        let batch = RecordBatch::try_new(
-            Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, true)])),
-            vec![Arc::new(datafusion::arrow::array::Int64Array::from(vec![
-                1,
-            ]))],
-        )
-        .unwrap();
-        assert!(evaluator.evaluate(&batch, &[]).is_err());
     }
 }
