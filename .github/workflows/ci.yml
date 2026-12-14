@@ -1140,7 +1140,7 @@ jobs:
           signing_key=$(openssl rand -base64 32)
           {
             for name in LAKESPACE_CATALOG_DB_ADMIN_PASSWORD LAKESPACE_POLARIS_OWNER_PASSWORD \
-                LAKESPACE_POLARIS_APP_PASSWORD LAKESPACE_LAKE_ROOT_PASSWORD LAKESPACE_POLARIS_S3_SECRET_KEY \
+                LAKESPACE_POLARIS_APP_PASSWORD LAKESPACE_OBJECT_STORE_ROOT_PASSWORD LAKESPACE_POLARIS_S3_SECRET_KEY \
                 LAKESPACE_ENGINE_DB_OWNER_PASSWORD LAKESPACE_ENGINE_DB_APP_PASSWORD; do
               value=$(r 16); echo "::add-mask::$value" >&2; echo "$name=$value"
             done

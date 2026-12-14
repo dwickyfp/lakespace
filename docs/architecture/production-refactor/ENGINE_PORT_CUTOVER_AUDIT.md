@@ -36,8 +36,9 @@ the system pool are deleted. The bullets below record the state the audit found.
 - Compose (`docker/docker-compose-engine.yml`) has no `lakespace-gateway`
   service, no Polaris and no engine PG database. The engine catalog stack
   (`engine/catalog-stack/compose.yaml`) runs Polaris, PostgreSQL and MinIO
-  for engine CI only. (The nginx edge of
-  `docker-compose.split.yml` is `lakespace-edge`, not the Rust gateway.)
+  for engine CI only. (The nginx edge of the former
+  `docker-compose.split.yml`, removed 14 December 2026, was `lakespace-edge`,
+  not the Rust gateway.)
 
 ## Status key
 

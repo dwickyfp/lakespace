@@ -1,3 +1,0 @@
-- targets: ["lakespace-scheduler:9101"]
-  labels:
-    service: lakespace-scheduler

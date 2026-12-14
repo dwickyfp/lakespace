@@ -1,9 +1,9 @@
 # LakeSpace frontend image
 
 `docker/frontend.Dockerfile` builds the production frontend (W5 R12): the
-single-page app served by its own nginx, separate from the API gateway's
-nginx (`docker/gateway/`). The gateway routes `/` to this container and `/api`
-to the backend, so the app and its API share one origin and need no CORS.
+single-page app served by its own nginx. In the production template
+`lakespace-server` routes app paths to the backend and everything else to
+this container, so the app and its API share one origin and need no CORS.
 
 ## Build
 

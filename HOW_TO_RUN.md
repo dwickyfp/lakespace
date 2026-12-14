@@ -74,9 +74,8 @@ Stack lokal ada di `docker/docker-compose-engine.yml`:
 
 | Bagian | Service | Isi |
 |---|---|---|
-| Default | `redis`, `object-store`, `object-store-init`, `opensandbox-server` | Redis, object storage RustFS untuk stage dan payload (bucket `stages`, `exports`, `temp`), dan server OpenSandbox untuk runtime notebook |
-| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-lake`, `lakespace-lake-init`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 17 untuk Polaris dan database engine, lake RustFS dengan STS, katalog Iceberg REST Polaris 1.9.1, bootstrap sekali jalan, dan gateway |
-| Profile `app` | `lakespace-backend`, `lakespace-worker`, `lakespace-ml-worker`, `lakespace-notebook-worker`, `lakespace-automation-worker`, `lakespace-autopilot-worker`, `lakespace-maintenance-worker`, `lakespace-outbox-worker` | Backend dan worker sebagai container. Untuk development, proses ini biasanya dijalankan di host lewat `./dev.sh` (bagian 2) |
+| Default | `redis`, `lakespace-lake`, `lakespace-lake-init`, `opensandbox-server` | Redis, satu object store RustFS untuk aplikasi dan engine (bucket `stages`, `exports`, `temp`; dengan profile `lakespace-engine` juga bucket lake dan user storage Polaris), dan server OpenSandbox untuk runtime notebook |
+| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 17 untuk Polaris dan database engine, katalog Iceberg REST Polaris 1.9.1 di atas `lakespace-lake` (STS), bootstrap sekali jalan, dan gateway |
 | Profile `catalog-test` | `catalog-test-postgres` | Sumber PostgreSQL sekali pakai untuk acceptance katalog |
 
 PostgreSQL 17 untuk metadata LakeSpace (database `lakespace_control`, schema
@@ -96,8 +95,6 @@ cp .env.example .env
 Selain nilai di `.env.example`, isi juga:
 
 - `LAKESPACE_OPENSANDBOX_API_KEY`: wajib untuk `opensandbox-server`.
-- `LAKESPACE_SECRET_KEY` dan `LAKESPACE_FERNET_KEY`: wajib untuk service
-  profile `app`.
 - Secret LakeSpace engine. Bootstrap berhenti bila salah satunya kosong, dan
   tidak ada yang mencetak secret:
 
@@ -106,7 +103,7 @@ Selain nilai di `.env.example`, isi juga:
   | `LAKESPACE_CATALOG_DB_ADMIN_PASSWORD`, `LAKESPACE_POLARIS_OWNER_PASSWORD`, `LAKESPACE_POLARIS_APP_PASSWORD` | Admin database katalog, pemilik schema Polaris dan login server Polaris |
   | `LAKESPACE_ENGINE_DB_OWNER_PASSWORD`, `LAKESPACE_ENGINE_DB_APP_PASSWORD` | Pemilik migrasi database engine dan login gateway |
   | `LAKESPACE_POLARIS_ROOT_SECRET`, `LAKESPACE_POLARIS_TOKEN_KEY` | Root principal realm Polaris (hanya untuk bootstrap) dan penandatanganan token |
-  | `LAKESPACE_LAKE_ROOT_PASSWORD`, `LAKESPACE_POLARIS_S3_ACCESS_KEY`, `LAKESPACE_POLARIS_S3_SECRET_KEY` | Login root lake dan user storage Polaris |
+  | `LAKESPACE_POLARIS_S3_ACCESS_KEY`, `LAKESPACE_POLARIS_S3_SECRET_KEY` | User storage Polaris di `lakespace-lake` (login root-nya `LAKESPACE_OBJECT_STORE_ROOT_USER` dan `LAKESPACE_OBJECT_STORE_ROOT_PASSWORD` dari `.env.example`) |
   | `LAKESPACE_ASSERTION_SIGNING_KEY`, `LAKESPACE_ASSERTION_KEY_ID` | Kunci identity assertion aplikasi; gateway hanya menerima bagian publiknya |
 
 Detail service, TLS, nama database engine dan nama Polaris ada di
@@ -137,10 +134,10 @@ Tunggu hingga seluruh container sehat dan service bootstrap selesai:
 docker compose -f docker-compose-engine.yml --profile lakespace-engine ps -a
 ```
 
-Service yang seharusnya berjalan dan sehat: `redis`, `object-store`,
-`opensandbox-server`, `lakespace-catalog-db`, `lakespace-lake`,
+Service yang seharusnya berjalan dan sehat: `redis`, `lakespace-lake`,
+`opensandbox-server`, `lakespace-catalog-db`,
 `lakespace-polaris` dan `lakespace-gateway`. Service sekali jalan
-(`object-store-init`, `lakespace-lake-init`, `lakespace-polaris-bootstrap`,
+(`lakespace-lake-init`, `lakespace-polaris-bootstrap`,
 `lakespace-engine-bootstrap`) harus selesai dengan exit code 0. Gateway baru
 start setelah `lakespace-engine-bootstrap` selesai.
 
@@ -329,9 +326,8 @@ Role `task` dan `automation` membutuhkan akun impersonasi khusus. Maintenance
 menangani build Search, refresh katalog/News dan pembersihan artifact ML; proses
 HTTP hanya menyimpan permintaan build Search untuk diambil poller.
 
-Profile `app` pada Compose engine menjalankan tujuh container worker dengan batas
-CPU, memori, PID, dan waktu shutdown masing-masing. Ini masih konfigurasi development,
-bukan Compose produksi satu file yang ditargetkan refactor. Healthcheck container
+Compose produksi (`deploy/production/compose.yaml`) menjalankan tiap role sebagai
+container dengan batas CPU, memori, PID, dan waktu shutdown masing-masing. Healthcheck container
 `app/worker/health.sh ROLE [--ready]` hanya membaca file health yang ditulis proses
 worker di `/tmp/lakespace-health` (status up, readiness metadata, heartbeat), tanpa
 menjalankan Python; `python -m app.worker.health ROLE` memeriksa hal yang sama lewat
@@ -342,18 +338,14 @@ autopilot 9109, maintenance 9110, outbox 9111. Override port memakai `LAKESPACE_
 `LAKESPACE_METRICS_ML_WORKER_PORT`. Jangan menjalankan supervisor lokal bersamaan
 dengan container worker pada stack yang sama.
 
-Outbox hanya memerlukan PG dan Redis. Untuk service container development,
-`LAKESPACE_METADATA_OUTBOX_PASSWORDS` berisi JSON dengan satu login `lakespace_meta_outbox`;
-`LAKESPACE_METADATA_CERT_DIR` menyediakan `ca.crt`. Host, port, schema version dan
-epoch memakai pengaturan metadata deployment yang sudah tervalidasi. Tanpa
-schema/epoch tersebut startup menolak berjalan. Service ini tidak membuka pool
+Outbox hanya memerlukan PG dan Redis. Tanpa schema/epoch
+metadata yang sudah tervalidasi startup menolak berjalan. Proses ini tidak membuka pool
 engine dan tidak mendapat kredensial engine, storage, session, atau kunci
 enkripsi aplikasi.
-Ini wiring development; acceptance Compose produksi satu file tetap terpisah.
 
 `LAKESPACE_PROCESS_ROLE` bernilai `all` (default), `web`, atau `query`. Setiap peran
-tetap memasang semua route; yang menentukan tujuan request adalah gateway
-(`docker/gateway/routes.conf`):
+tetap memasang semua route; yang menentukan tujuan request adalah
+`lakespace-server` (manifest `routes.json`), dan lokal Vite:
 
 | Path | Tujuan | Catatan |
 | --- | --- | --- |
@@ -390,25 +382,14 @@ authority metadata yang diperiksa role tersebut siap; `GET /health` hanya menyat
 healthcheck dan load balancer.
 
 Lokal, satu perintah menjalankan semuanya dan Vite merutekan path seperti
-gateway:
+`lakespace-server`:
 
 ```bash
 ./dev.sh
 ```
 
-Dengan Docker, tambahkan file override. Gateway nginx mengambil alih port API
-dan port MySQL, dan membagi klien MySQL ke replika proxy:
-
-```bash
-docker compose -f docker/docker-compose-engine.yml \
-  -f docker/docker-compose.split.yml --profile app up -d \
-  --scale lakespace-query=3 --scale lakespace-proxy=2
-```
-
-HTTPS di gateway bersifat opsional: salin `docker/gateway/tls.conf.example` ke
-`docker/gateway/tls/tls.conf`, taruh `tls.crt` dan `tls.key` di
-`LAKESPACE_TLS_CERT_DIR` (default `docker/gateway/tls`, tidak ikut git), lalu restart
-`lakespace-edge`. Listener tersedia di `LAKESPACE_API_TLS_PORT` (default 8443).
+Sebagai container, proses-proses ini berjalan di Compose produksi
+([deploy/production/README.md](deploy/production/README.md)).
 
 Pengaturan beban, semuanya per proses:
 
@@ -883,11 +864,6 @@ tanpa rebuild image:
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
-# Sekali, jika profile app pernah dijalankan:
-docker compose -p docker -f docker/docker-compose-engine.yml stop \
-  lakespace-backend lakespace-worker lakespace-ml-worker lakespace-notebook-worker \
-  lakespace-automation-worker lakespace-autopilot-worker \
-  lakespace-maintenance-worker lakespace-outbox-worker
 UV_NO_SYNC=1 ./dev.sh
 ```
 
@@ -984,9 +960,7 @@ http://localhost:5173
 ## Upgrade: metric, header dan key Redis LakeSpace
 
 Mulai rebrand R5c, metric Prometheus memakai prefiks `lakespace_` (misalnya
-`lakespace_http_requests_total`). Dashboard Grafana dan alert di
-`docker/observability` sudah memakai nama baru. UID dan URL dashboard tidak
-berubah. Query atau dashboard buatan sendiri yang masih memakai `nova_*` perlu <!-- rebrand-r8: keep -->
+`lakespace_http_requests_total`). Query atau dashboard buatan sendiri yang masih memakai `nova_*` perlu <!-- rebrand-r8: keep -->
 diganti dengan nama barunya. Header respons run Agent sekarang
 `X-LakeSpace-Run-ID`.
 

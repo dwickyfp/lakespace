@@ -392,10 +392,9 @@ are audited by the user store (`SIGN_IN`), and a refused data-token login as
 
 ### Docker Compose
 
-In the local stack (`docker/docker-compose-engine.yml`) the proxy is embedded
-in `lakespace-backend`, which publishes 4406. A split deployment runs it as its
-own service; the production template (`deploy/production/compose.yaml`) has
-this shape:
+Locally, `dev.sh` runs the proxy as its own host process on 4406. The
+production template (`deploy/production/compose.yaml`) runs it as its own
+service, with this shape:
 
 ```yaml
 services:

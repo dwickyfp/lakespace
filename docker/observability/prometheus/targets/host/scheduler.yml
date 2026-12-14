@@ -1,3 +1,0 @@
-- targets: ["host.docker.internal:9101"]
-  labels:
-    service: lakespace-scheduler
