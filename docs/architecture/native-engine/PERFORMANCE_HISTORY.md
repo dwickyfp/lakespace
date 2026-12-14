@@ -82,23 +82,36 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     a row filter inside the Parquet reader, so columns of rows a join would
     drop are not decoded.
   - A static range predicate still keeps row filtering off; see round 2.
-  - Measurement: CI is running.
+  - Measured (runs 49341072653 and 49355119601): cache-on geomean divided by
+    StarRocks on Iceberg 0.404 in the second run, against 0.415 and 0.416
+    for #794 and #795 in the same CI round: within noise. Not merged.
 - **A3, write layout** ([#796](https://github.com/dwickyfp/lakespace/pull/796)).
   - A table that names no codec is written with Snappy instead of zstd.
   - Row groups hold at most 128 Ki rows; the writer's own limit was about
     1 Mi. Pages hold at most 20 000 rows.
   - Existing files are not rewritten.
-  - Measurement: CI is running.
+  - Measured in two runs (49340221231 and 49355105389, commit 995f6860a).
+    The per-query geomean of cache-on time divided by StarRocks on Iceberg
+    was 0.387 and 0.369, against 0.404–0.416 for the three other phase A
+    branches in the same CI round (lower is better). That is about 8 % less
+    time with the cache. Cache off did not change (0.574–0.592 against
+    0.562–0.627). Q5 and Q8 gained most with the cache (0.27 against
+    0.40–0.42).
+  - Merged: it helps with the cache in both runs and slows no track.
 - **A4, a query's tables load together**
   ([#795](https://github.com/dwickyfp/lakespace/pull/795)).
   - DataFusion's planner loads a statement's tables one after another. Now
     all of them are loaded from the catalog at once before planning.
   - Every load still goes to the catalog, so freshness is unchanged.
+  - Measured (runs 49338406662 and 49355102362): prepare time in the cache-on
+    track was about 480 ms per pass, the same as without it; no measurable
+    gain. Not merged.
   - The plan also proposed a snapshot cache invalidated on commit. It was set
     aside, because tables written by other engines would be read stale until
     the cache noticed.
   - Measurement: CI is running.
-- **A5, a cache of decoded Arrow data**: not started.
+- **A5, a cache of decoded Arrow data**: in progress, on top of reading
+  Iceberg strings as `Utf8View`.
 
 ### Round 6, item 3: dynamic filters reach the Iceberg scan (2026-12-14, open)
 

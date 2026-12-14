@@ -44,11 +44,21 @@ pub fn err(e: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::Unexpected, e.to_string())
 }
 
-/// Iceberg's defaults: zstd and 512 MiB target files.
+/// Iceberg's default target file size, 512 MiB.
 const DEFAULT_TARGET_FILE_SIZE: usize = 512 * 1024 * 1024;
+/// LakeSpace's default codec when a table names none: Snappy, which every
+/// Parquet reader supports and which decompresses several times faster than
+/// zstd at the cost of larger files.
+const DEFAULT_COMPRESSION: Compression = Compression::SNAPPY;
+/// Rows per row group, the most: smaller groups let readers skip more of a
+/// file by statistics and spread a file's reading over more tasks.
+const ROW_GROUP_ROWS: usize = 128 * 1024;
+/// Rows per data page, the most: the page index then skips pages of this
+/// size inside a row group.
+const PAGE_ROWS: usize = 20_000;
 
 /// How data and delete files are written, from the table's `write.*`
-/// properties (Iceberg defaults when absent).
+/// properties (Snappy and Iceberg's 512 MiB target when absent).
 #[derive(Debug, Clone)]
 pub struct WriteOptions {
     pub compression: Compression,
@@ -61,7 +71,7 @@ pub struct WriteOptions {
 impl Default for WriteOptions {
     fn default() -> Self {
         Self {
-            compression: Compression::ZSTD(ZstdLevel::default()),
+            compression: DEFAULT_COMPRESSION,
             target_file_size: DEFAULT_TARGET_FILE_SIZE,
             declared: crate::values::DeclaredTypes::new(),
         }
@@ -98,10 +108,14 @@ impl WriteOptions {
     }
 
     /// Page-level statistics: every column chunk gets a column index and an
-    /// offset index, which readers use to skip pages (row selection).
+    /// offset index, which readers use to skip pages (row selection). Row
+    /// groups of at most [`ROW_GROUP_ROWS`] rows and pages of at most
+    /// [`PAGE_ROWS`].
     fn parquet(&self) -> WriterProperties {
         WriterProperties::builder()
             .set_compression(self.compression)
+            .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
+            .set_data_page_row_count_limit(PAGE_ROWS)
             .set_statistics_enabled(parquet::file::properties::EnabledStatistics::Page)
             .set_offset_index_disabled(false)
             .build()
@@ -786,6 +800,74 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<_, _>>()
             .unwrap()
+    }
+
+    /// A table naming no codec is written with Snappy, in row groups of at
+    /// most 128 Ki rows and pages of at most 20 000 rows; a table naming zstd
+    /// keeps it.
+    #[tokio::test]
+    async fn default_layout_is_snappy_in_bounded_row_groups() {
+        use parquet::basic::Compression;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let io = FileIOBuilder::new(Arc::new(LocalFsStorageFactory)).build();
+        let (schema, spec) = table();
+        let write = |opts: WriteOptions, name: &'static str| {
+            let (io, schema, spec) = (io.clone(), schema.clone(), spec.clone());
+            async move {
+                let mut w = TableWriter::new(&io, schema.clone(), spec, root, name, &opts).unwrap();
+                w.write(&rows(&schema, 0, 300_000)).await.unwrap();
+                w.close().await.unwrap()
+            }
+        };
+        let layout = |files: &[DataFile]| {
+            let mut groups = vec![];
+            let mut codecs = std::collections::BTreeSet::new();
+            let mut pages_ok = true;
+            for f in files {
+                let file = std::fs::File::open(f.file_path()).unwrap();
+                let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(
+                    file,
+                    parquet::arrow::arrow_reader::ArrowReaderOptions::new()
+                        .with_page_index_policy(parquet::file::metadata::PageIndexPolicy::Required),
+                )
+                .unwrap();
+                let m = builder.metadata();
+                for (i, rg) in m.row_groups().iter().enumerate() {
+                    groups.push(rg.num_rows());
+                    for c in rg.columns() {
+                        codecs.insert(format!("{:?}", c.compression()));
+                    }
+                    let index = m.page_index_for_row_group(i);
+                    let locations = index.page_locations(0).unwrap().clone();
+                    for (j, p) in locations.iter().enumerate() {
+                        let next = locations
+                            .get(j + 1)
+                            .map_or(rg.num_rows(), |n| n.first_row_index);
+                        pages_ok &= next - p.first_row_index <= 20_000;
+                    }
+                }
+            }
+            (groups, codecs, pages_ok)
+        };
+
+        let (groups, codecs, pages_ok) = layout(&write(WriteOptions::default(), "d").await);
+        assert_eq!(groups.iter().sum::<i64>(), 300_000);
+        assert!(groups.iter().all(|&n| n <= 128 * 1024), "{groups:?}");
+        assert!(groups.len() >= 3, "{groups:?}");
+        assert_eq!(codecs, [format!("{:?}", Compression::SNAPPY)].into());
+        assert!(pages_ok, "a page holds more than 20 000 rows");
+
+        let zstd = WriteOptions::from_properties(
+            &[(
+                "write.parquet.compression-codec".to_string(),
+                "zstd".to_string(),
+            )]
+            .into(),
+        )
+        .unwrap();
+        let (_, codecs, _) = layout(&write(zstd, "z").await);
+        assert!(codecs.iter().all(|c| c.starts_with("ZSTD")), "{codecs:?}");
     }
 
     /// Every column chunk of a written data file has a column index and an
