@@ -326,6 +326,10 @@ in `data_cache_hits`), then the store; a disk hit goes back to memory
 unless a scan feeding a write reads the file. DROP TABLE, expiry, file
 deletes and a new size for a path remove the blocks from disk too. Without
 OpenDAL's FoyerLayer: foyer is used inside `io_cache`, behind the seal.
+- No ETag check (data cache plan, step 5): the GET that fills a block does
+  not hand its ETag to LakeSpace, and no extra request is made for it, so a
+  file rewritten in place at the same size outside LakeSpace can be served
+  stale within the age limit. See DATA_CACHE_DESIGN §4.
 - A limit of foyer: a delete does not wait for a write of the same key still
   being flushed, which can land after it. Such a block is served only if a
   scan notes the same path at the same size again (a write-once file kept

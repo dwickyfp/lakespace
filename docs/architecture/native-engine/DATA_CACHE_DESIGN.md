@@ -118,9 +118,21 @@ BASELINE.
   DROP TABLE, snapshot expiry and orphan removal drop every entry under the
   table's location, memory and disk, through an index by location. Built.
 - **Same path, same size: guarded without a request per read.** Iceberg data
-  files are write-once with unique names (an assumption). The chosen guard,
-  the ETag of the read that fills a file's blocks, is not built: the
-  reader does not expose it without an extra request. Open.
+  files are write-once with unique names (an assumption). The chosen guard
+  was the ETag of the GET that fills a file's blocks, used only if that GET
+  already returns it (owner decision, 14 Dec 2026: never an extra request).
+  It does not: OpenDAL's S3 service records the response's ETag in its raw
+  read reply, but iceberg-rust's storage (`iceberg-storage-opendal`) builds
+  its operators internally, with no hook for a layer, and its `FileRead`
+  returns the bytes of `Reader::read` only. Reaching it would take a fork
+  (not allowed), a second S3 storage stack of LakeSpace's own beside
+  iceberg-rust's, or a stat per file (an extra request). **Known limit, not
+  built.** What bounds it instead: a block is served only for the size the
+  manifest records for that path, under a location the reading credential
+  covers, and for at most `cache_max_age_secs`; DROP TABLE, expiry and file
+  deletes drop the path from every tier. A file overwritten in place at the
+  same path and size, outside LakeSpace, can be served stale until then.
+  Revisit if iceberg-rust's `FileRead` exposes read metadata.
 - **Memory: taken from the query pool at start.** The pool gets its memory
   minus the caches; the gateway refuses to start when the caches would take
   more than half. The data cache defaults to the smaller of 512 MiB and a

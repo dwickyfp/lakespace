@@ -126,7 +126,9 @@ in one JSON file, kept outside Git with the deployment's other files:
   gateway refuses to start when they would take more than half of it. Only
   blocks of files a query's scan planned, at the size their manifest
   records, under the location the reading credential covers, are served; a
-  statement that writes reads through without adding blocks.
+  statement that writes reads through without adding blocks. Blocks carry no
+  ETag check: a file rewritten in place at the same size outside LakeSpace
+  can be served stale until `cache_max_age_secs`.
 - `cache_max_age_secs` (default a day) is the longest any cached file is
   served, in memory and on disk. DROP TABLE, snapshot expiry and every file
   delete drop the files under the table's location from every cache at
