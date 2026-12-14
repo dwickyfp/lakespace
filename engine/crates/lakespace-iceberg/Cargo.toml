@@ -28,6 +28,7 @@ tokio = { workspace = true }
 log = { workspace = true }
 # Storage wrappers (io_stats) register with iceberg-rust through typetag.
 bytes = "1"
+moka = { version = "0.12.16", features = ["sync"] }
 typetag = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
 

@@ -338,7 +338,8 @@ def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     assert "io_cold" not in summary["tracks"]["parquet"]["queries"]["Q1"]
     report = (tmp_path / "out" / "report.md").read_text()
     assert "Reads per statement" in report
-    assert "| Q1 | 1 / 0 / 0 / 1 / 0 / 2.0 / 0.0 | 1 / 0 / 0 / 1 / 0 / 2.0 / 0.0 |" in report
+    assert ("| Q1 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 2.0 / 0.0 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 2.0 / 0.0 |"
+            in report)
 
 
 @pytest.mark.parametrize(("faults", "failure"), [

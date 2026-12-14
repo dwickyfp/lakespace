@@ -7,6 +7,8 @@
 //!   statistics: a second plan reads none and plans the same scan.
 //! - `LIMIT n` with no filter plans the first files whose manifest row counts
 //!   reach `n`, and still returns `n` rows, with or without deletion vectors.
+//! - Metadata files and manifests are read from the store once per process,
+//!   and a data file's footer probe once (`io_cache`).
 //! - Each kind of read is counted (`io_stats`).
 
 use std::sync::Arc;
@@ -34,11 +36,13 @@ async fn a_metadata_file_is_loaded_once_per_credential() {
     let m = Manifest::load();
     let t = m.table(TABLE);
     let profiles = cluster::profiles(&m.warehouse(), "x");
-    let metadata_reads = io_stats::get(Counter::MetadataReads);
+    let metadata =
+        || io_stats::get(Counter::MetadataReads) + io_stats::get(Counter::MetadataCacheHits);
+    let metadata_reads = metadata();
     let first = planner::load_table(&profiles, WAREHOUSE_PROFILE, &t.metadata_location, IDENT)
         .await
         .unwrap();
-    assert!(io_stats::get(Counter::MetadataReads) > metadata_reads);
+    assert!(metadata() > metadata_reads);
     let second = planner::load_table(&profiles, WAREHOUSE_PROFILE, &t.metadata_location, IDENT)
         .await
         .unwrap();
@@ -70,7 +74,28 @@ async fn a_snapshot_reads_its_manifests_once() {
     let first = planner::plan_scan(&table, &binding, None).await.unwrap();
     let second = planner::plan_scan(&table, &binding, None).await.unwrap();
     assert_eq!(second.metrics.data_manifests_read, 0);
-    assert_eq!(first.descriptor, second.descriptor);
+    // The same files, each with the same delete files (the plan's list of
+    // delete files is not in a fixed order).
+    let work = |p: &planner::PlannedScan| {
+        let d = &p.descriptor;
+        let mut work: Vec<_> = d
+            .partitions
+            .iter()
+            .flat_map(|p| &p.work)
+            .map(|w| {
+                let mut deletes: Vec<_> = w
+                    .delete_indexes
+                    .iter()
+                    .map(|i| format!("{:?}", d.delete_files[*i as usize]))
+                    .collect();
+                deletes.sort();
+                (w.data_file_path.clone(), w.start, w.length, deletes)
+            })
+            .collect();
+        work.sort();
+        work
+    };
+    assert_eq!(work(&first), work(&second));
     assert_eq!(
         first.metrics.live_data_files,
         second.metrics.live_data_files
@@ -160,7 +185,9 @@ async fn limits_return_their_rows_with_and_without_deletes() {
             .unwrap();
         for limit in [5usize, 30_000] {
             let opens = io_stats::get(Counter::ParquetOpens);
-            let footers = io_stats::get(Counter::FooterReads);
+            let footer_probes =
+                || io_stats::get(Counter::FooterReads) + io_stats::get(Counter::FooterCacheHits);
+            let footers = footer_probes();
             let batches = ctx
                 .sql(&format!("SELECT id, region FROM {name} LIMIT {limit}"))
                 .await
@@ -171,7 +198,7 @@ async fn limits_return_their_rows_with_and_without_deletes() {
             let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
             assert_eq!(rows, limit, "{label} LIMIT {limit}");
             assert!(io_stats::get(Counter::ParquetOpens) > opens);
-            assert!(io_stats::get(Counter::FooterReads) > footers);
+            assert!(footer_probes() > footers);
         }
         // Distinct ids: the rows are real rows, none repeated.
         let batches = ctx
@@ -191,4 +218,44 @@ async fn limits_return_their_rows_with_and_without_deletes() {
             .value(0);
         assert_eq!(n, 30_000, "{label}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn metadata_and_footers_come_from_the_process_cache() {
+    let m = Manifest::load();
+    let t = m.table("ice002_v2_compat");
+    let ident = "lakespace.ice002_v2_compat";
+    let scan = || async {
+        // New profiles each time: no table is kept between the two scans.
+        let profiles = cluster::profiles(&m.warehouse(), "x");
+        let provider = LakeSpaceIcebergTableProvider::bind(
+            &profiles,
+            WAREHOUSE_PROFILE,
+            ident,
+            &t.metadata_location,
+            &BindOptions::default(),
+        )
+        .await
+        .unwrap();
+        let ctx = SessionContext::new_with_config(
+            SessionConfig::new().with_extension(Arc::new(cluster::profiles(&m.warehouse(), "x"))),
+        );
+        ctx.register_table("t", Arc::new(provider)).unwrap();
+        let batches = ctx
+            .sql("SELECT * FROM t")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        batches.iter().map(|b| b.num_rows()).sum::<usize>()
+    };
+    let first = scan().await;
+    let hits = io_stats::get(Counter::MetadataCacheHits);
+    let footer_hits = io_stats::get(Counter::FooterCacheHits);
+    let second = scan().await;
+    assert_eq!(first, second);
+    assert!(io_stats::get(Counter::MetadataCacheHits) > hits);
+    assert!(io_stats::get(Counter::FooterCacheHits) > footer_hits);
 }

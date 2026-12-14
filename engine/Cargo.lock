@@ -3317,6 +3317,7 @@ dependencies = [
  "iceberg-storage-opendal",
  "lakespace-testkit",
  "log",
+ "moka",
  "opendal",
  "prost",
  "reqwest",

@@ -133,7 +133,8 @@ in one JSON file, kept outside Git with the deployment's other files:
   made, `lakespace_gateway_scan_io_total{kind}` (`catalog_loads`,
   `metadata_reads`, `manifest_list_reads`, `manifest_reads`,
   `parquet_opens`, `footer_reads`, `footer_bytes`, `parquet_reads`,
-  `parquet_bytes`, `puffin_reads`). Labels are roles, error codes,
+  `parquet_bytes`, `puffin_reads`, and `metadata_cache_hits` and
+  `footer_cache_hits` for reads the scan cache answered). Labels are roles, error codes,
   methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback
   address is accepted; scrape it through the host. Without the setting, no
   metrics endpoint listens.

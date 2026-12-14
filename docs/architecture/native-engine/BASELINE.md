@@ -151,6 +151,48 @@ Design choices:
   a row count, or with deletes, before the limit is reached keeps the whole
   plan.
 
+Result, CI run 49195060923 (commit 35ecc4a6d), 22 of 22 match, no
+result-cache answers. This runner was slower for every engine: the tracks
+this phase does not touch took longer too (local Parquet 1.99 s to 2.58 s,
+StarRocks native 1.59 s to 2.37 s). So the comparison is against the other
+engines in the same run:
+
+| Run | Iceberg warm p50 total | Iceberg / StarRocks on the same Iceberg | Iceberg / local Parquet |
+|---|---:|---:|---:|
+| Baseline 49149673830 | 7.75 s | 0.93 | 3.89 |
+| Phase 0 49195060923 | 8.27 s | 0.90 | 3.21 |
+
+Reads per warm pass (22 statements): 72 catalog loads, no metadata file and
+no manifest read, 1 711 Parquet opens each with a 64 KiB footer probe
+(111 MB of footers), 4 372 Parquet range reads, 2.04 GB in all. A data file
+split into several ranges reads its footer once per range.
+
+### Phase 1: a process cache for metadata and footers
+
+Every storage profile's `FileIO` reads through one process cache
+(`io_cache.rs`):
+
+- **Metadata files, manifest lists and manifests**, whole, up to 256 MiB.
+  Iceberg never rewrites these files, so a path always names the same bytes
+  and an entry is never stale. The cache answers only reads made with a
+  profile's live credential after the statement was authorized; a hit saves
+  the store's round trip, not the access decision. Keys are full paths, so
+  two lakes never share an entry.
+- **Parquet footers**: the first range read of each opened data file (its
+  footer probe), keyed by file and range, up to 128 MiB, separate from the
+  metadata cache. Data pages are never cached: no whole-file cache for
+  Parquet.
+
+Hits are counted as `metadata_cache_hits` and `footer_cache_hits`.
+
+Design choice: the roadmap named a foyer `HybridCache` (memory plus a local
+disk tier). Every foyer release depends on a crate with a RustSec
+"unmaintained" notice (`paste` in 0.21–0.22, `bincode` in 0.20), which
+`cargo deny` refuses, and adding an exception was held for the owner. The
+cache is therefore in memory on `moka`, which iceberg-rust already uses (no
+new crate). The disk tier waits for that decision; for one long-lived
+gateway the memory tier holds the working set of metadata.
+
 ## Runs
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |

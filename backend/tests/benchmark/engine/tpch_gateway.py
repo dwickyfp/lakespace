@@ -277,7 +277,8 @@ def io_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
 
 #: Read counts the report shows per statement, in this order.
 IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifest_reads",
-              "parquet_opens", "footer_bytes", "parquet_bytes")
+              "metadata_cache_hits", "parquet_opens", "footer_cache_hits", "footer_bytes",
+              "parquet_bytes")
 
 
 #: StarRocks sessions read every block from the object store, as LakeSpace
@@ -1149,7 +1150,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
 def io_lines(track: dict[str, Any]) -> list[str]:
     """Reads per statement on the gateway: the cold attempt, then the last
     warm one, each as catalog loads / metadata files / manifest lists /
-    manifests / Parquet opens / footer KiB / Parquet MiB."""
+    manifests / metadata cache hits / Parquet opens / footer cache hits /
+    footer KiB / Parquet MiB."""
     def cells(reads: dict[str, int] | None) -> str:
         if not reads:
             return "—"
@@ -1158,7 +1160,8 @@ def io_lines(track: dict[str, Any]) -> list[str]:
                  str(round(reads.get("parquet_bytes", 0) / 1048576, 1))]
         return " / ".join(counts + sizes)
     lines = ["", "Reads per statement (catalog loads / metadata files / manifest lists / "
-             "manifests / Parquet opens / footer KiB / Parquet MiB):", "",
+             "manifests / metadata cache hits / Parquet opens / footer cache hits / "
+             "footer KiB / Parquet MiB):", "",
              "| Query | Cold | Warm |", "|---|---|---|"]
     for query, entry in track["queries"].items():
         lines.append(f"| {query} | {cells(entry.get('io_cold'))} | "

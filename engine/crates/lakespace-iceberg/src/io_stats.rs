@@ -43,10 +43,15 @@ pub enum Counter {
     ParquetBytes,
     /// Puffin deletion vector reads.
     PuffinReads,
+    /// Metadata files, manifest lists and manifests served from the scan
+    /// cache instead of the store ([`crate::io_cache`]).
+    MetadataCacheHits,
+    /// Parquet footer probes served from the footer cache.
+    FooterCacheHits,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 10] = [
+    pub const ALL: [Counter; 12] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -57,6 +62,8 @@ impl Counter {
         Counter::ParquetReads,
         Counter::ParquetBytes,
         Counter::PuffinReads,
+        Counter::MetadataCacheHits,
+        Counter::FooterCacheHits,
     ];
 
     /// The label the gateway exposes it under.
@@ -72,6 +79,8 @@ impl Counter {
             Counter::ParquetReads => "parquet_reads",
             Counter::ParquetBytes => "parquet_bytes",
             Counter::PuffinReads => "puffin_reads",
+            Counter::MetadataCacheHits => "metadata_cache_hits",
+            Counter::FooterCacheHits => "footer_cache_hits",
         }
     }
 }
@@ -120,6 +129,16 @@ pub(crate) fn classify(path: &str) -> FileKind {
         FileKind::Puffin
     } else {
         FileKind::Other
+    }
+}
+
+impl FileKind {
+    /// Immutable Iceberg metadata, kept whole in the scan cache.
+    fn cached(self) -> bool {
+        matches!(
+            self,
+            FileKind::Metadata | FileKind::ManifestList | FileKind::Manifest
+        )
     }
 }
 
@@ -210,8 +229,17 @@ impl Storage for CountedStorage {
 
     async fn read(&self, path: &str) -> iceberg::Result<Bytes> {
         let kind = classify(path);
+        if kind.cached()
+            && let Some(bytes) = crate::io_cache::metadata_get(path)
+        {
+            add(Counter::MetadataCacheHits, 1);
+            return Ok(bytes);
+        }
         count_whole_read(kind);
         let bytes = self.inner.read(path).await?;
+        if kind.cached() {
+            crate::io_cache::metadata_put(path, bytes.clone());
+        }
         if kind == FileKind::Parquet {
             add(Counter::ParquetOpens, 1);
             add(Counter::ParquetReads, 1);
@@ -222,6 +250,12 @@ impl Storage for CountedStorage {
 
     async fn reader(&self, path: &str) -> iceberg::Result<Box<dyn FileRead>> {
         let kind = classify(path);
+        if kind.cached()
+            && let Some(bytes) = crate::io_cache::metadata_get(path)
+        {
+            add(Counter::MetadataCacheHits, 1);
+            return Ok(Box::new(CachedRead(bytes)));
+        }
         let inner = self.inner.reader(path).await?;
         if kind != FileKind::Parquet {
             count_whole_read(kind);
@@ -230,6 +264,7 @@ impl Storage for CountedStorage {
         add(Counter::ParquetOpens, 1);
         Ok(Box::new(CountedRead {
             inner,
+            path: path.to_string(),
             first: AtomicBool::new(true),
         }))
     }
@@ -263,22 +298,48 @@ impl Storage for CountedStorage {
     }
 }
 
-/// A Parquet file opened for range reads.
+/// A cached metadata file read by range.
+struct CachedRead(Bytes);
+
+#[async_trait]
+impl FileRead for CachedRead {
+    async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
+        let (start, end) = (range.start as usize, range.end as usize);
+        if start > end || end > self.0.len() {
+            return Err(iceberg::Error::new(
+                iceberg::ErrorKind::Unexpected,
+                "a read past the end of a cached file",
+            ));
+        }
+        Ok(self.0.slice(start..end))
+    }
+}
+
+/// A Parquet file opened for range reads. Its first read is the footer
+/// probe, which the footer cache keeps; every other read goes to the store.
 struct CountedRead {
     inner: Box<dyn FileRead>,
+    path: String,
     first: AtomicBool,
 }
 
 #[async_trait]
 impl FileRead for CountedRead {
     async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
+        let footer = self.first.swap(false, Ordering::Relaxed);
+        let key = (self.path.clone(), range.start, range.end);
+        if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
+            add(Counter::FooterCacheHits, 1);
+            return Ok(bytes);
+        }
         let bytes = self.inner.read(range).await?;
         let n = bytes.len() as u64;
         add(Counter::ParquetReads, 1);
         add(Counter::ParquetBytes, n);
-        if self.first.swap(false, Ordering::Relaxed) {
+        if footer {
             add(Counter::FooterReads, 1);
             add(Counter::FooterBytes, n);
+            crate::io_cache::footer_put(key, bytes.clone());
         }
         Ok(bytes)
     }
