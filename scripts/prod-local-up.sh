@@ -37,7 +37,9 @@
 #
 # Settings (environment): LAKESPACE_LOCAL_HOST (lakespace.localhost),
 # LAKESPACE_LOCAL_HTTPS_PORT (8443), LAKESPACE_LOCAL_ADMIN (admin),
-# LAKESPACE_LOCAL_MIN_FREE_GIB (10: refuse to load or build below this).
+# LAKESPACE_LOCAL_MIN_FREE_GIB (10: refuse to load or build below this),
+# LAKESPACE_LOCAL_COMPOSE (compose.yaml, or compose.multi-node.yaml for the
+# distributed engine).
 # LAKESPACE_LOCAL_CARGO_JOBS (parallel rustc jobs for the gateway image; 1 when
 # Docker has under 12 GiB of memory, otherwise one per CPU).
 set -euo pipefail
@@ -48,6 +50,11 @@ host=${LAKESPACE_LOCAL_HOST:-lakespace.localhost}
 https_port=${LAKESPACE_LOCAL_HTTPS_PORT:-8443}
 admin=${LAKESPACE_LOCAL_ADMIN:-admin}
 min_free_gib=${LAKESPACE_LOCAL_MIN_FREE_GIB:-10}
+# compose.yaml (single node) or compose.multi-node.yaml (with the
+# distributed engine's scheduler and executors).
+template=${LAKESPACE_LOCAL_COMPOSE:-compose.yaml}
+[[ $template == compose.yaml || $template == compose.multi-node.yaml ]] ||
+  { printf 'prod-local: LAKESPACE_LOCAL_COMPOSE is compose.yaml or compose.multi-node.yaml\n' >&2; exit 2; }
 worker=lakespace_worker
 project=lakespace
 helper=alpine:3.21
@@ -293,7 +300,7 @@ render() {
   gateway_ip=$(docker run --rm --network bridge --add-host h:host-gateway "$helper" \
     sh -c "getent hosts h | cut -d' ' -f1")
   python3 -I "$repo/deploy/production/local/render.py" \
-    "$repo/deploy/production/compose.yaml" "$dir/compose.yaml" \
+    "$repo/deploy/production/$template" "$dir/compose.yaml" \
     --tag "$tag" --host "$host" --https-port "$https_port" --schema "$schema" \
     --epoch "$(state EPOCH)" --deployment-id "$(state DEPLOYMENT_ID)" \
     --release "$(git -C "$repo" rev-parse HEAD)" --worker "$worker" --cpus "$cpus" \

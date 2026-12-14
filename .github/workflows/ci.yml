@@ -1063,17 +1063,28 @@ jobs:
       - name: Static rules
         working-directory: deploy/production
         run: docker compose -f compose.yaml config --format json | python3 check-compose.py
+      - name: The multi-node file is current and passes the same rules
+        working-directory: deploy/production
+        run: |
+          python3 multi-node.py --check
+          docker compose -f compose.multi-node.yaml config -q
+          docker compose -f compose.multi-node.yaml config --format json | python3 check-compose.py
       - name: Fails fast without secrets; infrastructure starts with them
         run: bash deploy/production/check-startup.sh
       - name: Local upgrade guards (secret rollback, image commit)
         run: bash deploy/production/local/check-upgrade-guards.sh
 
   production-full-stack:
-    name: Production full-stack startup and gateway AI
+    name: Production full-stack startup and gateway AI (${{ matrix.compose }})
     needs: [changes]
     if: (needs.changes.outputs.deploy == 'true' || needs.changes.outputs.engine_compose == 'true') && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        # Single node, and the same deployment with the distributed engine.
+        compose: [compose.yaml, compose.multi-node.yaml]
     steps:
       - uses: actions/checkout@v4
       - name: Inspect the hosted runner
@@ -1104,7 +1115,7 @@ jobs:
           docker build -f docker/backend.Dockerfile -t lakespace-backend:ci .
           docker build -f docker/frontend.Dockerfile -t lakespace-frontend:ci .
       - name: Start all services and call AI_COMPLETE through Flight SQL
-        run: bash deploy/production/check-full-stack.sh
+        run: bash deploy/production/check-full-stack.sh ${{ matrix.compose }}
 
   lakespace-engine-compose:
     # The `lakespace-engine` Compose profile (docker/lakespace-engine/README.md): the

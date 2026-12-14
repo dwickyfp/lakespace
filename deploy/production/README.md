@@ -23,6 +23,36 @@ starts its infrastructure from generated secrets. The application roles, the
 gateway, Polaris and OpenSandbox have not yet started together from this file
 on a production host: see [Open items](#open-items).
 
+## Single node or multi-node
+
+Two files, the same deployment:
+
+| File | Engine | Use it when |
+|---|---|---|
+| [`compose.yaml`](compose.yaml) | The gateway plans and runs every query itself | One host, the default |
+| [`compose.multi-node.yaml`](compose.multi-node.yaml) | The gateway sends large reads to `lakespace-worker-scheduler`, which splits them over `lakespace-executor` containers | Reads are large enough to share between engine nodes |
+
+The multi-node file is written from `compose.yaml` by
+[`multi-node.py`](multi-node.py): it adds the scheduler and two executors
+and names the scheduler to the engine bootstrap. Edit `compose.yaml`, then
+run `python3 multi-node.py`; CI fails when the generated file is out of
+date. Everything below applies to both files.
+
+- Add executors without a restart:
+  `docker compose -f compose.multi-node.yaml up -d --scale lakespace-executor=4`.
+- All engine nodes run on one Docker host. Traffic between the gateway, the
+  scheduler and executors is plain gRPC and Flight on the internal catalog
+  network; executors on other hosts need TLS between them, which is not
+  built ([distributed workers](../../docs/architecture/native-engine/DISTRIBUTED_WORKERS.md)).
+- The scheduler's and executors' health checks show only that the process is
+  alive.
+- The application roles (web, query, proxy, workers) stay one container each
+  in both files: they are not proven safe as replicas.
+
+To try either file on one machine, see [Run it on one machine](#run-it-on-one-machine);
+`LAKESPACE_LOCAL_COMPOSE=compose.multi-node.yaml scripts/prod-local-up.sh up`
+starts the multi-node one.
+
 ## Services
 
 | Service | Role | Network |
@@ -438,9 +468,15 @@ The `Production Compose` job runs on every change under `deploy/`:
     the catalog database.
   - No secret value appears in the logs.
 
-The full-stack CI job builds the backend, frontend and gateway images, sets
+The same job also checks that `compose.multi-node.yaml` is what
+`multi-node.py` writes and that it passes the same rules.
+
+The full-stack CI job runs once per file. It builds the backend, frontend and gateway images, sets
 a disposable test epoch, waits for all roles, and requests `AI_COMPLETE`
-over Flight SQL. With an empty model registry the expected answer is the
+over Flight SQL. For the multi-node file it also checks that the scheduler
+and both executors keep running and that the gateway's configuration names
+the scheduler; a distributed read itself is proven by the engine's
+TPC-H Ballista track, not by this job. With an empty model registry the expected answer is the
 app’s no-model refusal. External provider inference requires a selected model.
 
 The gateway calls the web role on the private app network. The web role trusts
