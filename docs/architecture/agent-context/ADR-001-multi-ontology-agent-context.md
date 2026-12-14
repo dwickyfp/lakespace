@@ -146,7 +146,8 @@ by one on their owners' decision.
 
 Base `41dafc8ab`; commits `bb416b351` (registry, 0143), `15800dcc9` (agent
 context, 0144), `e1a9f7220` (scope and gate), `d7b74d088` (bootstrap),
-`67cc2bd29` (builder preview), `7d8aa9cf6` (tests), `b864b54bc` (A/B).
+`67cc2bd29` (builder preview), `7d8aa9cf6` (tests), `b864b54bc` (A/B),
+`6c65d0403` (UI), `494c899c2` (user docs).
 
 - PG17 disposable fixture (`metadata_pg`): registry, agent context, ontology,
   agents and agent-pause suites, 113 tests passed. Includes concurrent
@@ -162,6 +163,9 @@ context, 0144), `e1a9f7220` (scope and gate), `d7b74d088` (bootstrap),
   clock; zero executions on CLARIFICATION_REQUIRED and NO_GROUNDED_CONCEPT.
   Existing gateway suites for ontology, agents and semantic views: 173 passed,
   24 expected failures (the caller-session list), none failed.
+- Frontend (API mocked): `pnpm lint` 0 errors, `pnpm build`,
+  `pnpm test:coverage` 342 files and 2620 tests passed, `pnpm test:perf`
+  4 passed. Full-application mypy: no issues in 783 files.
 - A/B of the grounding gate (`backend/tests/benchmark/agent_context_ab.py`,
   report [ab-gate-2026-12-14.json](ab-gate-2026-12-14.json)): no model call;
   30 questions in six categories, before and after a new release that adds a
@@ -191,5 +195,7 @@ context, 0144), `e1a9f7220` (scope and gate), `d7b74d088` (bootstrap),
 - A live-model A/B (model version, per-turn p50/p95, real stack): not run.
 - A gateway end-to-end run that reads real Iceberg data for the fixture:
   not run locally (SQL analysis is real, execution is replaced).
-- The UI is checked with component tests and a production build; it has not
-  been checked against a running stack.
+- The UI and the `/docs` pages are checked with component and docs tests and
+  a production build; neither has been viewed against a running stack.
+- No UI yet to create or edit an ontology (the API exists); proposals are not
+  filtered by ontology.
