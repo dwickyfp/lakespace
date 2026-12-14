@@ -140,6 +140,7 @@ async fn join_keys_drop_probe_rows_and_keep_answers() {
     let m = Manifest::load();
     let ctx = context(&m, "appended").await;
     let dropped = io_stats::get(Counter::DynamicRowsPruned);
+    let skipped = io_stats::get(Counter::RowGroupsPrunedDynamic);
     let sql = "SELECT t.id, t.region FROM t \
                JOIN (SELECT id FROM t WHERE id IN (7, 1234, 250000)) s ON t.id = s.id \
                ORDER BY t.id";
@@ -151,13 +152,12 @@ async fn join_keys_drop_probe_rows_and_keep_answers() {
     .await;
     assert_eq!(joined.len(), 3, "{joined:?}");
     assert_eq!(joined, direct);
-    assert!(
-        io_stats::get(Counter::DynamicRowsPruned) - dropped > 250_000,
-        "the probe scan dropped the rows no build key matches"
-    );
+    // The keys' range skips most row groups by their bounds, and the rows
+    // left that no key matches are dropped in the scan.
+    assert!(io_stats::get(Counter::RowGroupsPrunedDynamic) > skipped);
+    assert!(io_stats::get(Counter::DynamicRowsPruned) > dropped);
 
-    // A filter on a column of another type, or with no build rows, keeps
-    // answers too.
+    // With no build rows the answer is empty too.
     let none = rows(
         &ctx,
         "SELECT t.id FROM t JOIN (SELECT id FROM t WHERE id < 0) s ON t.id = s.id",

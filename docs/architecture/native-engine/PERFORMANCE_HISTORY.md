@@ -64,6 +64,32 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, open)
+
+- **Why:** the queries furthest behind StarRocks native in A5's run join a
+  large table to a few keys: Q17 (5.1×), Q20 (2.9×), Q19 (2.5×). StarRocks
+  sends the join's build-side keys to the scan as runtime filters, so the
+  probe side never carries rows that cannot match. DataFusion 56 builds the
+  same kind of filter (a hash join's key range and key set, a TopK's bound)
+  and pushes it through repartitions, and through aggregates when it reads
+  only grouping columns (Q17's and Q20's per-part subqueries), but the
+  Iceberg scan dropped it.
+- **What changed:**
+  - The scan keeps the dynamic filters pushed to it after optimization
+    (from [#794](https://github.com/dwickyfp/lakespace/pull/794)), and
+    reports none as applied, so the join still applies them. Scan tasks
+    compare an `IN` list's values as a set.
+  - With the decoded cache on, a range's row groups are also skipped by the
+    filters' current values against their statistics, and each row group's
+    rows that the filters reject are dropped before they go up (new counter
+    `dynamic_rows_pruned`). While the build side is not finished the filter
+    is `true` and nothing is dropped.
+  - With the cache off, the filters only prune row groups and pages in
+    DataFusion's reader, as #794 measured.
+- **Tests:** a join keeps its answer and its probe scan skips row groups
+  and drops rows; an empty build side; the TopK and plan tests of #794.
+- **Measured:** CI is running.
+
 ### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
 
 - **Why:** in A5's run (49371869151) the decoded cache missed in the warm
