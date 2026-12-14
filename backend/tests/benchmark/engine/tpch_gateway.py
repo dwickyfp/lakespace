@@ -278,7 +278,8 @@ def io_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
 #: Read counts the report shows per statement, in this order.
 IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifest_reads",
               "metadata_cache_hits", "parquet_opens", "footer_cache_hits", "footer_bytes",
-              "parquet_bytes", "data_cache_hits", "data_cache_misses")
+              "parquet_bytes", "data_cache_hits", "data_cache_misses", "data_disk_cache_hits",
+              "data_disk_cache_writes", "data_disk_cache_skipped")
 
 
 #: StarRocks sessions read every block from the object store, as LakeSpace
@@ -415,6 +416,18 @@ BALLISTA_TRACK = "iceberg_ballista"
 DATA_CACHE_TRACK = "iceberg_data_cache"
 #: The gateway's own default (512 MiB).
 DATA_CACHE_BYTES = 512 * 1024 * 1024
+#: The disk tier on and off with the same small memory tier, smaller than a
+#: pass reads, so warm passes find evicted blocks on disk or nowhere.
+SMALL_CACHE_TRACK = "iceberg_small_cache"
+DATA_DISK_TRACK = "iceberg_data_disk"
+SMALL_CACHE_BYTES = 64 * 1024 * 1024
+DATA_DISK_BYTES = 2 * 1024 * 1024 * 1024
+#: (track, memory tier bytes, disk tier bytes, result cache hits key).
+CACHE_TRACKS = (
+    (DATA_CACHE_TRACK, DATA_CACHE_BYTES, 0, "data_cache"),
+    (SMALL_CACHE_TRACK, SMALL_CACHE_BYTES, 0, "small_cache"),
+    (DATA_DISK_TRACK, SMALL_CACHE_BYTES, DATA_DISK_BYTES, "data_disk"),
+)
 #: Baselines: they must run, but a query they fail is only left out of the
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
@@ -729,6 +742,8 @@ COMPARISONS = (
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
     ("LakeSpace with the data block cache vs without it", DATA_CACHE_TRACK, "iceberg"),
+    ("LakeSpace with a 64 MiB data block cache: its disk tier on vs off", DATA_DISK_TRACK,
+     SMALL_CACHE_TRACK),
 )
 
 
@@ -816,7 +831,7 @@ def main() -> int:
         "listen": "127.0.0.1:0",
         "metrics_listen": f"127.0.0.1:{free_port()}",
         "session_ttl_secs": 4 * 3600,
-        # Off for every track but DATA_CACHE_TRACK.
+        # Off for every track but the CACHE_TRACKS.
         "data_cache_bytes": 0,
         "assertion_keys": {KEY.kid: base64.b64encode(
             KEY.private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -838,7 +853,8 @@ def main() -> int:
         }],
     }
 
-    required = list(TRACKS) + [DATA_CACHE_TRACK] + ([BALLISTA_TRACK] if args.ballista else [])
+    required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
+                + ([BALLISTA_TRACK] if args.ballista else []))
     baselines = list(BASELINE_TRACKS) if args.starrocks_image else []
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
@@ -939,8 +955,10 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                                           engine_queries, answers, positions, args.warm, raw)
             cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
             if loaded_all:
-                run_data_cache(config, out, database, lake, engine_queries, answers, positions,
-                               args, raw, tracks, cache_hits)
+                for track, memory, disk, hits_key in CACHE_TRACKS:
+                    run_data_cache(config, out, database, lake, engine_queries, answers,
+                                   positions, args, raw, tracks, cache_hits,
+                                   track=track, memory=memory, disk=disk, hits_key=hits_key)
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
                              positions, raw, tracks, cache_hits)
@@ -1006,24 +1024,31 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
 def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                    args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
-                   cache_hits: dict[str, int]) -> None:
-    """The Iceberg track again through a second gateway with the Parquet
-    data block cache on: its cold pass fills the cache, warm passes read
-    from it. The first gateway stays idle."""
+                   cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
+                   hits_key: str) -> None:
+    """The Iceberg track again through another gateway with the Parquet
+    data block cache on (``memory`` bytes, and ``disk`` bytes of disk tier
+    when not 0): its cold pass fills the cache, warm passes read from it.
+    The first gateway stays idle. The disk tier has no key file: a random
+    key, and its directory starts empty."""
     cached = config | {
-        "coordinator": config["coordinator"] | {"name": config["coordinator"]["name"] + "-c"},
+        "coordinator": config["coordinator"]
+        | {"name": f"{config['coordinator']['name']}-{hits_key.replace('_', '-')}"},
         "metrics_listen": f"127.0.0.1:{free_port()}",
-        "data_cache_bytes": DATA_CACHE_BYTES,
+        "data_cache_bytes": memory,
     }
-    with gateway(cached, out, "gateway-data-cache.log") as address:
+    if disk:
+        cached |= {"data_disk_cache_bytes": disk,
+                   "data_disk_cache_dir": str(out / f"{hits_key}-blocks")}
+    with gateway(cached, out, f"gateway-{hits_key}.log") as address:
         client = GatewayClient("grpc://" + address, timeout_seconds=1800)
         session = open_session(client, database)
         try:
             hits = result_cache_hits(cached["metrics_listen"])
-            tracks[DATA_CACHE_TRACK] = run_track(
-                on_schema(session, lake), DATA_CACHE_TRACK, lake, queries, answers, positions,
+            tracks[track] = run_track(
+                on_schema(session, lake), track, lake, queries, answers, positions,
                 args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
-            cache_hits["data_cache"] = result_cache_hits(cached["metrics_listen"]) - hits
+            cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
         finally:
             session.close()
             client.close()

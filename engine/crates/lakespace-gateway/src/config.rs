@@ -45,6 +45,17 @@ pub struct GatewayConfig {
     /// pool's memory; refused when that is more than half of it.
     #[serde(default)]
     pub data_cache_bytes: Option<u64>,
+    /// Bytes of disk for Parquet data blocks the memory tier evicts (default
+    /// 0: off; at least 64 MiB when on). Entries are sealed with the cache
+    /// key file's key (`LAKESPACE_CACHE_KEY_FILE`); without one, a random key
+    /// per process and the directory emptied at start.
+    #[serde(default)]
+    pub data_disk_cache_bytes: Option<u64>,
+    /// The data block disk tier's directory (default
+    /// `lakespace-iceberg-data` in the system's temporary directory). One
+    /// process uses it at a time.
+    #[serde(default)]
+    pub data_disk_cache_dir: Option<String>,
     /// Seconds a cached file is served after it was read (default a day),
     /// in memory and on disk.
     #[serde(default)]

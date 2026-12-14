@@ -139,6 +139,7 @@ BASELINE.
    disk tier (built).
 2. Memory block cache with metrics and a switch; TPC-H on and off (built, see
    BASELINE; the TPC-H result and the decoded-footer budget are open).
-3. Disk tier for blocks, off by default, with age limit and `remove` hooks.
+3. Disk tier for blocks, off by default, with age limit and `remove` hooks
+   (built: written when the memory tier evicts, see BASELINE).
 4. Exact metadata aggregates with differential tests.
 5. Later: executor affinity by file path; refill of OPTIMIZE output.

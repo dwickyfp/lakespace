@@ -310,6 +310,37 @@ design: [DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)):
   sharing a name prefix stays), and the memory budget. Not yet tested: a
   stack test reading through the cache, and memory under concurrent load.
 
+#### Data block disk tier (data cache plan, step 3)
+
+Off unless `data_disk_cache_bytes` is set (at least 64 MiB). A block the
+memory tier evicts for room goes through a queue of 8 to one writer thread,
+which seals it (AES-256-GCM, the same key and age as the metadata disk tier;
+the cache key with the file's size and block number as associated data)
+and inserts it into a foyer cache whose memory and disk hold only sealed
+entries. A full queue drops the block (`data_disk_cache_skipped`), which
+also bounds the write rate. A block keeps the time it was first read from
+the store, through disk and back, so its age is bounded from there. Blocks
+expired, explicitly dropped or of a file no longer listed are never written.
+A read looks in memory, then on disk (`data_disk_cache_hits`, also counted
+in `data_cache_hits`), then the store; a disk hit goes back to memory
+unless a scan feeding a write reads the file. DROP TABLE, expiry, file
+deletes and a new size for a path remove the blocks from disk too. Without
+OpenDAL's FoyerLayer: foyer is used inside `io_cache`, behind the seal.
+- A limit of foyer: a delete does not wait for a write of the same key still
+  being flushed, which can land after it. Such a block is served only if a
+  scan notes the same path at the same size again (a write-once file kept
+  by a current table) and within the age limit.
+- TPC-H: `iceberg_small_cache` (64 MiB memory) and `iceberg_data_disk` (the
+  same plus 2 GiB disk) compare the tier on and off at equal memory.
+  Result: not measured yet (the next CI run).
+- Tested in unit tests: an evicted block is written sealed (not in the
+  clear), read back from disk and then from memory without a store read; an
+  altered entry is a counted miss and is removed; a new size and a dropped
+  file remove it from disk; a queued block of a dropped file is not written;
+  a size below 64 MiB is refused; the tier's memory is in the budget. Not
+  tested: a restart with a key finding blocks (the metadata tier's restart
+  test covers the shared code), and a stack test through the tier.
+
 #### The metadata disk tier, sealed (owner decision, 14 Dec 2026)
 
 Every disk entry is encrypted in the gateway, not only by the volume: AES-256-GCM

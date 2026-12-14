@@ -134,6 +134,16 @@ in one JSON file, kept outside Git with the deployment's other files:
   entry with AES-256-GCM under the key in `LAKESPACE_CACHE_KEY_FILE`
   (64 hexadecimal digits); without it, a random key per process and an
   emptied directory at start.
+- `data_disk_cache_bytes` (default 0: off; at least 64 MiB when on) and
+  `data_disk_cache_dir` (default `lakespace-iceberg-data` in the system's
+  temporary directory) add a disk tier for data blocks: a block the memory
+  tier evicts for room is written there in the background (at most 8
+  waiting; past that it is not kept, counted as `data_disk_cache_skipped`),
+  and a block missing from memory is looked for there before the store.
+  Sealed like the metadata disk tier, with the same key, age limit and
+  evictions. 16 MiB of memory is taken from the `default` pool for it. Put
+  the directory on a volume of that size: on a tmpfs it is memory. A worker
+  takes the same two settings.
 - `metrics_listen` serves Prometheus metrics at `GET /metrics` (text format
   0.0.4): `lakespace_gateway_statements_total{role,outcome}`,
   `lakespace_gateway_statement_errors_total{role,code}`, the latency histogram

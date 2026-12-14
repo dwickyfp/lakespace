@@ -54,6 +54,12 @@ pub enum Counter {
     /// fetched from the store.
     DataCacheHits,
     DataCacheMisses,
+    /// Of the data block hits, the ones read from the disk tier.
+    DataDiskHits,
+    /// Blocks the memory tier evicted that were written to the disk tier,
+    /// and those not written because the writer's queue was full.
+    DataDiskWrites,
+    DataDiskSkipped,
     /// Cache entries read back from disk that failed their seal check (another
     /// key, or altered): a miss, never an error.
     CacheIntegrityMisses,
@@ -66,7 +72,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 18] = [
+    pub const ALL: [Counter; 21] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -82,6 +88,9 @@ impl Counter {
         Counter::FooterCacheHits,
         Counter::DataCacheHits,
         Counter::DataCacheMisses,
+        Counter::DataDiskHits,
+        Counter::DataDiskWrites,
+        Counter::DataDiskSkipped,
         Counter::CacheIntegrityMisses,
         Counter::CacheEvictedFiles,
         Counter::PlainRanges,
@@ -105,6 +114,9 @@ impl Counter {
             Counter::FooterCacheHits => "footer_cache_hits",
             Counter::DataCacheHits => "data_cache_hits",
             Counter::DataCacheMisses => "data_cache_misses",
+            Counter::DataDiskHits => "data_disk_cache_hits",
+            Counter::DataDiskWrites => "data_disk_cache_writes",
+            Counter::DataDiskSkipped => "data_disk_cache_skipped",
             Counter::CacheIntegrityMisses => "cache_integrity_misses",
             Counter::CacheEvictedFiles => "cache_evicted_files",
             Counter::PlainRanges => "plain_ranges",
@@ -423,6 +435,7 @@ impl FileRead for CountedRead {
             let (bytes, blocks) = read?;
             add(Counter::DataCacheHits, blocks.hits);
             add(Counter::DataCacheMisses, blocks.misses);
+            add(Counter::DataDiskHits, blocks.disk_hits);
             if blocks.misses > 0 {
                 add(Counter::ParquetReads, 1);
                 add(Counter::ParquetBytes, blocks.fetched);

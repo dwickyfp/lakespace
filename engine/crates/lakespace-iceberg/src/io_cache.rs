@@ -10,12 +10,16 @@
 //!   planned ([`read_blocks`]), in memory.
 //!
 //! Metadata also has a **disk tier** (foyer), which survives a restart and
-//! a credential refresh. Footers and data blocks never go to disk. Every
-//! disk entry is sealed with AES-256-GCM ([`CACHE_KEY_FILE_ENV`]), its key in
-//! the cache as associated data: an entry read back under another key, or
-//! altered, fails its check and is a miss. Without a configured key, a
-//! random one is made at start and the directory is emptied, so the disk
-//! tier lasts only as long as the process.
+//! a credential refresh. Data blocks have one too, off unless configured
+//! ([`configure_data_disk`]): a block the memory tier evicts for room is
+//! written there in the background, and a block missing from memory is
+//! looked for there before the store. Footers never go to disk. Every disk
+//! entry is sealed with AES-256-GCM ([`CACHE_KEY_FILE_ENV`]) before it
+//! reaches foyer, its key in the cache as associated data: an entry read
+//! back under another key, or altered, fails its check and is a miss.
+//! Without a configured key, a random one is made at start and the
+//! directory is emptied, so the disk tier lasts only as long as the
+//! process.
 //!
 //! A disk entry and a data block are keyed by the store's endpoint and the
 //! file's full path, without the credential, so they need their own
@@ -71,6 +75,14 @@ pub const DATA_BLOCK_BYTES: u64 = 1024 * 1024;
 pub const MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bytes kept on disk of metadata files, manifest lists and manifests.
 pub const DISK_CACHE_BYTES: usize = 1024 * 1024 * 1024;
+/// The smallest data block disk tier: foyer writes 16 MiB blocks.
+pub const DATA_DISK_MIN_BYTES: u64 = 64 * 1024 * 1024;
+/// Memory the data block disk tier takes when it is on: foyer's own memory
+/// tier (sealed entries) and the blocks waiting to be written.
+pub const DATA_DISK_MEMORY: u64 = 16 * 1024 * 1024;
+/// Evicted blocks waiting to be written to disk at most; past it a block is
+/// not written (counted), which also bounds the disk's write rate.
+const DATA_DISK_QUEUE: usize = 8;
 /// The directory of the disk tier; by default `lakespace-iceberg-metadata`
 /// in the system's temporary directory. One process uses a directory at a
 /// time: a process that finds it in use keeps metadata in memory only.
@@ -93,6 +105,9 @@ pub struct CacheBudget {
     pub metadata: u64,
     pub footers: u64,
     pub decoded_footers: u64,
+    /// The memory of the data block disk tier ([`DATA_DISK_MEMORY`] when it
+    /// is on, else 0); its disk is not memory.
+    pub data_disk_memory: u64,
 }
 
 impl CacheBudget {
@@ -108,11 +123,18 @@ impl CacheBudget {
             metadata: share(METADATA_CACHE_BYTES, 8),
             footers: share(FOOTER_CACHE_BYTES, 8),
             decoded_footers: share(FOOTER_CACHE_BYTES, 8),
+            data_disk_memory: 0,
         }
     }
 
+    /// The budget with a data block disk tier of `disk_bytes` (0: none).
+    pub fn with_data_disk(mut self, disk_bytes: u64) -> Self {
+        self.data_disk_memory = if disk_bytes > 0 { DATA_DISK_MEMORY } else { 0 };
+        self
+    }
+
     pub fn total(&self) -> u64 {
-        self.data + self.metadata + self.footers + self.decoded_footers
+        self.data + self.metadata + self.footers + self.decoded_footers + self.data_disk_memory
     }
 
     /// The queries' memory once the caches are taken out of `query_memory`.
@@ -203,6 +225,14 @@ pub(crate) type ParquetMetadataKey = (Scope, String, bool, bool);
 /// its manifest records it, and the block number.
 pub(crate) type BlockKey = (Arc<str>, u64, u64);
 
+/// A cached data block and when it was read from the store (seconds): it
+/// keeps that time through the disk tier, so its age is bounded from there.
+#[derive(Clone, Debug)]
+pub(crate) struct Block {
+    bytes: Bytes,
+    written: u64,
+}
+
 fn weight(key_len: usize, value: usize) -> u32 {
     u32::try_from(key_len + value).unwrap_or(u32::MAX)
 }
@@ -245,8 +275,8 @@ fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>
     })
 }
 
-fn data() -> Option<&'static Cache<BlockKey, Bytes>> {
-    static DATA: OnceLock<Option<Cache<BlockKey, Bytes>>> = OnceLock::new();
+fn data() -> Option<&'static Cache<BlockKey, Block>> {
+    static DATA: OnceLock<Option<Cache<BlockKey, Block>>> = OnceLock::new();
     DATA.get_or_init(|| {
         let limit = settings().budget.data;
         (limit > 0).then(|| {
@@ -254,7 +284,13 @@ fn data() -> Option<&'static Cache<BlockKey, Bytes>> {
                 .name("lakespace-parquet-data")
                 .max_capacity(limit)
                 .time_to_live(settings().max_age)
-                .weigher(|k: &BlockKey, v: &Bytes| weight(k.0.len(), v.len()))
+                .weigher(|k: &BlockKey, v: &Block| weight(k.0.len(), v.bytes.len()))
+                // Evicted for room: to the disk tier, when there is one.
+                .eviction_listener(|key, block, cause| {
+                    if cause == moka::notification::RemovalCause::Size {
+                        queue_evicted(&key, block);
+                    }
+                })
                 .build()
         })
     })
@@ -391,9 +427,13 @@ fn prune(index: &mut BTreeMap<String, Held>) {
 }
 
 fn drop_blocks(key: &Arc<str>, size: u64) {
+    let disk = DATA_DISK.get().and_then(Option::as_ref);
     if let Some(data) = data() {
         for n in 0..size.div_ceil(DATA_BLOCK_BYTES) {
             data.invalidate(&(key.clone(), size, n));
+            if let Some(tier) = disk {
+                tier.cache.remove(&block_disk_key(key, size, n));
+            }
         }
     }
 }
@@ -523,9 +563,26 @@ fn parse_key(hex: &str) -> Option<Key<Aes256Gcm>> {
     Some(key.into())
 }
 
-/// Opens the disk tier in `dir`, locked while it is open. With no `key`, a
-/// random one, and the directory's earlier entries are removed first.
+/// Opens the metadata disk tier in `dir`.
 async fn open_disk(dir: &std::path::Path, key: Option<Key<Aes256Gcm>>) -> Result<DiskTier, String> {
+    open_tier(
+        dir,
+        key,
+        DISK_CACHE_BYTES,
+        "lakespace-iceberg-metadata-disk",
+    )
+    .await
+}
+
+/// Opens a disk tier of `capacity` bytes in `dir`, locked while it is open.
+/// With no `key`, a random one, and the directory's earlier entries are
+/// removed first. Only sealed entries are ever inserted.
+async fn open_tier(
+    dir: &std::path::Path,
+    key: Option<Key<Aes256Gcm>>,
+    capacity: usize,
+    name: &'static str,
+) -> Result<DiskTier, String> {
     use foyer::{
         BlockEngineConfig, DeviceBuilder, FsDeviceBuilder, HybridCacheBuilder, HybridCachePolicy,
         RecoverMode,
@@ -561,18 +618,18 @@ async fn open_disk(dir: &std::path::Path, key: Option<Key<Aes256Gcm>>) -> Result
         }
     };
     let device = FsDeviceBuilder::new(blocks)
-        .with_capacity(DISK_CACHE_BYTES)
+        .with_capacity(capacity)
         .build()
         .map_err(|e| e.to_string())?;
     // Its own runtime: the cache outlives any one caller's runtime.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("lakespace-metadata-disk")
+        .thread_name(name)
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     let cache = HybridCacheBuilder::new()
-        .with_name("lakespace-iceberg-metadata-disk")
+        .with_name(name)
         // Written to disk when read, so a restart finds it.
         .with_policy(HybridCachePolicy::WriteOnInsertion)
         .memory(8 * 1024 * 1024)
@@ -666,11 +723,22 @@ fn unseal(cipher: &Aes256Gcm, key: &str, sealed: &[u8]) -> Option<(u64, Bytes)> 
 
 /// What an entry read back from disk is worth.
 fn served(cipher: &Aes256Gcm, key: &str, sealed: &[u8], now: u64, max_age: u64) -> Option<Bytes> {
+    served_at(cipher, key, sealed, now, max_age).map(|(_, bytes)| bytes)
+}
+
+/// The same, with the time the entry was first read from the store.
+fn served_at(
+    cipher: &Aes256Gcm,
+    key: &str,
+    sealed: &[u8],
+    now: u64,
+    max_age: u64,
+) -> Option<(u64, Bytes)> {
     let Some((written, bytes)) = unseal(cipher, key, sealed) else {
         add(Counter::CacheIntegrityMisses, 1);
         return None;
     };
-    (now.saturating_sub(written) <= max_age).then_some(bytes)
+    (now.saturating_sub(written) <= max_age).then_some((written, bytes))
 }
 
 /// A metadata file from the disk tier, if `scope` may read it.
@@ -706,6 +774,140 @@ pub(crate) async fn disk_put(scope: &Covers, path: &str, bytes: Bytes) {
         });
         tier.cache.insert(key, sealed);
     });
+}
+
+// ── the data block disk tier, sealed ───────────────────────────────────
+
+/// The data block disk tier's size and directory, when it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DataDisk {
+    bytes: u64,
+    dir: std::path::PathBuf,
+}
+
+static DATA_DISK_SETTINGS: OnceLock<Option<DataDisk>> = OnceLock::new();
+static DATA_DISK: tokio::sync::OnceCell<Option<DiskTier>> = tokio::sync::OnceCell::const_new();
+/// Blocks the memory tier evicted, on their way to the disk tier's writer.
+static EVICTED: OnceLock<std::sync::mpsc::SyncSender<(BlockKey, Block)>> = OnceLock::new();
+
+/// Turns the data block disk tier on with `bytes` of disk in `dir` (by
+/// default `lakespace-iceberg-data` in the system's temporary directory),
+/// before the first scan; 0 leaves it off. Sealed like the metadata tier,
+/// with the same key ([`CACHE_KEY_FILE_ENV`]). Refused below
+/// [`DATA_DISK_MIN_BYTES`], or once the caches are in use with another
+/// setting.
+pub fn configure_data_disk(bytes: u64, dir: Option<std::path::PathBuf>) -> Result<(), String> {
+    if bytes > 0 && bytes < DATA_DISK_MIN_BYTES {
+        return Err(format!(
+            "data_disk_cache_bytes must be 0 or at least {} MiB",
+            DATA_DISK_MIN_BYTES >> 20
+        ));
+    }
+    let wanted = (bytes > 0).then(|| DataDisk {
+        bytes,
+        dir: dir.unwrap_or_else(|| std::env::temp_dir().join("lakespace-iceberg-data")),
+    });
+    if *DATA_DISK_SETTINGS.get_or_init(|| wanted.clone()) == wanted {
+        Ok(())
+    } else {
+        Err("the caches are already in use with another data disk setting".into())
+    }
+}
+
+/// The data block disk tier, opened on first use when it is on.
+async fn data_disk() -> Option<&'static DiskTier> {
+    if let Some(opened) = DATA_DISK.get() {
+        return opened.as_ref();
+    }
+    let settings = DATA_DISK_SETTINGS.get_or_init(|| None).clone()?;
+    let tier = DATA_DISK
+        .get_or_init(|| async {
+            let dir = &settings.dir;
+            let opened = match configured_key() {
+                Ok(key) => {
+                    let capacity = usize::try_from(settings.bytes).unwrap_or(usize::MAX);
+                    open_tier(dir, key, capacity, "lakespace-parquet-data-disk").await
+                }
+                Err(e) => Err(e),
+            };
+            match opened {
+                Ok(tier) => Some(tier),
+                Err(e) => {
+                    log::warn!(
+                        "data block disk cache in {} is off for this process: {e}",
+                        dir.display()
+                    );
+                    None
+                }
+            }
+        })
+        .await
+        .as_ref();
+    if let Some(tier) = tier {
+        start_disk_writer(tier);
+    }
+    tier
+}
+
+/// Starts, once, the thread that writes evicted blocks to `tier`.
+fn start_disk_writer(tier: &'static DiskTier) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let (send, receive) = std::sync::mpsc::sync_channel(DATA_DISK_QUEUE);
+        let spawned = std::thread::Builder::new()
+            .name("lakespace-data-disk-writer".into())
+            .spawn(move || {
+                while let Ok((key, block)) = receive.recv() {
+                    write_evicted(tier, &key, &block);
+                }
+            });
+        if spawned.is_ok() {
+            let _ = EVICTED.set(send);
+        }
+    });
+}
+
+/// A block the memory tier evicted for room, to be written to disk if there
+/// is a disk tier and room in its queue; otherwise it is not kept.
+fn queue_evicted(key: &BlockKey, block: Block) {
+    let Some(send) = EVICTED.get() else { return };
+    if send.try_send((key.clone(), block)).is_err() {
+        add(Counter::DataDiskSkipped, 1);
+    }
+}
+
+/// The disk tier's key of block `n` of a file of `size` bytes.
+fn block_disk_key(key: &Arc<str>, size: u64, n: u64) -> String {
+    format!("{key}\n{size}\n{n}")
+}
+
+/// The path in a block key prefix (`store\npath`).
+fn key_path(key: &str) -> &str {
+    key.split_once('\n').map_or(key, |(_, path)| path)
+}
+
+/// Writes an evicted block to `tier`, sealed, if the index still lists its
+/// file at that size (not dropped since) and the block is not on disk yet
+/// (its time read from the store stays the one it was first written with).
+fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
+    let (prefix, size, n) = key;
+    let disk_key = block_disk_key(prefix, *size, *n);
+    let listed = |held: &Held| held.size == Some(*size) && held.stores.contains(prefix);
+    let wanted = {
+        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        index.get(key_path(prefix)).is_some_and(listed)
+    };
+    if !wanted || tier.cache.contains(&disk_key) {
+        return;
+    }
+    let Some(sealed) = seal(&tier.cipher, &disk_key, block.written, &block.bytes) else {
+        return;
+    };
+    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    if index.get_mut(key_path(prefix)).is_some_and(|h| listed(h)) {
+        tier.cache.insert(disk_key, sealed);
+        add(Counter::DataDiskWrites, 1);
+    }
 }
 
 // ── the data block cache ───────────────────────────────────────────────
@@ -775,17 +977,21 @@ pub(crate) fn data_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> 
 /// What one ranged read took from the block cache.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct BlockRead {
+    /// Blocks served from the cache, memory or disk.
     pub hits: u64,
+    /// Of those, the ones read from the disk tier.
+    pub disk_hits: u64,
     pub misses: u64,
     /// Bytes fetched from the store, whole blocks.
     pub fetched: u64,
 }
 
 /// Reads `range` of `path`, a file of `size` bytes, through the block cache:
-/// cached blocks come from memory, each run of missing blocks is one `fetch`
-/// of whole blocks, which are then kept unless a scan feeding a write reads
-/// the file or its noted size changed. `None` when the range is not within
-/// the file's recorded size; the caller then reads the store directly.
+/// cached blocks come from memory, then from the disk tier (and are kept in
+/// memory again), each run of blocks still missing is one `fetch` of whole
+/// blocks, which are then kept unless a scan feeding a write reads the file
+/// or its noted size changed. `None` when the range is not within the
+/// file's recorded size; the caller then reads the store directly.
 pub(crate) async fn read_blocks<F, Fut>(
     key: &Arc<str>,
     path: &str,
@@ -803,14 +1009,45 @@ where
     }
     let b = DATA_BLOCK_BYTES;
     let (first, last) = (range.start / b, (range.end - 1) / b);
+    let now = now_secs();
+    let max_age = settings().max_age.as_secs();
+    let fresh =
+        |block: Block| (now.saturating_sub(block.written) <= max_age).then_some(block.bytes);
     let mut blocks: Vec<Option<Bytes>> = (first..=last)
-        .map(|n| cache.get(&(key.clone(), size, n)))
+        .map(|n| cache.get(&(key.clone(), size, n)).and_then(fresh))
         .collect();
-    let mut stats = BlockRead {
-        hits: blocks.iter().filter(|x| x.is_some()).count() as u64,
-        ..BlockRead::default()
-    };
-    let mut fetched: Vec<(u64, Bytes)> = Vec::new();
+    let mut stats = BlockRead::default();
+    // Blocks to keep in memory: read from disk, or fetched from the store.
+    let mut fetched: Vec<(u64, Block)> = Vec::new();
+    if blocks.iter().any(Option::is_none)
+        && let Some(tier) = data_disk().await
+    {
+        for (i, slot) in blocks.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            let n = first + i as u64;
+            let disk_key = block_disk_key(key, size, n);
+            let Ok(Some(entry)) = tier.cache.get(&disk_key).await else {
+                continue;
+            };
+            match served_at(&tier.cipher, &disk_key, entry.value(), now, max_age) {
+                Some((written, bytes)) if bytes.len() as u64 == b.min(size - n * b) => {
+                    stats.disk_hits += 1;
+                    fetched.push((
+                        n,
+                        Block {
+                            bytes: bytes.clone(),
+                            written,
+                        },
+                    ));
+                    *slot = Some(bytes);
+                }
+                _ => tier.cache.remove(&disk_key),
+            }
+        }
+    }
+    stats.hits = blocks.iter().filter(|x| x.is_some()).count() as u64;
     let mut i = 0;
     while i < blocks.len() {
         if blocks[i].is_some() {
@@ -841,7 +1078,13 @@ where
             let start = k as u64 * b;
             let end = (start + b).min(to - from);
             let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
-            fetched.push((first + i as u64 + k as u64, block.clone()));
+            fetched.push((
+                first + i as u64 + k as u64,
+                Block {
+                    bytes: block.clone(),
+                    written: now,
+                },
+            ));
             *slot = Some(block);
         }
         i = j + 1;
@@ -977,6 +1220,7 @@ mod tests {
         assert_eq!(
             st,
             BlockRead {
+                disk_hits: 0,
                 hits: 0,
                 misses: 1,
                 fetched: b
@@ -993,6 +1237,7 @@ mod tests {
         assert_eq!(
             st,
             BlockRead {
+                disk_hits: 0,
                 hits: 1,
                 misses: 3,
                 fetched: 3 * b + 10 - b
@@ -1012,6 +1257,7 @@ mod tests {
         assert_eq!(
             st,
             BlockRead {
+                disk_hits: 0,
                 hits: 3,
                 misses: 0,
                 fetched: 0
@@ -1190,6 +1436,12 @@ mod tests {
             (large.data, large.metadata),
             (DATA_CACHE_BYTES, METADATA_CACHE_BYTES)
         );
+        // A data block disk tier takes a little memory, not its disk.
+        assert_eq!(
+            small.with_data_disk(8 << 30).total(),
+            small.total() + DATA_DISK_MEMORY
+        );
+        assert_eq!(small.with_data_disk(0).total(), small.total());
         // A data cache set larger than the pool can hold is refused.
         let err = CacheBudget::for_memory(Some(600 << 20), Some(1 << 30))
             .reserve_from(1 << 30, "the default pool")
@@ -1231,6 +1483,133 @@ mod tests {
         let tier = open_disk(&dir, None).await.unwrap();
         assert!(tier.cache.get(&key).await.unwrap().is_none());
         tier.cache.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_data_disk_tier_too_small_for_foyer_is_refused() {
+        let err = configure_data_disk(DATA_DISK_MIN_BYTES - 1, None).unwrap_err();
+        assert!(err.contains("at least 64 MiB"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn evicted_blocks_go_to_disk_sealed_and_come_back_until_their_file_is_dropped() {
+        let dir =
+            std::env::temp_dir().join(format!("lakespace-data-disk-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tier = DATA_DISK
+            .get_or_init(|| async {
+                Some(
+                    open_tier(
+                        &dir,
+                        None,
+                        DATA_DISK_MIN_BYTES as usize,
+                        "lakespace-data-disk-test",
+                    )
+                    .await
+                    .unwrap(),
+                )
+            })
+            .await
+            .as_ref()
+            .unwrap();
+        start_disk_writer(tier);
+
+        let path = "s3://lake/wh/disk/t/data/a.parquet";
+        let key: Arc<str> = Arc::from(format!("store\n{path}").as_str());
+        let size = 2 * DATA_BLOCK_BYTES + 5;
+        let file: Vec<u8> = b"SECRETROW-"
+            .iter()
+            .copied()
+            .cycle()
+            .take(size as usize)
+            .collect();
+        let fetches = std::sync::atomic::AtomicU64::new(0);
+        let fetch = |r: std::ops::Range<u64>| {
+            fetches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let bytes = Bytes::copy_from_slice(&file[r.start as usize..r.end as usize]);
+            async move { Ok(bytes) }
+        };
+        let read = |r: std::ops::Range<u64>| read_blocks(&key, path, size, r, fetch);
+        let disk_key = block_disk_key(&key, size, 0);
+        // Evicts block 0 from memory as the memory tier does for room, and
+        // waits for the writer.
+        let evict_block_0 = || async {
+            let block_key = (key.clone(), size, 0);
+            let block = data().unwrap().get(&block_key).unwrap();
+            data().unwrap().invalidate(&block_key);
+            queue_evicted(&block_key, block);
+            for _ in 0..500 {
+                if tier.cache.contains(&disk_key) {
+                    // Its write lands before any later delete of the key.
+                    tier.cache.storage().wait().await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the evicted block was not written to disk");
+        };
+
+        // foyer deletes from disk in the background: gone once a read misses.
+        async fn gone(tier: &DiskTier, key: &str) -> bool {
+            for _ in 0..500 {
+                if tier.cache.get(key).await.unwrap().is_none() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+
+        note_data_file(path, size);
+        let (_, st) = read(0..10).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                st.misses,
+                fetches.load(std::sync::atomic::Ordering::Relaxed)
+            ),
+            (1, 1)
+        );
+        evict_block_0().await;
+        // Sealed: the block's bytes are not on disk in the clear.
+        let raw = tier.cache.get(&disk_key).await.unwrap().unwrap();
+        assert!(!raw.value().windows(10).any(|w| w == b"SECRETROW-"));
+        // Read back from disk, then from memory again; the store is not asked.
+        let (bytes, st) = read(3..13).await.unwrap().unwrap();
+        assert_eq!(&bytes[..], &file[3..13]);
+        assert_eq!((st.hits, st.disk_hits, st.misses), (1, 1, 0));
+        let (_, st) = read(0..10).await.unwrap().unwrap();
+        assert_eq!((st.hits, st.disk_hits), (1, 0));
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // An altered entry fails its check: a miss, fetched from the store.
+        data().unwrap().invalidate(&(key.clone(), size, 0));
+        tier.cache
+            .insert(disk_key.clone(), Bytes::from(vec![0u8; 64]));
+        tier.cache.storage().wait().await;
+        let integrity = crate::io_stats::get(Counter::CacheIntegrityMisses);
+        let (bytes, st) = read(0..10).await.unwrap().unwrap();
+        assert_eq!((&bytes[..], st.disk_hits, st.misses), (&file[0..10], 0, 1));
+        assert!(crate::io_stats::get(Counter::CacheIntegrityMisses) > integrity);
+        assert!(gone(tier, &disk_key).await, "the altered entry is removed");
+
+        // Another size for the path drops its blocks from disk too.
+        evict_block_0().await;
+        note_data_file(path, size + 1);
+        assert!(gone(tier, &disk_key).await);
+        // So does dropping the file (DROP TABLE, expiry, a file delete).
+        note_data_file(path, size);
+        read(0..10).await.unwrap().unwrap();
+        evict_block_0().await;
+        evict_file(path);
+        assert!(gone(tier, &disk_key).await);
+        // A block of a dropped file that was waiting to be written is not.
+        let block = Block {
+            bytes: Bytes::from_static(b"late"),
+            written: now_secs(),
+        };
+        write_evicted(tier, &(key.clone(), size, 0), &block);
+        assert!(gone(tier, &disk_key).await);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
