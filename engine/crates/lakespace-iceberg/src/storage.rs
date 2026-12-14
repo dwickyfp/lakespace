@@ -320,7 +320,10 @@ impl StorageProfile {
             .catalog
             .get_or_try_init(|| catalog::connect_vending(&v.config))
             .await?;
-        let loaded = catalog.load_table(&ident).await.map_err(ice)?;
+        let started = std::time::Instant::now();
+        let loaded = catalog.load_table(&ident).await;
+        io_stats::catalog_time(started);
+        let loaded = loaded.map_err(ice)?;
         io_stats::add(Counter::CatalogLoads, 1);
         let generation = v.loads.fetch_add(1, Ordering::Relaxed) + 1;
         let location = loaded.metadata().location().to_string();

@@ -14,6 +14,10 @@ StarRocks image as a CI-only baseline once the LakeSpace tracks are done:
 ``starrocks_iceberg`` reads the same Iceberg tables through an external REST
 catalog on the same Polaris, and ``starrocks_native`` reads StarRocks' own
 copy of them. StarRocks is never part of the product; it runs only here.
+With ``--duckdb-iceberg`` DuckDB (the version that generates the data, with
+its ``iceberg`` extension) reads the same Iceberg tables as a second CI-only
+baseline (``duckdb_iceberg``): each table's current metadata file and storage
+credentials come once from the same Polaris, as the planner principal.
 
 Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
@@ -60,6 +64,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -365,14 +370,18 @@ def result_cache_hits(metrics: str) -> int:
 
 
 def scan_io(metrics: str) -> dict[str, int]:
-    """The gateway's scan reads so far, by kind (catalog loads, metadata files,
-    manifests, Parquet opens, footer probes and bytes), from its metrics."""
+    """The gateway's scan reads so far, by kind (catalog loads and their time,
+    metadata files, manifests, Parquet opens, footer probes and bytes, row
+    groups planned and skipped), and its statements' time per stage
+    (``stage_<name>``, microseconds), from its metrics."""
     reads: dict[str, int] = {}
     with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
         for line in response.read().decode().splitlines():
             if line.startswith('lakespace_gateway_scan_io_total{kind="'):
                 kind = line.split('"')[1]
                 reads[kind] = int(float(line.split()[-1]))
+            elif line.startswith('lakespace_gateway_statement_stage_micros_total{stage="'):
+                reads["stage_" + line.split('"')[1]] = int(float(line.split()[-1]))
     return reads
 
 
@@ -536,6 +545,7 @@ CACHE_TRACKS = (
 #: Baselines: they must run, but a query they fail is only left out of the
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
+DUCKDB_TRACK = "duckdb_iceberg"
 #: Numeric results are equal within this tolerance; a result that needs it
 #: is reported as ``within_tolerance``, never as exact.
 REL_TOL, ABS_TOL = 1e-9, 0.011
@@ -736,6 +746,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 reads = io_delta(io_before, io())
                 record["io"] = reads
                 entry["io_cold" if attempt == 0 else "io_warm"] = reads
+                if attempt:
+                    entry["io_warm_ms"] = round(elapsed, 1)
             verdict = compare(rows, answers[number - 1], CONTRACTS[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
@@ -865,6 +877,7 @@ def geomean(values: list[float], digits: int = 1) -> float | None:
 COMPARISONS = (
     ("LakeSpace (gateway) vs StarRocks on the same Iceberg tables", "iceberg", "starrocks_iceberg"),
     ("LakeSpace (gateway) vs StarRocks native tables", "iceberg", "starrocks_native"),
+    ("LakeSpace (gateway) vs DuckDB on the same Iceberg tables", "iceberg", DUCKDB_TRACK),
     ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
@@ -923,6 +936,9 @@ def main() -> int:
     parser.add_argument("--starrocks-image", metavar="IMAGE",
                         help="also run StarRocks (this all-in-one image, pinned by digest) as "
                              "a CI-only baseline on the same data")
+    parser.add_argument("--duckdb-iceberg", action="store_true",
+                        help="also run DuckDB's iceberg extension on the same Iceberg tables "
+                             "as a CI-only baseline")
     args = parser.parse_args()
     if args.ballista < 0:
         parser.error("--ballista takes a number of executors")
@@ -982,7 +998,8 @@ def main() -> int:
 
     required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
                 + ([BALLISTA_TRACK] if args.ballista else []))
-    baselines = list(BASELINE_TRACKS) if args.starrocks_image else []
+    baselines = ((list(BASELINE_TRACKS) if args.starrocks_image else [])
+                 + ([DUCKDB_TRACK] if args.duckdb_iceberg else []))
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
     cache_hits: dict[str, int] = {}
@@ -1021,6 +1038,8 @@ def main() -> int:
                      "`distributed` (partitions 8)") if args.ballista else None,
         "starrocks": ({"image": args.starrocks_image} | baseline.get("environment", {}))
                      if args.starrocks_image else None,
+        "duckdb": baseline.get("duckdb", {"version": duckdb.__version__})
+                  if args.duckdb_iceberg else None,
         "sign_off": "pending: coordinator under owner delegation",
     }
     summary: dict[str, Any] = {
@@ -1089,6 +1108,9 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
                              positions, raw, tracks, cache_hits)
+            if loaded_all and args.duckdb_iceberg:
+                run_duckdb(values, lake, queries, answers, positions, args.warm, raw, counts,
+                           tracks, baseline, secrets)
             if loaded_all and args.starrocks_image:
                 run_starrocks(args, values, out, lake, starrocks_queries(queries), answers,
                               positions, raw, counts, tracks, baseline, secrets)
@@ -1229,7 +1251,8 @@ def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, l
         except Exception as failure:  # the statement holds a credential
             raise RuntimeError(scrub(f"StarRocks catalog: {failure}", secrets)) from None
         schema = lake.split(".")[1]  # a gateway schema is a Polaris namespace of that name
-        load = baseline.setdefault("load", {"iceberg": {}, "native": {}})
+        load = baseline.setdefault("load", {})
+        load |= {"iceberg": {}, "native": {}}
         for table in TABLES:
             load["iceberg"][table] = {"rows": row_count(run, f"bench_lake.{schema}.{table}"),
                                       "expected": counts[table]}
@@ -1256,6 +1279,114 @@ def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, l
                                                answers, positions, args.warm, raw)
 
 
+def http_json(url: str, token: str | None = None, form: dict[str, str] | None = None,
+              headers: dict[str, str] | None = None) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+        headers=(headers or {}) | ({"Authorization": f"Bearer {token}"} if token else {}))
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.loads(response.read())
+
+
+def polaris_tables(values: dict[str, str], schema: str) -> dict[str, dict[str, Any]]:
+    """Each table's current metadata file and the storage settings Polaris
+    vends for it, read once through the REST catalog as the planner
+    principal (the identity StarRocks uses)."""
+    iceberg = iceberg_config(values)
+    uri = iceberg["uri"].rstrip("/")
+    client_id, client_secret = iceberg["credential"].split(":", 1)
+    token = http_json(f"{uri}/v1/oauth/tokens", form={
+        "grant_type": "client_credentials", "client_id": client_id,
+        "client_secret": client_secret, "scope": "PRINCIPAL_ROLE:ALL"})["access_token"]
+    config = http_json(f"{uri}/v1/config?"
+                       + urllib.parse.urlencode({"warehouse": iceberg["warehouse"]}), token)
+    prefix = config.get("overrides", {}).get("prefix") or config.get("defaults", {}).get("prefix")
+    base = f"{uri}/v1/{urllib.parse.quote(prefix, safe='')}" if prefix else f"{uri}/v1"
+    found = {}
+    for table in TABLES:
+        loaded = http_json(f"{base}/namespaces/{schema}/tables/{table}", token,
+                           headers={"X-Iceberg-Access-Delegation": "vended-credentials"})
+        storage = dict(loaded.get("config") or {})
+        for entry in loaded.get("storage-credentials") or []:
+            storage |= entry.get("config") or {}
+        found[table] = {"metadata": loaded["metadata-location"], "storage": storage}
+    return found
+
+
+def duckdb_text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def run_duckdb(values: dict[str, str], lake: str, queries: list[str],
+               answers: list[list[tuple]], positions: list[list[int]], warm: int, raw: Any,
+               counts: dict[str, int], tracks: dict[str, Any], baseline: dict[str, Any],
+               secrets: list[str]) -> None:
+    """DuckDB over the same Iceberg tables: ``iceberg_scan`` of each table's
+    current metadata file, with the credentials Polaris vended for it. Nothing
+    writes the tables after the load, so DuckDB reads the snapshot LakeSpace
+    read. It runs in this process with its default threads; this process's
+    peak resident memory is reported as ``duckdb`` (it also holds the
+    harness, whose answer connection is idle by then)."""
+    import duckdb  # supplied with ``uv run --with duckdb``
+
+    tables = polaris_tables(values, lake.split(".")[1])
+    fallback = urllib.parse.urlsplit(values["LAKESPACE_CATALOG_S3_ENDPOINT"])
+    con = duckdb.connect()
+    for statement in ("INSTALL httpfs", "LOAD httpfs", "INSTALL iceberg", "LOAD iceberg"):
+        con.execute(statement)
+    for number, (table, found) in enumerate(tables.items()):
+        storage = found["storage"]
+        endpoint = urllib.parse.urlsplit(storage.get("s3.endpoint") or fallback.geturl())
+        options = {"TYPE": "S3", "REGION": storage.get("client.region", "us-east-1"),
+                   "ENDPOINT": endpoint.netloc, "URL_STYLE": "path",
+                   "USE_SSL": "true" if endpoint.scheme == "https" else "false",
+                   "SCOPE": found["metadata"].rsplit("/metadata/", 1)[0]}
+        for setting, name in (("s3.access-key-id", "KEY_ID"),
+                              ("s3.secret-access-key", "SECRET"),
+                              ("s3.session-token", "SESSION_TOKEN")):
+            if storage.get(setting):
+                options[name] = storage[setting]
+                if name != "KEY_ID":
+                    secrets.append(storage[setting])
+        body = ", ".join(f"{k} {v if k in ('TYPE', 'USE_SSL') else duckdb_text(v)}"
+                         for k, v in options.items())
+        try:
+            con.execute(f"CREATE SECRET bench_{number} ({body})")
+        except Exception as failure:  # the statement holds a credential
+            raise RuntimeError(scrub(f"DuckDB secret: {failure}", secrets)) from None
+        con.execute(f"CREATE VIEW {table} AS SELECT * FROM iceberg_scan("
+                    f"{duckdb_text(found['metadata'])})")
+    extension = con.execute("SELECT extension_version FROM duckdb_extensions() "
+                            "WHERE extension_name = 'iceberg'").fetchone()
+    baseline["duckdb"] = {
+        "version": duckdb.__version__,
+        "iceberg_extension": extension[0] if extension else None,
+        "threads": con.execute("SELECT current_setting('threads')").fetchone()[0],
+        "reads": "iceberg_scan of each table's current metadata file, resolved once from "
+                 "Polaris with the planner principal's vended credentials; no catalog call "
+                 "per query",
+    }
+    baseline.setdefault("load", {})["duckdb_iceberg"] = {
+        table: {"rows": row_count(lambda sql: con.execute(sql).fetchall(), table),
+                "expected": counts[table]} for table in tables}
+
+    def run(sql: str) -> list[tuple]:
+        return [tuple(canonical(v) for v in row) for row in con.execute(sql).fetchall()]
+
+    watched, metrics = dict(WATCHED), dict(METRICS)
+    WATCHED.clear()
+    METRICS.clear()
+    WATCHED["duckdb"] = os.getpid()
+    try:
+        tracks[DUCKDB_TRACK] = run_track(run, DUCKDB_TRACK, lake, queries, answers, positions,
+                                         warm, raw)
+    finally:
+        WATCHED.clear()
+        WATCHED.update(watched)
+        METRICS.update(metrics)
+        con.close()
+
+
 def row_count(run: Callable[[str], list[tuple]], table: str) -> int | str:
     try:
         return run(f"SELECT count(*) FROM {table}")[0][0]
@@ -1280,6 +1411,12 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         lines += [f"StarRocks (CI-only baseline): `{sr['image']}`, version "
                   f"{sr.get('version', 'unknown')}, all-in-one container; session "
                   + ", ".join(f"`{k}` {v}" for k, v in sr.get("session", {}).items()) + ".", ""]
+    if environment.get("duckdb"):
+        dk = environment["duckdb"]
+        lines += [f"DuckDB (CI-only baseline): version {dk.get('version', 'unknown')}, iceberg "
+                  f"extension {dk.get('iceberg_extension', 'unknown')}, "
+                  f"{dk.get('threads', 'default')} threads, in the harness process; "
+                  f"{dk.get('reads', 'not run')}.", ""]
     required = summary["required"]
     tracks_needed = ", ".join(required["tracks"])
     if summary["failures"]:
@@ -1294,6 +1431,7 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                   "query, no result-cache answers.", ""]
     lines += ["Timings are reported, not gated: one shared CI host is too noisy for a speed "
               "gate, and one run is not a trend.", ""]
+    lines += engine_lines(summary)
     for comparison in summary.get("comparisons", []):
         lines += comparison_lines(comparison)
     lines += ["## Load (CREATE TABLE AS SELECT into Iceberg)", "",
@@ -1302,7 +1440,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         lines.append(f"| {table} | {entry.get('rows', '—')} | "
                      f"{entry.get('seconds', entry.get('error', '—'))} |")
     for kind, tables in summary.get("baseline_load", {}).items():
-        lines += ["", f"StarRocks {kind} tables: "
+        engine = "DuckDB Iceberg" if kind == DUCKDB_TRACK else f"StarRocks {kind}"
+        lines += ["", f"{engine} tables: "
                   + ", ".join(f"{t} {e.get('rows', e.get('error'))}"
                               + ("" if e.get("rows") == e.get("expected") else " (SHORT)")
                               for t, e in tables.items()) + "."]
@@ -1341,6 +1480,7 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                       "attempts); pool figures are sampled every 100 ms."]
         if any("io_cold" in e for e in track["queries"].values()):
             lines += io_lines(track)
+            lines += stage_lines(track)
         if cluster:
             gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
@@ -1350,6 +1490,44 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         if name not in summary["tracks"]:
             lines += ["", f"## {name} track", "", "Not run."]
     return "\n".join(lines) + "\n"
+
+
+#: (column, track) of the engines table, in this order.
+ENGINES = (("LakeSpace", "iceberg"), ("DuckDB on Iceberg", DUCKDB_TRACK),
+           ("StarRocks on Iceberg", "starrocks_iceberg"), ("StarRocks native", "starrocks_native"))
+
+
+def engine_lines(summary: dict[str, Any]) -> list[str]:
+    """Every engine's warm p50 per query side by side, and the fastest of
+    those that answered it correctly; only when a baseline ran."""
+    shown = [(label, name) for label, name in ENGINES if name in summary["tracks"]]
+    if len(shown) < 2:
+        return []
+
+    def warm(name: str, query: str) -> float | None:
+        entry = summary["tracks"][name]["queries"].get(query, {})
+        return entry.get("warm_p50_ms") if entry.get("outcome") == "match" else None
+
+    lines = ["## Every engine, warm p50 ms", "",
+             "The median of the warm attempts of each query that engine answered correctly; "
+             "— where it did not. The same host ran the engines one after another.", "",
+             "| Query | " + " | ".join(label for label, _ in shown) + " | Fastest |",
+             "|---|" + "---:|" * len(shown) + "---|"]
+    for query in summary["tracks"]["iceberg"]["queries"] if "iceberg" in summary["tracks"] \
+            else []:
+        times = [(warm(name, query), label) for label, name in shown]
+        answered = [(ms, label) for ms, label in times if ms is not None]
+        fastest = min(answered)[1] if answered else "—"
+        lines.append(f"| {query} | " + " | ".join("—" if ms is None else str(ms)
+                                                   for ms, _ in times) + f" | {fastest} |")
+    totals = [summary["tracks"][name] for _, name in shown]
+    lines.append("| Total warm p50 s | " + " | ".join(
+        str(track["warm_p50_total_s"]) + ("" if track["totals"] == "complete" else " (partial)")
+        for track in totals) + " | |")
+    lines.append("| Total cold s | " + " | ".join(
+        str(track["cold_total_s"]) + ("" if track["totals"] == "complete" else " (partial)")
+        for track in totals) + " | |")
+    return lines + [""]
 
 
 def rss_cell(memory: dict[str, Any]) -> str:
@@ -1388,6 +1566,66 @@ def io_lines(track: dict[str, Any]) -> list[str]:
                      f"{cells(entry.get('io_warm'))} |")
     lines.append(f"| Total | {cells(track.get('io_cold_total'))} | "
                  f"{cells(track.get('io_warm_total'))} |")
+    return lines
+
+
+#: Gateway stages the report shows, in this order (microsecond counters).
+STAGES = ("prepare", "handoff", "first_batch", "execute", "transfer")
+
+
+def stage_lines(track: dict[str, Any]) -> list[str]:
+    """Where the last warm attempt of each query spent its time, measured on
+    the gateway, beside the client's time for that attempt; and what the
+    scans planned and skipped."""
+    def ms(reads: dict[str, int], key: str) -> str:
+        return "—" if key not in reads else str(round(reads[key] / 1000, 1))
+
+    def mib(n: int | None) -> str:
+        return "—" if n is None else str(round(n / 1048576, 1))
+
+    lines = ["", "Time per stage, last warm attempt, ms (measured on the gateway): prepare "
+             "covers admission, parsing, authorization, catalog loads and planning, and the "
+             "catalog column is its catalog share; handoff waits for the client to ask for "
+             "the rows; execute includes first batch; transfer is encoding, sending and "
+             "the client reading; other is the client's time not covered by those (network "
+             "and client work). Row groups: planned / skipped by statistics, bloom filters "
+             "or a limit / skipped by dynamic filters; pages and rows skipped by the page "
+             "index; rows decoded / removed by the reader's row filter / returned by the "
+             "reader; data MiB as uncompressed bytes (delete-free ranges only).", "",
+             "| Query | Client | Prepare | Catalog | Handoff | First batch | Execute | "
+             "Transfer | Other | Row groups | Pages / rows skipped | Rows decoded / "
+             "filtered / out | Data MiB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|"]
+    totals: dict[str, float] = {}
+    for query, entry in track["queries"].items():
+        reads = entry.get("io_warm") or {}
+        if "stage_statements" not in reads:
+            continue
+        client = entry.get("io_warm_ms")
+        measured = sum(reads.get(f"stage_{s}", 0) for s in ("prepare", "handoff", "execute",
+                                                             "transfer")) / 1000
+        other = round(client - measured, 1) if client is not None else "—"
+        row = {"client": client or 0.0, "catalog": reads.get("catalog_micros", 0) / 1000}
+        row |= {s: reads.get(f"stage_{s}", 0) / 1000 for s in STAGES}
+        for key, value in row.items():
+            totals[key] = totals.get(key, 0.0) + value
+        lines.append(
+            f"| {query} | {client if client is not None else '—'} | "
+            f"{ms(reads, 'stage_prepare')} | {ms(reads, 'catalog_micros')} | "
+            + " | ".join(ms(reads, f"stage_{s}") for s in STAGES[1:])
+            + f" | {other} | {reads.get('row_groups_planned', '—')} / "
+            f"{reads.get('row_groups_pruned', '—')} / "
+            f"{reads.get('row_groups_pruned_dynamic', '—')} | "
+            f"{reads.get('pages_pruned', '—')} / {reads.get('page_rows_pruned', '—')} | "
+            f"{reads.get('rows_decoded', '—')} / {reads.get('filter_rows_pruned', '—')} / "
+            f"{reads.get('rows_out', '—')} | "
+            f"{mib(reads.get('decompressed_bytes'))} |")
+    if not totals:
+        return []
+    if totals:
+        lines.append("| Total | " + " | ".join(
+            str(round(totals[k], 1))
+            for k in ("client", "prepare", "catalog", *STAGES[1:])) + " | | | | | |")
     return lines
 
 
