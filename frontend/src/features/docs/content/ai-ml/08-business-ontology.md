@@ -10,6 +10,21 @@ a business term, such as revenue or customer. A **domain** groups concepts and
 identifies the roles responsible for reviewing them. A metric binding connects
 a concept to a calculation in a published Semantic View.
 
+## Choose an ontology
+
+A deployment can hold several ontologies, such as one for Sales and one for
+Finance. Each has its own domains, stewards and releases, so a word like
+"revenue" can mean booked revenue in one and recognized revenue in the other.
+
+Choose one in **Ontology** in the page header. The page then shows only that
+ontology's domains, concepts and releases. Concepts and releases created
+before ontologies existed are in the default ontology. An ontology marked
+**Archived** is read-only.
+
+The graph, **Overview**, **Derived**, **Checks** and **Evaluation** are
+available for the default ontology only. For other ontologies the page opens
+**List**.
+
 ## Read the graph
 
 1. Open **Semantics → Business Ontology**. The page opens on **Graph**.
@@ -74,6 +89,18 @@ To propose a metric, a measure or another kind of concept, open **List**, then
 its **Name**, **Definition**, **Unit** and **Grain**, and propose it the same
 way.
 
+## Draft concepts from Semantic Views
+
+1. Open **List**, then **Concepts**, and click **Draft from Semantic Views**.
+2. Tick up to 16 published **Semantic Views** and choose the **Domain**.
+3. Click **Preview**. **Create** lists the metrics that would become draft
+   concepts; **Already bound** lists metrics that already have a concept;
+   **Collision** lists names that already mean something else in the domain,
+   or that two chosen views both use, with the reason.
+4. Click **Propose N concepts**. Only the rows under **Create** are proposed,
+   and the domain's stewards review them as with any proposal. Settle each
+   collision by hand.
+
 ## Find a definition in the list
 
 1. Click **List**, then **Concepts**, and find the business term. Each row
@@ -124,6 +151,13 @@ the draft, or **Roll back** on an earlier release to make it live again.
 
 The **Releases** tab under **List** shows the same releases with their notes,
 counts and check results, and **Export as OSI**.
+
+Each ontology has its own releases and its own **Live** release. Its steward
+roles can prepare, publish and roll back its releases; publishing in one
+ontology never changes another. If someone else published first, the page says
+**Another release was published. Reload and prepare again.** Agents with an
+explicit business context keep the release they pinned until their owner
+pins a new one.
 
 ## Limits
 
