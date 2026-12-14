@@ -46,6 +46,8 @@ pub enum Counter {
     /// Metadata files, manifest lists and manifests served from the scan
     /// cache instead of the store ([`crate::io_cache`]).
     MetadataCacheHits,
+    /// Of those, the ones served from the disk tier.
+    MetadataDiskHits,
     /// Parquet footer probes served from the footer cache.
     FooterCacheHits,
     /// Delete-free ranges read with DataFusion's Parquet reader
@@ -54,7 +56,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 13] = [
+    pub const ALL: [Counter; 14] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -66,6 +68,7 @@ impl Counter {
         Counter::ParquetBytes,
         Counter::PuffinReads,
         Counter::MetadataCacheHits,
+        Counter::MetadataDiskHits,
         Counter::FooterCacheHits,
         Counter::PlainRanges,
     ];
@@ -84,6 +87,7 @@ impl Counter {
             Counter::ParquetBytes => "parquet_bytes",
             Counter::PuffinReads => "puffin_reads",
             Counter::MetadataCacheHits => "metadata_cache_hits",
+            Counter::MetadataDiskHits => "metadata_disk_cache_hits",
             Counter::FooterCacheHits => "footer_cache_hits",
             Counter::PlainRanges => "plain_ranges",
         }
@@ -174,9 +178,11 @@ impl StorageFactory for CountedFactory {
     fn build(&self, config: &StorageConfig) -> iceberg::Result<Arc<dyn Storage>> {
         let inner = self.inner.build(config)?;
         let scope = crate::io_cache::scope(config);
+        let disk = crate::io_cache::disk_scope(config);
         Ok(Arc::new_cyclic(|me| CountedStorage {
             inner,
             scope,
+            disk,
             me: me.clone(),
         }))
     }
@@ -188,6 +194,8 @@ struct CountedStorage {
     inner: Arc<dyn Storage>,
     /// The credentials this storage reads with; its cache entries are its own.
     scope: crate::io_cache::Scope,
+    /// The table whose files it may read from the metadata disk tier.
+    disk: Option<crate::io_cache::DiskScope>,
     /// Itself, for the input files it hands out to read through it.
     me: Weak<CountedStorage>,
 }
@@ -215,6 +223,27 @@ impl<'de> Deserialize<'de> for CountedStorage {
 }
 
 impl CountedStorage {
+    /// A metadata file from the memory tier, else from the disk tier when
+    /// this storage's table holds it.
+    async fn cached(&self, path: &str) -> Option<Bytes> {
+        if let Some(bytes) = crate::io_cache::metadata_get(self.scope, path) {
+            add(Counter::MetadataCacheHits, 1);
+            return Some(bytes);
+        }
+        let bytes = crate::io_cache::disk_get(self.disk.as_ref()?, path).await?;
+        add(Counter::MetadataCacheHits, 1);
+        add(Counter::MetadataDiskHits, 1);
+        crate::io_cache::metadata_put(self.scope, path, bytes.clone());
+        Some(bytes)
+    }
+
+    async fn keep(&self, path: &str, bytes: &Bytes) {
+        crate::io_cache::metadata_put(self.scope, path, bytes.clone());
+        if let Some(disk) = &self.disk {
+            crate::io_cache::disk_put(disk, path, bytes.clone()).await;
+        }
+    }
+
     fn this(&self) -> iceberg::Result<Arc<dyn Storage>> {
         self.me
             .upgrade()
@@ -239,15 +268,14 @@ impl Storage for CountedStorage {
     async fn read(&self, path: &str) -> iceberg::Result<Bytes> {
         let kind = classify(path);
         if kind.cached()
-            && let Some(bytes) = crate::io_cache::metadata_get(self.scope, path)
+            && let Some(bytes) = self.cached(path).await
         {
-            add(Counter::MetadataCacheHits, 1);
             return Ok(bytes);
         }
         count_whole_read(kind);
         let bytes = self.inner.read(path).await?;
         if kind.cached() {
-            crate::io_cache::metadata_put(self.scope, path, bytes.clone());
+            self.keep(path, &bytes).await;
         }
         if kind == FileKind::Parquet {
             add(Counter::ParquetOpens, 1);
@@ -260,9 +288,8 @@ impl Storage for CountedStorage {
     async fn reader(&self, path: &str) -> iceberg::Result<Box<dyn FileRead>> {
         let kind = classify(path);
         if kind.cached()
-            && let Some(bytes) = crate::io_cache::metadata_get(self.scope, path)
+            && let Some(bytes) = self.cached(path).await
         {
-            add(Counter::MetadataCacheHits, 1);
             return Ok(Box::new(CachedRead(bytes)));
         }
         let inner = self.inner.reader(path).await?;

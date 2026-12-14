@@ -953,6 +953,9 @@ services:
       - *config
       - engine_state:/lakespace-engine:ro
       - engine_tls:/lakespace-engine/tls:ro
+      # The Iceberg metadata disk cache (1 GiB at most): kept across upgrades,
+      # safe to delete while the gateway is stopped.
+      - gateway_metadata_cache:/var/cache/lakespace-metadata
     depends_on:
       lakespace-engine-bootstrap: { condition: service_completed_successfully }
       # The policy store's schema (0080) before the gateway reads it.
@@ -1045,6 +1048,8 @@ volumes:
     name: "${COMPOSE_PROJECT_NAME}_engine_state"
   engine_tls:
     name: "${COMPOSE_PROJECT_NAME}_engine_tls"
+  gateway_metadata_cache:
+    name: "${COMPOSE_PROJECT_NAME}_gateway_metadata_cache"
   catalog_initdb:
     name: "${COMPOSE_PROJECT_NAME}_catalog_initdb"
   opensandbox_data:

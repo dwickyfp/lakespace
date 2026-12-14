@@ -68,6 +68,14 @@ deployment that kept its engine certificates under `engine_state/tls` copies
 them into `engine_tls` before the upgrade, or the engine bootstrap issues a
 new set.
 
+The gateway keeps a disk copy of Iceberg table metadata (metadata files,
+manifest lists and manifests, never table data) in the
+`gateway_metadata_cache` volume, at most 1 GiB, so a restarted gateway
+does not read it again from the object store. An upgrade creates the volume
+empty. It holds manifest statistics (column minimums and maximums), is
+readable only by the gateway user, and can be deleted while the gateway is
+stopped; it is not part of a backup.
+
 A deployment created before `LAKESPACE_METADATA_DATABASE` existed has its
 metadata in `nova_control`. Set that name on the setting's line in the new <!-- rebrand-r7: keep, rebrand-r8d: keep -->
 file:

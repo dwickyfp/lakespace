@@ -6,13 +6,16 @@ all-features = true
 
 [advisories]
 # Every RustSec advisory fails the check unless it is listed here with a reason.
-# The three below are "unmaintained" notices (no vulnerability) on crates that
-# Arrow 60 / DataFusion 56 / object_store 0.14 depend on, with no maintained
-# replacement those pins accept. Revisit with every DataFusion upgrade.
+# The entries below are "unmaintained" notices (no vulnerability) on crates that
+# Arrow 60 / DataFusion 56 / object_store 0.14 / foyer 0.22 depend on, with no
+# maintained replacement those pins accept. Revisit with every upgrade.
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice; required by arrow 60 and iceberg-rust, no safe upgrade" },
   { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained notice; required by arrow-array 60, no safe upgrade" },
   { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained notice; required by object_store 0.14 (DataFusion 56), no safe upgrade" },
+  # Allowed by the owner on 14 December 2026 for the metadata disk cache
+  # (lakespace-iceberg io_cache); foyer is never used for Parquet.
+  { id = "RUSTSEC-2024-0436", reason = "paste unmaintained notice (a compile-time macro crate); required by foyer-memory 0.22, no safe upgrade" },
 ]
 
 [licenses]

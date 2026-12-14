@@ -198,16 +198,42 @@ new crate). The disk tier waits for that decision; for one long-lived
 gateway the memory tier holds the working set of metadata.
 
 The owner allowed the `cargo deny` exception on 14 December 2026 (the
-FoyerLayer stays off for Parquet). The disk tier is still not built, for a
-reason found since: after the 68a7d7ba4 fix every key holds the scope, a
-per-process keyed digest of the storage credentials. A disk entry is
-therefore unreadable after a restart, and after each vended-credential
-refresh (about hourly), so the tier would only add capacity beyond the
-256 MiB memory tier, which TPC-H and a single gateway's metadata do not
-need. A disk tier that survives restarts needs another authorization for a
-hit: the path keyed alone, served only when it lies under the location of
-a table the statement was authorized to read. That is a security change of
-its own, left for an owner decision.
+FoyerLayer stays off for Parquet), then chose a disk tier that survives
+restarts. Built (`io_cache`, foyer 0.22.6, `RUSTSEC-2024-0436` ignored in
+`deny.toml` with that reason):
+
+- Only metadata files, manifest lists and manifests go to disk, written when
+  read, up to 1 GiB. Footers and Parquet stay off disk.
+- A disk entry is keyed by the store endpoint and the full path, without the
+  credential, so it outlives a restart and a credential refresh. Its own
+  authorization: only a storage built for one table's vended credential uses
+  the disk, and it is served an entry only for a file under that table's
+  location, which the profile sets on the storage (`lakespace.covers`)
+  from the catalog's answer for a table the statement was authorized to read.
+  Another table, a sibling sharing a name prefix, another bucket, a path
+  with `..` or empty segments, or the same path on another store (endpoint
+  and region are in the key) misses. A profile's own key covers the
+  profile's root, which it reads anyway; a local directory profile keeps the
+  memory tier only. Data cache plan step 1 asked for a file size in the key
+  too: a metadata read names only a path (the size of a metadata file is not
+  known before reading it), and these paths are UUID-named, so the
+  metadata key has none; the data block cache will.
+- Iceberg never rewrites a path (LakeSpace writes UUID names; the catalog's
+  metadata files are UUID-named), so a path names one content for good.
+- One process owns a directory (a lock file); another process finds it in use
+  and keeps metadata in memory only, as it does when the directory cannot be
+  opened (a warning is logged). The directory is mode 0700.
+- The image sets `LAKESPACE_METADATA_CACHE_DIR=/var/cache/lakespace-metadata`;
+  both Compose files mount a named volume there. The default outside the
+  image is the system temporary directory. The production gateway's `/tmp` is
+  a memory tmpfs, which is why the volume is needed.
+- Disk hits count as `metadata_cache_hits` and also as
+  `metadata_disk_cache_hits` (`lakespace_gateway_scan_io_total`).
+- Tested: path keys and the location check (unit), entries surviving a close
+  and reopen, and a second opener refused (unit). A gateway restart reading
+  from disk is not covered by a stack test; the TPC-H run starts a fresh
+  runner, so its cold pass is unchanged, unless the harness restarts the
+  gateway between tracks.
 
 Result, CI run 49197152840 (commit 4137d91df), 22 of 22 match. Every
 footer probe of a warm pass now comes from the cache (1 711 hits, no

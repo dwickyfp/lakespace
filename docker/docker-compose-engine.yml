@@ -514,6 +514,7 @@ services:
     command: ["--config", "/lakespace-engine/gateway.json"]
     volumes:
       - lakespace_engine_state:/lakespace-engine:ro
+      - lakespace_gateway_metadata_cache:/var/cache/lakespace-metadata
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:32011/ready"]
       interval: 5s
@@ -587,3 +588,5 @@ volumes:
     name: docker_lakespace_lake_object_store
   lakespace_engine_state:
     name: docker_nova_engine_state  # rebrand-r8d: keep, rebrand-r8: keep (existing data)
+  lakespace_gateway_metadata_cache:
+    name: docker_lakespace_gateway_metadata_cache

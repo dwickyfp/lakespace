@@ -197,7 +197,13 @@ impl StorageProfile {
                     .into(),
             ));
         }
-        Ok(self.build_file_io(self.private_props.clone()))
+        let mut props = self.private_props.clone();
+        // The profile's key reads its whole root, so its metadata disk cache
+        // covers the root (io_cache).
+        if let Root::S3(root) = &self.root {
+            props.insert(crate::io_cache::COVERS_PROP.to_string(), root.clone());
+        }
+        Ok(self.build_file_io(props))
     }
 
     fn build_file_io(&self, props: impl IntoIterator<Item = (String, String)>) -> FileIO {
@@ -355,7 +361,14 @@ impl StorageProfile {
         // The profile's own non-secret settings win (for example a reachable endpoint).
         props.extend(self.private_props.clone());
         let vended = Vended {
-            file_io: self.build_file_io(props.clone()),
+            // The storage learns the table its credential covers, so its
+            // disk cache serves only files under that location (io_cache).
+            file_io: self.build_file_io(
+                props
+                    .clone()
+                    .into_iter()
+                    .chain([(crate::io_cache::COVERS_PROP.to_string(), location.clone())]),
+            ),
             props,
             expires_at_ms,
             loaded_at: std::time::Instant::now(),
@@ -817,7 +830,7 @@ fn denied(location: &str) -> DataFusionError {
 
 /// Whether `location` is `prefix` or inside it, by whole path segments: a
 /// credential for `.../orders` does not cover `.../orders_2/...`.
-fn under(location: &str, prefix: &str) -> bool {
+pub(crate) fn under(location: &str, prefix: &str) -> bool {
     let prefix = prefix.trim_end_matches('/');
     location
         .strip_prefix(prefix)
