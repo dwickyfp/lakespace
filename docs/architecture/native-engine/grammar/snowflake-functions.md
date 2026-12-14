@@ -9,10 +9,10 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 159 | Same name and behaviour in LakeSpace. |
-| differs | 15 | Same name, different arguments or results. The note says how. |
+| exists | 165 | Same name and behaviour in LakeSpace. |
+| differs | 20 | Same name, different arguments or results. The note says how. |
 | spelling | 72 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 128 | Not in LakeSpace yet. The batch column says when it is planned. |
+| missing | 117 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 104 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
 | out of scope | 39 | Snowflake account, organization or product concepts that LakeSpace does not have. |
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -185,35 +185,35 @@ Implementation order: after the current performance work, on the same branch. Th
 | CAST | exists |  |  |  |
 | DATE | design | — |  | a spelling of TO_DATE; also clashes with the DATE literal keyword |
 | TIME | spelling | TO_TIME |  | renamed where a value starts; TIME stays a type in a column, CAST or :: |
-| TO_ARRAY | missing |  | 3 | VARIANT conversions |
-| TO_BINARY | missing |  | 3 | HEX (default), BASE64 or UTF-8 decoding |
-| TO_BOOLEAN | missing |  | 3 | Snowflake text values (true/false/yes/no/on/off/t/f/y/n/1/0) |
+| TO_ARRAY | differs |  |  | an ARRAY as it is, other values as one element; on a VARIANT the result is a VARIANT holding an array |
+| TO_BINARY | differs |  |  | HEX (default), BASE64 or UTF-8 as a literal; no BINARY_INPUT_FORMAT parameter and no VARIANT argument |
+| TO_BOOLEAN | exists |  |  | Snowflake's words in any case; any number but 0 is true; NaN and infinity fail |
 | TO_CHAR | spelling | TO_VARCHAR |  |  |
 | TO_DATE | differs |  |  | strftime formats, not Snowflake format models |
 | TO_DECFLOAT | design | — |  | LakeSpace has no DECFLOAT type |
 | TO_DECIMAL | spelling | CAST |  | same as TO_NUMBER |
-| TO_DOUBLE | missing |  | 3 | CAST/TRY_CAST to DOUBLE, with an optional format |
+| TO_DOUBLE | differs |  |  | a cast; a format argument is refused as not supported yet, as for TO_NUMBER |
 | TO_IPADDRESS | design | — |  | needs an IP address type or a VARIANT result shape |
 | TO_JSON | exists |  |  |  |
 | TO_NUMBER | spelling | CAST |  | CAST(x AS DECIMAL(p, s)), default (38, 0) |
 | TO_NUMERIC | spelling | CAST |  | same as TO_NUMBER |
-| TO_OBJECT | missing |  | 3 | VARIANT conversions |
+| TO_OBJECT | differs |  |  | returns a VARIANT holding the object (LakeSpace has no OBJECT type) |
 | TO_TIME | exists |  |  | the format is strftime, as TO_DATE |
 | TO_TIMESTAMP | differs |  |  | strftime formats, not Snowflake format models |
 | TO_TIMESTAMP_LTZ | spelling | TO_TIMESTAMPTZ |  |  |
 | TO_TIMESTAMP_NTZ | spelling | TO_TIMESTAMP |  |  |
 | TO_TIMESTAMP_TZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
-| TO_UUID | missing |  | 3 | LakeSpace has a UUID type (UUID_RANDOM) |
+| TO_UUID | exists |  |  | a cast; lower-case hyphenated; braced, simple and URN forms are accepted too |
 | TO_VARCHAR | differs |  |  | strftime formats (%Y-%m-%d), not Snowflake format models (YYYY-MM-DD) |
-| TO_VARIANT | missing |  | 3 | VARIANT conversions |
+| TO_VARIANT | exists |  |  | the cast to VARIANT |
 | TO_XML | design | — |  | XML values are not in the LakeSpace type system |
 | TRY_CAST | exists |  |  |  |
-| TRY_TO_BINARY | missing |  | 3 | HEX (default), BASE64 or UTF-8 decoding |
-| TRY_TO_BOOLEAN | missing |  | 3 | Snowflake text values (true/false/yes/no/on/off/t/f/y/n/1/0) |
+| TRY_TO_BINARY | exists |  |  | NULL for undecodable text and for an unknown format |
+| TRY_TO_BOOLEAN | exists |  |  | text only; NULL for other words |
 | TRY_TO_DATE | differs |  |  | strftime formats, not Snowflake format models |
 | TRY_TO_DECFLOAT | design | — |  | LakeSpace has no DECFLOAT type |
 | TRY_TO_DECIMAL | spelling | TRY_CAST |  | same as TRY_TO_NUMBER |
-| TRY_TO_DOUBLE | missing |  | 3 | CAST/TRY_CAST to DOUBLE, with an optional format |
+| TRY_TO_DOUBLE | differs |  |  | TRY_CAST; a format argument is refused as not supported yet |
 | TRY_TO_IPADDRESS | design | — |  | needs an IP address type or a VARIANT result shape |
 | TRY_TO_NUMBER | spelling | TRY_CAST |  | TRY_CAST(x AS DECIMAL(p, s)) |
 | TRY_TO_NUMERIC | spelling | TRY_CAST |  | TRY_CAST(x AS DECIMAL(p, s)) |
@@ -222,7 +222,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | TRY_TO_TIMESTAMP_LTZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
 | TRY_TO_TIMESTAMP_NTZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
 | TRY_TO_TIMESTAMP_TZ | design | — |  | spellings of TO_TIMESTAMPTZ / TO_TIMESTAMP (the plain forms are already rejected with a hint) |
-| TRY_TO_UUID | missing |  | 3 | LakeSpace has a UUID type (UUID_RANDOM) |
+| TRY_TO_UUID | exists |  |  | TRY_CAST to UUID |
 
 ## Conditional (26)
 

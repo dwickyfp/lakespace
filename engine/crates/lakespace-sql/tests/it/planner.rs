@@ -2073,3 +2073,131 @@ fn snowflake_string_functions() {
         ErrorCode::InvalidCast
     );
 }
+
+/// Snowflake's conversion functions (batch 3 of the Snowflake function
+/// backlog), with the examples of Snowflake's function reference.
+#[test]
+fn snowflake_conversion_functions() {
+    // TO_BOOLEAN and TRY_TO_BOOLEAN: Snowflake's words in any case, and any
+    // number but 0.
+    assert_eq!(
+        rows(
+            "select to_boolean('yes') a, to_boolean('no') b, to_boolean(1) c, to_boolean(0) d, \
+             to_boolean(cast(null as varchar)) is null e, to_boolean('T') f, to_boolean('Off') g, \
+             to_boolean(-2.5) h, to_boolean(0.00) i, to_boolean(true) j"
+        ),
+        ["true|false|true|false|true|true|false|true|false|true"]
+    );
+    assert_eq!(
+        rows(
+            "select try_to_boolean('True') t, try_to_boolean('False') f, \
+             try_to_boolean('Not valid') is null n"
+        ),
+        ["true|false|true"]
+    );
+    assert_eq!(
+        rows(
+            "select to_boolean(parse_json('true')) a, to_boolean(parse_json('0')) b, \
+             to_boolean(parse_json('\"on\"')) c, to_boolean(parse_json('null')) is null d"
+        ),
+        ["true|false|true|true"]
+    );
+    assert_eq!(fails("select to_boolean('maybe')"), ErrorCode::InvalidCast);
+    assert_eq!(
+        fails("select to_boolean(cast('NaN' as double))"),
+        ErrorCode::InvalidCast
+    );
+    assert_eq!(fails("select try_to_boolean(1)"), ErrorCode::TypeMismatch);
+    assert_eq!(
+        fails("select to_boolean(date '2026-01-01')"),
+        ErrorCode::TypeMismatch
+    );
+
+    // TO_DOUBLE and TRY_TO_DOUBLE.
+    assert_eq!(
+        rows(
+            "select to_double(cast(1.1 as decimal(7, 2))) a, to_double('2.2') b, \
+             to_double(parse_json('3.14')) c, try_to_double('3.1415926') d, \
+             try_to_double('Invalid') is null e, to_double('1e3') f, \
+             to_double('-inf') < 0 g, to_double(cast(null as varchar)) is null h"
+        ),
+        ["1.1|2.2|3.14|3.1415926|true|1000.0|true|true"]
+    );
+    assert_eq!(fails("select to_double('abc')"), ErrorCode::InvalidCast);
+    assert_eq!(
+        fails("select to_double('1.5', '9.9')"),
+        ErrorCode::FeatureUnsupported
+    );
+
+    // TO_UUID and TRY_TO_UUID: lower case, hyphenated.
+    assert_eq!(
+        rows(
+            "select cast(to_uuid('C73D9175-0A1D-48C6-8D30-DF165461328B') as varchar) a, \
+             try_to_uuid('not a uuid') is null b"
+        ),
+        ["c73d9175-0a1d-48c6-8d30-df165461328b|true"]
+    );
+    assert_eq!(
+        fails("select to_uuid('not a uuid')"),
+        ErrorCode::InvalidCast
+    );
+
+    // TO_BINARY and TRY_TO_BINARY: HEX by default, BASE64 or UTF-8.
+    assert_eq!(
+        rows(
+            "select hex_decode_string(hex_encode(to_binary(hex_encode('SNOW'), 'HEX'))) a, \
+             hex_encode(to_binary('SNOW', 'utf-8')) b, hex_encode(to_binary('534E4F57')) c, \
+             hex_encode(to_binary('U05PVw==', 'base64')) d, \
+             try_to_binary('zz') is null e, try_to_binary('3031', 'nope') is null f, \
+             hex_encode(try_to_binary('412042', 'HEX')) g"
+        ),
+        ["SNOW|534E4F57|534E4F57|534E4F57|true|true|412042"]
+    );
+    assert_eq!(fails("select to_binary('zz')"), ErrorCode::InvalidCast);
+    assert_eq!(
+        fails("select to_binary('00', 'octal')"),
+        ErrorCode::SyntaxError
+    );
+
+    // TO_ARRAY: an array as it is, any other value as one element.
+    assert_eq!(
+        rows(
+            "select to_array(1) a, array_concat(to_array(1), to_array(3)) b, \
+             to_array('snowman,snowball,snowcone') c, to_array(strtok_to_array('a,b', ',')) d, \
+             to_array(cast(null as int)) is null e, array_size(to_array('x')) f"
+        ),
+        ["[1]|[1, 3]|[snowman,snowball,snowcone]|[a, b]|true|1"]
+    );
+    assert_eq!(
+        rows(
+            "select to_json(to_array(parse_json('[1, 2]'))) a, \
+             to_json(to_array(parse_json('{\"k\": 1}'))) b, \
+             to_array(parse_json('null')) is null c, variant_type(to_array(parse_json('7'))) d"
+        ),
+        ["[1,2]|[{\"k\":1}]|true|ARRAY"]
+    );
+
+    // TO_OBJECT: a variant holding an object.
+    assert_eq!(
+        rows(
+            "select to_json(to_object(parse_json('{\"a\":1}'))) a, \
+             to_object(parse_json('null')) is null b"
+        ),
+        ["{\"a\":1}|true"]
+    );
+    assert_eq!(
+        fails("select to_object(parse_json('[1]'))"),
+        ErrorCode::InvalidCast
+    );
+    assert_eq!(fails("select to_object('x')"), ErrorCode::TypeMismatch);
+
+    // TO_VARIANT: a cast to VARIANT.
+    assert_eq!(
+        rows(
+            "select to_json(to_variant('Skiing is fun!')) a, to_json(to_variant(3.14)) b, \
+             to_json(to_variant(strtok_to_array('San Mateo,Seattle,Berlin', ','))) c, \
+             variant_type(to_variant(1)) d"
+        ),
+        ["\"Skiing is fun!\"|3.14|[\"San Mateo\",\"Seattle\",\"Berlin\"]|BIGINT"]
+    );
+}

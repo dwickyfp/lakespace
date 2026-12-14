@@ -35,7 +35,8 @@ use datafusion_proto::protobuf;
 use prost::Message;
 
 use super::{
-    context, datetime, flatten, object, sample, semantics, strings, variant, variant_order,
+    context, conversion, datetime, flatten, object, sample, semantics, strings, variant,
+    variant_order,
 };
 
 /// Marks a function definition written by LakeSpace.
@@ -51,6 +52,7 @@ fn shippable() -> Vec<ScalarUDF> {
         .chain(variant_order::internal())
         .chain(datetime::udfs())
         .chain(strings::udfs())
+        .chain(conversion::udfs())
         .chain(object::udfs())
         .chain(flatten::udfs())
         .chain(flatten::internal())

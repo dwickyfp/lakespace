@@ -21,6 +21,7 @@ mod clones;
 pub mod cluster;
 pub mod connections;
 mod context;
+mod conversion;
 pub mod copy;
 mod ctas;
 mod data_policies;
@@ -249,6 +250,7 @@ impl LakeSpaceSession {
             .into_iter()
             .chain(datetime::udfs())
             .chain(strings::udfs())
+            .chain(conversion::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())
         {

@@ -527,6 +527,7 @@ same rules and are listed in their own ADR.
 | Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT` |
 | | `TO_VARCHAR(x [, fmt])` | ✓ | `DATE_FORMAT`, `STRFTIME` |
 | | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ`, `TO_TIME` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE` |
+| | `TO_BOOLEAN`, `TO_DOUBLE`, `TO_UUID`, `TO_BINARY(s [, fmt])` and `TRY_` forms; `TO_VARIANT`, `TO_ARRAY`, `TO_OBJECT` | ✓ | — |
 | Variant and nested | `PARSE_JSON`, `TRY_PARSE_JSON` → `VARIANT`; `TO_JSON` → `VARCHAR` | ✓ | `JSON_PARSE`, `JSON_FORMAT` |
 | | `GET_PATH(v, 'a.b[0]')` and path syntax | ✓ | `GET`, `JSON_EXTRACT`, `JSON_EXTRACT_PATH_TEXT`, `GET_JSON_OBJECT`, `JSON_VALUE`, `JSON_QUERY` |
 | | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `{...}` literal |
@@ -910,6 +911,26 @@ variant's key order, and `NULL` for a variant that is not an object.
   characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+Conversion functions from Snowflake (`plan/conversion.rs` and casts,
+batch 3 of the Snowflake function backlog):
+- `TO_BOOLEAN` reads text, numbers, booleans and variants: `true`, `t`,
+  `yes`, `y`, `on`, `1` and `false`, `f`, `no`, `n`, `off`, `0` in any case
+  (no blanks around them), and any number but 0 as true; other text and a
+  NaN or infinite float fail. `TRY_TO_BOOLEAN` takes text only and returns
+  `NULL` for other words.
+- `TO_DOUBLE` and `TO_UUID` are casts, `TRY_` forms `TRY_CAST`s. A format
+  argument of `TO_DOUBLE` fails as not supported yet, as for `TO_NUMBER`.
+  `TO_VARIANT` is the cast to `VARIANT`.
+- `TO_BINARY(s [, fmt])` decodes `HEX` (the default; there is no
+  `BINARY_INPUT_FORMAT` parameter), `BASE64` or `UTF-8`; the format is a
+  literal. `TRY_TO_BINARY` returns `NULL` for undecodable text and for an
+  unknown format.
+- `TO_ARRAY` returns an `ARRAY` as it is and wraps any other value in a
+  one-element array; on a `VARIANT` the result is a variant holding an array,
+  and a JSON `null` is `NULL`. `TO_OBJECT` takes a variant holding an object
+  (LakeSpace has no separate `OBJECT` type); a JSON `null` is `NULL`, any
+  other value fails.
 
 String, binary and regular-expression functions from Snowflake
 (`plan/strings.rs`, batch 2 of the Snowflake function backlog) follow

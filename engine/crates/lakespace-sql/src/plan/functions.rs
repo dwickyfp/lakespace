@@ -155,7 +155,14 @@ fn provision(canonical: &str) -> Provision {
         | "PARSE_URL"
         | "STRTOK_TO_ARRAY"
         | "REGEXP_INSTR"
-        | "REGEXP_SUBSTR_ALL" => Lowered,
+        | "REGEXP_SUBSTR_ALL"
+        | "TO_BINARY"
+        | "TRY_TO_BINARY"
+        | "TO_DOUBLE"
+        | "TRY_TO_DOUBLE"
+        | "TO_UUID"
+        | "TRY_TO_UUID"
+        | "TO_VARIANT" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -183,7 +190,11 @@ fn provision(canonical: &str) -> Provision {
         | "OBJECT_INSERT"
         | "OBJECT_DELETE"
         | "CURRENT_QUERY_ID"
-        | "OBJECT_CONSTRUCT_KEEP_NULL" => LakeSpace,
+        | "OBJECT_CONSTRUCT_KEEP_NULL"
+        | "TO_BOOLEAN"
+        | "TRY_TO_BOOLEAN"
+        | "TO_ARRAY"
+        | "TO_OBJECT" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
         "FLATTEN" => Table,
         _ => Pending,
@@ -1229,6 +1240,103 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
             arity(&a, canonical, &allowed)?;
             let a = with_defaults(a, &defaults, required);
             call(strings_fn(canonical)?, a)
+        }
+        // Casts: TO_VARIANT, TO_UUID and TO_DOUBLE (without a format).
+        "TO_VARIANT" | "TO_UUID" | "TRY_TO_UUID" | "TO_DOUBLE" | "TRY_TO_DOUBLE" => {
+            let mut a = positional(f, canonical)?;
+            let doubles = canonical.ends_with("DOUBLE");
+            let allowed: &[usize] = if doubles { &[1, 2] } else { &[1] };
+            arity(&a, canonical, allowed)?;
+            if a.len() == 2 {
+                let lower = canonical.to_lowercase();
+                return Err(err(
+                    ErrorCode::FeatureUnsupported,
+                    format!("{lower} with a format is not supported yet"),
+                )
+                .with_hint(format!("write {lower}(x) for decimal or scientific text")));
+            }
+            let data_type = match canonical {
+                "TO_VARIANT" => sqlparser::ast::DataType::Custom(
+                    ObjectName::from(vec![Ident::new("VARIANT")]),
+                    vec![],
+                ),
+                "TO_UUID" | "TRY_TO_UUID" => sqlparser::ast::DataType::Uuid,
+                _ => sqlparser::ast::DataType::Double(sqlparser::ast::ExactNumberInfo::None),
+            };
+            Expr::Cast {
+                kind: if canonical.starts_with("TRY_") {
+                    sqlparser::ast::CastKind::TryCast
+                } else {
+                    sqlparser::ast::CastKind::Cast
+                },
+                expr: Box::new(a.remove(0)),
+                data_type,
+                format: None,
+            }
+        }
+        // TO_BINARY(text [, 'HEX' | 'BASE64' | 'UTF-8']): HEX by default. The
+        // TRY_ form returns NULL for an unknown format, as Snowflake does.
+        "TO_BINARY" | "TRY_TO_BINARY" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1, 2])?;
+            let safe = canonical == "TRY_TO_BINARY";
+            let lower = canonical.to_lowercase();
+            let format = match a.get(1) {
+                None => "HEX".to_string(),
+                Some(Expr::Value(v)) => match &v.value {
+                    Value::SingleQuotedString(s) => s.to_ascii_uppercase(),
+                    _ => String::new(),
+                },
+                Some(_) => {
+                    return Err(err(
+                        ErrorCode::SyntaxError,
+                        format!("{lower} takes its format as a string literal"),
+                    ));
+                }
+            };
+            let text = a.remove(0);
+            let binary = sqlparser::ast::DataType::Binary(None);
+            match (format.as_str(), safe) {
+                ("HEX", _) => call(
+                    strings_fn(if safe {
+                        "TRY_HEX_DECODE_BINARY"
+                    } else {
+                        "HEX_DECODE_BINARY"
+                    })?,
+                    vec![text],
+                ),
+                ("BASE64", _) => call(
+                    strings_fn(if safe {
+                        "TRY_BASE64_DECODE_BINARY"
+                    } else {
+                        "BASE64_DECODE_BINARY"
+                    })?,
+                    vec![text, string("")],
+                ),
+                ("UTF-8" | "UTF8", _) => Expr::Cast {
+                    kind: sqlparser::ast::CastKind::Cast,
+                    expr: Box::new(Expr::Cast {
+                        kind: sqlparser::ast::CastKind::Cast,
+                        expr: Box::new(text),
+                        data_type: sqlparser::ast::DataType::Varchar(None),
+                        format: None,
+                    }),
+                    data_type: binary,
+                    format: None,
+                },
+                (_, true) => Expr::Cast {
+                    kind: sqlparser::ast::CastKind::Cast,
+                    expr: Box::new(Expr::value(Value::Null)),
+                    data_type: binary,
+                    format: None,
+                },
+                (_, false) => {
+                    return Err(err(
+                        ErrorCode::SyntaxError,
+                        format!("{lower} takes the format 'HEX', 'BASE64' or 'UTF-8'"),
+                    ));
+                }
+            }
         }
         "CURRENT_TIME" => {
             let a = positional(f, canonical)?;

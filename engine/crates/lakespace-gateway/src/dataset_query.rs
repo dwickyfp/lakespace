@@ -424,6 +424,8 @@ mod tests {
             "SOUNDEX",
             "HEX_ENCODE",
             "REGEXP_INSTR",
+            "TO_BOOLEAN",
+            "TO_DOUBLE",
         ] {
             assert!(dataset_function(name), "{name}");
         }

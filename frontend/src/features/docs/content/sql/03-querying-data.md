@@ -279,6 +279,7 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | --- | --- |
 | Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `TRANSLATE`, `INSERT(s, pos, len, t)`, `EDITDISTANCE`, `SOUNDEX`, `STRTOK_TO_ARRAY`, `PARSE_URL` |
 | Patterns | `REGEXP_LIKE`, `REGEXP_SUBSTR`, `REGEXP_SUBSTR_ALL`, `REGEXP_INSTR`, `REGEXP_COUNT` |
+| Conversion | `TO_BOOLEAN('yes')`, `TO_DOUBLE('2.5')`, `TO_BINARY(text, 'HEX')`, `TO_UUID(text)`, `TO_VARIANT`, `TO_ARRAY`, `TO_OBJECT`, and `TRY_TO_BOOLEAN`, `TRY_TO_DOUBLE`, `TRY_TO_BINARY`, `TRY_TO_UUID`, which return `NULL` instead of failing |
 | Encoding | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `HEX_ENCODE`, `HEX_DECODE_STRING` and their `TRY_` forms, `MD5`, `MD5_NUMBER_LOWER64` |
 | Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)` |
 | Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
@@ -316,6 +317,19 @@ SELECT name,
   REGEXP_INSTR(city, 'a', 1, 2) AS second_a
 FROM customers
 ORDER BY customer_id;
+```
+
+Snowflake's conversion functions read text the way Snowflake does. A
+`TRY_` form returns `NULL` for text it cannot read:
+
+```sql
+SELECT
+  TO_BOOLEAN('yes') AS approved,
+  TRY_TO_BOOLEAN('maybe') AS unknown,
+  TO_DOUBLE('2.5e3') AS amount,
+  TRY_TO_DOUBLE('n/a') AS missing_amount,
+  TO_ARRAY('Jakarta') AS one_city,
+  TO_JSON(TO_VARIANT(42)) AS as_json;
 ```
 
 `PARSE_URL` reads a web address into a JSON object, and `STRTOK_TO_ARRAY`
