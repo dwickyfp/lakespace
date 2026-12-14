@@ -62,6 +62,7 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+<<<<<<< HEAD
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
 On top of #799 (strings as `Utf8View`).
@@ -112,6 +113,8 @@ On top of #799 (strings as `Utf8View`).
   in either layout; the ML profiler treats views as categorical.
 - **Measured:** CI is running.
 
+=======
+>>>>>>> parent of 03df8aa05 (Performance history: Utf8View for Iceberg strings)
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
 The goal of phase A is for LakeSpace with its cache to be no slower than the
