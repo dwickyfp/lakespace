@@ -25,8 +25,10 @@
 //!
 //! Dynamic filters (a hash join's build-side keys, a TopK's current bound)
 //! that reached the scan join the predicate here, so they prune row groups
-//! and pages with the values known when a file is opened. They are used for
-//! pruning only: the operator that made them still applies them.
+//! and pages with the values known when a file is opened. When the scan has
+//! no static predicate they also filter rows inside the reader, so columns
+//! of rows a join would drop are not decoded. The operator that made them
+//! still applies them.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -419,7 +421,10 @@ pub fn read(
         .with_enable_page_index(true)
         .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory { file_io }));
     let mut filters: Vec<Arc<dyn PhysicalExpr>> = Vec::new();
-    let mut row_filter = false;
+    // Row filtering pays with a selective static predicate, or with only
+    // dynamic filters; a static range predicate keeps it off (it made Q6
+    // and Q12 slower), dynamic filters then prune only.
+    let mut row_filter = None;
     if let Some(p) = predicate
         && let Some((expr, _)) = to_expr(p, &table_schema)
     {
@@ -430,13 +435,15 @@ pub fn read(
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?);
-        row_filter = selective(p);
+        row_filter = Some(selective(p));
     }
+    let before = filters.len();
     filters.extend(
         dynamic
             .iter()
             .filter_map(|f| over_table(f, output, &table_schema)),
     );
+    let row_filter = row_filter.unwrap_or(filters.len() > before);
     if let Some(predicate) = conjunction_opt(filters) {
         source = source
             .with_predicate(predicate)
