@@ -232,6 +232,19 @@ Design choices:
   above the scan.
 - Ranges read this way are counted as `plain_ranges`.
 
+Result, CI run 49199900478 (commit dbc6dd868), 22 of 22 match. Every query
+is faster than in Phase 1 (Q3 0.35×, Q15 0.48×, Q12 0.51×, Q6 0.52×; the
+slowest gain Q5 0.98×), while StarRocks on the same Iceberg moved 10.41 s to
+9.81 s. A warm pass took 1 704 ranges through the new reader and read
+0.97 GB of pages instead of 1.92 GB. 604 decoded footers with page indexes
+were read again (0.74 GB): the 128 MiB decoded-footer cache does not hold
+every `lineitem` file's indexes; sizing it is left to a measured follow-up.
+
+| Run | Iceberg warm p50 total | Geomean | Iceberg / StarRocks on the same Iceberg | Iceberg / local Parquet |
+|---|---:|---:|---:|---:|
+| Phase 1 49197152840 | 8.61 s | 333.5 ms | 0.83 | 3.27 |
+| Phase 2 49199900478 | 6.47 s | 248.5 ms | 0.66 | 2.37 |
+
 ### Phase 3: clustering keys and a principal-scoped result cache
 
 **Clustering keys** (`CLUSTER BY`, `crate::clustering` in
