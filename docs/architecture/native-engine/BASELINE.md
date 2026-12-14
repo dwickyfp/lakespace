@@ -292,7 +292,18 @@ design: [DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)):
   gateways use the built-in 2 GiB `default` pool, so since the caches are
   taken from it the queries get 1.5 GiB on the other tracks (the metadata
   caches, which were outside the pool before) and 1 GiB on this one.
-  Result: not measured yet (the next CI run).
+- Result, CI run 49227914843 (commit 643b7870e, before the pool budget),
+  22 of 22 match on every track, one run: Iceberg warm p50 total 5.91 s
+  without the cache, 5.37 s with it (per query, the time without divided
+  by the time with: median 1.10, 13 queries faster by more than 5%, 3
+  slower, Q4 1.79 to Q13 0.81). Within one run's noise for most queries
+  (earlier runs moved ±10% per query); no claim beyond this run. The warm
+  pass took 615 blocks from the cache and missed none, yet still read
+  721 MB from the store (1 040 MB without the cache): the first read of each
+  opened file was treated as its footer probe, and with the decoded footer
+  cached that first read is data, so it bypassed the blocks. Fixed in the
+  next commit (a first read is the footer probe only when it reaches the
+  file's end); not yet measured.
 - Tested in unit tests: block assembly over runs, a single block, the file's
   end, another size, a short store read, the covers and noted-file rules,
   the write no-fill rule, eviction of a location from every tier (a sibling

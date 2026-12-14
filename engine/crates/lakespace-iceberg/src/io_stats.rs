@@ -383,8 +383,9 @@ impl FileRead for CachedRead {
     }
 }
 
-/// A Parquet file opened for range reads. Its first read is the footer
-/// probe, which the footer cache keeps; every other read goes to the store.
+/// A Parquet file opened for range reads. Its first read, when it reaches the
+/// file's end, is the footer probe, which the footer cache keeps; other reads
+/// go through the data block cache when it serves the file, else the store.
 struct CountedRead {
     inner: Box<dyn FileRead>,
     scope: crate::io_cache::Scope,
@@ -398,7 +399,14 @@ struct CountedRead {
 #[async_trait]
 impl FileRead for CountedRead {
     async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
-        let footer = self.first.swap(false, Ordering::Relaxed);
+        // The first read is the footer probe only when it reaches the file's
+        // end: with the decoded footer cached, the first read is data, which
+        // the block cache serves.
+        let footer = self.first.swap(false, Ordering::Relaxed)
+            && self
+                .blocks
+                .as_ref()
+                .is_none_or(|(_, size)| range.end == *size);
         let key = (self.scope, self.path.clone(), range.start, range.end);
         if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
@@ -462,5 +470,54 @@ mod tests {
             FileKind::Puffin
         );
         assert_eq!(classify(&format!("{t}/data/x.orc")), FileKind::Other);
+    }
+
+    /// A file of `len` bytes that records the ranges read from it.
+    struct Recorded {
+        len: u64,
+        reads: Arc<std::sync::Mutex<Vec<std::ops::Range<u64>>>>,
+    }
+
+    #[async_trait]
+    impl FileRead for Recorded {
+        async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
+            assert!(range.end <= self.len);
+            self.reads.lock().unwrap().push(range.clone());
+            Ok(Bytes::from(vec![1u8; (range.end - range.start) as usize]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_read_of_data_goes_through_the_block_cache_not_the_footer_cache() {
+        let path = "s3://lake/wh/counted/data/first.parquet".to_string();
+        let len = 3 * crate::io_cache::DATA_BLOCK_BYTES;
+        crate::io_cache::note_data_file(&path, len);
+        let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let open = || CountedRead {
+            inner: Box::new(Recorded {
+                len,
+                reads: reads.clone(),
+            }),
+            scope: crate::io_cache::scope(&StorageConfig::new()),
+            path: path.clone(),
+            first: AtomicBool::new(true),
+            blocks: Some((Arc::from(format!("store\n{path}").as_str()), len)),
+        };
+        // The decoded footer is cached, so the first read is data.
+        open().read(10..20).await.unwrap();
+        open().read(10..20).await.unwrap();
+        assert_eq!(
+            reads.lock().unwrap().clone(),
+            vec![0..crate::io_cache::DATA_BLOCK_BYTES],
+            "one block fetched, then served from the block cache"
+        );
+        // A first read that reaches the end is the footer probe.
+        open().read(len - 8..len).await.unwrap();
+        open().read(len - 8..len).await.unwrap();
+        assert_eq!(
+            reads.lock().unwrap().len(),
+            2,
+            "the footer cache served the second"
+        );
     }
 }
