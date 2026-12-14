@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
 import decimal
 import hashlib
@@ -57,6 +58,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -127,6 +129,100 @@ def generate(duckdb: Any, scale: float, directory: Path) -> tuple[Any, dict[str,
     return oracle, counts, queries
 
 
+#: The LakeSpace processes running now, by name (pid), and the metrics
+#: endpoints of the gateways among them: what :class:`MemoryProbe` watches.
+WATCHED: dict[str, int] = {}
+METRICS: dict[str, str] = {}
+
+
+def peak_rss_mib(pid: int) -> float | None:
+    """A process's peak resident memory since its last reset (Linux VmHWM);
+    ``None`` where /proc does not say."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return round(int(line.split()[1]) / 1024, 1)
+    except OSError:
+        return None
+    return None
+
+
+def reset_peak_rss(pid: int) -> None:
+    """Starts a process's peak resident memory again from its current size
+    (Linux: ``5`` to clear_refs)."""
+    with contextlib.suppress(OSError):
+        Path(f"/proc/{pid}/clear_refs").write_text("5")
+
+
+def pool_gauges(metrics: str) -> tuple[int, int, int]:
+    """A gateway's memory reserved by its workload pools, spill space in use
+    and statements refused so far, from its metrics."""
+    memory = spill = rejected = 0
+    with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith("lakespace_gateway_pool_memory_bytes{"):
+                memory += int(float(line.split()[-1]))
+            elif line.startswith("lakespace_gateway_pool_spill_bytes{"):
+                spill += int(float(line.split()[-1]))
+            elif line.startswith("lakespace_gateway_pool_rejected_total{"):
+                rejected += int(float(line.split()[-1]))
+    return memory, spill, rejected
+
+
+class MemoryProbe:
+    """Memory one query uses, over all its attempts: each watched process's
+    peak resident memory (reset when the query starts), and the gateways'
+    peak pool reservation and spill, sampled every 100 ms, plus statements
+    the pools refused. StarRocks runs in a container and is not watched."""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.pool = self.spill = 0
+        self.rejected_before = 0
+        self.sampled = False
+
+    def _sample(self) -> int:
+        rejected = 0
+        for metrics in list(METRICS.values()):
+            try:
+                memory, spill, refused = pool_gauges(metrics)
+            except OSError:
+                continue
+            self.sampled = True
+            self.pool, self.spill = max(self.pool, memory), max(self.spill, spill)
+            rejected += refused
+        return rejected
+
+    def start(self) -> None:
+        for pid in WATCHED.values():
+            reset_peak_rss(pid)
+        self.pool = self.spill = 0
+        self.sampled = False
+        self.rejected_before = self._sample()
+        self._stop.clear()
+
+        def loop() -> None:
+            while not self._stop.wait(0.1):
+                self._sample()
+
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> dict[str, Any]:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+        rejected = self._sample() - self.rejected_before
+        found: dict[str, Any] = {"rss_peak_mib": {name: peak_rss_mib(pid)
+                                                  for name, pid in WATCHED.items()}}
+        if self.sampled:
+            found |= {"pool_peak_mib": round(self.pool / 2**20, 1),
+                      "spill_peak_mib": round(self.spill / 2**20, 1),
+                      "pool_rejections": rejected}
+        return found
+
+
 @contextmanager
 def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Iterator[str]:
     """The gateway on loopback. Its config holds the stack's credentials, so
@@ -139,6 +235,10 @@ def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Ite
     audit = (work / log).open("w")
     process = subprocess.Popen([binary, "--config", str(path)],
                                stdout=subprocess.PIPE, stderr=audit, text=True)
+    name = log.removesuffix(".log")
+    WATCHED[name] = process.pid
+    if config.get("metrics_listen"):
+        METRICS[name] = config["metrics_listen"]
     try:
         while True:
             line = process.stdout.readline() if process.stdout else ""
@@ -150,6 +250,8 @@ def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Ite
                 tail = (work / log).read_text().strip().splitlines()[-5:]
                 raise RuntimeError("the gateway exited before listening:\n" + "\n".join(tail))
     finally:
+        WATCHED.pop(name, None)
+        METRICS.pop(name, None)
         process.terminate()
         try:
             process.wait(timeout=20)
@@ -214,6 +316,7 @@ def ballista(values: dict[str, str], database: str, executors: int,
             logs.append(log)
             processes.append(subprocess.Popen([binary, role, "--config", str(path)],
                                               stdout=log, stderr=log))
+            WATCHED[f"{role}-{number}"] = processes[-1].pid
             if role == "scheduler":
                 wait_for_port(scheduler_port, processes[-1], "the Ballista scheduler")
         time.sleep(3)  # executors register with the scheduler
@@ -221,6 +324,8 @@ def ballista(values: dict[str, str], database: str, executors: int,
             raise RuntimeError("a Ballista worker exited at start; see worker-*.log")
         yield f"127.0.0.1:{scheduler_port}", evidence
     finally:
+        for number, (role, _) in enumerate(configs):
+            WATCHED.pop(f"{role}-{number}", None)
         for process in processes:
             process.terminate()
         for process in processes:
@@ -611,6 +716,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
         timings: list[float] = []
         entry: dict[str, Any] = {"outcome": "match", "order": "exact", "values": "exact"}
         scans_before = scans() if scans else 0
+        probe = MemoryProbe()
+        probe.start()
         for attempt in range(1 + warm):
             record = {"track": name, "source": source, "query": f"Q{number}", "attempt": attempt,
                       "cache": "COLD_BEST_EFFORT" if attempt == 0 else "WARM"}
@@ -641,6 +748,7 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             if verdict["values"] == "within_tolerance":
                 entry["values"] = "within_tolerance"
         entry["attempts"] = len(timings)
+        entry["memory"] = probe.stop()
         if scans:
             entry["cluster_scans"] = scans() - scans_before
         if timings:
@@ -649,7 +757,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             hot = timings[1:]
             entry |= {"warm_p50_ms": round(nearest_rank(hot, 0.5), 1),
                       "warm_p95_ms": round(nearest_rank(hot, 0.95), 1),
-                      "warm_min_ms": round(min(hot), 1)}
+                      "warm_min_ms": round(min(hot), 1),
+                      "warm_max_ms": round(max(hot), 1)}
         track[f"Q{number}"] = entry
         print(f"{name} Q{number}: {entry}", flush=True)
     return track
@@ -714,7 +823,25 @@ def summarize(track: dict[str, Any], query_count: int) -> dict[str, Any]:
         "warm_p50_total_s": round(sum(warm) / 1000, 2),
         "warm_p50_geomean_ms": geomean(warm),
     } | {f"{key}_total": io_total([e[key] for e in timed if key in e])
-         for key in ("io_cold", "io_warm") if any(key in e for e in timed)}
+         for key in ("io_cold", "io_warm") if any(key in e for e in timed)
+         } | {"memory": memory_total([e["memory"] for e in track.values() if "memory" in e])}
+
+
+def memory_total(found: list[dict[str, Any]]) -> dict[str, Any]:
+    """The track's peaks: each process's highest per-query peak resident
+    memory, the highest pool reservation and spill, and refusals added up."""
+    rss: dict[str, float] = {}
+    for entry in found:
+        for name, mib in entry.get("rss_peak_mib", {}).items():
+            if mib is not None:
+                rss[name] = max(rss.get(name, 0.0), mib)
+    total: dict[str, Any] = {"rss_peak_mib": rss}
+    pools = [e for e in found if "pool_peak_mib" in e]
+    if pools:
+        total |= {"pool_peak_mib": max(e["pool_peak_mib"] for e in pools),
+                  "spill_peak_mib": max(e["spill_peak_mib"] for e in pools),
+                  "pool_rejections": sum(e["pool_rejections"] for e in pools)}
+    return total
 
 
 def io_total(reads: list[dict[str, int]]) -> dict[str, int]:
@@ -1189,9 +1316,10 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                   f"tolerance (rel {REL_TOL:g}, abs {ABS_TOL:g}). {totals}: cold "
                   f"{track['cold_total_s']} s, warm p50 {track['warm_p50_total_s']} s, warm p50 "
                   f"geometric mean {track['warm_p50_geomean_ms']} ms.", "",
-                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms |"
+                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms | "
+                  "Warm min-max ms | Peak RSS MiB | Pool / spill peak MiB |"
                   + (" Cluster scans |" if cluster else ""),
-                  "|---|---|---:|---:|---:|---:|" + ("---:|" if cluster else "")]
+                  "|---|---|---:|---:|---:|---:|---:|---|---|" + ("---:|" if cluster else "")]
         for query, entry in track["queries"].items():
             if entry["outcome"] == "match":
                 result = f"match (order {entry['order']}, values {entry['values']})"
@@ -1199,8 +1327,18 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                 result = entry["outcome"] + ": " + (entry.get("error") or entry.get("detail", ""))
             lines.append(f"| {query} | {result.replace('|', '/')} | {entry['attempts']} | "
                          f"{entry.get('cold_ms', '—')} | {entry.get('warm_p50_ms', '—')} | "
-                         f"{entry.get('warm_p95_ms', '—')} |"
+                         f"{entry.get('warm_p95_ms', '—')} | "
+                         f"{entry.get('warm_min_ms', '—')}-{entry.get('warm_max_ms', '—')} | "
+                         f"{rss_cell(entry.get('memory', {}))} | "
+                         f"{pool_cell(entry.get('memory', {}))} |"
                          + (f" {entry.get('cluster_scans', '—')} |" if cluster else ""))
+        memory = track.get("memory", {})
+        if memory.get("rss_peak_mib") or "pool_peak_mib" in memory:
+            lines += ["", f"Track peaks: resident memory {rss_cell(memory)} MiB; pool "
+                      f"reservation / spill {pool_cell(memory)} MiB; statements refused by "
+                      f"a pool {memory.get('pool_rejections', '—')}. Resident peaks are "
+                      "per query (VmHWM reset at each query's start, over its cold and warm "
+                      "attempts); pool figures are sampled every 100 ms."]
         if any("io_cold" in e for e in track["queries"].values()):
             lines += io_lines(track)
         if cluster:
@@ -1212,6 +1350,19 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         if name not in summary["tracks"]:
             lines += ["", f"## {name} track", "", "Not run."]
     return "\n".join(lines) + "\n"
+
+
+def rss_cell(memory: dict[str, Any]) -> str:
+    """Peak resident memory by process, e.g. ``gateway 812.3``."""
+    found = memory.get("rss_peak_mib") or {}
+    shown = [f"{name} {mib}" for name, mib in found.items() if mib is not None]
+    return ", ".join(shown) or "—"
+
+
+def pool_cell(memory: dict[str, Any]) -> str:
+    if "pool_peak_mib" not in memory:
+        return "—"
+    return f"{memory['pool_peak_mib']} / {memory['spill_peak_mib']}"
 
 
 def io_lines(track: dict[str, Any]) -> list[str]:

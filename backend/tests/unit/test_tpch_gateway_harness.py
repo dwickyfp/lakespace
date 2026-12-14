@@ -415,3 +415,35 @@ def test_the_starrocks_catalog_secret_never_reaches_the_report(tmp_path, monkeyp
     out = tmp_path / "out"
     for name in ("summary.json", "report.md", "raw_results.jsonl"):
         assert "secret" not in (out / name).read_text()
+
+
+def test_memory_peaks_add_up_per_track_and_show_in_the_report(monkeypatch) -> None:
+    from tests.benchmark.engine import tpch_gateway as t
+
+    found = [
+        {"rss_peak_mib": {"gateway": 410.0, "executor-1": 200.0}, "pool_peak_mib": 96.0,
+         "spill_peak_mib": 0.0, "pool_rejections": 0},
+        {"rss_peak_mib": {"gateway": 512.5, "executor-1": None}, "pool_peak_mib": 128.0,
+         "spill_peak_mib": 8.0, "pool_rejections": 1},
+    ]
+    total = t.memory_total(found)
+    assert total == {"rss_peak_mib": {"gateway": 512.5, "executor-1": 200.0},
+                     "pool_peak_mib": 128.0, "spill_peak_mib": 8.0, "pool_rejections": 1}
+    assert t.rss_cell(total) == "gateway 512.5, executor-1 200.0"
+    assert t.pool_cell(total) == "128.0 / 8.0"
+    assert t.pool_cell({}) == "—"
+
+    # The probe keeps the highest pool reading and counts refusals during the query.
+    readings = iter([(0, 0, 2), (64 << 20, 0, 2), (32 << 20, 16 << 20, 3)])
+    last = (0, 0, 3)
+    monkeypatch.setattr(t, "pool_gauges", lambda _m: next(readings, last))
+    monkeypatch.setattr(t, "METRICS", {"gateway": "127.0.0.1:1"})
+    monkeypatch.setattr(t, "WATCHED", {})
+    probe = t.MemoryProbe()
+    probe.start()
+    probe._sample()
+    probe._sample()
+    result = probe.stop()
+    assert result["pool_peak_mib"] == 64.0
+    assert result["spill_peak_mib"] == 16.0
+    assert result["pool_rejections"] == 1
