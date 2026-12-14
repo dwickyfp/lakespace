@@ -62,6 +62,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7: Iceberg strings read as `Utf8View` (2026-12-15, open)
+
+[#799](https://github.com/dwickyfp/lakespace/pull/799)
+
+- **Why:** local Parquet tables already read strings as `Utf8View`
+  (DataFusion's `schema_force_view_types`), Iceberg tables as `Utf8`. In a
+  local release benchmark on synthetic data (6 M rows, DataFusion 56, median
+  of 7), a string `IN` filter took 36 ms with `Utf8` and 8.3 ms with
+  `Utf8View`; Q1 took 115 and 103 ms, and Q6 44 and 46–53 ms (no change).
+- **What changed:** top-level string columns of an Iceberg table are read as
+  `Utf8View`, which ADR-002 already gives as VARCHAR's runtime type. Nested
+  strings stay `Utf8`. UPDATE, DELETE and MERGE accept a target column read
+  in either layout; the ML profiler treats views as categorical.
+- **Measured:** CI is running.
+
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
 The goal of phase A is for LakeSpace with its cache to be no slower than the
