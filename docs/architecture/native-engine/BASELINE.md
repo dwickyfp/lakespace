@@ -197,6 +197,18 @@ cache is therefore in memory on `moka`, which iceberg-rust already uses (no
 new crate). The disk tier waits for that decision; for one long-lived
 gateway the memory tier holds the working set of metadata.
 
+The owner allowed the `cargo deny` exception on 14 December 2026 (the
+FoyerLayer stays off for Parquet). The disk tier is still not built, for a
+reason found since: after the 68a7d7ba4 fix every key holds the scope, a
+per-process keyed digest of the storage credentials. A disk entry is
+therefore unreadable after a restart, and after each vended-credential
+refresh (about hourly), so the tier would only add capacity beyond the
+256 MiB memory tier, which TPC-H and a single gateway's metadata do not
+need. A disk tier that survives restarts needs another authorization for a
+hit: the path keyed alone, served only when it lies under the location of
+a table the statement was authorized to read. That is a security change of
+its own, left for an owner decision.
+
 Result, CI run 49197152840 (commit 4137d91df), 22 of 22 match. Every
 footer probe of a warm pass now comes from the cache (1 711 hits, no
 footer read, 111 MB less read). The time did not move beyond the run's noise
