@@ -830,6 +830,7 @@ async fn run(
         let work = lakespace.execute_stream_with(sql, parameters);
         let output = in_pool(metrics, session, coordinator, &mut chosen, &role, work).await;
         pending.done();
+        crate::stages::prepared(started);
         let query_id = chosen.id.to_string();
         statement_done(
             metrics,
@@ -858,9 +859,9 @@ async fn run(
         // can be cancelled until then, under the same query ID.
         Output::Rows { schema, stream } => (
             schema,
-            held(
+            Box::pin(crate::stages::Timed::new(held(
                 metrics, session, &query_id, role, stream, cancel, admission, deadline, open,
-            ),
+            ))),
         ),
         // A statement without rows carries its notice, if any, as a
         // warning in the result metadata.

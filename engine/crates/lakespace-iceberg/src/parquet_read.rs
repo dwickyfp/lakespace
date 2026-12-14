@@ -353,8 +353,64 @@ fn merge(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
     out
 }
 
+/// What DataFusion's reader skipped while reading some ranges: row groups
+/// (statistics, bloom filters, a limit), row groups a dynamic filter skipped,
+/// rows the page index skipped and rows its row filter removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pruned {
+    pub row_groups: u64,
+    pub row_groups_dynamic: u64,
+    pub page_rows: u64,
+    pub filter_rows: u64,
+}
+
+impl Pruned {
+    /// Read from the metrics of the plan [`read`] returned, once its stream
+    /// has ended.
+    pub fn of(plan: &dyn ExecutionPlan) -> Pruned {
+        use datafusion::physical_plan::metrics::MetricValue;
+        let mut found = Pruned::default();
+        for metric in plan.metrics().iter().flat_map(|set| set.iter()) {
+            match metric.value() {
+                MetricValue::PruningMetrics {
+                    name,
+                    pruning_metrics,
+                } => {
+                    let pruned = pruning_metrics.pruned() as u64;
+                    match name.as_ref() {
+                        "row_groups_pruned_statistics"
+                        | "row_groups_pruned_bloom_filter"
+                        | "limit_pruned_row_groups" => found.row_groups += pruned,
+                        "page_index_rows_pruned" => found.page_rows += pruned,
+                        _ => {}
+                    }
+                }
+                MetricValue::Count { name, count } => match name.as_ref() {
+                    "row_groups_pruned_dynamic_filter" => {
+                        found.row_groups_dynamic += count.value() as u64
+                    }
+                    "pushdown_rows_pruned" => found.filter_rows += count.value() as u64,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Adds these to the process's read counters.
+    pub fn count(&self) {
+        add(Counter::RowGroupsPruned, self.row_groups);
+        add(Counter::RowGroupsPrunedDynamic, self.row_groups_dynamic);
+        add(Counter::PageRowsPruned, self.page_rows);
+        add(Counter::FilterRowsPruned, self.filter_rows);
+    }
+}
+
 /// Reads `works` (delete-free ranges) of a scan described by `descriptor`
-/// through `file_io`, projected to the descriptor's columns in order.
+/// through `file_io`, projected to the descriptor's columns in order. The
+/// plan is returned with its stream so its metrics can be read once the
+/// stream ends ([`Pruned::of`]).
 pub fn read(
     descriptor: &ScanDescriptor,
     works: &[&ScanWork],
@@ -363,7 +419,7 @@ pub fn read(
     batch_size: usize,
     footer_hint: usize,
     context: Arc<TaskContext>,
-) -> Result<SendableRecordBatchStream> {
+) -> Result<(SendableRecordBatchStream, Arc<dyn ExecutionPlan>)> {
     let schema: Schema = serde_json::from_str(&descriptor.iceberg_schema_json)
         .map_err(|e| DataFusionError::Internal(format!("scan schema: {e}")))?;
     let table_schema: SchemaRef =
@@ -415,7 +471,9 @@ pub fn read(
         .with_file_group(FileGroup::new(files))
         .with_batch_size(Some(batch_size))
         .build();
-    DataSourceExec::from_data_source(config).execute(0, context)
+    let plan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(config);
+    let stream = plan.execute(0, context)?;
+    Ok((stream, plan))
 }
 
 #[cfg(test)]

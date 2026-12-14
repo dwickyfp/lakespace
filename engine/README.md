@@ -167,8 +167,15 @@ in one JSON file, kept outside Git with the deployment's other files:
   `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
   `cache_integrity_misses` for disk entries that failed their seal check,
   `cache_evicted_files` for files dropped from every cache,
-  and `plain_ranges`
-  for delete-free ranges read with DataFusion's Parquet reader). Labels are roles, error codes,
+  `plain_ranges` for delete-free ranges read with DataFusion's Parquet
+  reader, `catalog_micros` for time spent waiting on catalog table loads,
+  `row_groups_planned`, and for the delete-free ranges `row_groups_pruned`
+  (statistics, bloom filters, a limit), `row_groups_pruned_dynamic`,
+  `page_rows_pruned` and `filter_rows_pruned`), and where statements that
+  return rows spent their time,
+  `lakespace_gateway_statement_stage_micros_total{stage}` (`statements`
+  counts them; `prepare`, `handoff`, `first_batch`, `execute` and
+  `transfer` are microseconds, see `stages.rs`). Labels are roles, error codes,
   methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback
   address is accepted; scrape it through the host. Without the setting, no
   metrics endpoint listens.

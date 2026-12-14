@@ -94,7 +94,10 @@ pub async fn current_metadata_location(catalog: &dyn Catalog, table: &str) -> Re
     let ident = TableIdent::from_strs(table.split('.'))
         .map_err(|e| DataFusionError::Plan(format!("invalid table name '{table}': {e}")))?;
     crate::io_stats::add(crate::io_stats::Counter::CatalogLoads, 1);
-    let loaded = catalog.load_table(&ident).await.map_err(ice)?;
+    let started = std::time::Instant::now();
+    let loaded = catalog.load_table(&ident).await;
+    crate::io_stats::catalog_time(started);
+    let loaded = loaded.map_err(ice)?;
     loaded
         .metadata_location()
         .map(str::to_string)

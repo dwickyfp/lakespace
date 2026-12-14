@@ -64,7 +64,12 @@ after its tracks and fails if any answer came from the cache. On the
 attempt, so the report lists each query's reads (catalog loads, metadata
 files, manifest lists, manifests, Parquet opens, footer and Parquet bytes,
 and what the scan cache answered) for
-its cold attempt and its last warm one. The report
+its cold attempt and its last warm one, and the gateway's
+`lakespace_gateway_statement_stage_micros_total`, so the report also splits
+each query's last warm attempt into stages measured on the gateway
+(prepare with its catalog share, handoff, first batch, execute, transfer)
+beside the client's time, with the row groups the scans planned and
+skipped. The report
 compares each pair of tracks on the queries both answered correctly: the
 other engine's warm p50 divided by LakeSpace's, per query and as a geometric
 mean (above 1 means LakeSpace was faster). Timings are reported, never gated.
