@@ -59,6 +59,7 @@ pub mod sessions;
 pub mod source_connections;
 pub mod spark;
 pub mod stage_vending;
+pub mod stages;
 pub mod static_policy;
 pub mod status;
 pub mod store_grants;

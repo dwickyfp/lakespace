@@ -503,7 +503,10 @@ impl IcebergSource {
         let mut waits = 0;
         loop {
             lakespace_iceberg::io_stats::add(lakespace_iceberg::io_stats::Counter::CatalogLoads, 1);
-            match self.catalog.load_table(&ident).await {
+            let started = std::time::Instant::now();
+            let loaded = self.catalog.load_table(&ident).await;
+            lakespace_iceberg::io_stats::catalog_time(started);
+            match loaded {
                 Ok(t) => return Ok(Some(t)),
                 Err(e)
                     if matches!(

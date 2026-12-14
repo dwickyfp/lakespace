@@ -110,6 +110,9 @@ Sign-off: waiting for the coordinator, under the owner's delegation.
 
 ## Read-performance roadmap (2026-12-14)
 
+Every performance change since, with its measured result, is listed in
+[PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md).
+
 The owner asked for the gateway's Iceberg read path to be made faster in
 phases on PR #790, each compared with the CI TPC-H run before it. The
 starting point is CI run 49149673830 (commit 769228905): Iceberg warm p50
