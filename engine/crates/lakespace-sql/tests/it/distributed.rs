@@ -186,6 +186,10 @@ where
         .unwrap();
 }
 
+/// The Snowflake function statements at the end of [`PARITY`], which must
+/// return rows.
+const SNOWFLAKE_FUNCTIONS: usize = 3;
+
 /// Statements whose outcome must not depend on where the plan runs. Each
 /// result is ordered so the rows compare.
 const PARITY: &[&str] = &[
@@ -219,6 +223,19 @@ const PARITY: &[&str] = &[
     "select '1' + 1",
     "select lpad(id, 3) from sales",
     "select frobnicate(id) from sales",
+    // The last SNOWFLAKE_FUNCTIONS statements: Snowflake functions of
+    // batches 2 to 5, with LakeSpace's own UDFs, UDAFs and window functions,
+    // on executors.
+    "select region, soundex(region), hex_encode(region), to_boolean(id % 2), \
+     width_bucket(id, 0, 12, 4), bitxor(id, 5), uniform(1, 9, id) from sales order by id",
+    "select region, mode(id % 3), round(skew(amount), 9), round(kurtosis(amount), 9), \
+     to_json(approx_top_k(id % 3, 2)), array_unique_agg(id % 4), bitor_agg(id), \
+     boolxor_agg(id = 1) from sales group by region order by region",
+    "select id, conditional_change_event(id % 2) over (partition by region order by id), \
+     conditional_true_event(amount > 50) over (partition by region order by id), \
+     interpolate_ffill(amount) over (partition by region order by id), \
+     interpolate_linear(amount) over (partition by region order by id), \
+     mode(region) over (partition by id % 2) from sales order by id",
 ];
 
 /// NSQL-VAL-009: the validator and planner accept and reject the same
@@ -250,10 +267,13 @@ fn nsql_val_009_local_and_distributed_parity() {
         assert_eq!(err.code, ErrorCode::FeatureUnsupported);
         assert_eq!(err.feature_id.as_deref(), Some("query.asof_join"));
 
-        for sql in PARITY {
+        for (i, sql) in PARITY.iter().enumerate() {
             let here = outcome(&mut local, sql).await;
             let there = outcome(&mut distributed, sql).await;
             assert_eq!(here, there, "{sql}");
+            if i + SNOWFLAKE_FUNCTIONS >= PARITY.len() {
+                assert!(matches!(&here, Ok(r) if !r.is_empty()), "{sql}: {here:?}");
+            }
         }
         // The overflow is a runtime error on an executor, not a wrap.
         assert_eq!(

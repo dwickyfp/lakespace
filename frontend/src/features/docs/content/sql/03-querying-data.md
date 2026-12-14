@@ -160,6 +160,20 @@ FROM orders
 ORDER BY order_date, order_id;
 ```
 
+Snowflake's window functions work too. `RATIO_TO_REPORT` gives each row's
+share of its partition, `CONDITIONAL_TRUE_EVENT` counts the rows so far
+where a condition holds, and `INTERPOLATE_FFILL` fills a missing value
+with the one before it:
+
+```sql
+SELECT order_id, amount,
+  RATIO_TO_REPORT(amount) OVER (PARTITION BY customer_id) AS share_of_customer,
+  CONDITIONAL_TRUE_EVENT(amount > 100) OVER (ORDER BY order_id) AS large_orders_so_far,
+  INTERPOLATE_FFILL(NULLIF(status, 'new')) OVER (ORDER BY order_id) AS last_other_status
+FROM orders
+ORDER BY order_id;
+```
+
 ## Conditions
 
 ```sql
@@ -287,7 +301,7 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Test data | `UNIFORM(1, 10, RANDOM())`, `NORMAL(0, 1, RANDOM())`, `ZIPF(1, 10, RANDOM())`, `RANDSTR(8, RANDOM())`; a fixed last argument gives the same value on every row |
 | Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
 | Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
-| Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
+| Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `MODE`, `LISTAGG`, `ARRAY_AGG`, `ARRAY_UNIQUE_AGG`, `APPROX_TOP_K`, `CORR`, `COVAR_SAMP`, `REGR_SLOPE` and the other `REGR_` functions, `SKEW`, `KURTOSIS` |
 | JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
 
 Snowflake's names for these functions work too, so Snowflake SQL runs as

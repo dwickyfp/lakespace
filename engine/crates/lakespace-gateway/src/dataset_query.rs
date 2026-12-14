@@ -429,6 +429,8 @@ mod tests {
             "WIDTH_BUCKET",
             "BOOLAND",
             "BITAND",
+            "MODE",
+            "CORR",
         ] {
             assert!(dataset_function(name), "{name}");
         }

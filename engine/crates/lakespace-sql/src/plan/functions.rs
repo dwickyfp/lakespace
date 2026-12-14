@@ -20,7 +20,8 @@ use sqlparser::ast::helpers::attached_token::AttachedToken;
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgOperator,
     FunctionArgumentClause, FunctionArguments, Ident, ObjectName, ObjectNamePart, OrderByExpr,
-    OrderByOptions, OrderBySort, Value,
+    OrderByOptions, OrderBySort, Value, WindowFrame, WindowFrameBound, WindowFrameUnits,
+    WindowSpec, WindowType,
 };
 
 use crate::error::{ErrorCode, LakeSpaceError};
@@ -65,7 +66,11 @@ fn provision(canonical: &str) -> Provision {
         | "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" | "NTILE" | "LAG"
         | "LEAD" | "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "MD5" | "GROUPING" | "ACOS"
         | "ACOSH" | "ASIN" | "ASINH" | "ATAN" | "ATAN2" | "ATANH" | "CBRT" | "COS" | "COSH"
-        | "COT" | "DEGREES" | "PI" | "RADIANS" | "SIN" | "SINH" | "TAN" | "TANH" => Same,
+        | "COT" | "DEGREES" | "PI" | "RADIANS" | "SIN" | "SINH" | "TAN" | "TANH" | "CORR"
+        | "COVAR_POP" | "COVAR_SAMP" | "REGR_AVGX" | "REGR_AVGY" | "REGR_COUNT"
+        | "REGR_INTERCEPT" | "REGR_R2" | "REGR_SLOPE" | "REGR_SXX" | "REGR_SXY" | "REGR_SYY" => {
+            Same
+        }
         "SPLIT" => Renamed("string_to_array"),
         "ARRAY_CONSTRUCT" => Renamed("make_array"),
         "ARRAY_SIZE" => Renamed("cardinality"),
@@ -171,7 +176,17 @@ fn provision(canonical: &str) -> Provision {
         | "BOOLNOT"
         | "REGR_VALX"
         | "REGR_VALY"
-        | "SQUARE" => Lowered,
+        | "SQUARE"
+        | "BITAND_AGG"
+        | "BITOR_AGG"
+        | "BITXOR_AGG"
+        | "BOOLXOR_AGG"
+        | "CONDITIONAL_CHANGE_EVENT"
+        | "CONDITIONAL_TRUE_EVENT"
+        | "INTERPOLATE_BFILL"
+        | "INTERPOLATE_FFILL"
+        | "INTERPOLATE_LINEAR"
+        | "RATIO_TO_REPORT" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -218,7 +233,13 @@ fn provision(canonical: &str) -> Provision {
         | "UNIFORM"
         | "NORMAL"
         | "ZIPF"
-        | "RANDSTR" => LakeSpace,
+        | "RANDSTR"
+        | "MODE"
+        | "SKEW"
+        | "KURTOSIS"
+        | "APPROX_TOP_K"
+        | "ARRAY_UNIQUE_AGG"
+        | "ARRAY_UNION_AGG" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
         "FLATTEN" => Table,
         _ => Pending,
@@ -310,6 +331,59 @@ fn call(fname: &str, args: Vec<Expr>) -> Expr {
     };
     set_args(&mut f, args);
     Expr::Function(f)
+}
+
+/// The `OVER (...)` of a window-only function: written in place, with an
+/// `ORDER BY` when `ordered`, and without a frame.
+fn window_spec(f: &Function, canonical: &str, ordered: bool) -> Result<WindowSpec, LakeSpaceError> {
+    let lower = canonical.to_lowercase();
+    let spec = match &f.over {
+        Some(WindowType::WindowSpec(spec)) => spec.clone(),
+        Some(WindowType::NamedWindow(_)) => {
+            return Err(err(
+                ErrorCode::FeatureUnsupported,
+                format!("{lower} takes its OVER (...) written in place, not a named window"),
+            ));
+        }
+        None => {
+            return Err(err(
+                ErrorCode::SyntaxError,
+                format!("{lower} is a window function: add OVER (...)"),
+            ));
+        }
+    };
+    if ordered && spec.order_by.is_empty() {
+        return Err(err(
+            ErrorCode::SyntaxError,
+            format!("{lower} needs ORDER BY in its OVER (...)"),
+        ));
+    }
+    if spec.window_frame.is_some() {
+        return Err(err(
+            ErrorCode::FeatureUnsupported,
+            format!("{lower} takes no window frame"),
+        ));
+    }
+    Ok(spec)
+}
+
+/// `f` called as `fname` on `args`, keeping its OVER, FILTER and DISTINCT.
+fn same_call(f: &Function, fname: &str, args: Vec<Expr>) -> Expr {
+    let mut g = f.clone();
+    g.name = name(fname);
+    set_args(&mut g, args);
+    Expr::Function(g)
+}
+
+/// A window call of `fname` over `spec`.
+fn windowed(fname: &str, args: Vec<Expr>, spec: WindowSpec) -> Expr {
+    match call(fname, args) {
+        Expr::Function(mut g) => {
+            g.over = Some(WindowType::WindowSpec(spec));
+            Expr::Function(g)
+        }
+        other => other,
+    }
 }
 
 /// `CAST(e AS DOUBLE)`.
@@ -1331,6 +1405,106 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
                 left: Box::new(x.clone()),
                 op: BinaryOperator::Multiply,
                 right: Box::new(x),
+            })
+        }
+        // The bit aggregates take integers, rounding other numbers.
+        "BITAND_AGG" | "BITOR_AGG" | "BITXOR_AGG" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let integer = Expr::Cast {
+                kind: sqlparser::ast::CastKind::Cast,
+                expr: Box::new(call("round", vec![a.remove(0)])),
+                data_type: sqlparser::ast::DataType::BigInt(None),
+                format: None,
+            };
+            let fname = match canonical {
+                "BITAND_AGG" => "bit_and",
+                "BITOR_AGG" => "bit_or",
+                _ => "bit_xor",
+            };
+            same_call(f, fname, vec![integer])
+        }
+        // TRUE when exactly one value is true, NULL when every value is NULL.
+        "BOOLXOR_AGG" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let x = a.remove(0);
+            let trues = same_call(
+                f,
+                "count",
+                vec![case_when(
+                    call("to_boolean", vec![x.clone()]),
+                    number("1"),
+                    None,
+                )],
+            );
+            let values = same_call(f, "count", vec![x]);
+            case_when(
+                Expr::BinaryOp {
+                    left: Box::new(values),
+                    op: BinaryOperator::Eq,
+                    right: Box::new(number("0")),
+                },
+                Expr::value(Value::Null),
+                Some(nested(Expr::BinaryOp {
+                    left: Box::new(trues),
+                    op: BinaryOperator::Eq,
+                    right: Box::new(number("1")),
+                })),
+            )
+        }
+        // A running count of true rows, the current row included.
+        "CONDITIONAL_TRUE_EVENT" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let mut spec = window_spec(f, canonical, true)?;
+            spec.window_frame = Some(WindowFrame {
+                units: WindowFrameUnits::Rows,
+                start_bound: WindowFrameBound::Preceding(None),
+                end_bound: Some(WindowFrameBound::CurrentRow),
+            });
+            let flag = case_when(
+                call("to_boolean", vec![a.remove(0)]),
+                number("1"),
+                Some(number("0")),
+            );
+            windowed("sum", vec![flag], spec)
+        }
+        "CONDITIONAL_CHANGE_EVENT" | "INTERPOLATE_FFILL" | "INTERPOLATE_BFILL" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            window_spec(f, canonical, true)?;
+            f.name = name(&canonical.to_lowercase());
+            Expr::Function(f.clone())
+        }
+        // The ORDER BY key is the second argument.
+        "INTERPOLATE_LINEAR" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let spec = window_spec(f, canonical, true)?;
+            if spec.order_by.len() != 1 {
+                return Err(err(
+                    ErrorCode::SyntaxError,
+                    "interpolate_linear takes exactly one ORDER BY expression",
+                ));
+            }
+            a.push(spec.order_by[0].expr.clone());
+            f.name = name("interpolate_linear");
+            set_args(f, a);
+            Expr::Function(f.clone())
+        }
+        // x / SUM(x) over the partition; NULL when the sum is 0.
+        "RATIO_TO_REPORT" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let mut spec = window_spec(f, canonical, false)?;
+            spec.order_by.clear();
+            let x = a.remove(0);
+            let total = windowed("sum", vec![x.clone()], spec);
+            nested(Expr::BinaryOp {
+                left: Box::new(nested(x)),
+                op: BinaryOperator::Divide,
+                right: Box::new(call("nullif", vec![total, number("0")])),
             })
         }
         // Casts: TO_VARIANT, TO_UUID and TO_DOUBLE (without a format).

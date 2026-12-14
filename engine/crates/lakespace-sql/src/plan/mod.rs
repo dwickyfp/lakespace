@@ -15,6 +15,7 @@
 //! natively; its default null order (`ASC NULLS LAST`, `DESC NULLS FIRST`) is
 //! LakeSpace's. The conformance tests in `tests/it/planner.rs` check the results.
 
+mod aggregates;
 pub mod ai_functions;
 mod asof;
 mod clones;
@@ -257,6 +258,12 @@ impl LakeSpaceSession {
             .chain(flatten::udfs())
         {
             ctx.register_udf(f);
+        }
+        for f in aggregates::udafs() {
+            ctx.register_udaf(f);
+        }
+        for f in aggregates::udwfs() {
+            ctx.register_udwf(f);
         }
         for name in ["greatest", "least"] {
             if let Some(f) = ctx.state().scalar_functions().get(name).cloned() {

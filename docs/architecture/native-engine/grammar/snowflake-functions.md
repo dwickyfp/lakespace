@@ -9,10 +9,10 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 195 | Same name and behaviour in LakeSpace. |
-| differs | 30 | Same name, different arguments or results. The note says how. |
-| spelling | 72 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 77 | Not in LakeSpace yet. The batch column says when it is planned. |
+| exists | 217 | Same name and behaviour in LakeSpace. |
+| differs | 36 | Same name, different arguments or results. The note says how. |
+| spelling | 73 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
+| missing | 48 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 104 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
 | out of scope | 39 | Snowflake account, organization or product concepts that LakeSpace does not have. |
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion) and batch 4 (numeric, bitwise, conditional and data generation) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion), batch 4 (numeric, bitwise, conditional and data generation) and batch 5 (aggregate and window) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -329,16 +329,16 @@ Implementation order: after the current performance work, on the same branch. Th
 | APPROX_PERCENTILE_ACCUMULATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | APPROX_PERCENTILE_COMBINE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | APPROX_PERCENTILE_ESTIMATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
-| APPROX_TOP_K | missing |  | 5 |  |
+| APPROX_TOP_K | differs |  |  | exact counts while distinct values fit in twice counters, then the rarest are dropped (Snowflake: Space-Saving); ties by value |
 | APPROX_TOP_K_ACCUMULATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | APPROX_TOP_K_COMBINE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | APPROX_TOP_K_ESTIMATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | ARRAY_AGG | exists |  |  |  |
 | ARRAY_SUM | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_UNION_AGG | missing |  | 5 | array_agg(DISTINCT) over flattened arrays |
-| ARRAY_UNIQUE_AGG | missing |  | 5 | array_agg(DISTINCT) over flattened arrays |
+| ARRAY_UNION_AGG | exists |  |  | multiset union, sorted; typed ARRAY input |
+| ARRAY_UNIQUE_AGG | exists |  |  | distinct non-NULL values, sorted |
 | AVG | exists |  |  |  |
-| BITAND_AGG | missing |  | 5 | DataFusion bit_and/bit_or/bit_xor |
+| BITAND_AGG | differs |  |  | numbers rounded; BIGINT result; text is not accepted |
 | BITMAP_ABSOLUTE_POSITION | design | — |  | bitmap count-distinct needs a stored bitmap format |
 | BITMAP_AND | design | — |  | bitmap count-distinct needs a stored bitmap format |
 | BITMAP_AND_AGG | design | — |  | bitmap count-distinct needs a stored bitmap format |
@@ -349,22 +349,22 @@ Implementation order: after the current performance work, on the same branch. Th
 | BITMAP_OR | design | — |  | bitmap count-distinct needs a stored bitmap format |
 | BITMAP_OR_AGG | design | — |  | bitmap count-distinct needs a stored bitmap format |
 | BITMAP_TO_ARRAY | design | — |  | bitmap count-distinct needs a stored bitmap format |
-| BITOR_AGG | missing |  | 5 | DataFusion bit_and/bit_or/bit_xor |
-| BITXOR_AGG | missing |  | 5 | DataFusion bit_and/bit_or/bit_xor |
+| BITOR_AGG | differs |  |  | numbers rounded; BIGINT result; text is not accepted |
+| BITXOR_AGG | differs |  |  | numbers rounded; BIGINT result; text is not accepted |
 | BOOLAND_AGG | spelling | BOOL_AND |  |  |
 | BOOLOR_AGG | spelling | BOOL_OR |  |  |
-| BOOLXOR_AGG | missing |  | 5 | DataFusion bit_and/bit_or/bit_xor |
-| CORR | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
+| BOOLXOR_AGG | exists |  |  | numbers: not 0 is true |
+| CORR | exists |  |  | DataFusion's; y before x |
 | COUNT | exists |  |  |  |
 | COUNT_IF | exists |  |  |  |
-| COVAR_POP | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| COVAR_SAMP | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
+| COVAR_POP | exists |  |  | DataFusion's; y before x |
+| COVAR_SAMP | exists |  |  | DataFusion's; y before x |
 | DATASKETCHES_HLL | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | DATASKETCHES_HLL_ACCUMULATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | DATASKETCHES_HLL_COMBINE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | DATASKETCHES_HLL_ESTIMATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | GROUPING | exists |  |  |  |
-| GROUPING_ID | missing |  | 5 | same as GROUPING with several arguments in Snowflake |
+| GROUPING_ID | spelling | GROUPING |  |  |
 | HASH_AGG | design | — |  | Snowflake's 64-bit hash values are not documented; a LakeSpace hash would give different numbers |
 | HLL | spelling | APPROX_COUNT_DISTINCT |  |  |
 | HLL_ACCUMULATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
@@ -372,7 +372,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | HLL_ESTIMATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | HLL_EXPORT | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | HLL_IMPORT | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
-| KURTOSIS | missing |  | 5 |  |
+| KURTOSIS | differs |  |  | DOUBLE result (Snowflake: DECIMAL for non-float input) |
 | LISTAGG | exists |  |  |  |
 | MAX | exists |  |  |  |
 | MAX_BY | exists |  |  |  |
@@ -381,20 +381,20 @@ Implementation order: after the current performance work, on the same branch. Th
 | MINHASH | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | MINHASH_COMBINE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | MIN_BY | exists |  |  |  |
-| MODE | missing |  | 5 | most frequent value; ties need a rule (Snowflake picks any) |
+| MODE | exists |  |  | ties: the smallest value |
 | OBJECT_AGG | exists |  |  |  |
 | PERCENTILE_CONT | exists |  |  |  |
 | PERCENTILE_DISC | exists |  |  |  |
-| REGR_AVGX | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_AVGY | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_COUNT | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_INTERCEPT | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_R2 | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_SLOPE | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_SXX | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_SXY | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| REGR_SYY | missing |  | 5 | DataFusion has corr, covar_* and regr_* |
-| SKEW | missing |  | 5 |  |
+| REGR_AVGX | exists |  |  | DataFusion's; y before x |
+| REGR_AVGY | exists |  |  | DataFusion's; y before x |
+| REGR_COUNT | exists |  |  | DataFusion's; y before x |
+| REGR_INTERCEPT | exists |  |  | DataFusion's; y before x |
+| REGR_R2 | exists |  |  | DataFusion's; y before x |
+| REGR_SLOPE | exists |  |  | DataFusion's; y before x |
+| REGR_SXX | exists |  |  | DataFusion's; y before x |
+| REGR_SXY | exists |  |  | DataFusion's; y before x |
+| REGR_SYY | exists |  |  | DataFusion's; y before x |
+| SKEW | exists |  |  | exact formula; Snowflake's printed example differs from the 8th decimal |
 | STDDEV | spelling | STDDEV_SAMP |  |  |
 | STDDEV_POP | exists |  |  |  |
 | STDDEV_SAMP | exists |  |  |  |
@@ -409,14 +409,14 @@ Implementation order: after the current performance work, on the same branch. Th
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| CONDITIONAL_CHANGE_EVENT | missing |  | 5 | running count over LAG / a boolean |
-| CONDITIONAL_TRUE_EVENT | missing |  | 5 | running count over LAG / a boolean |
+| CONDITIONAL_CHANGE_EVENT | exists |  |  | a NULL on either side is no change |
+| CONDITIONAL_TRUE_EVENT | exists |  |  | a running SUM; LAG inside the argument is not supported |
 | CUME_DIST | exists |  |  |  |
 | DENSE_RANK | exists |  |  |  |
 | FIRST_VALUE | exists |  |  |  |
-| INTERPOLATE_BFILL | missing |  | 5 | window functions; need DataFusion user-defined window functions |
-| INTERPOLATE_FFILL | missing |  | 5 | window functions; need DataFusion user-defined window functions |
-| INTERPOLATE_LINEAR | missing |  | 5 | window functions; need DataFusion user-defined window functions |
+| INTERPOLATE_BFILL | exists |  |  |  |
+| INTERPOLATE_FFILL | exists |  |  |  |
+| INTERPOLATE_LINEAR | differs |  |  | DOUBLE result; NULL at the edges |
 | LAG | exists |  |  |  |
 | LAST_VALUE | exists |  |  |  |
 | LEAD | exists |  |  |  |
@@ -424,7 +424,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | NTILE | exists |  |  |  |
 | PERCENT_RANK | exists |  |  |  |
 | RANK | exists |  |  |  |
-| RATIO_TO_REPORT | missing |  | 5 | x / SUM(x) OVER (PARTITION BY ...) |
+| RATIO_TO_REPORT | exists |  |  | NULL when the partition sum is 0 |
 | ROW_NUMBER | exists |  |  |  |
 
 ## Semi-structured and array (92)

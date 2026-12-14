@@ -516,6 +516,8 @@ same rules and are listed in their own ADR.
 | | `RANDOM()` | — (volatile) | `RAND` |
 | | `ACOS`, `ACOSH`, `ASIN`, `ASINH`, `ATAN`, `ATAN2(y, x)`, `ATANH`, `COS`, `COSH`, `COT`, `SIN`, `SINH`, `TAN`, `TANH`, `CBRT`, `DEGREES`, `RADIANS`, `PI()`, `SQUARE`, `FACTORIAL`, `WIDTH_BUCKET` | ✓ | — |
 | | `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS`, `REGR_VALX`, `REGR_VALY`, `BOOLAND`, `BOOLOR`, `BOOLXOR`, `BOOLNOT` | ✓ | — |
+| Aggregate (Snowflake) | `CORR`, `COVAR_POP`, `COVAR_SAMP`, `REGR_AVGX`, `REGR_AVGY`, `REGR_COUNT`, `REGR_INTERCEPT`, `REGR_R2`, `REGR_SLOPE`, `REGR_SXX`, `REGR_SXY`, `REGR_SYY`, `MODE`, `SKEW`, `KURTOSIS`, `APPROX_TOP_K`, `ARRAY_UNIQUE_AGG`, `ARRAY_UNION_AGG`, `BITAND_AGG`, `BITOR_AGG`, `BITXOR_AGG`, `BOOLXOR_AGG` | — | — |
+| Window (Snowflake) | `CONDITIONAL_CHANGE_EVENT`, `CONDITIONAL_TRUE_EVENT`, `INTERPOLATE_FFILL`, `INTERPOLATE_BFILL`, `INTERPOLATE_LINEAR`, `RATIO_TO_REPORT` | — | — |
 | Bitwise | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` (integers) | ✓ | — |
 | Data generation | `UNIFORM`, `NORMAL`, `ZIPF`, `RANDSTR` (`gen` decides the value) | ✓ | — |
 | Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` | — (stable) | `NOW`, `TODAY` |
@@ -573,6 +575,7 @@ id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
 | `NVL`, `IFNULL` | `COALESCE` | renamed |
 | `LEN` | `LENGTH` | renamed |
 | `CHAR(n)` | `CHR(n)` | renamed |
+| `GROUPING_ID(...)` | `GROUPING(...)` | renamed |
 | `SUBSTR` | `SUBSTRING` | renamed |
 | `STARTSWITH`, `ENDSWITH` | `STARTS_WITH`, `ENDS_WITH` | renamed |
 | `RLIKE`, `REGEXP` (operators and `RLIKE` call) | `REGEXP_LIKE` | renamed |
@@ -915,6 +918,36 @@ variant's key order, and `NULL` for a variant that is not an object.
   characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+Aggregate and window functions from Snowflake (`plan/aggregates.rs`
+and lowerings, batch 5 of the Snowflake function backlog). LakeSpace's own
+aggregates and window functions travel to executors by name: the plan
+codecs rebuild them.
+- `CORR`, `COVAR_*` and `REGR_*` are DataFusion's, `y` before `x`.
+  `BITAND_AGG`, `BITOR_AGG` and `BITXOR_AGG` round numbers to `BIGINT`
+  first; text is not accepted. `BOOLXOR_AGG` is true when exactly one
+  value is true (numbers: not 0), `NULL` when every value is `NULL`.
+- `MODE` returns the most frequent non-`NULL` value, the smallest of tied
+  values (Snowflake returns any one). `SKEW` and `KURTOSIS` use Snowflake's
+  sample formulas over central moments that merge without cancellation;
+  `NULL` below 3 (4) values or with no spread; both return `DOUBLE`.
+- `APPROX_TOP_K(x [, k [, counters]])` returns a `VARIANT` array of
+  `[value, count]`, most frequent first, ties by value; `k` defaults to 1,
+  `counters` to `10 * k` within 1000 to 100000. Counts are exact while the
+  distinct values fit in twice `counters`; then the rarest are dropped, so
+  the result is an estimate.
+- `ARRAY_UNIQUE_AGG(x)` returns the distinct non-`NULL` values and
+  `ARRAY_UNION_AGG(array)` each value as often as the one array holding it
+  most often; both sorted (Snowflake's order is unspecified), an empty
+  array when there is nothing.
+- `CONDITIONAL_TRUE_EVENT(c)` and `CONDITIONAL_CHANGE_EVENT(x)` need
+  `OVER (... ORDER BY ...)`: a running count of true rows, and a count from
+  0 that rises when `x` differs from the row before (a `NULL` on either side
+  is no change). `INTERPOLATE_FFILL` and `INTERPOLATE_BFILL` fill a `NULL`
+  from the previous (next) value; `INTERPOLATE_LINEAR` interpolates in its
+  single `ORDER BY` key (a number, date or timestamp) and returns `DOUBLE`.
+  None of them takes a window frame. `RATIO_TO_REPORT(x)` is `x` over the
+  partition's sum, `NULL` when the sum is 0; its `ORDER BY` is ignored.
 
 Numeric, bitwise, conditional and data generation functions from
 Snowflake (`plan/numeric.rs` and lowerings, batch 4 of the Snowflake

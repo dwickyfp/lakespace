@@ -2363,3 +2363,236 @@ fn snowflake_numeric_functions() {
     assert_eq!(fails("select zipf(1, 0, 1)"), ErrorCode::InvalidProperty);
     assert_eq!(fails("select randstr(-1, 1)"), ErrorCode::InvalidProperty);
 }
+
+/// Snowflake's aggregate and window functions (batch 5 of the Snowflake
+/// function backlog), with the examples of Snowflake's function reference.
+#[test]
+fn snowflake_aggregate_and_window_functions() {
+    let aggr = "with aggr(k, v, v2) as (values (1, cast(10 as decimal(10, 2)), \
+                cast(null as decimal(10, 2))), (2, 10, 11), (2, 20, 22), (2, 25, null), \
+                (2, 30, 35))";
+    assert_eq!(
+        sorted(&format!(
+            "{aggr} select k, round(corr(v, v2), 10), regr_count(v, v2), \
+             round(regr_r2(v, v2), 10), round(covar_samp(v, v2), 6) from aggr group by k"
+        )),
+        ["1|NULL|0|NULL|NULL", "2|0.9988445981|3|0.9976905312|120.0"]
+    );
+    // KURTOSIS and SKEW with Snowflake's formulas.
+    assert_eq!(
+        rows(
+            "with aggr(k, v, v2) as (values (1, 10.0, cast(null as double)), (2, 10, 12), \
+             (2, 20, 22), (2, 25, null), (2, 30, 35)) \
+             select round(kurtosis(k), 9), round(kurtosis(v), 9), kurtosis(v2) from aggr"
+        ),
+        ["5.0|-2.32421875|NULL"]
+    );
+    assert_eq!(
+        rows(
+            "with aggr(k, v, v2) as (values (1, 10.0, cast(null as double)), (2, 10, null), \
+             (2, 20, 22), (2, 25, null), (2, 30, 35)) \
+             select round(skew(k), 6), round(skew(v), 7), skew(v2) from aggr"
+        ),
+        ["-2.236068|0.0524078|NULL"]
+    );
+    // MODE: the most frequent value, the smallest of tied values; a window
+    // over a partition.
+    let modes = "with aggr(k, v) as (values (1, 10), (1, 10), (1, 10), (1, 10), (1, 20), \
+                 (1, 21), (2, 20), (2, 20), (2, 25), (2, 30), (3, cast(null as int)))";
+    assert_eq!(
+        sorted(&format!("{modes} select k, mode(v) from aggr group by k")),
+        ["1|10", "2|20", "3|NULL"]
+    );
+    assert_eq!(
+        sorted(&format!(
+            "{modes} select distinct k, mode(v) over (partition by k) from aggr"
+        )),
+        ["1|10", "2|20", "3|NULL"]
+    );
+    assert_eq!(
+        rows("select mode(x) from (values (2), (1), (2), (1)) as t(x)"),
+        ["1"]
+    );
+    // BITAND_AGG and friends, rounding numbers.
+    let bits = "with b(k, d, s2) as (values (15, cast(1.1 as decimal(10, 5)), 'one'), \
+                (26, 2.9, 'two'), (12, 7.1, 'two'), (14, null, 'null'), (8, null, 'null'), \
+                (null, 9.1, 'nine'))";
+    assert_eq!(
+        rows(&format!(
+            "{bits} select bitand_agg(k), bitand_agg(d), bitor_agg(k), bitxor_agg(k) from b"
+        )),
+        ["8|1|31|31"]
+    );
+    assert_eq!(
+        sorted(&format!(
+            "{bits} select s2, bitand_agg(k), bitand_agg(d) from b group by s2"
+        )),
+        ["nine|NULL|9", "null|8|NULL", "one|15|1", "two|8|3"]
+    );
+    // BOOLXOR_AGG: exactly one true value.
+    let booleans = "with t(id, c1, c2, c3, c4) as (values (1, true, true, true, false), \
+                    (2, true, false, false, false), (3, true, true, false, false), \
+                    (4, true, false, false, false))";
+    assert_eq!(
+        rows(&format!(
+            "{booleans} select boolxor_agg(c1), boolxor_agg(c2), boolxor_agg(c3), \
+             boolxor_agg(c4) from t"
+        )),
+        ["false|false|true|false"]
+    );
+    assert_eq!(
+        rows("select boolxor_agg(x) is null from (values (cast(null as int))) as t(x)"),
+        ["true"]
+    );
+    // GROUPING_ID: the first argument is the most significant bit.
+    assert_eq!(
+        sorted(
+            "with aggr2(col_x, col_y, col_z) as (values (1, 2, 1), (1, 2, 3), (2, 1, 10), \
+             (2, 2, 11), (2, 2, 3)) select col_x, col_y, sum(col_z), grouping_id(col_x), \
+             grouping_id(col_y), grouping_id(col_x, col_y) from aggr2 \
+             group by grouping sets ((col_x), (col_y), ())"
+        ),
+        [
+            "1|NULL|4|0|1|1",
+            "2|NULL|24|0|1|1",
+            "NULL|1|10|1|0|2",
+            "NULL|2|18|1|0|2",
+            "NULL|NULL|28|1|1|3",
+        ]
+    );
+    // APPROX_TOP_K, ARRAY_UNIQUE_AGG and ARRAY_UNION_AGG.
+    assert_eq!(
+        rows(
+            "select to_json(approx_top_k(x)), to_json(approx_top_k(x, 2)), \
+             to_json(approx_top_k(x, 3, 5)) \
+             from (values (1), (1), (1), (2), (2), (3), (cast(null as int))) as t(x)"
+        ),
+        ["[[1,3]]|[[1,3],[2,2]]|[[1,3],[2,2],[3,1]]"]
+    );
+    assert_eq!(
+        rows(
+            "select array_unique_agg(x), array_size(array_unique_agg(y)) \
+             from (values (3, cast(null as int)), (1, null), (3, null)) as t(x, y)"
+        ),
+        ["[1, 3]|0"]
+    );
+    assert_eq!(
+        rows(
+            "select array_union_agg(a) from (values (strtok_to_array('1,1,2', ',')), \
+             (strtok_to_array('1,2,3', ',')), (cast(null as array(varchar)))) as t(a)"
+        ),
+        ["[1, 1, 2, 3]"]
+    );
+    // CONDITIONAL_CHANGE_EVENT and CONDITIONAL_TRUE_EVENT.
+    let provinces = "with t(province, o_col) as (values ('Alberta', 0), ('Alberta', 0), \
+                     ('Alberta', 13), ('Alberta', 13), ('Alberta', 14), ('Alberta', 15), \
+                     ('Alberta', null), ('Manitoba', 30))";
+    assert_eq!(
+        rows(&format!(
+            "{provinces} select province, o_col, \
+             conditional_change_event(o_col) over (partition by province order by o_col), \
+             conditional_change_event(o_col < 15) over (partition by province order by o_col), \
+             conditional_true_event(o_col) over (partition by province order by o_col), \
+             conditional_true_event(o_col > 20) over (partition by province order by o_col) \
+             from t order by province, o_col nulls last"
+        )),
+        [
+            "Alberta|0|0|0|0|0",
+            "Alberta|0|0|0|0|0",
+            "Alberta|13|1|0|1|0",
+            "Alberta|13|1|0|2|0",
+            "Alberta|14|2|0|3|0",
+            "Alberta|15|3|1|4|0",
+            "Alberta|NULL|3|1|4|0",
+            "Manitoba|30|0|0|1|1",
+        ]
+    );
+    let voltage = "with v(ts, voltage) as (values (1, 120.0), (2, 120), (3, 0), (4, 0), \
+                   (5, 0), (6, 0), (7, 120))";
+    assert_eq!(
+        rows(&format!(
+            "{voltage} select conditional_change_event(voltage = 0) over (order by ts) \
+             from v order by ts"
+        )),
+        ["0", "0", "1", "1", "1", "1", "2"]
+    );
+    // INTERPOLATE_FFILL, _BFILL and _LINEAR.
+    let temps = "with t(city, observed, temperature) as (values \
+                 ('Big Bear', 945, cast(null as int)), ('Big Bear', 949, 48), \
+                 ('Big Bear', 950, null), ('Big Bear', 955, 49), ('Big Bear', 1000, null), \
+                 ('Big Bear', 1005, null), ('Big Bear', 1010, 51), ('Big Bear', 1015, null), \
+                 ('Big Bear', 1018, 54), ('Tahoe', 950, 44), ('Tahoe', 955, 46), \
+                 ('Tahoe', 1000, null), ('Tahoe', 1005, null), ('Tahoe', 1010, 52), \
+                 ('Tahoe', 1015, 54))";
+    assert_eq!(
+        rows(&format!(
+            "{temps} select city, observed, temperature, \
+             interpolate_bfill(temperature) over (partition by city order by observed), \
+             interpolate_ffill(temperature) over (partition by city order by observed) \
+             from t order by city, observed"
+        )),
+        [
+            "Big Bear|945|NULL|48|NULL",
+            "Big Bear|949|48|48|48",
+            "Big Bear|950|NULL|49|48",
+            "Big Bear|955|49|49|49",
+            "Big Bear|1000|NULL|51|49",
+            "Big Bear|1005|NULL|51|49",
+            "Big Bear|1010|51|51|51",
+            "Big Bear|1015|NULL|54|51",
+            "Big Bear|1018|54|54|54",
+            "Tahoe|950|44|44|44",
+            "Tahoe|955|46|46|46",
+            "Tahoe|1000|NULL|52|46",
+            "Tahoe|1005|NULL|52|46",
+            "Tahoe|1010|52|52|52",
+            "Tahoe|1015|54|54|54",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "select interpolate_linear(y) over (order by x) from (values (1, 10.0), \
+             (2, null), (4, 40), (5, null), (0, null)) as t(x, y) order by x"
+        ),
+        ["NULL", "10.0", "20.0", "40.0", "NULL"]
+    );
+    assert_eq!(
+        rows(
+            "select interpolate_linear(y) over (order by d) from (values \
+             (date '2026-01-01', 0.0), (date '2026-01-02', null), (date '2026-01-05', 8)) \
+             as t(d, y) order by d"
+        ),
+        ["0.0", "2.0", "8.0"]
+    );
+    assert_eq!(
+        fails(
+            "select interpolate_ffill(x) over (order by x rows between 1 preceding and current row) from (values (1)) as t(x)"
+        ),
+        ErrorCode::FeatureUnsupported
+    );
+    assert_eq!(
+        fails("select interpolate_ffill(x) from (values (1)) as t(x)"),
+        ErrorCode::SyntaxError
+    );
+    // RATIO_TO_REPORT: NULL for a NULL value or a zero sum.
+    let profit = "with s(store_id, province, profit) as (values \
+                  (1, 'Ontario', cast(300 as decimal(11, 2))), (2, 'Saskatchewan', 250), \
+                  (3, 'Ontario', 450), (4, 'Ontario', null))";
+    assert_eq!(
+        rows(&format!(
+            "{profit} select store_id, round(100 * ratio_to_report(profit) over (), 2), \
+             round(100 * ratio_to_report(profit) over (partition by province order by store_id), 2) \
+             from s order by store_id"
+        )),
+        [
+            "1|30.00|40.00",
+            "2|25.00|100.00",
+            "3|45.00|60.00",
+            "4|NULL|NULL"
+        ]
+    );
+    assert_eq!(
+        rows("select ratio_to_report(x) over () is null from (values (0)) as t(x)"),
+        ["true"]
+    );
+}
