@@ -273,6 +273,7 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
             size: file.object_meta.size,
             hint: metadata_size_hint,
             read: None,
+            metadata: None,
         }))
     }
 }
@@ -284,6 +285,26 @@ struct FileIoReader {
     size: u64,
     hint: Option<usize>,
     read: Option<Box<dyn FileRead>>,
+    /// The footer, once read: data reads are counted as uncompressed bytes
+    /// through it.
+    metadata: Option<Arc<ParquetMetaData>>,
+}
+
+/// `range`'s bytes scaled by the uncompressed to compressed ratio of the
+/// column chunk it starts in; its own length outside any chunk.
+fn uncompressed(metadata: &ParquetMetaData, range: &Range<u64>) -> u64 {
+    let length = range.end - range.start;
+    for row_group in metadata.row_groups() {
+        for chunk in row_group.columns() {
+            let (start, size) = chunk.byte_range();
+            if range.start >= start && range.start < start + size {
+                let compressed = chunk.compressed_size().max(1) as u128;
+                let plain = chunk.uncompressed_size().max(0) as u128;
+                return (length as u128 * plain / compressed) as u64;
+            }
+        }
+    }
+    length
 }
 
 fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
@@ -310,7 +331,13 @@ impl AsyncFileReader for FileIoReader {
         &mut self,
         range: Range<u64>,
     ) -> BoxFuture<'_, datafusion::parquet::errors::Result<Bytes>> {
-        async move { self.reader().await?.read(range).await.map_err(external) }.boxed()
+        async move {
+            if let Some(m) = &self.metadata {
+                add(Counter::DecompressedBytes, uncompressed(m, &range));
+            }
+            self.reader().await?.read(range).await.map_err(external)
+        }
+        .boxed()
     }
 
     fn get_byte_ranges(
@@ -318,6 +345,10 @@ impl AsyncFileReader for FileIoReader {
         ranges: Vec<Range<u64>>,
     ) -> BoxFuture<'_, datafusion::parquet::errors::Result<Vec<Bytes>>> {
         async move {
+            if let Some(m) = &self.metadata {
+                let n = ranges.iter().map(|r| uncompressed(m, r)).sum();
+                add(Counter::DecompressedBytes, n);
+            }
             let merged = merge(&ranges);
             let read = self.reader().await?;
             let fetched: Vec<Bytes> = futures::stream::iter(merged.iter().cloned())
@@ -353,6 +384,7 @@ impl AsyncFileReader for FileIoReader {
             );
             if let Some(m) = crate::io_cache::parquet_metadata_get(&key) {
                 add(Counter::FooterCacheHits, 1);
+                self.metadata = Some(m.clone());
                 return Ok(m);
             }
             let mut reader = ParquetMetaDataReader::new()
@@ -365,6 +397,7 @@ impl AsyncFileReader for FileIoReader {
             let size = self.size;
             let metadata = Arc::new(reader.load_and_finish(&mut *self, size).await?);
             crate::io_cache::parquet_metadata_put(key, metadata.clone());
+            self.metadata = Some(metadata.clone());
             Ok(metadata)
         }
         .boxed()
@@ -387,8 +420,80 @@ fn merge(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
     out
 }
 
+/// What DataFusion's reader skipped while reading some ranges: row groups
+/// (statistics, bloom filters, a limit), row groups a dynamic filter skipped,
+/// rows the page index skipped and rows its row filter removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pruned {
+    pub row_groups: u64,
+    pub row_groups_dynamic: u64,
+    pub page_rows: u64,
+    pub filter_rows: u64,
+    pub pages: u64,
+    /// Rows the reader returned.
+    pub rows_out: u64,
+}
+
+impl Pruned {
+    /// Rows the reader decoded: those it returned and those its row filter
+    /// removed after decoding them.
+    pub fn rows_decoded(&self) -> u64 {
+        self.rows_out + self.filter_rows
+    }
+}
+
+impl Pruned {
+    /// Read from the metrics of the plan [`read`] returned, once its stream
+    /// has ended.
+    pub fn of(plan: &dyn ExecutionPlan) -> Pruned {
+        use datafusion::physical_plan::metrics::MetricValue;
+        let mut found = Pruned::default();
+        for metric in plan.metrics().iter().flat_map(|set| set.iter()) {
+            match metric.value() {
+                MetricValue::PruningMetrics {
+                    name,
+                    pruning_metrics,
+                } => {
+                    let pruned = pruning_metrics.pruned() as u64;
+                    match name.as_ref() {
+                        "row_groups_pruned_statistics"
+                        | "row_groups_pruned_bloom_filter"
+                        | "limit_pruned_row_groups" => found.row_groups += pruned,
+                        "page_index_rows_pruned" => found.page_rows += pruned,
+                        "page_index_pages_pruned" => found.pages += pruned,
+                        _ => {}
+                    }
+                }
+                MetricValue::Count { name, count } => match name.as_ref() {
+                    "row_groups_pruned_dynamic_filter" => {
+                        found.row_groups_dynamic += count.value() as u64
+                    }
+                    "pushdown_rows_pruned" => found.filter_rows += count.value() as u64,
+                    _ => {}
+                },
+                MetricValue::OutputRows(count) => found.rows_out += count.value() as u64,
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Adds these to the process's read counters.
+    pub fn count(&self) {
+        add(Counter::RowGroupsPruned, self.row_groups);
+        add(Counter::RowGroupsPrunedDynamic, self.row_groups_dynamic);
+        add(Counter::PageRowsPruned, self.page_rows);
+        add(Counter::FilterRowsPruned, self.filter_rows);
+        add(Counter::PagesPruned, self.pages);
+        add(Counter::RowsDecoded, self.rows_decoded());
+        add(Counter::RowsOut, self.rows_out);
+    }
+}
+
 /// Reads `works` (delete-free ranges) of a scan described by `descriptor`
-/// through `file_io`, projected to the descriptor's columns in order.
+/// through `file_io`, projected to the descriptor's columns in order. The
+/// plan is returned with its stream so its metrics can be read once the
+/// stream ends ([`Pruned::of`]).
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     descriptor: &ScanDescriptor,
@@ -400,7 +505,7 @@ pub fn read(
     batch_size: usize,
     footer_hint: usize,
     context: Arc<TaskContext>,
-) -> Result<SendableRecordBatchStream> {
+) -> Result<(SendableRecordBatchStream, Arc<dyn ExecutionPlan>)> {
     let schema: Schema = serde_json::from_str(&descriptor.iceberg_schema_json)
         .map_err(|e| DataFusionError::Internal(format!("scan schema: {e}")))?;
     let table_schema: SchemaRef =
@@ -467,7 +572,9 @@ pub fn read(
         .with_file_group(FileGroup::new(files))
         .with_batch_size(Some(batch_size))
         .build();
-    DataSourceExec::from_data_source(config).execute(0, context)
+    let plan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(config);
+    let stream = plan.execute(0, context)?;
+    Ok((stream, plan))
 }
 
 #[cfg(test)]
