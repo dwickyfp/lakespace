@@ -3,14 +3,13 @@
 On LakeSpace (``signs_in_by_identity``) roles, the role hierarchy, privileges
 and users' roles live in ``lakespace_meta`` (ADR-003 D1.1, D3; POLICY_STORE.md),
 and the gateway reads them from there. The users router sends its role
-endpoints here instead of to StarRocks, and answers in the same
-shapes, so the Access pages work on either engine.
+endpoints here, and they answer in the shapes the Access pages read.
 
 Every call runs in the caller's actor-bound metadata transaction. The store
 checks the administrator again, refuses a change to ``accountadmin``, takes
 its lock, bumps its revision and writes the audit record in the same
 transaction; its refusals reach the caller as the metadata errors (403, 409).
-The ``ACCOUNTADMIN`` guards of the StarRocks path are kept here as well.
+The ``ACCOUNTADMIN`` guards are kept here as well.
 
 Privileges are keyed by the engine object ID in the store, which only the
 engine names, so they are listed and changed through the caller's own engine
@@ -149,7 +148,7 @@ def _model_statement(grant: bool, role: str, privilege: str, model: dict[str, An
 
 
 def _grant_text(p: dict[str, Any]) -> str:
-    """One listed privilege as a line of text, as StarRocks lists grants."""
+    """One listed privilege as a line of text."""
     names = (p["OBJECT_CATALOG"], p["OBJECT_DATABASE"], p["OBJECT_NAME"])
     target = ".".join(x for x in names if x)
     return f"{p['PRIVILEGE_TYPE']} ON {p['OBJECT_TYPE']} {target}".rstrip()
@@ -267,7 +266,7 @@ class LakeSpaceRoleAdmin:
                 {"username": user, "host": "%", "identity": f"'{user}'@'%'"}
                 for user in holders
             ],
-            # What the role inherits (StarRocks: roles granted to it), and the
+            # What the role inherits (the roles granted to it), and the
             # roles that inherit it (roles it is granted to).
             "nested_roles": sorted(inherits),
             "parent_roles": sorted(r.name for r in roles if name in r.inherits),
@@ -415,7 +414,7 @@ class LakeSpaceRoleAdmin:
         self, actor: SecurityContext, role: str, *, member_type: str, member: str
     ) -> None:
         """A user is granted ``role``; for a role member, ``role`` comes to
-        inherit it (StarRocks ``GRANT member TO ROLE role``)."""
+        inherit it."""
         name = _name(role)
         async with metadata_db().transaction(actor) as connection:
             if member_type == "user":

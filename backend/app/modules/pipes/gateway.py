@@ -6,7 +6,7 @@ the creating user under the creating role. The app is a control surface only.
 Each request runs the gateway's pipe DDL and ``SHOW PIPES`` in the caller's
 own gateway session, signed in by identity under the active role, so the
 gateway decides what the caller may see or change. The app's own pipe runner
-(``runner.py``) is StarRocks only: it never runs on LakeSpace.
+(``runner.py``) never runs a load on LakeSpace.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from app.modules.access_control.security_context import SecurityContext
 DEFAULT_SCHEMA = "public"
 #: The app's pipe properties the gateway has no equivalent for: a LakeSpace
 #: pipe looks for new files every minute and loads each file once.
-STARROCKS_PROPERTIES = ("poll_interval", "batch_size", "batch_files")
+RETIRED_PIPE_PROPERTIES = ("poll_interval", "batch_size", "batch_files")
 _COPY_LOAD = re.compile(r"COPY\s+INTO\s", re.IGNORECASE)
 
 
@@ -148,10 +148,10 @@ async def get_pipe(
 
 
 async def create_pipe(body: Any, **caller: Any) -> dict:
-    given = [f for f in STARROCKS_PROPERTIES if f in body.model_fields_set]
+    given = [f for f in RETIRED_PIPE_PROPERTIES if f in body.model_fields_set]
     if given:
         raise GatewayPipeError(
-            f"{', '.join(given)} are StarRocks pipe properties; a LakeSpace pipe looks "
+            f"{', '.join(given)} are not LakeSpace pipe properties; a pipe looks "
             "for new files every minute and loads each file once"
         )
     database = body.database or None

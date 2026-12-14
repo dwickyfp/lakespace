@@ -2,7 +2,7 @@
 
 Ontology permission is separate from data permission: seeing a concept never
 grants a read of the data behind it. Visibility and stewardship are decided by
-the caller's single active role, which StarRocks assigns and the session
+the caller's single active role, which the user store assigns and the session
 validates; LakeSpace keeps no second role store.
 """
 

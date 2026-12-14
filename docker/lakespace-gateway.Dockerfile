@@ -24,7 +24,11 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10010 --no-create-home lakespace-gateway
+ && useradd --system --uid 10010 --no-create-home lakespace-gateway \
+ && install -d -o 10010 -g 10010 -m 0700 /var/cache/lakespace-metadata
+# The disk tier of the Iceberg metadata cache. Mount a volume here to keep it
+# across container replacement; a new named volume takes this owner and mode.
+ENV LAKESPACE_METADATA_CACHE_DIR=/var/cache/lakespace-metadata
 COPY --from=build /src/target/release/lakespace-gateway /usr/local/bin/lakespace-gateway
 COPY --from=build /src/target/release/lakespace-server /usr/local/bin/lakespace-server
 COPY --from=build /src/target/release/lakespace-worker /usr/local/bin/lakespace-worker

@@ -5,6 +5,14 @@
 //! - `DATE_ADD(unit, n, t)`: calendar arithmetic. Adding months clamps to the
 //!   end of the month (`2024-01-31` plus one month is `2024-02-29`). A
 //!   sub-day unit on a `DATE` gives a `TIMESTAMP`.
+//! - `ADD_MONTHS(t, n)` (a Snowflake spelling): `DATE_ADD(MONTH, n, t)`,
+//!   except that the last day of a month stays the last day
+//!   (`2024-02-29` plus one month is `2024-03-31`).
+//! - `MONTHS_BETWEEN(a, b)` (a Snowflake spelling): the months from `b` to
+//!   `a` as a `DOUBLE`. Equal days of the month, or two last days of a
+//!   month, give a whole number; otherwise the day difference adds a
+//!   fraction of a 31-day month. The time of day is not counted, and the
+//!   result is rounded to six decimals.
 //! - `DATE_DIFF(unit, a, b)`: the number of unit boundaries crossed from `a`
 //!   to `b`, as a `BIGINT`. Weeks start on Monday.
 //! - `LAST_DAY(t [, unit])`: the last day of the year, quarter, month
@@ -21,7 +29,19 @@
 //!   cast to `TIMESTAMP`, `DATE`, `TIME` or text is its wall-clock time
 //!   there. [`LakeSpaceSessionZone`] routes these casts through `lakespace$from_local`
 //!   and `lakespace$to_local`.
-//! - `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` `(s [, fmt])` and their
+//! - `DATE_PART(EPOCH_SECOND, t)` and the millisecond, microsecond and
+//!   nanosecond forms: whole units since 1970-01-01 00:00:00 (a
+//!   `TIMESTAMPTZ` counts from that instant in UTC), as a `BIGINT`, rounded
+//!   down.
+//! - `NEXT_DAY(t, day)` and `PREVIOUS_DAY(t, day)` (Snowflake): the first
+//!   date after, or the last before, `t` that falls on `day`, written as
+//!   its English name or at least its first two letters (`'mo'`,
+//!   `'Monday'`); a `DATE`.
+//! - `TIME_FROM_PARTS(h, m, s [, ns])`: a `TIME`. Minutes, seconds and
+//!   nanoseconds past their range carry into the next part, as in
+//!   Snowflake (`TIME_FROM_PARTS(0, 100, 0)` is `01:40:00`); a time outside
+//!   one day fails. Nanoseconds are truncated to microseconds.
+//! - `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ`, `TO_TIME` `(s [, fmt])` and their
 //!   `TRY_` forms: with a format (strftime fields, as `TO_VARCHAR`), the text
 //!   must match it; without one, the call is a cast. The `TRY_` forms return
 //!   `NULL` instead of failing.
@@ -58,7 +78,13 @@ use super::semantics::{lakespace, rewrite_plan};
 pub(crate) const DATE_ADD: &str = "lakespace$date_add";
 pub(crate) const DATE_DIFF: &str = "lakespace$date_diff";
 pub(crate) const LAST_DAY: &str = "lakespace$last_day";
+pub(crate) const ADD_MONTHS: &str = "lakespace$add_months";
+pub(crate) const MONTHS_BETWEEN: &str = "lakespace$months_between";
 pub(crate) const TIMESTAMP_FROM_PARTS: &str = "lakespace$timestamp_from_parts";
+pub(crate) const TIME_FROM_PARTS: &str = "lakespace$time_from_parts";
+pub(crate) const EPOCH: &str = "lakespace$epoch";
+pub(crate) const NEXT_DAY: &str = "lakespace$next_day";
+pub(crate) const PREVIOUS_DAY: &str = "lakespace$previous_day";
 pub(crate) const CONVERT_TIMEZONE: &str = "lakespace$convert_timezone";
 /// `MASK_YEAR(t)`: Ranger's show-year mask; the first instant of `t`'s year,
 /// in `t`'s type.
@@ -80,6 +106,8 @@ pub(crate) fn parse_function(canonical: &str) -> Option<&'static str> {
         "TRY_TO_DATE" => "lakespace$try_to_date",
         "TRY_TO_TIMESTAMP" => "lakespace$try_to_timestamp",
         "TRY_TO_TIMESTAMPTZ" => "lakespace$try_to_timestamptz",
+        "TO_TIME" => "lakespace$to_time",
+        "TRY_TO_TIME" => "lakespace$try_to_time",
         _ => return None,
     })
 }
@@ -92,7 +120,13 @@ pub(crate) fn udfs() -> Vec<ScalarUDF> {
         ScalarUDF::new_from_impl(DateAdd::default()),
         ScalarUDF::new_from_impl(DateDiff::default()),
         ScalarUDF::new_from_impl(LastDay::default()),
+        ScalarUDF::new_from_impl(AddMonths::default()),
+        ScalarUDF::new_from_impl(MonthsBetween::default()),
         ScalarUDF::new_from_impl(FromParts::default()),
+        ScalarUDF::new_from_impl(TimeFromParts::default()),
+        ScalarUDF::new_from_impl(Epoch::default()),
+        ScalarUDF::new_from_impl(WeekdayStep::new(true)),
+        ScalarUDF::new_from_impl(WeekdayStep::new(false)),
         ScalarUDF::new_from_impl(ConvertTimezone::default()),
         ScalarUDF::new_from_impl(MaskYear::default()),
         ScalarUDF::new_from_impl(MaskShape::default()),
@@ -107,6 +141,7 @@ pub(crate) fn udfs() -> Vec<ScalarUDF> {
         ("TO_DATE", Target::Date),
         ("TO_TIMESTAMP", Target::Timestamp),
         ("TO_TIMESTAMPTZ", Target::TimestampTz),
+        ("TO_TIME", Target::Time),
     ] {
         for safe in [false, true] {
             let name = if safe {
@@ -417,6 +452,148 @@ impl ScalarUDFImpl for DateDiff {
     }
 }
 
+fn is_month_end(d: NaiveDate) -> bool {
+    d.succ_opt().is_some_and(|n| n.month() != d.month())
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct AddMonths {
+    signature: Signature,
+}
+
+impl Default for AddMonths {
+    fn default() -> Self {
+        AddMonths {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for AddMonths {
+    fn name(&self) -> &str {
+        ADD_MONTHS
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(match &arg_types[1] {
+            DataType::Date64 => DataType::Date32,
+            other => other.clone(),
+        })
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        let (n, t) = (&args.arg_fields[0], &args.arg_fields[1]);
+        if !is_integer(n.data_type()) || !is_temporal(t.data_type()) {
+            return Err(mismatch(ADD_MONTHS, "a date or timestamp and an integer"));
+        }
+        let out = match t.data_type() {
+            DataType::Date64 => DataType::Date32,
+            other => other.clone(),
+        };
+        Ok(Arc::new(Field::new("add_months", out, true)))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let target = args.return_field.data_type().clone();
+        let a = arrays(&args)?;
+        let n = cast(&a[0], &DataType::Int64)?;
+        let months: IntervalMonthDayNanoArray = n
+            .as_primitive::<Int64Type>()
+            .iter()
+            .map(|v| {
+                v.map(|v| interval("month", v).ok_or_else(|| out_of_range(ADD_MONTHS)))
+                    .transpose()
+            })
+            .collect::<DfResult<_>>()?;
+        let t = cast(&a[1], &target)?;
+        let moved = add(&t, &months).map_err(|_| out_of_range(ADD_MONTHS))?;
+        // A month end stays a month end: move on to the new month's last day.
+        let extra: IntervalMonthDayNanoArray = naive(&a[1])?
+            .into_iter()
+            .zip(naive(&moved)?)
+            .map(|(from, to)| match (from, to) {
+                (Some(from), Some(to)) if is_month_end(from.date()) => {
+                    let end =
+                        last_day("month", to.date()).ok_or_else(|| out_of_range(ADD_MONTHS))?;
+                    let days = i32::try_from((end - to.date()).num_days())
+                        .map_err(|_| out_of_range(ADD_MONTHS))?;
+                    Ok(Some(IntervalMonthDayNano::new(0, days, 0)))
+                }
+                (Some(_), Some(_)) => Ok(Some(IntervalMonthDayNano::new(0, 0, 0))),
+                _ => Ok(None),
+            })
+            .collect::<DfResult<_>>()?;
+        let out = add(&moved, &extra).map_err(|_| out_of_range(ADD_MONTHS))?;
+        Ok(ColumnarValue::Array(out))
+    }
+}
+
+/// Snowflake's `MONTHS_BETWEEN(a, b)`, rounded to six decimals.
+fn months_between(a: NaiveDate, b: NaiveDate) -> f64 {
+    let whole = (i64::from(a.year()) * 12 + i64::from(a.month0()))
+        - (i64::from(b.year()) * 12 + i64::from(b.month0()));
+    let whole = whole as f64;
+    if a.day() == b.day() || (is_month_end(a) && is_month_end(b)) {
+        return whole;
+    }
+    let fraction = (f64::from(a.day()) - f64::from(b.day())) / 31.0;
+    ((whole + fraction) * 1e6).round() / 1e6
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct MonthsBetween {
+    signature: Signature,
+}
+
+impl Default for MonthsBetween {
+    fn default() -> Self {
+        MonthsBetween {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for MonthsBetween {
+    fn name(&self) -> &str {
+        MONTHS_BETWEEN
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(DataType::Float64)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        if !is_temporal(args.arg_fields[0].data_type())
+            || !is_temporal(args.arg_fields[1].data_type())
+        {
+            return Err(mismatch(MONTHS_BETWEEN, "two dates or timestamps"));
+        }
+        Ok(Arc::new(Field::new(
+            "months_between",
+            DataType::Float64,
+            true,
+        )))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let a = arrays(&args)?;
+        let out: arrow::array::Float64Array = naive(&a[0])?
+            .into_iter()
+            .zip(naive(&a[1])?)
+            .map(|(x, y)| Some(months_between(x?.date(), y?.date())))
+            .collect();
+        Ok(ColumnarValue::Array(Arc::new(out)))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct LastDay {
     signature: Signature,
@@ -549,6 +726,243 @@ impl ScalarUDFImpl for FromParts {
                         "timestamp_from_parts was given parts that are not a valid timestamp",
                     )
                 })
+            })
+            .collect::<DfResult<_>>()?;
+        Ok(ColumnarValue::Array(Arc::new(out)))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct TimeFromParts {
+    signature: Signature,
+}
+
+impl Default for TimeFromParts {
+    fn default() -> Self {
+        TimeFromParts {
+            signature: Signature::one_of(
+                vec![
+                    TypeSignature::Uniform(3, vec![DataType::Int64]),
+                    TypeSignature::Uniform(4, vec![DataType::Int64]),
+                ],
+                Volatility::Immutable,
+            ),
+        }
+    }
+}
+
+/// Microseconds since midnight; parts carry over, a time outside one day
+/// is `None`.
+fn time_from_parts(p: &[i64]) -> Option<i64> {
+    let nanos = i128::from(p[0]) * 3_600_000_000_000
+        + i128::from(p[1]) * 60_000_000_000
+        + i128::from(p[2]) * 1_000_000_000
+        + p.get(3).map_or(0, |n| i128::from(*n));
+    (0..86_400_000_000_000)
+        .contains(&nanos)
+        .then_some((nanos / 1_000) as i64)
+}
+
+impl ScalarUDFImpl for TimeFromParts {
+    fn name(&self) -> &str {
+        TIME_FROM_PARTS
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(DataType::Time64(TimeUnit::Microsecond))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let a = arrays(&args)?;
+        let parts: Vec<_> = a
+            .iter()
+            .map(|c| c.as_primitive::<Int64Type>().clone())
+            .collect();
+        let out: arrow::array::Time64MicrosecondArray = (0..args.number_rows)
+            .map(|r| {
+                if parts.iter().any(|c| c.is_null(r)) {
+                    return Ok(None);
+                }
+                let row: Vec<i64> = parts.iter().map(|c| c.value(r)).collect();
+                time_from_parts(&row).map(Some).ok_or_else(|| {
+                    fail(
+                        ErrorCode::InvalidCast,
+                        "time_from_parts was given parts outside one day",
+                    )
+                })
+            })
+            .collect::<DfResult<_>>()?;
+        Ok(ColumnarValue::Array(Arc::new(out)))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Epoch {
+    signature: Signature,
+}
+
+impl Default for Epoch {
+    fn default() -> Self {
+        Epoch {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+/// Whole `unit`s since the epoch, rounded down.
+fn epoch(unit: &str, t: NaiveDateTime) -> Option<i64> {
+    let per = match unit {
+        "epoch_second" => 1_000_000_000,
+        "epoch_millisecond" => 1_000_000,
+        "epoch_microsecond" => 1_000,
+        _ => 1,
+    };
+    i64::try_from(epoch_nanos(t).div_euclid(per)).ok()
+}
+
+impl ScalarUDFImpl for Epoch {
+    fn name(&self) -> &str {
+        EPOCH
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(DataType::Int64)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        if !is_temporal(args.arg_fields[1].data_type()) {
+            return Err(mismatch(EPOCH, "a date or timestamp"));
+        }
+        Ok(Arc::new(Field::new("date_part", DataType::Int64, true)))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let unit = literal_value(&args, 0, EPOCH)?;
+        let a = arrays(&args)?;
+        let out: Int64Array = naive(&a[1])?
+            .into_iter()
+            .map(|t| {
+                t.map(|t| epoch(&unit, t).ok_or_else(|| out_of_range(EPOCH)))
+                    .transpose()
+            })
+            .collect::<DfResult<_>>()?;
+        Ok(ColumnarValue::Array(Arc::new(out)))
+    }
+}
+
+/// `NEXT_DAY` (`next`) and `PREVIOUS_DAY`.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct WeekdayStep {
+    next: bool,
+    signature: Signature,
+}
+
+impl WeekdayStep {
+    fn new(next: bool) -> Self {
+        WeekdayStep {
+            next,
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+
+    fn internal(&self) -> &'static str {
+        if self.next { NEXT_DAY } else { PREVIOUS_DAY }
+    }
+}
+
+/// A day of the week written as its English name or at least its first
+/// two letters, case-insensitively.
+fn weekday(s: &str) -> Option<chrono::Weekday> {
+    use chrono::Weekday::*;
+    let s = s.trim().to_ascii_lowercase();
+    if s.len() < 2 {
+        return None;
+    }
+    [
+        ("monday", Mon),
+        ("tuesday", Tue),
+        ("wednesday", Wed),
+        ("thursday", Thu),
+        ("friday", Fri),
+        ("saturday", Sat),
+        ("sunday", Sun),
+    ]
+    .into_iter()
+    .find(|(name, _)| name.starts_with(&s))
+    .map(|(_, d)| d)
+}
+
+/// The first date after `d` (or the last before it) on `day`.
+fn step_to(d: NaiveDate, day: chrono::Weekday, next: bool) -> Option<NaiveDate> {
+    let from = d.weekday().num_days_from_monday() as i64;
+    let to = day.num_days_from_monday() as i64;
+    let days = if next {
+        (to - from - 1).rem_euclid(7) + 1
+    } else {
+        -((from - to - 1).rem_euclid(7) + 1)
+    };
+    d.checked_add_signed(Duration::days(days))
+}
+
+impl ScalarUDFImpl for WeekdayStep {
+    fn name(&self) -> &str {
+        self.internal()
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(DataType::Date32)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        if !is_temporal(args.arg_fields[0].data_type()) {
+            return Err(mismatch(
+                self.internal(),
+                "a date or timestamp and a day name",
+            ));
+        }
+        Ok(Arc::new(Field::new(
+            public_name(self.internal()),
+            DataType::Date32,
+            true,
+        )))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let a = arrays(&args)?;
+        let days = cast(&a[1], &DataType::Utf8)?;
+        let days: &StringArray = days.as_string();
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default();
+        let out: Date32Array = naive(&a[0])?
+            .into_iter()
+            .zip(days.iter())
+            .map(|(t, day)| {
+                let (Some(t), Some(day)) = (t, day) else {
+                    return Ok(None);
+                };
+                let day = weekday(day).ok_or_else(|| {
+                    fail(
+                        ErrorCode::InvalidProperty,
+                        format!(
+                            "{} takes a day of the week, such as 'monday' or 'mo'",
+                            public_name(self.internal())
+                        ),
+                    )
+                })?;
+                let d = step_to(t.date(), day, self.next)
+                    .ok_or_else(|| out_of_range(self.internal()))?;
+                Ok(i32::try_from((d - epoch).num_days()).ok())
             })
             .collect::<DfResult<_>>()?;
         Ok(ColumnarValue::Array(Arc::new(out)))
@@ -1073,6 +1487,7 @@ enum Target {
     Date,
     Timestamp,
     TimestampTz,
+    Time,
 }
 
 impl Target {
@@ -1081,6 +1496,7 @@ impl Target {
             Target::Date => DataType::Date32,
             Target::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, None),
             Target::TimestampTz => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            Target::Time => DataType::Time64(TimeUnit::Microsecond),
         }
     }
 }
@@ -1109,6 +1525,9 @@ fn parse_with(target: Target, s: &str, fmt: &str, session: Option<chrono_tz::Tz>
                     .map(|d| d.and_time(NaiveTime::MIN))
             })
             .map(micros),
+        Target::Time => NaiveTime::parse_from_str(s, fmt)
+            .ok()
+            .map(|t| (t - NaiveTime::MIN).num_microseconds().unwrap_or_default()),
         Target::TimestampTz => DateTime::parse_from_str(s, fmt)
             .ok()
             .map(|d| d.timestamp_micros())
@@ -1150,6 +1569,7 @@ impl ScalarUDFImpl for ParseTemporal {
                         Target::Date => "date",
                         Target::Timestamp => "timestamp",
                         Target::TimestampTz => "timestamptz",
+                        Target::Time => "time",
                     },
                     public_name(self.name)
                 ),
@@ -1191,6 +1611,7 @@ impl ScalarUDFImpl for ParseTemporal {
                     .map(|v| v.and_then(|v| i32::try_from(v).ok()))
                     .collect::<Vec<_>>(),
             )),
+            Target::Time => Arc::new(arrow::array::Time64MicrosecondArray::from(values)),
             _ => cast(
                 &(Arc::new(TimestampMicrosecondArray::from(values)) as ArrayRef),
                 &target,
@@ -1223,6 +1644,48 @@ mod tests {
             boundaries("week", at("2024-12-29 12:00:00"), at("2024-12-30 00:00:00")),
             Some(1)
         );
+    }
+
+    #[test]
+    fn snowflake_weekdays_and_times() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        use chrono::Weekday::*;
+        assert_eq!(weekday("mo"), Some(Mon));
+        assert_eq!(weekday("SUNDAY"), Some(Sun));
+        assert_eq!(weekday("thu"), Some(Thu));
+        assert_eq!(weekday("m"), None);
+        assert_eq!(weekday("mox"), None);
+        // 2024-12-30 is a Monday.
+        assert_eq!(step_to(d(2024, 12, 30), Mon, true), Some(d(2025, 1, 6)));
+        assert_eq!(step_to(d(2024, 12, 30), Tue, true), Some(d(2024, 12, 31)));
+        assert_eq!(step_to(d(2024, 12, 30), Sun, false), Some(d(2024, 12, 29)));
+        assert_eq!(step_to(d(2024, 12, 30), Mon, false), Some(d(2024, 12, 23)));
+        assert_eq!(
+            time_from_parts(&[23, 59, 59, 999_999_999]),
+            Some(86_399_999_999)
+        );
+        assert_eq!(time_from_parts(&[0, 100, 0]), Some(6_000_000_000));
+        assert_eq!(time_from_parts(&[24, 0, 0]), None);
+        assert_eq!(time_from_parts(&[0, 0, -1]), None);
+        assert_eq!(
+            epoch("epoch_second", at("1970-01-02 00:00:01")),
+            Some(86_401)
+        );
+        assert_eq!(
+            epoch("epoch_millisecond", at("1969-12-31 23:59:59")),
+            Some(-1_000)
+        );
+    }
+
+    #[test]
+    fn snowflake_month_arithmetic() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        assert_eq!(months_between(d(2019, 3, 1), d(2019, 2, 15)), 0.548387);
+        assert_eq!(months_between(d(2019, 3, 15), d(2019, 2, 15)), 1.0);
+        assert_eq!(months_between(d(2019, 2, 28), d(2019, 1, 31)), 1.0);
+        assert_eq!(months_between(d(2019, 2, 15), d(2019, 3, 1)), -0.548387);
+        assert!(is_month_end(d(2024, 2, 29)));
+        assert!(!is_month_end(d(2024, 2, 28)));
     }
 
     #[test]

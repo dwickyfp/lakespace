@@ -4,14 +4,14 @@ Every engine call the proxy makes goes through :class:`ProxyQueryExecutor`,
 which owns exactly three responsibilities and delegates all of them:
 
 * routing each statement to ``QueryService.execute_statements`` (the one
-  pipeline that runs the ACCOUNTADMIN guard, the ``@stage`` → ``FILES()``
-  translation, credential injection and the audit write — the proxy must not
-  reach the engine any other way, or a query would bypass the guard and leave
-  no audit row);
-* handing that pipeline the connection the proxy authenticated **by relay**
-  (``app/proxy/auth.py``), which is why it can never pass a password; and
-* keeping credentials off the wire — the engine statement carries real storage
-  credentials, and ``QueryResult.executed_sql`` is already redacted by its
+  pipeline that runs the ACCOUNTADMIN and egress guard, then the statement on
+  the caller's gateway session through ``native.run_statement``, and the audit
+  write — the proxy must not reach the engine any other way, or a query would
+  bypass the guard and leave no audit row);
+* handing that pipeline the engine session the proxy opened for the signed-in
+  client (``app/proxy/auth.py``), which is why it can never pass a password; and
+* keeping credentials off the wire — a statement can carry a secret the client
+  typed, and ``QueryResult.executed_sql`` is already redacted by its
   constructor, but this module is the last hop, so it re-runs
   ``redact_sql_credentials`` on anything it is about to place in a response.
 
@@ -267,24 +267,8 @@ def _column_definition(
 
 
 def _client_error_code(result: QueryResult) -> int:
-    """The MySQL error number for a failed statement.
-
-    An engine failure keeps the engine's own number (unknown database, unknown
-    table, access denied, ...), which clients and drivers dispatch on.
-    """
-    code = result.engine_error_code
-    if isinstance(code, int) and 0 < code <= 65535 and not 2000 <= code < 3000:
-        return code
+    """The MySQL error number for a failed statement."""
     return 1235 if result.error_code == "capability_unsupported" else 1064
-
-
-def _client_message(result: QueryResult) -> str:
-    """The engine's own message; its number travels in the ERR packet."""
-    message = result.error or "Query failed"
-    prefix = f"SQL error: ({result.engine_error_code}) "
-    if result.engine_error_code is not None and message.startswith(prefix):
-        return message.removeprefix(prefix)
-    return message
 
 
 class StatementStream:
@@ -397,18 +381,6 @@ class ResponseSink(Protocol):
     async def end_rows(self, *, more: bool) -> None: ...
 
 
-#: MySQL/StarRocks error numbers for "the caller may not read this".
-_ACCESS_REFUSALS = frozenset({1044, 1142, 1143, 1227, 5203, 5204})
-
-
-class PrepareRefused(Exception):
-    """A prepared statement the caller may not run; ``part`` is the refusal."""
-
-    def __init__(self, part: WireResult) -> None:
-        super().__init__(part.error)
-        self.part = part
-
-
 class CollectingSink:
     """Collects responses into a ``WireResult`` chain (``preceding`` + final)."""
 
@@ -511,9 +483,9 @@ class ProxyQueryExecutor:
         statement stops it before anything runs. Each statement then runs
         through ``QueryService`` on its own; execution stops at the first error.
 
-        ``connection`` is the relay-authenticated StarRocks connection for this
-        client. It is passed to the pipeline instead of a password because the
-        proxy never has one (see ``app/proxy/auth.py``).
+        ``connection`` is the engine session the proxy opened for this client.
+        It is passed to the pipeline instead of a password because the proxy
+        never holds one (see ``app/proxy/auth.py``).
         """
         statements = split_statements(sql)
         if not statements:
@@ -715,14 +687,13 @@ class ProxyQueryExecutor:
     ) -> WireResult | None:
         """What the proxy answers itself on a notebook connection, or ``None``.
 
-        DuckDB opens a transaction around every write. StarRocks explicit
-        transactions refuse DDL and LakeSpace's MERGE, so the proxy answers the
+        DuckDB opens a transaction around every write. The proxy answers the
         scanner's ``START TRANSACTION``/``COMMIT``/``ROLLBACK`` and each
         statement commits as it runs (a ``ROLLBACK`` undoes nothing).
 
-        StarRocks cannot write to a JDBC catalog (Postgres, Snowflake), so a
-        write sent through such a catalog's attach is refused with where writes
-        go instead: the notebook's write-back calls, which LakeSpace governs.
+        A write sent through a Postgres or Snowflake catalog's attach is
+        refused with where writes go instead: the notebook's write-back calls,
+        which LakeSpace governs.
         """
         if transaction_control(statement) is not None:
             return WireResult()
@@ -803,14 +774,10 @@ class ProxyQueryExecutor:
         A MySQL server announces a prepared query's columns before it runs;
         clients that bind results at prepare time depend on it. The statement is
         wrapped in ``SELECT * … LIMIT 0`` and run through the same governed path
-        (guard, role, the gateway, audit) as any other statement, so no rows are read
-        and no rows are read. Anything that is not a plain read, or that the
-        wrapper cannot express, returns ``[]`` and the columns arrive with the
-        execute response as before.
-
-        A statement the caller may not read is refused here, as a MySQL server
-        refuses it at prepare (:class:`PrepareRefused`), so the client reports
-        the refusal instead of a statement with no result.
+        (guard, role, the gateway, audit) as any other statement, so no rows are
+        read. Anything that is not a plain read, that the wrapper cannot express
+        or that the gateway refuses returns ``[]``; the columns, or the refusal,
+        arrive with the execute response.
         """
         text = strip_sql_comments(sql).strip().rstrip(";").strip()
         identity = {"username": username, "connection": connection, "session_id": session_id}
@@ -822,8 +789,6 @@ class ProxyQueryExecutor:
             )
         else:
             return []
-        if result.error is not None and result.error_code in _ACCESS_REFUSALS:
-            raise PrepareRefused(result)
         return list(result.columns) if result.is_resultset else []
 
     async def _collect(
@@ -1209,7 +1174,7 @@ class ProxyQueryExecutor:
     def _result_to_wire(self, result: QueryResult, *, row_limit: int | None) -> WireResult:
         if result.error:
             return WireResult(
-                error=self._safe_message(_client_message(result)),
+                error=self._safe_message(result.error or "Query failed"),
                 error_code=_client_error_code(result),
             )
         if row_limit is not None and result.truncated:

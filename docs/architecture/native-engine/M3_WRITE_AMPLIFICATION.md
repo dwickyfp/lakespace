@@ -1,8 +1,7 @@
 # M3-005 update write amplification (engine side)
 
-Measured on 2026-12-01. **No StarRocks primary-key baseline was run** (owner,
-2026-11-30), so this record does not compare the two engines. It measures what
-LakeSpace's Iceberg writer (`lakespace-iceberg-write`) writes for one UPDATE. The gate is
+Measured on 2026-12-01. This record measures what LakeSpace's Iceberg writer
+(`lakespace-iceberg-write`) writes for one UPDATE. The gate is
 `engine/crates/lakespace-iceberg-write/tests/it/write_amplification.rs`; it writes the
 evidence file `write-amplification.json`.
 
@@ -114,9 +113,6 @@ A compaction afterwards leaves no delete files on either format.
 
 ## Not measured
 
-- **StarRocks primary-key tables.** No StarRocks run, by owner decision.
-  The comparison the handoff asks for stays open until a baseline is
-  allowed.
 - **Distributed rewrites.** Rewrites run in the coordinator process, one
   file at a time (see `actions`).
 - **Partitioned tables, and files at production size.** The target is

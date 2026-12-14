@@ -211,7 +211,6 @@ _TOOL_WORDS = {
     "incident_context": "the incident details",
     "investigation_update": "an investigation finding",
     "schedule_automation": "a scheduled question",
-    "semantic_search": "a text search in the data",
 }
 
 

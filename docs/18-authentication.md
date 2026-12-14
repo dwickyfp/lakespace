@@ -5,9 +5,7 @@
 > which authorizes every statement from the policy store. First login forces a
 > password change.
 
-StarRocks user login was removed with StarRocks at the W5 cutover (owner
-decision, 7 December 2026). There is no engine user or engine password any
-more. Design references: [user store](architecture/native-engine/USER_STORE.md),
+There is no separate engine user or engine password. Design references: [user store](architecture/native-engine/USER_STORE.md),
 [identity assertion](architecture/native-engine/IDENTITY_ASSERTION.md),
 [policy store](architecture/native-engine/POLICY_STORE.md).
 
@@ -255,5 +253,4 @@ data token instead of a password. See
 
 ## LDAP Support
 
-Not available. LDAP login was a StarRocks feature and went with it; the PG user
-store supports password sign-in only.
+Not available. The PG user store supports password sign-in only.

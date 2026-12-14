@@ -65,12 +65,11 @@ async def test_clarification_and_execution_failure_never_claim_strong_evidence(m
     execute.assert_not_awaited()
     tool, _, execute = setup_tool(monkeypatch, _plan())
     execute.return_value = [
-        QueryResult(error="private engine details", engine_error_code=1054, elapsed_ms=380)
+        QueryResult(error="private engine details", elapsed_ms=380)
     ]
     outcome = await run(tool)
     assert outcome.evidence["health"]["label"] == "insufficient"
     assert outcome.evidence["health"]["facts"]["execution_status"] == "failed"
-    assert outcome.trace_detail["engine_error_code"] == 1054
     assert outcome.trace_detail["statement_duration_ms"] == 380
     assert "private engine details" not in str(outcome.trace_detail)
     assert "private engine details" not in str(outcome.evidence)

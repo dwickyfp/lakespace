@@ -2,7 +2,7 @@
 
 > **Status:** implemented. Core Agent Studio, semantic tools, Nova Studio streaming,
 > ordered artifacts, consent, observability, and eval gates are landed.
-> **Engine pin:** StarRocks 4.1.x. **Backend:** FastAPI + Python 3.11. **Frontend:** React 19 + Vite + TanStack + shadcn/ui.
+> **Backend:** FastAPI + Python 3.11. **Frontend:** React 19 + Vite + TanStack + shadcn/ui.
 > **Basis riset:** `docs/research/nova-agent-page-deep-research.md` (semantic/Ossie, engine agentic,
 > Cortex Agents, HITL, chart).
 > **Basis kode:** NOVA-61 yang sudah landing di `main` (`backend/app/modules/assistant/`,
@@ -85,7 +85,7 @@ backend/app/modules/agents/
 │   └── verified.py      # Verified queries (question→SQL) per semantic model
 ├── tools/
 │   ├── semantic_query.py    # text-to-SQL via semantic model → QueryService
-│   ├── semantic_search.py   # full-text native StarRocks (MATCH_ANY/MATCH_ALL), tanpa LLM
+│   ├── semantic_search.py   # full-text native engine (MATCH_ANY/MATCH_ALL), tanpa LLM
 │   └── data_to_chart.py     # rows/columns + intent → Vega-Lite v5 spec + fallback
 └── studio.py            # Orkestrasi "run" Nova Studio per agent
 ```
@@ -152,9 +152,9 @@ data. Ini yang membuat `semantic_query` akurat.
 Disuntik sebagai few-shot saat pertanyaan mirip (pola Cortex VQR). Disimpan di
 `CONFIG_SEMANTIC_MODELS.definition` (JSON) atau tabel terpisah bila tumbuh.
 
-### 2.4b `semantic_search` — NATIVE StarRocks full-text (revisi 2026-09-20)
+### 2.4b `semantic_search` — full-text NATIVE engine (revisi 2026-09-20)
 
-**Keputusan:** `semantic_search` v1 memakai **full-text inverted index native StarRocks**, bukan
+**Keputusan:** `semantic_search` v1 memakai **full-text inverted index native engine**, bukan
 LLM rerank dan bukan vector store. LLM rerank **dibatalkan dari v1**.
 
 **Dasar (terverifikasi pada engine 4.1.4 di repo ini):** `docs/24-advanced-indexes.md` +
@@ -528,7 +528,7 @@ backend/app/modules/agents/
 │   └── grounding.py         # Ossie metadata → prompt text-to-SQL
 ├── tools/
 │   ├── semantic_query.py    # LLM→SQL → QueryService (guard+audit+redaksi)
-│   ├── semantic_search.py   # native StarRocks full-text (MATCH_ANY/ALL)
+│   ├── semantic_search.py   # native engine full-text (MATCH_ANY/ALL)
 │   └── data_to_chart.py     # Vega-Lite v5 + fallback + sanitasi
 └── examples/
     ├── nova_sales.ossie.yaml # semantic model siap pakai (NOVA_DEMO/NOVA_CATALOG)
@@ -586,7 +586,7 @@ Tes: `tests/unit/test_agents_ossie_parser.py` (14) + `test_agents_repository.py`
 - **LLM rerank untuk `semantic_search`** — dibatalkan dari v1: engine 4.1.4 **tidak punya
   relevance scoring**, jadi tidak ada skor untuk di-rerank. Revisit bila korpus nyata menuntut.
 - Vector store / hybrid search penuh — v1 **native full-text** (`MATCH_ANY`/`MATCH_ALL`).
-  Vector index StarRocks ada tetapi **belum diverifikasi untuk Nova**; jangan dijanjikan.
+  Vector index engine ada tetapi **belum diverifikasi untuk Nova**; jangan dijanjikan.
 - `Bypass approvals`.
 - Multi-agent hand-off / durable graph.
 - Sidecar `nova-agent`.
@@ -603,7 +603,7 @@ Tes: `tests/unit/test_agents_ossie_parser.py` (14) + `test_agents_repository.py`
 | Phase 11 terpakai Migration Connector | terverifikasi (`main.py`) |
 | Ossie 0.1.1 stabil / 0.2.0.dev0 draft breaking | terverifikasi (spec Ossie) |
 | Vega-Lite + `response.chart` di Cortex | terverifikasi (docs Cortex Agents) |
-| StarRocks full-text inverted index native | **terverifikasi** via `docs/24-advanced-indexes.md` + test L3 engine 4.1.4 |
+| Full-text inverted index native engine | **terverifikasi** via `docs/24-advanced-indexes.md` + test L3 engine 4.1.4 |
 | Relevance scoring/BM25 di 4.1.4 | **terverifikasi TIDAK ada** (`docs/gap-analysis.md:210,216`) → LLM rerank dibatalkan |
-| StarRocks vector index untuk Nova | **belum diverifikasi** — di luar cakupan v1 |
+| Vector index engine untuk Nova | **belum diverifikasi** — di luar cakupan v1 |
 | `vega-embed` version/license | **belum diverifikasi** — cek PyPI/npm saat N12-D2 |

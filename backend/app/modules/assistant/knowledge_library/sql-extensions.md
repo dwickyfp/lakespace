@@ -1,46 +1,48 @@
 # LakeSpace extensions and compatibility boundaries
 
-Keywords: sql-extensions, LakeSpace syntax, unsupported, extension, dialect, snowflake, stage, ml_predict, ml_forecast, ml_model, ai_complete, task, require password change.
+Keywords: sql-extensions, LakeSpace syntax, unsupported, extension, dialect, snowflake, stage, create model, predict, forecast, ai_complete, task, semantic view, require password change.
 
-Implemented interceptions in the shared QueryService:
+LakeSpace SQL is parsed by the LakeSpace engine. A few statement families are
+carried out by LakeSpace's own services after the engine has checked them:
 
 | Family | Behavior | Guidance |
 | --- | --- | --- |
-| @stage.file.csv in a source | Resolve authorized stage, translate FILES, inject/redact credentials | stage-query |
-| LIST @stage/ | Lower to FILES with file listing options | stage-query |
-| COPY INTO db.table FROM @stage.file.csv | Lower to INSERT INTO table SELECT * FROM FILES | copy-into |
-| CREATE ML_MODEL ... AS SELECT | Native Python ML training and model persistence | create-ml-model |
-| ML_PREDICT('alias', features...) | Classification/regression inference when runtime is enabled | native-ml |
-| SELECT * FROM ML_FORECAST(...) | Persisted forecast inference | native-ml |
-| CREATE TASK ... AS statement, BEGIN ... END block, or LANGUAGE PYTHON $$ ... $$ | LakeSpace task metadata and scheduler | create-task |
+| SELECT ... FROM @stage/path (FORMAT => (...)) | Reads stage files as the caller, after a READ check on the stage | stage-query |
+| LIST, GET, REMOVE @stage/path | Lists, returns or removes stage files | copy-into |
+| COPY INTO table FROM @stage/path | Loads each file once, in one commit | copy-into |
+| CREATE MODEL name TYPE = ... AS query | Authorized by the engine, trained by LakeSpace's ML service as the caller | create-ml-model |
+| TABLE(PREDICT(...)), TABLE(FORECAST(...)) | Model inference inside a query | native-ml |
+| CREATE TASK ... AS statement, BEGIN ... END block, or LANGUAGE = PYTHON $$ ... $$ | Task definition; LakeSpace's scheduler runs Python tasks | create-task |
 | EXECUTE TASK name | Queues a run of the task's graph now | create-task |
-| ALTER USER ... REQUIRE PASSWORD CHANGE [OFF or NONE] | LakeSpace login flag, administrative permission required | create-user |
-| USE ROLE/SET ROLE name | Change the authenticated LakeSpace session's active granted role | sql-operations |
-| Grants/role SQL | Supported forms route to the access-control service | security-governance |
+| CREATE USER, ALTER USER, DROP USER | Applied to LakeSpace's user store; ALTER USER name SET MUST_CHANGE_PASSWORD = TRUE or FALSE sets the sign-in rule | create-user |
+| CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML(...) | Creates a Semantic View from Ossie YAML | sql-views-catalog |
+| USE ROLE name | Changes the session's active granted role; run it on its own | sql-operations |
+| GRANT, REVOKE, SHOW GRANTS | Applied to LakeSpace's policy store | security-governance |
 
-Ordinary native SQL passes through the shared guard and engine. Parser acceptance
-alone is not execution evidence: it does not prove a function exists, an object
-exists, privileges are sufficient, or the installed engine supports it.
+Every other statement runs on the engine as the caller's active role. Parser
+acceptance alone is not execution evidence: it does not prove a function
+exists, an object exists, privileges are sufficient, or a feature is
+available yet.
 
-The supported COPY form has one stage source, without Snowflake load options.
-Use INSERT INTO table SELECT ... FROM @stage for projections. Stage export
-also has translation support, but the regular SQL editor blocks it; a
-dedicated authorized service must enable export explicitly.
+`COPY INTO` has one stage source and the options PATTERN, FORMAT, ON_ERROR,
+MATCH_BY_NAME and FORCE. Use INSERT INTO table SELECT ... FROM @stage/path
+for projections. Unloading with `COPY INTO @stage/folder/ FROM ...` runs in
+the SQL worksheet with confirmation; Astro's query tools cannot run it.
 
-Unsupported or distinct surfaces: CREATE STAGE, CREATE SEMANTIC VIEW, CREATE AGENT,
-CREATE DASHBOARD, Snowflake warehouse DDL and Snowflake task lifecycle commands
-are not LakeSpace SQL. Use an available typed internal service tool or state that
+Not LakeSpace SQL: `CREATE ML_MODEL`, `ML_PREDICT`, `ML_FORECAST`,
+`FILES(...)`, `CREATE MATERIALIZED VIEW` (use `CREATE DYNAMIC TABLE`),
+`TRUNCATE TABLE` (use `DELETE FROM`), `SET name = value` (use
+`ALTER SESSION SET`), Snowflake warehouse DDL, `CREATE AGENT` and
+`CREATE DASHBOARD`. Use an available typed internal service tool or state that
 execution is unavailable. Never invent REST routes as tools.
 
 AI functions are AI_COMPLETE(text), AI_SENTIMENT(text), AI_CLASSIFY(text,
 categories), AI_SUMMARIZE(text), AI_EXTRACT(text, schema), AI_TRANSLATE(text,
-language), AI_FILTER(text, criteria). AI_SUMMARIZE has one argument. Provider
-configuration and function installation are prerequisites; an error string
-returned by a UDF is not a successful AI answer. Never include provider secrets.
+language), AI_FILTER(text, criteria). AI_SUMMARIZE has one argument. A function
+alias set by an administrator is a prerequisite; without it the statement fails
+with that reason. Never include provider secrets.
 
-ML has CLASSIFICATION, REGRESSION, FORECAST, ANOMALY_DETECTION and CLUSTERING.
-CREATE ML_MODEL uses AS SELECT, not INPUT=(SELECT ...). Forecast requires TARGET,
-TIMESTAMP and HORIZON. MODEL/MODEL_ID/VERSION inference forms belong to native-ml.
-ML_EVALUATE SQL is not an implemented query interception; use model metrics and
-the ML service. Never train or run inference merely to draft SQL.
-
+CREATE MODEL takes TYPE = CLASSIFICATION, REGRESSION, FORECAST, ANOMALY or
+CLUSTERING, with TARGET, TIMESTAMP_COLUMN and SERIES where the type needs them,
+and AS query. Inference forms belong to native-ml. Never train or run inference
+merely to draft SQL.

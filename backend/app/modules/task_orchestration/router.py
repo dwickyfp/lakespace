@@ -40,8 +40,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 #: Roles that may read every graph. Mirrors `modules/users/router.py:ADMIN_ROLES`
-#: — `ACCOUNTADMIN` is the LakeSpace super user; the rest are the StarRocks security
-#: roles. Kept as a local constant rather than importing the users module, so a
+#: — `ACCOUNTADMIN` is the LakeSpace super user; the rest are the security
+#: administration roles. Kept as a local constant rather than importing the users module, so a
 #: change there is a deliberate decision here too.
 ADMIN_ROLES = ("ACCOUNTADMIN", "user_admin", "security_admin")
 
@@ -1030,7 +1030,7 @@ def _node_run_response(node: dict[str, Any]) -> schemas.NodeRunResponse:
         attempt=int(node.get("attempt") or 1),
         state=_narrow(node.get("state"), _TASK_RUN_STATES, "pending"),
         delegated=bool(node.get("delegated", True)),
-        starrocks_query_id=node.get("starrocks_query_id"),
+        engine_query_id=node.get("engine_query_id"),
         # Redacted with the worker's helper: an engine error can echo a rewritten
         # `@stage` statement, credentials included.
         error_message=redact_sql_credentials(str(error)) if error else None,

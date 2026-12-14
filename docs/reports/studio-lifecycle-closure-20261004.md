@@ -20,7 +20,7 @@ and its journals own Smart participants and admission. Intelligence owns Scenari
 and Action adapters, canonical Investigation/Decision/Outcome records, and
 revision checks. Context Graph owns projections and authority. Existing semantic
 time resolution, numerical execution, Studio automation, proposal, release,
-managed storage, and StarRocks persistence owners are extended in place.
+managed storage, and engine persistence owners are extended in place.
 
 Planner output instructions derive from the supplied `_plan_schema()` fields
 and enums. The existing safe fallback and provider-call budget remain intact.
@@ -222,7 +222,6 @@ environment files contain disposable credentials and are not committed.
 | Frontend lint/build (`frontend/`) | `npm exec --yes --package=pnpm@11.8.0 -- pnpm lint` and `npm exec --yes --package=pnpm@11.8.0 -- pnpm build` | Passed; lint has 25 nonblocking warnings |
 | Frontend coverage (`frontend/`) | `npm exec --yes --package=pnpm@11.8.0 -- pnpm test:coverage` | 1,085 passed across 139 files |
 | Changed-surface browser matrix (`frontend/`) | `npm exec --yes --package=pnpm@11.8.0 -- pnpm exec vitest run src/features/studio/lifecycle-surfaces.test.tsx --browser.headless` | 24 passed |
-| Engine patch integrity (repository root) | `bash patches/starrocks/verify.sh` | Passed |
 
 The exact changed-file Ruff command resolves both tracked edits and new files:
 

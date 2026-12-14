@@ -21,7 +21,7 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 
 if TYPE_CHECKING:
     from app.modules.access_control.security_context import SecurityContext
@@ -63,7 +63,7 @@ def _epoch_seconds(value: Any) -> float | None:
 async def active_queries(actor: SecurityContext) -> list[dict]:
     """The caller's visible running statements, newest first.
 
-    Shaped as the StarRocks process list rows the page already shows: ``id``
+    Shaped as the process list rows the page already shows: ``id``
     is the query ID, which is also what ``cancel_query`` takes.
     """
     async with _session(actor) as session:
@@ -174,7 +174,7 @@ async def statement_statistics(
                     result = await session.execute(
                         f"DESCRIBE QUERY '{query_id}'", role=actor.active_role
                     )
-                except StarRocksError as exc:
+                except EngineQueryError as exc:
                     logger.info("No statistics for query %s: %s", query_id, type(exc).__name__)
                     continue
                 if result.rows:
@@ -196,7 +196,7 @@ async def cancel_query(actor: SecurityContext, query_id: str) -> bool:
     try:
         async with _session(actor) as session:
             await session.execute(f"CANCEL QUERY '{query_id}'", role=actor.active_role)
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to cancel query %s: %s", query_id, type(exc).__name__)
         return False
     return True
@@ -293,7 +293,7 @@ async def metrics_summary(actor: SecurityContext) -> dict:
     try:
         async with _session(actor) as session:
             text = await session.gateway_metrics()
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to read gateway metrics: %s", type(exc).__name__)
         return {}
     return summarize(text)
@@ -579,7 +579,7 @@ async def loads(
 
 async def load_stats(actor: SecurityContext) -> dict:
     """Load counts over what the caller may see, in the console's buckets:
-    a failed load counts as ``cancelled``, as on StarRocks."""
+    a failed load counts as ``cancelled``."""
     items = await _show_loads(actor, None) or []
     states = [i["state"] for i in items]
     return {
@@ -605,7 +605,7 @@ async def cpu_times(actor: SecurityContext) -> dict[str, int]:
     try:
         async with _session(actor) as session:
             result = await session.execute("SHOW QUERIES", role=actor.active_role)
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         logger.warning("Failed to read query CPU times: %s", type(exc).__name__)
         return {}
     times: dict[str, int] = {}

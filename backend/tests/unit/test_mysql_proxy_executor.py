@@ -186,7 +186,7 @@ class TestRoutingToThePipeline:
         fake = _patch_service(
             monkeypatch,
             FakeQueryService(
-                [QueryResult(), QueryResult(error="SQL error: (5502) no t", engine_error_code=5502)]
+                [QueryResult(), QueryResult(error="SQL error: no t")]
             ),
         )
         session = SessionState(user_variables={"x": "0"})
@@ -195,7 +195,7 @@ class TestRoutingToThePipeline:
             username="u",
             connection=object(),
         )
-        assert result.error_code == 5502
+        assert result.error_code == 1064 and result.error == "SQL error: no t"
         assert len(fake.calls) == 2
         assert session.user_variables["x"] == "0"
 
@@ -618,25 +618,7 @@ class TestUserVariableSubstitutionIsWiredIn:
 
 
 class TestShowDatabasesFiltering:
-    """``LAKESPACE_SYSTEM`` must not be visible to any client."""
-
-    async def test_lakespace_system_is_removed(self, monkeypatch):
-        fake = FakeQueryService(
-            [
-                QueryResult(
-                    columns=["Database"],
-                    rows=[["LAKESPACE_DEMO"], ["LAKESPACE_SYSTEM"], ["LAKESPACE_ANALYTICS"]],
-                    row_count=3,
-                )
-            ]
-        )
-        _patch_service(monkeypatch, fake)
-        executor = ProxyQueryExecutor(SessionState())
-
-        result = await executor.execute("SHOW DATABASES", username="u", connection=object())
-
-        assert result.is_resultset
-        assert [row[0] for row in result.rows] == ["LAKESPACE_DEMO", "LAKESPACE_ANALYTICS"]
+    """Engine internals must not be visible to any client."""
 
     async def test_engine_internals_are_removed(self, monkeypatch):
         fake = FakeQueryService(
@@ -647,9 +629,8 @@ class TestShowDatabasesFiltering:
                         ["LAKESPACE_DEMO"],
                         ["information_schema"],
                         ["sys"],
-                        ["_statistics_"],
                     ],
-                    row_count=4,
+                    row_count=3,
                 )
             ]
         )
@@ -662,7 +643,7 @@ class TestShowDatabasesFiltering:
 
     async def test_show_schemas_alias_is_filtered_too(self, monkeypatch):
         fake = FakeQueryService(
-            [QueryResult(columns=["Database"], rows=[["LAKESPACE_SYSTEM"], ["db1"]], row_count=2)]
+            [QueryResult(columns=["Database"], rows=[["information_schema"], ["db1"]], row_count=2)]
         )
         _patch_service(monkeypatch, fake)
         executor = ProxyQueryExecutor(SessionState())
@@ -816,11 +797,10 @@ class TestMySQLClientCompatibility:
         assert result.error_code == 1235
         assert "limit of 2 rows" in result.error
 
-    async def test_engine_error_numbers_reach_the_client(self, monkeypatch):
+    async def test_an_engine_error_reaches_the_client_with_its_message(self, monkeypatch):
         failed = QueryResult(
-            error="SQL error: (1049) Unknown database 'missing'",
+            error="SQL error: database missing does not exist (LAKESPACE_OBJECT_NOT_FOUND)",
             error_code="execution_error",
-            engine_error_code=1049,
         )
         _patch_service(monkeypatch, FakeQueryService([failed]))
         executor = ProxyQueryExecutor(SessionState())
@@ -829,17 +809,17 @@ class TestMySQLClientCompatibility:
             "SELECT * FROM missing.t", username="u", connection=object()
         )
 
-        assert result.error_code == 1049
-        assert result.error == "Unknown database 'missing'"
+        assert result.error_code == 1064
+        assert result.error == failed.error
 
-    async def test_client_library_error_numbers_are_not_forwarded(self, monkeypatch):
-        failed = QueryResult(error="Connection error: lost", engine_error_code=2013)
+    async def test_an_unsupported_capability_is_error_1235(self, monkeypatch):
+        failed = QueryResult(error="Not supported", error_code="capability_unsupported")
         _patch_service(monkeypatch, FakeQueryService([failed]))
         executor = ProxyQueryExecutor(SessionState())
 
         result = await executor.execute("SELECT 1", username="u", connection=object())
 
-        assert result.error_code == 1064
+        assert result.error_code == 1235
 
     async def test_multi_statement_results_keep_statement_order(self, monkeypatch):
         first = QueryResult(columns=["a"], rows=[[1]])
@@ -993,7 +973,7 @@ class TestStreamedResults:
 
     async def test_hidden_databases_are_filtered_while_streaming(self, monkeypatch):
         service = self.StreamingService(
-            [[["LAKESPACE_SYSTEM"], ["sales"]], [["information_schema"], ["ops"]]],
+            [[["sys"], ["sales"]], [["information_schema"], ["ops"]]],
             columns=("Database",),
         )
         _patch_service(monkeypatch, service)

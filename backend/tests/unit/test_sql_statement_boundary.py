@@ -270,7 +270,6 @@ class TestGuaranteesPreserved:
             "REVOKE ALL ON *.* FROM ROLE ACCOUNTADMIN",
             "ALTER ROLE ACCOUNTADMIN RENAME TO evil",
             "DROP USER root",
-            "DROP GLOBAL FUNCTION AI_COMPLETE(STRING)",
             "DROP /* a /* b */ ROLE ACCOUNTADMIN",
             "SELECT 1; DROP ROLE ACCOUNTADMIN",
         ],

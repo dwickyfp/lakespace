@@ -1,25 +1,6 @@
-"""Worksheet session state left from StarRocks runs.
-
-A StarRocks worksheet run could remember its settings and user variables for
-the next run of the same worksheet. A LakeSpace script holds its own gateway
-session for one run and never applies remembered state, so what a StarRocks
-run left is cleared with a notice, and a role switch or sign-out deletes it.
-"""
+"""Worksheet session state is deleted on a role switch or sign-out."""
 
 from __future__ import annotations
-
-from app.modules.query import worksheet_session
-
-
-class FakeStore:
-    def __init__(self):
-        self.values: dict[tuple[str, str], str] = {}
-
-    async def get_worksheet_state(self, session_id, file_id):
-        return self.values.get((session_id, file_id))
-
-    async def clear_worksheet_state(self, session_id, file_id):
-        self.values.pop((session_id, file_id), None)
 
 
 async def test_session_store_role_switch_deletes_worksheet_state():
@@ -47,18 +28,3 @@ async def test_session_store_role_switch_deletes_worksheet_state():
         "lakespace:assistant_upload:s-2",
     ]
 
-
-async def test_state_left_for_a_lakespace_script_is_cleared_with_a_notice(monkeypatch):
-    store = FakeStore()
-    monkeypatch.setattr(worksheet_session, "_store", lambda: store)
-    state = worksheet_session.WorksheetState("alice", "analyst", 3)
-    state.settings["query_timeout"] = "query_timeout = 60"
-    state.variables["v1"] = "1"
-    store.values[("sid", "file")] = worksheet_session._encode(state)
-    notices = await worksheet_session.discard_state(session_id="sid", file_id="file")
-    assert store.values == {}
-    assert len(notices) == 2
-    assert "query_timeout" in notices[0] and "@v1" in notices[1]
-    # Nothing remembered, or no worksheet: nothing to say.
-    assert await worksheet_session.discard_state(session_id="sid", file_id="file") == []
-    assert await worksheet_session.discard_state(session_id=None, file_id="file") == []

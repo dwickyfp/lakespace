@@ -21,7 +21,7 @@ rule's lookbehind accepts any run of whitespace, so squeezing before or after it
 yields the same string — but the squeeze is kept last so the ordering is
 unambiguous.
 
-A block comment is delimited the way StarRocks delimits it — by the first ``*/``
+A block comment is delimited the way the engine delimits it — by the first ``*/``
 after the opening ``/*``, never by a matching depth — so the text that survives
 comment removal is the text the engine would parse as SQL. Depth tracking used to
 let a *second* ``*/`` close the comment, which normalized
@@ -46,20 +46,6 @@ from functools import partial
 
 from app.core.exceptions import ForbiddenSQLError
 
-# LakeSpace built-in UDFs — these cannot be dropped by users
-BUILTIN_UDFS = [
-    "AI_COMPLETE",
-    "AI_SENTIMENT",
-    "AI_CLASSIFY",
-    "AI_SUMMARIZE",
-    "AI_EXTRACT",
-    "AI_TRANSLATE",
-    "AI_FILTER",
-    "ML_PREDICT",
-]
-
-_BUILTIN_UDF_ALTERNATION = "|".join(BUILTIN_UDFS)
-
 #: Presentation noise that may survive normalisation between two tokens of a
 #: single statement. An unbalanced block-comment region leaves its leftover
 #: marker behind (``DROP ROLE /* a /* b */ ACCOUNTADMIN`` → ``DROP ROLE */ …``)
@@ -67,8 +53,8 @@ _BUILTIN_UDF_ALTERNATION = "|".join(BUILTIN_UDFS)
 #: Also used for the whitespace-separated joins inside the patterns themselves.
 _GAP = r"(?:\s|/\*|\*/)+"
 
-#: Zero-or-more variant, for a gap that may legitimately be empty (``FUNCTION
-#: AI_COMPLETE(`` has none before the paren).
+#: Zero-or-more variant, for a gap that may legitimately be empty (``INTO@stage``
+#: has none before the ``@``).
 _GAP_OPT = r"(?:\s|/\*|\*/)*"
 
 BLOCKED_PATTERNS: list[tuple[str, str]] = [
@@ -76,7 +62,7 @@ BLOCKED_PATTERNS: list[tuple[str, str]] = [
         rf"\bDROP{_GAP}ROLE{_GAP}(?:IF{_GAP}EXISTS{_GAP})?ACCOUNTADMIN\b",
         "ACCOUNTADMIN role cannot be dropped",
     ),
-    # `FROM ROLE <role>` and the bare `FROM <role>` form StarRocks also accepts.
+    # `FROM ROLE <role>` and the bare `FROM <role>` form.
     # The privilege list is bounded by `[^;]*?` rather than `.*` so a match can
     # never walk past the end of the current statement into the next one.
     (
@@ -91,7 +77,7 @@ BLOCKED_PATTERNS: list[tuple[str, str]] = [
         rf"\bALTER{_GAP}ROLE{_GAP}(?:IF{_GAP}EXISTS{_GAP})?ACCOUNTADMIN\b",
         "ACCOUNTADMIN role cannot be altered",
     ),
-    # StarRocks drops roles via ALTER ROLE ... RENAME TO ... as well. The source
+    # A rename to ACCOUNTADMIN (ALTER ROLE ... RENAME TO ...) is refused too. The source
     # role is `\S+` (it may be a quoted identifier, which normalization has
     # already unquoted) and ACCOUNTADMIN is the rename *target*.
     (
@@ -102,29 +88,13 @@ BLOCKED_PATTERNS: list[tuple[str, str]] = [
         rf"\bDROP{_GAP}USER\b[^;]*?\broot\b",
         "root user cannot be dropped",
     ),
-    # Guard: prevent dropping LakeSpace built-in UDFs (any signature)
-    (
-        rf"\bDROP{_GAP}GLOBAL{_GAP}FUNCTION{_GAP}(?:IF{_GAP}EXISTS{_GAP})?"
-        rf"({_BUILTIN_UDF_ALTERNATION}){_GAP_OPT}\(",
-        "Cannot drop LakeSpace built-in function. These are managed by the system and "
-        "auto-registered on startup.",
-    ),
-    # Also guard DROP without signature
-    (
-        rf"\bDROP{_GAP}GLOBAL{_GAP}FUNCTION{_GAP}(?:IF{_GAP}EXISTS{_GAP})?"
-        rf"({_BUILTIN_UDF_ALTERNATION}){_GAP_OPT};",
-        "Cannot drop LakeSpace built-in function. These are managed by the system and "
-        "auto-registered on startup.",
-    ),
 ]
 
-#: Data-egress clauses (NOVA-83). StarRocks' grammar is
-#: ``(explainDesc | optimizerTrace)? queryRelation outfile?`` and
-#: ``outfile : INTO OUTFILE file=string …``, so a ``SELECT`` can carry a clause
-#: that writes the result set to object storage. The lead keyword is read-only,
-#: the statement is not; the guard is the last line before a statement reaches
-#: the engine. ``INTO FILES(...)`` and the LakeSpace ``INTO @stage`` spelling are the
-#: same class of engine-side write.
+#: Data-egress clauses (NOVA-83). A ``SELECT`` can carry a clause that writes
+#: the result set to storage: ``INTO OUTFILE``, ``INTO FILES(...)`` and the
+#: LakeSpace ``INTO @stage`` spelling. The lead keyword is read-only, the
+#: statement is not; the guard is the last line before a statement reaches
+#: the engine.
 #:
 #: These are matched separately from ``BLOCKED_PATTERNS`` because a *string
 #: literal* may legitimately spell the clause (``SELECT 'INTO OUTFILE' AS
@@ -134,7 +104,7 @@ BLOCKED_PATTERNS: list[tuple[str, str]] = [
 #: leftover comment markers the guard's normalization leaves behind.
 #:
 #: The ``INTO @`` pattern uses ``_GAP_OPT`` (zero or more), not ``_GAP`` (one or
-#: more): ``@`` is its own lexer token (``StarRocksLex.g4``: ``AT: '@'``) and no
+#: more): ``@`` is its own token and no
 #: token separator is required, so ``SELECT 1 INTO@stage1`` is the same clause as
 #: ``SELECT 1 INTO @stage1``. ``@`` is non-word, so the zero gap cannot fuse the
 #: keyword with an identifier and the pattern stays precise. The same relaxation
@@ -176,7 +146,7 @@ _KEYWORD_BOUNDARY = (
 )
 
 # An identifier may be wrapped in backticks, double quotes, single quotes, or
-# T-SQL brackets. StarRocks accepts the single-quoted form too, and treating it
+# T-SQL brackets. The single-quoted form is stripped too: treating it
 # as a string literal rather than an identifier is exactly what let
 # ```REVOKE ... FROM ROLE 'ACCOUNTADMIN'``` slip past the patterns.
 #
@@ -278,7 +248,7 @@ def strip_sql_comments(sql: str) -> str:
             continue
 
         if ch == "/" and sql.startswith("/*", i):
-            # StarRocks block comments do NOT nest: the first `*/` after the
+            # Block comments do NOT nest: the first `*/` after the
             # opening `/*` closes the comment, an inner `/*` is ordinary text.
             # Tracking nesting depth instead — letting the *second* `*/` close —
             # meant ``DROP /* a /* b */ ROLE ACCOUNTADMIN`` normalized to
@@ -459,12 +429,10 @@ def is_unscoped_mutation(sql: str) -> bool:
 #: Matching on the suffix covers the whole family in one rule:
 #: ``aws.s3.access_key``, ``azure.account_key``, ``gcs.service_account_key`` …
 #:
-#: The last four suffixes are the catalog surface (NOVA-62). ``SHOW CREATE
-#: CATALOG`` on StarRocks 4.1.4 masks most secret keys itself, but *not*
-#: ``aws.s3.session_token`` or ``hive.metastore.password`` — both come back in
-#: full — and it labels the rest with a ``******`` marker that still preserves
-#: two leading and two trailing characters. Redaction must not depend on the
-#: engine's own masking, so these names are covered here like any other.
+#: The last four suffixes are the catalog surface (NOVA-62), such as
+#: ``aws.s3.session_token`` and ``hive.metastore.password``. Redaction must
+#: not depend on an engine's own masking, so these names are covered here like
+#: any other.
 CREDENTIAL_PARAM_SUFFIXES: tuple[str, ...] = (
     "api_key",
     "access_key",
@@ -480,8 +448,8 @@ CREDENTIAL_PARAM_SUFFIXES: tuple[str, ...] = (
 )
 
 #: A credential suffix written with either separator between its words, so
-#: ``account_key`` and ``account.key`` are the same parameter. StarRocks accepts
-#: both spellings, and the dotted one was a live gap: the suffix list matches on
+#: ``account_key`` and ``account.key`` are the same parameter. Both spellings
+#: occur, and the dotted one was a live gap: the suffix list matches on
 #: the *last* segment, so ``azure.account.key`` ended in ``key`` and matched
 #: nothing. Built from the same ``CREDENTIAL_PARAM_SUFFIXES`` tuple so a new
 #: suffix cannot be added to one side only.
@@ -496,7 +464,15 @@ _CREDENTIAL_SUFFIX_PATTERN = "|".join(
 #: (``gcp.gcs.service_account_private_key``, ``hive.metastore.password``) match
 #: with one pattern. ``[._]`` between segments is what keeps ``..._key`` from
 #: needing a literal dot the catalog keys do not have.
-_CREDENTIAL_KEY = rf"(?:[A-Za-z_][\w$]*[._])*(?:{_CREDENTIAL_SUFFIX_PATTERN})"
+#: Keys that end like a credential but name a setting, not a secret:
+#: ``ALTER USER u SET MUST_CHANGE_PASSWORD = TRUE`` takes a boolean. Matched
+#: case-insensitively as the whole key, in either spelling.
+_NOT_CREDENTIAL_KEYS = r"must[._]change[._]password"
+
+_CREDENTIAL_KEY = (
+    rf"(?!(?:{_NOT_CREDENTIAL_KEYS})(?![\w$.]))"
+    rf"(?:[A-Za-z_][\w$]*[._])*(?:{_CREDENTIAL_SUFFIX_PATTERN})"
+)
 
 #: One whole property name is a credential when it *is* a credential key — the
 #: full key, anchored, not just its final segment. ``is_credential_property``
@@ -513,7 +489,7 @@ _CREDENTIAL_PROPERTY = re.compile(rf"^{_CREDENTIAL_KEY}$", re.IGNORECASE)
 def is_credential_property(key: str) -> bool:
     """True when ``key`` names a credential-bearing property.
 
-    The dotted and underscore spellings StarRocks accepts are the same parameter
+    The dotted and underscore spellings are the same parameter
     here, so ``azure.account.key`` and ``azure.account_key`` both match. Used to
     reject a credential at the API boundary; the same rule redacts its value in
     statements, so the two sides cannot disagree about which names are secrets.
@@ -527,7 +503,7 @@ REDACTED_VALUE = "***"
 #: A quoted string value: the opening quote is captured so the closing quote can
 #: be required to *match* it (backreference) instead of accepting a fixed ``'``.
 #: The body accepts a doubled opening quote (``''`` / ``""``) as an escaped
-#: quote, which is how StarRocks spells a quote inside a string literal; without
+#: quote, which is how SQL spells a quote inside a string literal; without
 #: that a value like ``'it''s a secret'`` stops at the first inner quote and the
 #: match ends mid-literal. A mismatched closer is never matched, so the value
 #: cannot be truncated and leave its tail looking like live SQL.
@@ -688,7 +664,7 @@ def _redact_account_credentials(sql: str) -> str:
                 if i + 1 < len(sql) and sql[i + 1] == quote:
                     i += 2
                     continue
-                if sql[start + 1 : i] not in {"", "***", "<temporary_password>"}:
+                if sql[start + 1 : i] not in {"", "***"}:
                     edits.append((start, i + 1))
                 break
             else:

@@ -1,10 +1,11 @@
-"""Column profiles and value sketches, computed in StarRocks as the caller.
+"""Column profiles and value sketches, computed on the engine as the caller.
 
 A profile is a handful of numbers per column: rows, distinct values (HLL via
 ``approx_count_distinct``), non-null values and value lengths. A sketch is the
 bottom-k of a 32-bit hash of the column's distinct values (KMV, Beyer et al.
-2007): enough to estimate how much of one column's values occur in another
-without moving or keeping any value.
+2007), taken from the first 32 bits of the value's ``MD5``: enough to
+estimate how much of one column's values occur in another without moving or
+keeping any value.
 
 Profiles are read with the caller's own session, so row access policies and
 masks shape them exactly as they shape the caller's queries. Sketches are
@@ -100,8 +101,8 @@ def table_profile_sql(database: str, table: str, columns: list[str]) -> str:
         parts += [
             f"approx_count_distinct({name}) AS d{index}",
             f"COUNT({name}) AS c{index}",
-            f"MIN(CHAR_LENGTH({text})) AS l{index}",
-            f"MAX(CHAR_LENGTH({text})) AS h{index}",
+            f"MIN(LENGTH({text})) AS l{index}",
+            f"MAX(LENGTH({text})) AS h{index}",
         ]
     return f"SELECT {', '.join(parts)} FROM {quote(database)}.{quote(table)}"
 
@@ -124,13 +125,23 @@ def parse_table_profile(
 
 
 def sketch_sql(profile: ColumnProfile, size: int = SKETCH_SIZE) -> str:
-    """The ``size`` smallest hashes of the column's distinct values."""
+    """The ``size`` smallest hashes of the column's distinct values.
+
+    A hash is the first eight hex digits of the value's ``MD5``: lowercase hex
+    of one length sorts as its number does, so ``ORDER BY h`` keeps the
+    bottom-k, and :func:`sketch_hash` reads it back as a 32-bit integer.
+    """
     name = quote(profile.column)
     return (
-        f"SELECT h FROM (SELECT DISTINCT murmur_hash3_32(CAST({name} AS VARCHAR)) AS h "
+        f"SELECT h FROM (SELECT DISTINCT SUBSTRING(MD5(CAST({name} AS VARCHAR)), 1, 8) AS h "
         f"FROM {quote(profile.database)}.{quote(profile.table)} WHERE {name} IS NOT NULL) s "
         f"ORDER BY h LIMIT {int(size)}"
     )
+
+
+def sketch_hash(value: Any) -> int:
+    """One hash of a sketch query's row as the 32-bit integer it spells."""
+    return int(str(value), 16)
 
 
 def uniqueness_sql(profile: ColumnProfile) -> str:

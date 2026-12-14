@@ -1,7 +1,7 @@
 """User functions on the LakeSpace engine: the gateway's SQL functions.
 
 Every request runs ``SHOW USER FUNCTIONS`` or the function DDL in the caller's
-own gateway session under the active role; nothing reaches StarRocks.
+own gateway session under the active role.
 """
 
 from __future__ import annotations
@@ -11,13 +11,12 @@ from contextlib import asynccontextmanager
 import pytest
 
 from app.common.identifiers import InvalidIdentifierError
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
-from app.modules.functions import gateway, router
+from app.modules.functions import router
 from app.modules.functions.gateway import GatewayFunctionError
 from app.modules.functions.schemas import UDFCreate
 from app.modules.query.repository import QueryResult
-from tests.unit.single_engine import starrocks_path
 
 USER = {
     "username": "alice",
@@ -51,7 +50,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError("CREATE FUNCTION refused (LAKESPACE_PERMISSION_DENIED)")
+            raise EngineQueryError("CREATE FUNCTION refused (LAKESPACE_PERMISSION_DENIED)")
         result = QueryResult(executed_sql=sql)
         if sql.startswith("SHOW USER FUNCTIONS"):
             result.columns = COLUMNS
@@ -194,10 +193,3 @@ async def test_a_user_function_may_share_an_ai_functions_name(engine) -> None:
     engine.functions = [show_row("ai_complete")]
     await router.drop_udf("sales", "ai_complete", USER, schema=None)
     assert engine.statements[-1][0] == 'DROP FUNCTION "sales"."public"."ai_complete"'
-
-
-@starrocks_path
-async def test_the_starrocks_session_is_not_opened_on_the_gateway(engine) -> None:
-    sessions = [s async for s in router._starrocks_connection(USER)]
-    assert sessions == [None]
-    assert gateway.on_gateway()

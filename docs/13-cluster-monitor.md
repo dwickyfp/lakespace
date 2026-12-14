@@ -4,18 +4,13 @@
 
 ---
 
-## What changed
+## Overview
 
-The earlier version of this page managed StarRocks FE, BE and CN nodes
-(`SHOW FRONTENDS`, `SHOW BACKENDS`, `ALTER SYSTEM ...`), read StarRocks HTTP
-APIs and `information_schema` runtime views (`be_metrics`, `be_tablets`,
-`fe_metrics`, ...), and drew a node dashboard. StarRocks was removed in the W5
-cutover, so none of that exists any more. LakeSpace runs one engine, the Rust
-LakeSpace gateway, and there are no nodes to add, drop or decommission from
-the UI.
+LakeSpace runs one engine, the Rust LakeSpace gateway. There are no engine
+nodes to add, drop or decommission from the UI.
 
 The page (**Monitor → Cluster Monitor** in the sidebar, `/monitoring/cluster`)
-now shows two sections, read live.
+shows two sections, read live.
 
 ---
 

@@ -1,111 +1,68 @@
 # Module 06: View Manager
 
-> Manage standard views and materialized views.
+> Manage views and dynamic tables.
+
+The grammar for both is normative in
+[DDL, discovery and session grammar](architecture/native-engine/grammar/ddl.md)
+(section 4, views) and the
+[pipeline grammar](architecture/native-engine/grammar/pipelines.md)
+(section 6, dynamic tables).
 
 ---
 
-## Standard Views
+## Views
 
 ### Operations
 
 | Action | SQL |
 |--------|-----|
-| Create | `CREATE VIEW <name> AS <query>` |
-| Show | `SHOW VIEWS` / `SHOW FULL VIEWS` |
-| Show DDL | `SHOW CREATE VIEW <name>` |
-| Drop | `DROP VIEW [IF EXISTS] <name>` |
+| Create | `CREATE [OR REPLACE] VIEW [IF NOT EXISTS] <name> [(<columns>)] AS <query>` |
+| List | `SHOW VIEWS` |
+| Describe | `DESCRIBE VIEW <name>` |
+| Drop | `DROP VIEW [IF EXISTS] <name> [CASCADE \| RESTRICT]` |
 
-### View Detail Page
+### Behavior
 
-- Definition (SQL)
-- Columns
-- Dependent tables
-- Dependent MVs
+- A view has invoker rights: the reader needs a grant on the view and on every
+  object it reads, and the row filters and masks of those objects apply to the
+  reader's role. A view never widens access.
+- Column types are fixed at `CREATE`. A source change that breaks the view
+  marks it invalid; reading it fails with `LAKESPACE_TYPE_MISMATCH`.
+- Sources are bound by object ID, so renaming a source keeps the view.
+- `CREATE OR REPLACE VIEW` keeps the view's object ID, grants and owner.
+- `SECURE` views are phase 2 and refused today.
 
 ---
 
-## Materialized Views
+## Dynamic tables
 
-> **Note.** Materialized views were a StarRocks feature, and the rest of this
-> section is the earlier StarRocks-based specification. StarRocks was removed in
-> the W5 cutover, and LakeSpace SQL has no `CREATE MATERIALIZED VIEW`. Its
-> replacement is the dynamic table (`CREATE DYNAMIC TABLE ... TARGET_LAG = ...
-> AS <query>`); see the
-> [dynamic table grammar](architecture/native-engine/grammar/pipelines.md).
+LakeSpace has no materialized views. `CREATE MATERIALIZED VIEW` is refused
+with a hint to use a dynamic table, which keeps a query's result as a table
+refreshed on a target lag.
 
-### MV Types
+### Operations
 
-| Type | Refresh | Use Case |
-|------|---------|----------|
-| **Sync MV** | Synchronous (auto with base table) | Simple aggregates, low-latency |
-| **Async MV** | Asynchronous (scheduled/manual) | Complex queries, large datasets |
-| **Incremental MV** (v4.1) | Delta-only refresh | Iceberg append-only tables |
+| Action | SQL |
+|--------|-----|
+| Create | `CREATE [OR REPLACE] DYNAMIC TABLE <name> TARGET_LAG = <duration> \| DOWNSTREAM [REFRESH_MODE = AUTO \| FULL \| INCREMENTAL] [INITIALIZE = ON_CREATE \| ON_SCHEDULE] AS <query>` |
+| List | `SHOW DYNAMIC TABLES` |
+| Describe | `DESCRIBE DYNAMIC TABLE <name>` |
+| Refresh now | `ALTER DYNAMIC TABLE <name> REFRESH` |
+| Pause and resume the schedule | `ALTER DYNAMIC TABLE <name> SUSPEND`, `... RESUME` |
+| Change properties | `ALTER DYNAMIC TABLE <name> SET <property> = <value>` |
+| Drop | `DROP DYNAMIC TABLE [IF EXISTS] <name>` |
 
-### Async MV Refresh Modes (v4.1)
+### Behavior
 
-| Mode | Description |
-|------|-------------|
-| `PCT` (default) | Partition Change Tracking — refreshes changed partitions |
-| `INCREMENTAL` | Delta-only — processes only new data (Iceberg append-only) |
-| `AUTO` | Tries INCREMENTAL, falls back to PCT if not applicable |
-
-### Async MV Refresh Schedules
-
-| Schedule | Syntax |
-|----------|--------|
-| On change | `REFRESH ASYNC` |
-| Periodic | `REFRESH SCHEDULE START('...') EVERY(INTERVAL 1 HOUR)` |
-| Manual | `REFRESH MANUAL` |
-| Deferred | `REFRESH DEFERRED MANUAL` |
-
-### MV Operations
-
-| Action | UI | SQL |
-|--------|-----|-----|
-| Create MV | Form + SQL editor | `CREATE MATERIALIZED VIEW ...` |
-| Show MVs | MV list tab | `SHOW MATERIALIZED VIEWS` |
-| MV Status | Status badges (active/inactive) | `SELECT * FROM information_schema.materialized_views` |
-| Refresh | [Refresh] button | `REFRESH MATERIALIZED VIEW <name>` |
-| Alter MV | Properties, add/drop column (v4.1) | `ALTER MATERIALIZED VIEW ...` |
-| Drop MV | [Delete] button | `DROP MATERIALIZED VIEW <name>` |
-| Show DDL | DDL tab | `SHOW CREATE MATERIALIZED VIEW <name>` |
-
-### MV Detail Page
-
-| Tab | Content |
-|-----|---------|
-| **Overview** | Name, status (active/inactive), refresh mode, schedule, last refresh time |
-| **Definition** | CREATE MATERIALIZED VIEW SQL |
-| **Columns** | Column list with types |
-| **Base Tables** | Source tables this MV depends on |
-| **Refresh History** | `information_schema.task_runs` for MV refresh tasks |
-| **Task Runs** | Partition-level refresh status, errors |
-
-### MV Query Rewrite
-
-In the earlier StarRocks-based release, the optimizer could rewrite queries to use MVs. The LakeSpace engine has no MV query rewrite.
-
-| Feature | Description |
-|---------|-------------|
-| Auto-rewrite | Optimizer detects when MV can answer a query |
-| Rewrite control | `enable_query_rewrite` property per MV |
-| Validation | `EXPLAIN <query>` shows if MV is used |
-
-### Key MV Properties
-
-| Property | Description |
-|----------|-------------|
-| `refresh_mode` | PCT / INCREMENTAL / AUTO (v4.1) |
-| `mv_rewrite_staleness_second` | Allow stale MV for rewrite |
-| `excluded_trigger_tables` | Tables whose changes don't trigger refresh |
-| `partition_refresh_number` | Max partitions per refresh batch |
-| `resource_group` | Resource group for refresh tasks |
-| `enable_query_rewrite` | Enable/disable query rewrite |
-| `auto_refresh_partitions_limit` | Max partitions to auto-refresh |
-| `partition_ttl_number` | TTL for partitions |
-
-### MV Limitations
-
-- INCREMENTAL mode: Iceberg append-only tables only
-- Query rewrite disabled for INCREMENTAL/AUTO MVs (v4.1.4)
-- FORCE refresh and partition refresh rejected for INCREMENTAL/AUTO (v4.1.4)
+- `TARGET_LAG` is the maximum staleness LakeSpace tries to keep. `DOWNSTREAM`
+  refreshes only when a dependent dynamic table needs it.
+- Each refresh commits one snapshot and records the source snapshots it read.
+- `REFRESH_MODE = INCREMENTAL` is refused at `CREATE` when the query cannot be
+  maintained incrementally. `AUTO` chooses and records the choice, shown by
+  `DESCRIBE DYNAMIC TABLE`.
+- A dynamic table is read-only for DML.
+- Reads fail closed until the first refresh has published a result. Reading
+  needs `SELECT` on the dynamic table and the same effective access to every
+  source, so a dynamic table never widens access.
+- The LakeSpace engine does not rewrite queries to read a dynamic table in place
+  of its sources.

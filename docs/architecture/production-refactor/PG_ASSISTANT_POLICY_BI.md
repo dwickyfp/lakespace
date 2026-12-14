@@ -27,8 +27,8 @@ owner/idempotency scope. Terminal outcomes remain immutable, and role/version
 changes refuse continuation. Reads of author roles have no process-local cache,
 so revocation is reflected on the next identity check.
 
-PG holds LakeSpace's own configuration and journals. Ranger and the patched
-StarRocks FE remain the authority for user data: a projection, policy state or
+PG holds LakeSpace's own configuration and journals. The gateway, governing
+from the policy store, remains the authority for user data: a projection, policy state or
 data-scope row records what LakeSpace asked them to do and never grants access.
 
 ## Access
@@ -114,8 +114,7 @@ audited, as in the source.
 4. Migration source registration has no role gate in the router and accepts
    bare secret names. The store refuses bare names; callers must normalize them
    to `aws://…`. Imported bare references are kept as they were.
-5. Projection and policy `message` columns hold exception text from Ranger and
-   StarRocks. Redaction stays with the caller.
+5. Projection and policy `message` columns hold exception text from the engine. Redaction stays with the caller.
 6. `UsageMeter.flush` runs in the web process without an actor. It needs an
    explicit service principal at cutover. Usage partitioning and retention are
    not designed yet.

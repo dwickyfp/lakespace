@@ -1,7 +1,7 @@
 # Riset: Snowflake Coco (Cortex Code) dan Padanannya
 
 > **Workstream:** NOVA-61 §1 — riset teknologi. **Pemilik:** Nova DW Research & Roadmap.
-> **Tanggal akses semua sumber:** 2026-09-18. **Engine pin Nova saat riset:** StarRocks 4.1.4.
+> **Tanggal akses semua sumber:** 2026-09-18. **Engine Nova saat riset:** engine lokal yang di-pin.
 > **Aturan:** setiap klaim faktual punya URL sumber + tingkat keyakinan. Yang tidak bisa
 > diverifikasi ditandai eksplisit. Dokumen ini **tidak** menaruh secret/credential apa pun.
 
@@ -240,7 +240,7 @@ Coco memakai loop **Plan → Use tools → Reflect and respond**, dengan konsep:
 Sumber: [cortex-agents.md](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents.md).
 
 **Ini adalah cetak biru yang paling langsung bisa dipetakan ke Nova** — dengan perbedaan krusial:
-pada Snowflake, RBAC ditegakkan engine di jalur eksekusi; pada Nova, RBAC ditegakkan StarRocks
+pada Snowflake, RBAC ditegakkan engine di jalur eksekusi; pada Nova, RBAC ditegakkan engine
 melalui **koneksi user** (lihat dokumen arsitektur §8 dan desain tool `query_execute`).
 
 ---
@@ -340,9 +340,6 @@ Daftar ini adalah deliverable eksplisit dari workstream dan **tidak boleh** diis
 7. **Padanan agentic BigQuery yang setara CoCo** — tidak ditemukan; hanya Gemini assist biasa.
 8. **Apakah "Always Allow" Snowsight persisten lintas browser/device atau hanya per browser** —
    hanya "remembered per browser" yang disebut.
-9. **Apakah ada halaman docs.starrocks.io resmi untuk MCP server** — `docs.starrocks.io/docs/developers/mcp/`
-   mengembalikan 404. Repo `StarRocks/mcp-server-starrocks` ada (Apache-2.0, v0.4.0 2026-05-05), tapi
-   tanpa halaman dokumentasi kanonik yang terverifikasi.
 
 ---
 
@@ -379,4 +376,3 @@ Semua URL diakses **2026-09-18**.
 | Databricks Genie (One/Agents/Code, Unity Catalog, pricing) | docs.databricks.com/aws/en/genie/ |
 | Power BI Copilot (pane kanan, standalone, verified answers, requirements) | learn.microsoft.com/power-bi/create-reports/copilot-introduction |
 | BigQuery Gemini assist | cloud.google.com/bigquery/docs/write-sql-gemini |
-| StarRocks MCP server repo (Apache-2.0, v0.4.0, commit 2026-09-08) | github.com/StarRocks/mcp-server-starrocks |

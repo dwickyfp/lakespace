@@ -412,13 +412,13 @@ async def test_an_engine_error_while_binding_is_a_catalog_error(monkeypatch):
     """The binding check answers 400 with the gateway's reason, not an engine error type."""
     from contextlib import asynccontextmanager
 
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.catalog import postgres_binding
     from app.modules.catalog.sources import parse_endpoint
 
     class Session:
         async def execute(self, sql, *, role):
-            raise StarRocksError(
+            raise EngineQueryError(
                 "SQL error: connection pg_shop does not exist "
                 "(LAKESPACE_OBJECT_NOT_FOUND, SQLSTATE 42P01)",
                 engine_error={"code": "LAKESPACE_OBJECT_NOT_FOUND"},

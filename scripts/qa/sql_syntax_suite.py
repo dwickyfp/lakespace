@@ -338,6 +338,7 @@ class Round:
             assert cols[:4] == ["id", "name", "amount", "at"], cols
 
         B("CREATE TABLE with NOT NULL, PARTITION BY, COMMENT, RETENTION", create_table)
+
         def column_default():
             self.x(
                 f"CREATE TABLE {fq}.with_default (id INT NOT NULL, "
@@ -558,6 +559,130 @@ class Round:
             assert self.q(f"SELECT COUNT(*) FROM {fq}.t_before")
 
         B("DROP TABLE then UNDROP TABLE", undrop)
+
+        # Zero-copy clones and UNDROP of a schema and a database, each with
+        # the rows it must give (grammar/ddl.md, NSQL-DDL-029..032).
+        cs = f"{DB}.clone_{self.stamp}"
+        self.schemas.append(cs)
+
+        def ids(table: str) -> list[int]:
+            return [int(r[0]) for r in self.q(f"SELECT id FROM {table} ORDER BY id")]
+
+        def table_clone():
+            self.x(f"CREATE SCHEMA {cs}")
+            self.x(f"CREATE TABLE {cs}.base (id INT, v VARCHAR)")
+            self.x(f"INSERT INTO {cs}.base VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+            self.x(f"CREATE TABLE {cs}.copy CLONE {cs}.base")
+            assert ids(f"{cs}.copy") == [1, 2, 3], ids(f"{cs}.copy")
+            self.x(f"INSERT INTO {cs}.copy VALUES (4, 'd')")
+            self.x(f"DELETE FROM {cs}.base WHERE id = 1")
+            assert ids(f"{cs}.base") == [2, 3], ids(f"{cs}.base")
+            assert ids(f"{cs}.copy") == [1, 2, 3, 4], ids(f"{cs}.copy")
+            return "same rows, then independent"
+
+        B("CREATE TABLE ... CLONE: same rows, then source and clone change apart", table_clone)
+
+        def clone_kinds():
+            time.sleep(2)
+            self.x(f"INSERT INTO {cs}.base VALUES (5, 'e')")
+            self.x(f"CREATE TABLE {cs}.earlier CLONE {cs}.base AT (OFFSET => -1 SECOND)")
+            assert ids(f"{cs}.earlier") == [2, 3], ids(f"{cs}.earlier")
+            self.x(f"CREATE TABLE {cs}.copy2 CLONE {cs}.copy")
+            assert ids(f"{cs}.copy2") == [1, 2, 3, 4], ids(f"{cs}.copy2")
+            self.refused(f"CREATE TABLE {cs}.copy CLONE {cs}.base", "LAKESPACE_OBJECT_EXISTS")
+            self.x(f"CREATE TABLE IF NOT EXISTS {cs}.copy CLONE {cs}.base")
+            self.x(f"CREATE OR REPLACE TABLE {cs}.copy2 CLONE {cs}.base")
+            assert ids(f"{cs}.copy2") == [2, 3, 5], ids(f"{cs}.copy2")
+            return "AT, clone of a clone, IF NOT EXISTS, OR REPLACE"
+
+        B("CLONE AT (OFFSET => ...), clone of a clone, IF NOT EXISTS, OR REPLACE", clone_kinds)
+
+        def clone_outlives_source():
+            self.x(f"DROP TABLE {cs}.base")
+            assert ids(f"{cs}.copy") == [1, 2, 3, 4], ids(f"{cs}.copy")
+            assert ids(f"{cs}.earlier") == [2, 3], ids(f"{cs}.earlier")
+            self.x(f"UNDROP TABLE {cs}.base")
+            assert ids(f"{cs}.base") == [2, 3, 5], ids(f"{cs}.base")
+            self.refused(f"UNDROP TABLE {cs}.base", "LAKESPACE_OBJECT_NOT_FOUND")
+            return "clones read on; the source comes back"
+
+        B(
+            "a clone reads on after DROP of its source; UNDROP of a live name is refused",
+            clone_outlives_source,
+        )
+
+        def undrop_names():
+            self.x(f"CREATE TABLE {cs}.u (id INT)")
+            self.x(f"INSERT INTO {cs}.u VALUES (1)")
+            self.x(f"DROP TABLE {cs}.u")
+            self.x(f"CREATE TABLE {cs}.u (id INT)")
+            self.refused(f"UNDROP TABLE {cs}.u", "LAKESPACE_OBJECT_EXISTS")
+            # A one-part new name stays in the table's own schema.
+            self.x(f"UNDROP TABLE {cs}.u RENAME TO u_old", database=None)
+            assert ids(f"{cs}.u_old") == [1], ids(f"{cs}.u_old")
+            assert ids(f"{cs}.u") == [], ids(f"{cs}.u")
+            self.refused(f"UNDROP TABLE {cs}.u", "LAKESPACE_OBJECT_NOT_FOUND")
+            return "taken name refused, restored under another name"
+
+        B(
+            "UNDROP TABLE: a name taken again is refused, RENAME TO restores beside it",
+            undrop_names,
+        )
+
+        cs2 = f"{DB}.clone_copy_{self.stamp}"
+        self.schemas.append(cs2)
+
+        def schema_clone():
+            self.x(f"CREATE VIEW {cs}.big AS SELECT id FROM {cs}.base WHERE id > 2")
+            self.x(f"CREATE SCHEMA {cs2} CLONE {cs}")
+            assert ids(f"{cs2}.base") == [2, 3, 5], ids(f"{cs2}.base")
+            assert ids(f"{cs2}.copy") == [1, 2, 3, 4], ids(f"{cs2}.copy")
+            assert ids(f"{cs2}.big") == [3, 5], ids(f"{cs2}.big")
+            # The cloned view reads the cloned table, not the source.
+            self.x(f"INSERT INTO {cs2}.base VALUES (9, 'z')")
+            assert ids(f"{cs2}.big") == [3, 5, 9], ids(f"{cs2}.big")
+            assert ids(f"{cs}.big") == [3, 5], ids(f"{cs}.big")
+            self.refused(
+                f"CREATE OR REPLACE SCHEMA {cs2} CLONE {cs}", "LAKESPACE_FEATURE_UNSUPPORTED"
+            )
+            return "tables and the view, the view reads the clone"
+
+        B("CREATE SCHEMA ... CLONE: tables and views, a view reads the cloned table", schema_clone)
+
+        def schema_undrop():
+            self.x(f"DROP SCHEMA {cs2} CASCADE")
+            self.refused(f"SELECT COUNT(*) FROM {cs2}.base", "LAKESPACE_OBJECT_NOT_FOUND")
+            self.x(f"UNDROP SCHEMA {cs2}")
+            assert ids(f"{cs2}.base") == [2, 3, 5, 9], ids(f"{cs2}.base")
+            assert ids(f"{cs2}.big") == [3, 5, 9], ids(f"{cs2}.big")
+            self.refused(f"UNDROP SCHEMA {cs2}", "LAKESPACE_OBJECT_EXISTS")
+            return "tables and the view come back"
+
+        B(
+            "DROP SCHEMA CASCADE then UNDROP SCHEMA (tables and views); live name refused",
+            schema_undrop,
+        )
+
+        def database_undrop():
+            name = f"qa_undrop_db_{self.stamp}"
+            self.databases.append(name)
+            self.x(f"CREATE DATABASE {name}")
+            self.x(f"CREATE TABLE {name}.public.k (id INT)")
+            self.x(f"INSERT INTO {name}.public.k VALUES (1), (2)")
+            self.x(f"CREATE VIEW {name}.public.kv AS SELECT id FROM {name}.public.k WHERE id > 1")
+            self.refused(f"CREATE DATABASE {name}_c CLONE {name}", "LAKESPACE_FEATURE_UNSUPPORTED")
+            self.x(f"DROP DATABASE {name} CASCADE")
+            assert not self.q(f"SHOW DATABASES LIKE '{name}'")
+            self.x(f"UNDROP DATABASE {name}")
+            assert ids(f"{name}.public.k") == [1, 2], ids(f"{name}.public.k")
+            assert ids(f"{name}.public.kv") == [2], ids(f"{name}.public.kv")
+            self.refused(f"UNDROP DATABASE {name}", "LAKESPACE_OBJECT_EXISTS")
+            return "the database, its table and view come back"
+
+        B(
+            "DROP DATABASE CASCADE then UNDROP DATABASE; DATABASE CLONE and live name refused",
+            database_undrop,
+        )
 
         def maintenance():
             for i in range(4):

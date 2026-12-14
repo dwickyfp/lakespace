@@ -140,35 +140,6 @@ class IcebergSource(CatalogSource):
             raise CatalogError("The warehouse cannot carry a user or password")
         return Endpoint(host, port, None, options)
 
-    def catalog_uri(self, endpoint: Endpoint) -> str:
-        scheme = endpoint.options.get("scheme", "http")
-        return f"{scheme}://{endpoint.host}:{endpoint.port}{endpoint.options.get('path', '')}"
-
-    # ── Engine catalog ───────────────────────────────────────────
-
-    def engine_properties(self, endpoint: Endpoint, credentials: Credentials) -> dict[str, str]:
-        """The engine's Iceberg REST catalog. Carries the storage secret key."""
-        params = {
-            "type": "iceberg",
-            "iceberg.catalog.type": "rest",
-            "iceberg.catalog.uri": self.catalog_uri(endpoint),
-        }
-        if "warehouse" in endpoint.options:
-            params["iceberg.catalog.warehouse"] = endpoint.options["warehouse"]
-        if "s3_endpoint" in endpoint.options:
-            params["aws.s3.endpoint"] = endpoint.options["s3_endpoint"]
-            # S3-compatible storage (MinIO and the like) addresses buckets by path.
-            params["aws.s3.enable_path_style_access"] = endpoint.options.get(
-                "s3_path_style", "true"
-            )
-        elif "s3_path_style" in endpoint.options:
-            params["aws.s3.enable_path_style_access"] = endpoint.options["s3_path_style"]
-        params["aws.s3.region"] = endpoint.options.get("s3_region", "us-east-1")
-        params["aws.s3.use_instance_profile"] = "false"
-        params["aws.s3.access_key"] = credentials.username
-        params["aws.s3.secret_key"] = credentials.password
-        return params
-
     def check_properties(self, properties: dict[str, str]) -> dict[str, str]:
         for key in properties:
             if is_credential_property(key) or not _ALLOWED_PROPERTY.match(key):

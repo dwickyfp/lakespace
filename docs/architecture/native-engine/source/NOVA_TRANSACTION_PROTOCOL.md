@@ -65,7 +65,7 @@ Example: two `UPDATE accounts SET balance=balance+100 WHERE id=1` read 1000. Fir
 
 ## 4. Constraint engine
 
-Iceberg identifier field IDs describe entity keys but do not enforce uniqueness. Do not map StarRocks Primary/Unique Key tables to plain Iceberg appends without a migration semantic plan. Constraint metadata includes `constraint_id`, `table_uuid`, field IDs, kind, expression AST, enforcement mode, validation snapshot, state and version. `NOT ENFORCED` is informational; optimizer MUST NOT assume uniqueness/referential integrity unless verified and maintained under the trusted writer contract.
+Iceberg identifier field IDs describe entity keys but do not enforce uniqueness. Constraint metadata includes `constraint_id`, `table_uuid`, field IDs, kind, expression AST, enforcement mode, validation snapshot, state and version. `NOT ENFORCED` is informational; optimizer MUST NOT assume uniqueness/referential integrity unless verified and maintained under the trusted writer contract.
 
 | Constraint | Baseline decision |
 |---|---|
@@ -105,4 +105,4 @@ Support only Nova-exclusive protected tables. First validate existing rows with 
 | KEY-003 | Enable uniqueness over duplicates/external writer | Reject invalid data or unsafe writer mode |
 | KEY-004 | Sequence lease crash and reuse | No duplicate allocation, gaps allowed |
 
-M2 requires TX2-004/005/007 before production append. M3 adds DML and constraints. Key enforcement can remain gated when not required, but StarRocks workloads relying on it cannot cut over. Reference: https://iceberg.apache.org/spec/#identifier-field-ids ; https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml (verify chosen Polaris capability, do not infer optional endpoints).
+M2 requires TX2-004/005/007 before production append. M3 adds DML and constraints. Key enforcement can remain gated when not required, but a workload that relies on it cannot use the table until it is enforced. Reference: https://iceberg.apache.org/spec/#identifier-field-ids ; https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml (verify chosen Polaris capability, do not infer optional endpoints).

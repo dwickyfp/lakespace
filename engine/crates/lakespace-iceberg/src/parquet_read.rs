@@ -1,0 +1,508 @@
+//! Delete-free ranges read with DataFusion's Parquet reader.
+//!
+//! A range with no delete file to apply is plain Parquet: DataFusion's
+//! `ParquetSource` reads it with row group and page pruning from the scan's
+//! predicate, and decodes only the projected columns. Ranges with delete
+//! files stay on iceberg-rust's reader, which applies them.
+//!
+//! The reader matches columns by name, so a scan takes this path only when
+//! names cannot disagree with field ids ([`eligible`]): the table has only
+//! ever had one schema, has no name mapping (files written elsewhere), reads
+//! no row lineage, and every column read has a plain type both readers
+//! decode alike. The planner records that in the descriptor
+//! (`names_stable`).
+//!
+//! Bytes come through the same `FileIO` as every other read: the storage
+//! profile's credential, the read counters and the footer cache. A file is
+//! read through one `FileRead` from footer to pages, and its decoded footer
+//! is kept in the process cache ([`crate::io_cache`]).
+//!
+//! The predicate prunes row groups and pages. Row-level filtering inside the
+//! reader (`pushdown_filters`) costs a second decode pass and made TPC-H Q6
+//! 1.7 times slower, so it is used only when the predicate has an equality
+//! on a column ([`selective`]). Filters are applied again above the scan
+//! either way.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use datafusion::arrow::datatypes::{DataType, SchemaRef};
+use datafusion::common::{DFSchema, ScalarValue};
+use datafusion::datasource::listing::PartitionedFile;
+use datafusion::datasource::object_store::ObjectStoreUrl;
+use datafusion::datasource::physical_plan::{
+    FileGroup, FileScanConfigBuilder, ParquetFileReaderFactory, ParquetSource,
+};
+use datafusion::datasource::source::DataSourceExec;
+use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::TaskContext;
+use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
+use datafusion::logical_expr::{Expr, col, lit};
+use datafusion::parquet::arrow::arrow_reader::ArrowReaderOptions;
+use datafusion::parquet::arrow::async_reader::AsyncFileReader;
+use datafusion::parquet::errors::ParquetError;
+use datafusion::parquet::file::metadata::{
+    PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
+};
+use datafusion::physical_expr::create_physical_expr;
+use datafusion::physical_expr::execution_props::ExecutionProps;
+use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
+use datafusion::physical_plan::{ExecutionPlan, SendableRecordBatchStream};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt, TryStreamExt};
+use iceberg::expr::{Predicate, PredicateOperator};
+use iceberg::io::{FileIO, FileRead};
+use iceberg::spec::{Datum, PrimitiveLiteral, PrimitiveType, Schema, Type};
+
+use crate::descriptor::{ScanDescriptor, ScanWork};
+use crate::io_stats::{Counter, add};
+use crate::planner::ice;
+
+/// Whether a scan of `schema` reading `field_ids` may read delete-free
+/// ranges by column name. `schemas` is the number of schemas the table has
+/// ever had.
+pub fn eligible(
+    schemas: usize,
+    schema: &Schema,
+    field_ids: &[i32],
+    name_mapping: bool,
+    row_lineage: bool,
+) -> bool {
+    if schemas != 1 || name_mapping || row_lineage || field_ids.is_empty() {
+        return false;
+    }
+    let top: Vec<i32> = schema.as_struct().fields().iter().map(|f| f.id).collect();
+    field_ids.iter().all(|id| {
+        top.contains(id)
+            && schema
+                .field_by_id(*id)
+                .is_some_and(|f| matches!(f.field_type.as_ref(), Type::Primitive(p) if plain(p)))
+    })
+}
+
+fn plain(p: &PrimitiveType) -> bool {
+    matches!(
+        p,
+        PrimitiveType::Boolean
+            | PrimitiveType::Int
+            | PrimitiveType::Long
+            | PrimitiveType::Float
+            | PrimitiveType::Double
+            | PrimitiveType::Decimal { .. }
+            | PrimitiveType::Date
+            | PrimitiveType::Timestamp
+            | PrimitiveType::Timestamptz
+            | PrimitiveType::String
+    )
+}
+
+/// Whether row-level filtering in the reader pays: the predicate has an
+/// equality on a column at its top level (a point lookup), not only ranges.
+pub fn selective(predicate: &Predicate) -> bool {
+    match predicate {
+        Predicate::Binary(b) => b.op() == PredicateOperator::Eq,
+        Predicate::And(and) => and.inputs().iter().any(|p| selective(p)),
+        _ => false,
+    }
+}
+
+/// The predicate as a DataFusion expression over `schema`, and whether it is
+/// exact. Parts it cannot express are left out of a conjunction (which only
+/// widens it); anything else it cannot express gives `None`.
+fn to_expr(predicate: &Predicate, schema: &SchemaRef) -> Option<(Expr, bool)> {
+    match predicate {
+        Predicate::AlwaysTrue => Some((lit(true), true)),
+        Predicate::AlwaysFalse => Some((lit(false), true)),
+        Predicate::And(and) => {
+            let [a, b] = and.inputs();
+            match (to_expr(a, schema), to_expr(b, schema)) {
+                (Some((a, ea)), Some((b, eb))) => Some((a.and(b), ea && eb)),
+                (Some((a, _)), None) | (None, Some((a, _))) => Some((a, false)),
+                (None, None) => None,
+            }
+        }
+        Predicate::Or(or) => {
+            let [a, b] = or.inputs();
+            let (a, ea) = to_expr(a, schema)?;
+            let (b, eb) = to_expr(b, schema)?;
+            Some((a.or(b), ea && eb))
+        }
+        Predicate::Not(not) => {
+            let [inner] = not.inputs();
+            match to_expr(inner, schema)? {
+                (e, true) => Some((!e, true)),
+                (_, false) => None,
+            }
+        }
+        Predicate::Unary(u) => {
+            let column = column(u.term().name(), schema)?;
+            match u.op() {
+                PredicateOperator::IsNull => Some((column.0.is_null(), true)),
+                PredicateOperator::NotNull => Some((column.0.is_not_null(), true)),
+                _ => None,
+            }
+        }
+        Predicate::Binary(b) => {
+            let (column, ty) = column(b.term().name(), schema)?;
+            let value = lit(scalar(b.literal(), &ty)?);
+            let e = match b.op() {
+                PredicateOperator::LessThan => column.lt(value),
+                PredicateOperator::LessThanOrEq => column.lt_eq(value),
+                PredicateOperator::GreaterThan => column.gt(value),
+                PredicateOperator::GreaterThanOrEq => column.gt_eq(value),
+                PredicateOperator::Eq => column.eq(value),
+                PredicateOperator::NotEq => column.not_eq(value),
+                _ => return None,
+            };
+            Some((e, true))
+        }
+        Predicate::Set(s) => {
+            let (column, ty) = column(s.term().name(), schema)?;
+            let values = s
+                .literals()
+                .iter()
+                .map(|d| scalar(d, &ty).map(lit))
+                .collect::<Option<Vec<_>>>()?;
+            match s.op() {
+                PredicateOperator::In => Some((column.in_list(values, false), true)),
+                PredicateOperator::NotIn => Some((column.in_list(values, true), true)),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn column(name: &str, schema: &SchemaRef) -> Option<(Expr, DataType)> {
+    let field = schema.field_with_name(name).ok()?;
+    Some((col(format!("\"{name}\"")), field.data_type().clone()))
+}
+
+/// An Iceberg literal as a scalar of the column's Arrow type.
+fn scalar(datum: &Datum, ty: &DataType) -> Option<ScalarValue> {
+    let value = match (datum.data_type(), datum.literal()) {
+        (PrimitiveType::Boolean, PrimitiveLiteral::Boolean(v)) => ScalarValue::Boolean(Some(*v)),
+        (PrimitiveType::Int, PrimitiveLiteral::Int(v)) => ScalarValue::Int32(Some(*v)),
+        (PrimitiveType::Long, PrimitiveLiteral::Long(v)) => ScalarValue::Int64(Some(*v)),
+        (PrimitiveType::Float, PrimitiveLiteral::Float(v)) => ScalarValue::Float32(Some(v.0)),
+        (PrimitiveType::Double, PrimitiveLiteral::Double(v)) => ScalarValue::Float64(Some(v.0)),
+        (PrimitiveType::Decimal { precision, scale }, PrimitiveLiteral::Int128(v)) => {
+            ScalarValue::Decimal128(
+                Some(*v),
+                u8::try_from(*precision).ok()?,
+                i8::try_from(*scale).ok()?,
+            )
+        }
+        (PrimitiveType::Date, PrimitiveLiteral::Int(v)) => ScalarValue::Date32(Some(*v)),
+        (PrimitiveType::Timestamp, PrimitiveLiteral::Long(v)) => {
+            ScalarValue::TimestampMicrosecond(Some(*v), None)
+        }
+        (PrimitiveType::Timestamptz, PrimitiveLiteral::Long(v)) => {
+            ScalarValue::TimestampMicrosecond(Some(*v), Some("+00:00".into()))
+        }
+        (PrimitiveType::String, PrimitiveLiteral::String(v)) => ScalarValue::Utf8(Some(v.clone())),
+        _ => return None,
+    };
+    // A literal that does not fit the column's type exactly is left out.
+    let cast = value.cast_to(ty).ok()?;
+    (cast.cast_to(&value.data_type()).ok()? == value).then_some(cast)
+}
+
+/// Where a range's bytes come from: the data file's full path, which the
+/// object-store path of a `PartitionedFile` cannot hold (`s3://...`).
+#[derive(Debug, Clone)]
+struct DataPath(String);
+
+/// Opens each data file through the scan's `FileIO`.
+#[derive(Debug)]
+struct FileIoReaderFactory {
+    file_io: FileIO,
+}
+
+impl ParquetFileReaderFactory for FileIoReaderFactory {
+    fn create_reader(
+        &self,
+        _partition_index: usize,
+        file: PartitionedFile,
+        metadata_size_hint: Option<usize>,
+        _metrics: &ExecutionPlanMetricsSet,
+    ) -> Result<Box<dyn AsyncFileReader + Send>> {
+        let path = file
+            .extensions
+            .get::<DataPath>()
+            .ok_or_else(|| DataFusionError::Internal("a range without its data file".into()))?
+            .0
+            .clone();
+        Ok(Box::new(FileIoReader {
+            file_io: self.file_io.clone(),
+            path,
+            size: file.object_meta.size,
+            hint: metadata_size_hint,
+            read: None,
+        }))
+    }
+}
+
+/// One data file, read through one `FileRead` opened on first use.
+struct FileIoReader {
+    file_io: FileIO,
+    path: String,
+    size: u64,
+    hint: Option<usize>,
+    read: Option<Box<dyn FileRead>>,
+}
+
+fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
+    ParquetError::External(Box::new(e))
+}
+
+impl FileIoReader {
+    async fn reader(&mut self) -> std::result::Result<&dyn FileRead, ParquetError> {
+        if self.read.is_none() {
+            let input = self.file_io.new_input(&self.path).map_err(external)?;
+            self.read = Some(input.reader().await.map_err(external)?);
+        }
+        Ok(self.read.as_deref().expect("opened above"))
+    }
+}
+
+/// Byte ranges closer than this are fetched as one read.
+const COALESCE_BYTES: u64 = 1024 * 1024;
+/// Reads of one file in flight at once.
+const FETCH_CONCURRENCY: usize = 8;
+
+impl AsyncFileReader for FileIoReader {
+    fn get_bytes(
+        &mut self,
+        range: Range<u64>,
+    ) -> BoxFuture<'_, datafusion::parquet::errors::Result<Bytes>> {
+        async move { self.reader().await?.read(range).await.map_err(external) }.boxed()
+    }
+
+    fn get_byte_ranges(
+        &mut self,
+        ranges: Vec<Range<u64>>,
+    ) -> BoxFuture<'_, datafusion::parquet::errors::Result<Vec<Bytes>>> {
+        async move {
+            let merged = merge(&ranges);
+            let read = self.reader().await?;
+            let fetched: Vec<Bytes> = futures::stream::iter(merged.iter().cloned())
+                .map(|r| async move { read.read(r).await.map_err(external) })
+                .buffered(FETCH_CONCURRENCY)
+                .try_collect()
+                .await?;
+            Ok(ranges
+                .iter()
+                .map(|r| {
+                    let i = merged.partition_point(|m| m.start <= r.start) - 1;
+                    let start = (r.start - merged[i].start) as usize;
+                    let end = (r.end - merged[i].start) as usize;
+                    fetched[i].slice(start..end.min(fetched[i].len()))
+                })
+                .collect())
+        }
+        .boxed()
+    }
+
+    fn get_metadata<'a>(
+        &'a mut self,
+        options: Option<&'a ArrowReaderOptions>,
+    ) -> BoxFuture<'a, datafusion::parquet::errors::Result<Arc<ParquetMetaData>>> {
+        async move {
+            let column = options.map_or(PageIndexPolicy::Skip, |o| o.column_index_policy());
+            let offset = options.map_or(PageIndexPolicy::Skip, |o| o.offset_index_policy());
+            let key = (
+                crate::io_cache::scope(self.file_io.config()),
+                self.path.clone(),
+                column != PageIndexPolicy::Skip,
+                offset != PageIndexPolicy::Skip,
+            );
+            if let Some(m) = crate::io_cache::parquet_metadata_get(&key) {
+                add(Counter::FooterCacheHits, 1);
+                return Ok(m);
+            }
+            let mut reader = ParquetMetaDataReader::new()
+                .with_prefetch_hint(self.hint)
+                .with_column_index_policy(column)
+                .with_offset_index_policy(offset);
+            if let Some(o) = options {
+                reader = reader.with_metadata_options(Some(o.metadata_options().clone()));
+            }
+            let size = self.size;
+            let metadata = Arc::new(reader.load_and_finish(&mut *self, size).await?);
+            crate::io_cache::parquet_metadata_put(key, metadata.clone());
+            Ok(metadata)
+        }
+        .boxed()
+    }
+}
+
+/// `ranges` sorted and merged where they are closer than [`COALESCE_BYTES`].
+fn merge(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
+    for r in sorted {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end.saturating_add(COALESCE_BYTES) => {
+                last.end = last.end.max(r.end);
+            }
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// Reads `works` (delete-free ranges) of a scan described by `descriptor`
+/// through `file_io`, projected to the descriptor's columns in order.
+pub fn read(
+    descriptor: &ScanDescriptor,
+    works: &[&ScanWork],
+    predicate: Option<&Predicate>,
+    file_io: FileIO,
+    batch_size: usize,
+    footer_hint: usize,
+    context: Arc<TaskContext>,
+) -> Result<SendableRecordBatchStream> {
+    let schema: Schema = serde_json::from_str(&descriptor.iceberg_schema_json)
+        .map_err(|e| DataFusionError::Internal(format!("scan schema: {e}")))?;
+    let table_schema: SchemaRef =
+        Arc::new(iceberg::arrow::schema_to_arrow_schema(&schema).map_err(ice)?);
+    let ids: Vec<i32> = schema.as_struct().fields().iter().map(|f| f.id).collect();
+    let projection = descriptor
+        .projected_field_ids
+        .iter()
+        .map(|id| {
+            ids.iter().position(|i| i == id).ok_or_else(|| {
+                DataFusionError::Internal(format!("projected field {id} is not in the schema"))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut source = ParquetSource::new(table_schema.clone())
+        .with_metadata_size_hint(footer_hint)
+        .with_enable_page_index(true)
+        .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory { file_io }));
+    if let Some(p) = predicate
+        && let Some((expr, _)) = to_expr(p, &table_schema)
+    {
+        let df_schema = DFSchema::try_from(table_schema.as_ref().clone())?;
+        let physical = create_physical_expr(
+            &expr,
+            &df_schema,
+            &ExecutionProps::new(),
+            &PhysicalPlanningContext::default(),
+        )?;
+        source = source
+            .with_predicate(physical)
+            .with_pushdown_filters(selective(p))
+            .with_reorder_filters(true);
+    }
+    add(Counter::PlainRanges, works.len() as u64);
+    let files = works
+        .iter()
+        .map(|w| {
+            let mut file = PartitionedFile::new(w.data_file_path.clone(), w.file_size_in_bytes)
+                .with_range(w.start as i64, (w.start + w.length) as i64);
+            file.extensions.insert(DataPath(w.data_file_path.clone()));
+            file
+        })
+        .collect::<Vec<_>>();
+    // The object store is never asked for bytes: every file is opened by
+    // the factory above. The URL only satisfies the scan's lookup.
+    let config = FileScanConfigBuilder::new(ObjectStoreUrl::local_filesystem(), Arc::new(source))
+        .with_projection_indices(Some(projection))?
+        .with_file_group(FileGroup::new(files))
+        .with_batch_size(Some(batch_size))
+        .build();
+    DataSourceExec::from_data_source(config).execute(0, context)
+}
+
+#[cfg(test)]
+mod tests {
+    use iceberg::expr::Reference;
+    use iceberg::spec::NestedField;
+
+    use super::*;
+
+    fn schema() -> Schema {
+        Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+                NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)).into(),
+                NestedField::optional(3, "tags", Type::Primitive(PrimitiveType::Binary)).into(),
+            ])
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn only_stable_plain_columns_are_eligible() {
+        let s = schema();
+        assert!(eligible(1, &s, &[1, 2], false, false));
+        assert!(
+            !eligible(2, &s, &[1, 2], false, false),
+            "the schema evolved"
+        );
+        assert!(!eligible(1, &s, &[1, 2], true, false), "name mapping");
+        assert!(!eligible(1, &s, &[1, 2], false, true), "row lineage");
+        assert!(!eligible(1, &s, &[1, 3], false, false), "binary column");
+        assert!(
+            !eligible(1, &s, &[1, 2_147_483_646], false, false),
+            "metadata column"
+        );
+        assert!(!eligible(1, &s, &[], false, false));
+    }
+
+    #[test]
+    fn only_equalities_filter_rows_in_the_reader() {
+        let id = Reference::new("id");
+        let range = id.clone().greater_than(Datum::long(5));
+        let point = Reference::new("name").equal_to(Datum::string("a"));
+        assert!(!selective(&range));
+        assert!(selective(&point));
+        assert!(selective(&range.clone().and(point.clone())));
+        assert!(!selective(&range.or(point)));
+    }
+
+    #[test]
+    fn predicates_become_expressions_over_the_columns() {
+        let arrow: SchemaRef = Arc::new(iceberg::arrow::schema_to_arrow_schema(&schema()).unwrap());
+        let p = Reference::new("id")
+            .greater_than(Datum::long(5))
+            .and(Reference::new("name").is_in([Datum::string("a"), Datum::string("b")]));
+        let (e, exact) = to_expr(&p, &arrow).unwrap();
+        assert!(exact);
+        let text = e.to_string();
+        assert!(text.contains("id > Int64(5)"), "{text}");
+        assert!(text.contains("IN"), "{text}");
+        // A part it cannot express widens a conjunction, and makes a
+        // negation unusable.
+        let unknown = Reference::new("name").starts_with(Datum::string("x"));
+        let (e, exact) = to_expr(
+            &Reference::new("id")
+                .less_than(Datum::long(9))
+                .and(unknown.clone()),
+            &arrow,
+        )
+        .unwrap();
+        assert!(!exact);
+        assert_eq!(e.to_string(), "id < Int64(9)");
+        assert!(
+            to_expr(
+                &!(Reference::new("id").less_than(Datum::long(9)).and(unknown)),
+                &arrow
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn nearby_ranges_are_merged() {
+        assert_eq!(merge(&[0..10, 20..30]), vec![0..30]);
+        assert_eq!(
+            merge(&[5_000_000..5_000_010, 0..10]),
+            vec![0..10, 5_000_000..5_000_010]
+        );
+    }
+}

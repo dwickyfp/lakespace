@@ -57,8 +57,8 @@ verification and semantic publication require authorized review.
 | Gate | Evidence required before delivery |
 | --- | --- |
 | Backend | Full unit coverage, changed-file Ruff, affected eval trajectories and agent scorecard |
-| Metadata and engine | Seeded StarRocks/Redis/storage integration, fresh/existing schema migration and boundary checker |
-| Ranger | Patched FE, two roles, same-role principals, filters, masks, revocation, delegation, caches and stored evidence |
+| Metadata and engine | Seeded engine, Redis and storage integration, fresh/existing schema migration and boundary checker |
+| Ranger | Two roles, same-role principals, filters, masks, revocation, delegation, caches and stored evidence |
 | Studio baselines | Existing L0 and L2; preserve L3 runner/baseline, defer paid execution |
 | Frontend | Lint, build, full coverage, Chromium component and actual API/browser flows |
 | Learning | Frozen production-path B0/learning/B1/B2, independent gold, leakage checks and explicit narrative review |

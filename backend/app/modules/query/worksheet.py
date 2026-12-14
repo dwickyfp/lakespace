@@ -12,7 +12,7 @@ from app.common.sql_guard import (
     split_sql_statements,
 )
 from app.modules.access_control.security_context import SecurityContext
-from app.modules.query.native import answer_procedure, retired_syntax
+from app.modules.query.native import answer_procedure, apply_user, retired_syntax
 from app.modules.query.repository import QueryResult, _text_rows
 from app.modules.query.service import _observe_sql_execution
 from app.modules.query.worksheet_roles import role_fence
@@ -256,6 +256,13 @@ async def run_worksheet(
                             # (the gateway refuses it on its own connection).
                             result = await answer_procedure(
                                 query, stmt, security=identity, session_id=identity.session_id,
+                            )
+                        elif stmt.user is not None:
+                            # User DDL: the gateway analyses it, the user store
+                            # applies it (the router audits a refusal).
+                            result, _ = await apply_user(
+                                query, stmt, identity, username=identity.principal,
+                                role=identity.active_role, session_id=identity.session_id,
                             )
                         elif stmt.target and stmt.target.kind == "connection":
                             # Connection DDL can contain a rejected endpoint or secret.

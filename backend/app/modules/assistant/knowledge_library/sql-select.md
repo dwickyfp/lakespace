@@ -2,17 +2,18 @@
 
 Keywords: sql-select, select, join, cte, with, window, ranking, row_number, tanggal, date, agregasi, json, array, subquery, union, pivot.
 
-LakeSpace uses StarRocks SQL. SELECT clauses follow FROM, WHERE, GROUP BY, HAVING,
-ORDER BY, LIMIT. Use single quotes for strings and backticks for identifiers.
-Two-part names are database.table; LakeSpace normalizes database.default.table to
-database.table. Three-part native names are catalog.database.table. Confirm
-names and types with DESCRIBE and SHOW CREATE TABLE when executing real queries.
+LakeSpace SQL: SELECT clauses follow FROM, WHERE, GROUP BY, HAVING, ORDER BY,
+LIMIT. Use single quotes for strings and double quotes for identifiers that need
+quoting. Names are database.schema.table; a two-part name is schema.table in the
+current database, and an unqualified name resolves in the current database's
+`public` schema. Confirm names and types with DESCRIBE TABLE when executing real
+queries.
 
 ```sql
 WITH totals AS (
   SELECT customer_id, SUM(amount) AS revenue
   FROM analytics.orders
-  WHERE order_date >= '2026-01-01' AND order_date < '2027-01-01'
+  WHERE order_date >= DATE '2026-01-01' AND order_date < DATE '2027-01-01'
   GROUP BY customer_id
 )
 SELECT c.customer_name, t.revenue
@@ -23,7 +24,7 @@ ORDER BY t.revenue DESC LIMIT 10;
 A LEFT JOIN preserves left rows; filters on the right table in WHERE can remove
 unmatched rows. Use ON for right-side restrictions when preserving unmatched rows.
 Window functions operate after grouping and keep rows. Filter window results
-through a subquery for broad compatibility:
+with QUALIFY, or through a subquery:
 
 ```sql
 SELECT customer_id, order_id, amount
@@ -34,22 +35,31 @@ FROM (
 ) ranked WHERE rn <= 3;
 ```
 
-Dates: DATE_TRUNC('month', order_date), DATE_ADD(order_date, INTERVAL 7 DAY),
-DATEDIFF(end_date, start_date), CURRENT_DATE(), NOW(). Prefer half-open timestamp
-ranges to avoid losing the last day's rows. DATE_FORMAT uses MySQL patterns
-such as '%Y-%m'. Timestamp timezone follows the active engine session.
-Use CAST(x AS DECIMAL(18,2)), COALESCE(x, 0), NULLIF(denominator, 0), CASE WHEN
-... THEN ... ELSE ... END. COUNT(*) counts rows; COUNT(column) excludes NULL.
+Dates: the unit is a bare word and comes first: DATE_TRUNC(MONTH, order_date),
+DATE_PART(DAY, order_date), DATE_ADD(DAY, 7, order_date), DATE_DIFF(DAY,
+start_date, end_date), LAST_DAY(order_date), CURRENT_DATE, CURRENT_TIMESTAMP.
+Compare with typed values such as DATE '2026-05-03'; text is not turned into a
+date by itself. Prefer half-open timestamp ranges to avoid losing the last
+day's rows. TO_VARCHAR(d) formats and TO_DATE(text) parses. The session's
+TIMEZONE setting sets the zone TIMESTAMPTZ values show in.
+Use CAST(x AS DECIMAL(18,2)) or x::DECIMAL(18,2), TRY_CAST, COALESCE(x, 0),
+NULLIF(denominator, 0), IFF(condition, a, b), CASE WHEN ... THEN ... ELSE ... END.
+LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) joins text from many rows. COUNT(*) counts rows; COUNT(column) excludes NULL.
 SUM and AVG ignore NULL; an empty input may produce NULL, not zero.
 
-JSON: PARSE_JSON(text), JSON_QUERY(value, '$.field'), GET_JSON_STRING(text,
-'$.field'); choose the function matching the input type. Arrays support
-ARRAY_LENGTH, ARRAY_CONTAINS and UNNEST. Distinct values use SELECT DISTINCT;
+JSON lives in VARIANT columns: payload:user::VARCHAR reads a field and casts
+it, GET_PATH(payload, 'a.b') is the same as payload:a.b, PARSE_JSON(text) makes
+a VARIANT, TO_JSON(v) makes text. Arrays support ARRAY_SIZE, ARRAY_CONTAINS
+and FLATTEN. Distinct values use SELECT DISTINCT;
 UNION removes duplicates while UNION ALL preserves them. Use EXISTS for
 semi-join intent and NOT EXISTS when NULL makes NOT IN misleading.
 
-Do not assume Snowflake TABLE(GENERATOR()), $1 file columns, ::VARIANT or
-warehouse commands. Do not promise recursive CTE support without checking the
-installed engine. For a long query, EXPLAIN is read-only; EXPLAIN ANALYZE
-executes its supported inner statement and can be expensive.
+Each function has one name; another database's spelling is refused with a
+hint: NOW() is CURRENT_TIMESTAMP, NVL and IFNULL are COALESCE, GROUP_CONCAT is
+LISTAGG, DATEDIFF is DATE_DIFF, DATE_FORMAT is TO_VARCHAR, YEAR(d) is
+DATE_PART(YEAR, d), SUBSTR is SUBSTRING. Backtick identifiers, LIMIT a, b and
+the -> JSON operator are not LakeSpace SQL; write "name", LIMIT n OFFSET m and
+v:field. Do not assume Snowflake TABLE(GENERATOR()) or warehouse commands. Do
+not promise recursive CTE support without checking. EXPLAIN shows a plan
+without running the query.
 

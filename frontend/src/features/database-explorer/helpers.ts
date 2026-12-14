@@ -189,7 +189,7 @@ type GroupDef = {
 /**
  * Every explorer group, keyed as the backend names it in a catalog's
  * `object_groups`. A catalog shows only the groups it declares, in its order:
- * a source catalog (PostgreSQL, Snowflake, another StarRocks) only provides
+ * a source catalog (PostgreSQL, Snowflake, StarRocks) only provides
  * data, so it declares tables, views, and materialized views.
  */
 export const OBJECT_GROUP_DEFS: Record<string, GroupDef> = {
@@ -467,7 +467,7 @@ export function tableActionSql(target: TableActionTarget, newName = ''): string 
   return `ALTER TABLE ${relation} RENAME TO ${quoteIdentifier(newName)}`
 }
 
-/** SQL, Java or Python: StarRocks keeps a Java or Python UDF's type in its properties. */
+/** SQL, Java or Python, read from the function's properties. */
 export function functionLanguage(detail: Pick<FunctionDetailResponse, 'properties'>): string {
   const properties = (detail.properties ?? '').toLowerCase()
   if (properties.includes('python')) return 'Python'

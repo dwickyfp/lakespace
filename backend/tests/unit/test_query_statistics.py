@@ -2,8 +2,10 @@
 
 On the LakeSpace engine the router reads ``DESCRIBE QUERY '<id>'`` after the
 statements ran, in the caller's own gateway session under the active role, and
-returns it as ``statistics``. On StarRocks, or whenever the record cannot be
+returns it as ``statistics``. Whenever the record cannot be
 read, ``statistics`` is None and the statement's own result is unchanged.
+The statement itself runs on the caller's worksheet session
+(``worksheet_engine_fake.py``), which reports the engine query ids.
 """
 
 import asyncio
@@ -13,9 +15,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.query.repository import QueryResult
-from tests.unit.single_engine import starrocks_path
+from tests.unit.worksheet_engine_fake import install
 
 QUERY_ID = "0193a3c0-0000-7000-8000-000000000001"
 OTHER_ID = "0193a3c0-0000-7000-8000-000000000002"
@@ -58,7 +60,7 @@ class FakeGateway:
                         await asyncio.sleep(gateway.delay)
                     query_id = sql.split("'")[1]
                     if query_id not in gateway.visible:
-                        raise StarRocksError("query not found")
+                        raise EngineQueryError("query not found")
                     return QueryResult(columns=COLUMNS, rows=[_row(query_id)], row_count=1)
 
             yield Session()
@@ -90,23 +92,10 @@ def run(monkeypatch):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        import app.modules.query.service as service_module
+        import app.modules.query.router as router_module
         from app.core import deps as deps_module
         from app.core.exceptions import register_exception_handlers
         from app.modules.query.router import router as query_router
-        from app.modules.query.service import query_service
-        from app.modules.query_autopilot.telemetry import EXECUTION
-
-        class Repo:
-            async def execute_as_user(self, sql, **kwargs):
-                EXECUTION.get().query_ids.extend(query_ids)
-                return QueryResult(columns=["X"], rows=[[1]], row_count=1, executed_sql=sql)
-
-        async def stage_refs(parsed, **kwargs):
-            return parsed, {}
-
-        async def csv_params(parsed, stage_configs):
-            return {}, None
 
         async def no_audit(**kwargs):
             return None
@@ -115,11 +104,8 @@ def run(monkeypatch):
             return dict(USER)
 
         _use_gateway(monkeypatch, engine)
-        monkeypatch.setattr(query_service, "_repo", Repo())
-        monkeypatch.setattr(query_service, "_resolve_stage_refs", stage_refs, raising=False)
-        monkeypatch.setattr(query_service, "_detect_csv_params", csv_params, raising=False)
-        monkeypatch.setattr(service_module, "session_password", lambda value: "pw", raising=False)
-        monkeypatch.setattr(service_module, "write_audit_log", no_audit)
+        install(monkeypatch).query_ids = tuple(query_ids)
+        monkeypatch.setattr(router_module, "write_audit_log", no_audit)
         app = FastAPI()
         register_exception_handlers(app)
         app.include_router(query_router, prefix="/api/v1/query")
@@ -132,7 +118,6 @@ def run(monkeypatch):
     return _run
 
 
-@starrocks_path
 def test_on_lakespace_the_statement_carries_its_engine_record_read_as_the_caller(run):
     gateway = FakeGateway()
     body = run(engine=gateway)[0]
@@ -150,7 +135,6 @@ def test_on_lakespace_the_statement_carries_its_engine_record_read_as_the_caller
     assert gateway.calls == [("analyst", f"DESCRIBE QUERY '{QUERY_ID}'", "analyst")]
 
 
-@starrocks_path
 def test_function_calls_pass_through_when_the_engine_reports_them(run, monkeypatch):
     # The optional engine contract: a `function_calls` column on DESCRIBE QUERY.
     monkeypatch.setattr(
@@ -166,12 +150,11 @@ def test_function_calls_pass_through_when_the_engine_reports_them(run, monkeypat
     assert body["statistics"]["function_calls"] == {"sales_db.net_revenue": 4100}
 
 
-@starrocks_path
 @pytest.mark.parametrize(
     "gateway",
     [
         FakeGateway(visible=()),  # the gateway does not show the statement
-        FakeGateway(fail=StarRocksError("gateway unavailable")),
+        FakeGateway(fail=EngineQueryError("gateway unavailable")),
         FakeGateway(fail=RuntimeError("connection reset")),
     ],
     ids=["not-visible", "refused", "broken"],
@@ -183,7 +166,6 @@ def test_a_record_that_cannot_be_read_leaves_the_statement_as_it_ran(run, gatewa
     assert body["statistics"] is None
 
 
-@starrocks_path
 def test_without_an_engine_query_id_nothing_is_read(run):
     gateway = FakeGateway()
     body = run(engine=gateway, query_ids=())[0]

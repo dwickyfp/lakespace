@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
 import decimal
 import hashlib
@@ -57,6 +58,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -127,6 +129,100 @@ def generate(duckdb: Any, scale: float, directory: Path) -> tuple[Any, dict[str,
     return oracle, counts, queries
 
 
+#: The LakeSpace processes running now, by name (pid), and the metrics
+#: endpoints of the gateways among them: what :class:`MemoryProbe` watches.
+WATCHED: dict[str, int] = {}
+METRICS: dict[str, str] = {}
+
+
+def peak_rss_mib(pid: int) -> float | None:
+    """A process's peak resident memory since its last reset (Linux VmHWM);
+    ``None`` where /proc does not say."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return round(int(line.split()[1]) / 1024, 1)
+    except OSError:
+        return None
+    return None
+
+
+def reset_peak_rss(pid: int) -> None:
+    """Starts a process's peak resident memory again from its current size
+    (Linux: ``5`` to clear_refs)."""
+    with contextlib.suppress(OSError):
+        Path(f"/proc/{pid}/clear_refs").write_text("5")
+
+
+def pool_gauges(metrics: str) -> tuple[int, int, int]:
+    """A gateway's memory reserved by its workload pools, spill space in use
+    and statements refused so far, from its metrics."""
+    memory = spill = rejected = 0
+    with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith("lakespace_gateway_pool_memory_bytes{"):
+                memory += int(float(line.split()[-1]))
+            elif line.startswith("lakespace_gateway_pool_spill_bytes{"):
+                spill += int(float(line.split()[-1]))
+            elif line.startswith("lakespace_gateway_pool_rejected_total{"):
+                rejected += int(float(line.split()[-1]))
+    return memory, spill, rejected
+
+
+class MemoryProbe:
+    """Memory one query uses, over all its attempts: each watched process's
+    peak resident memory (reset when the query starts), and the gateways'
+    peak pool reservation and spill, sampled every 100 ms, plus statements
+    the pools refused. StarRocks runs in a container and is not watched."""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.pool = self.spill = 0
+        self.rejected_before = 0
+        self.sampled = False
+
+    def _sample(self) -> int:
+        rejected = 0
+        for metrics in list(METRICS.values()):
+            try:
+                memory, spill, refused = pool_gauges(metrics)
+            except OSError:
+                continue
+            self.sampled = True
+            self.pool, self.spill = max(self.pool, memory), max(self.spill, spill)
+            rejected += refused
+        return rejected
+
+    def start(self) -> None:
+        for pid in WATCHED.values():
+            reset_peak_rss(pid)
+        self.pool = self.spill = 0
+        self.sampled = False
+        self.rejected_before = self._sample()
+        self._stop.clear()
+
+        def loop() -> None:
+            while not self._stop.wait(0.1):
+                self._sample()
+
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> dict[str, Any]:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+        rejected = self._sample() - self.rejected_before
+        found: dict[str, Any] = {"rss_peak_mib": {name: peak_rss_mib(pid)
+                                                  for name, pid in WATCHED.items()}}
+        if self.sampled:
+            found |= {"pool_peak_mib": round(self.pool / 2**20, 1),
+                      "spill_peak_mib": round(self.spill / 2**20, 1),
+                      "pool_rejections": rejected}
+        return found
+
+
 @contextmanager
 def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Iterator[str]:
     """The gateway on loopback. Its config holds the stack's credentials, so
@@ -139,6 +235,10 @@ def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Ite
     audit = (work / log).open("w")
     process = subprocess.Popen([binary, "--config", str(path)],
                                stdout=subprocess.PIPE, stderr=audit, text=True)
+    name = log.removesuffix(".log")
+    WATCHED[name] = process.pid
+    if config.get("metrics_listen"):
+        METRICS[name] = config["metrics_listen"]
     try:
         while True:
             line = process.stdout.readline() if process.stdout else ""
@@ -150,6 +250,8 @@ def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Ite
                 tail = (work / log).read_text().strip().splitlines()[-5:]
                 raise RuntimeError("the gateway exited before listening:\n" + "\n".join(tail))
     finally:
+        WATCHED.pop(name, None)
+        METRICS.pop(name, None)
         process.terminate()
         try:
             process.wait(timeout=20)
@@ -204,7 +306,7 @@ def ballista(values: dict[str, str], database: str, executors: int,
             "bind_host": "127.0.0.1", "external_host": "127.0.0.1", "port": free_port(),
             "grpc_port": free_port(), "scheduler": f"127.0.0.1:{scheduler_port}",
             "executor_id": f"exec-{i}", "vcores": 2, "work_dir": str(shuffle),
-            "evidence_file": str(evidence / f"exec-{i}.jsonl"),
+            "evidence_file": str(evidence / f"exec-{i}.jsonl"), "data_cache_bytes": 0,
             "profiles": profile("EXECUTOR")})))
     processes: list[subprocess.Popen] = []
     logs = []
@@ -214,6 +316,7 @@ def ballista(values: dict[str, str], database: str, executors: int,
             logs.append(log)
             processes.append(subprocess.Popen([binary, role, "--config", str(path)],
                                               stdout=log, stderr=log))
+            WATCHED[f"{role}-{number}"] = processes[-1].pid
             if role == "scheduler":
                 wait_for_port(scheduler_port, processes[-1], "the Ballista scheduler")
         time.sleep(3)  # executors register with the scheduler
@@ -221,6 +324,8 @@ def ballista(values: dict[str, str], database: str, executors: int,
             raise RuntimeError("a Ballista worker exited at start; see worker-*.log")
         yield f"127.0.0.1:{scheduler_port}", evidence
     finally:
+        for number, (role, _) in enumerate(configs):
+            WATCHED.pop(f"{role}-{number}", None)
         for process in processes:
             process.terminate()
         for process in processes:
@@ -257,6 +362,29 @@ def result_cache_hits(metrics: str) -> int:
             if line.startswith("lakespace_gateway_result_cache_hits_total "):
                 return int(float(line.split()[1]))
     raise RuntimeError("the gateway reports no result cache counter")
+
+
+def scan_io(metrics: str) -> dict[str, int]:
+    """The gateway's scan reads so far, by kind (catalog loads, metadata files,
+    manifests, Parquet opens, footer probes and bytes), from its metrics."""
+    reads: dict[str, int] = {}
+    with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith('lakespace_gateway_scan_io_total{kind="'):
+                kind = line.split('"')[1]
+                reads[kind] = int(float(line.split()[-1]))
+    return reads
+
+
+def io_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    return {kind: after[kind] - before.get(kind, 0) for kind in after}
+
+
+#: Read counts the report shows per statement, in this order.
+IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifest_reads",
+              "metadata_cache_hits", "parquet_opens", "footer_cache_hits", "footer_bytes",
+              "parquet_bytes", "data_cache_hits", "data_cache_misses", "data_disk_cache_hits",
+              "data_disk_cache_writes", "data_disk_cache_skipped")
 
 
 #: StarRocks sessions read every block from the object store, as LakeSpace
@@ -387,6 +515,24 @@ CONTRACTS: dict[int, Contract] = {
 
 TRACKS = ("iceberg", "parquet")
 BALLISTA_TRACK = "iceberg_ballista"
+#: The Iceberg track again through a gateway with its Parquet data block
+#: cache on; every other track runs with it off, so they compare with
+#: earlier runs.
+DATA_CACHE_TRACK = "iceberg_data_cache"
+#: The gateway's own default (512 MiB).
+DATA_CACHE_BYTES = 512 * 1024 * 1024
+#: The disk tier on and off with the same small memory tier, smaller than a
+#: pass reads, so warm passes find evicted blocks on disk or nowhere.
+SMALL_CACHE_TRACK = "iceberg_small_cache"
+DATA_DISK_TRACK = "iceberg_data_disk"
+SMALL_CACHE_BYTES = 64 * 1024 * 1024
+DATA_DISK_BYTES = 2 * 1024 * 1024 * 1024
+#: (track, memory tier bytes, disk tier bytes, result cache hits key).
+CACHE_TRACKS = (
+    (DATA_CACHE_TRACK, DATA_CACHE_BYTES, 0, "data_cache"),
+    (SMALL_CACHE_TRACK, SMALL_CACHE_BYTES, 0, "small_cache"),
+    (DATA_DISK_TRACK, SMALL_CACHE_BYTES, DATA_DISK_BYTES, "data_disk"),
+)
 #: Baselines: they must run, but a query they fail is only left out of the
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
@@ -557,19 +703,25 @@ ORDER_RANK = {"exact": 0, "ties_reordered": 1, "limit_boundary_tie": 2, "unorder
 
 def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int,
-              raw: Any, scans: Callable[[], int] | None = None) -> dict[str, Any]:
+              raw: Any, scans: Callable[[], int] | None = None,
+              io: Callable[[], dict[str, int]] | None = None) -> dict[str, Any]:
     """Every query through ``run``, one cold attempt then ``warm`` warm ones.
     An error or a mismatch stops that query's attempts; every attempt is a
     raw record. With ``scans``, each query records how many scan partitions
-    the Ballista executors ran for it."""
+    the Ballista executors ran for it. With ``io``, each attempt records the
+    reads it made (one statement runs at a time), and the query keeps its
+    cold attempt's and last warm attempt's."""
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
         timings: list[float] = []
         entry: dict[str, Any] = {"outcome": "match", "order": "exact", "values": "exact"}
         scans_before = scans() if scans else 0
+        probe = MemoryProbe()
+        probe.start()
         for attempt in range(1 + warm):
             record = {"track": name, "source": source, "query": f"Q{number}", "attempt": attempt,
                       "cache": "COLD_BEST_EFFORT" if attempt == 0 else "WARM"}
+            io_before = io() if io else None
             started = time.perf_counter()
             try:
                 rows = run(sql)
@@ -580,6 +732,10 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 break
             elapsed = (time.perf_counter() - started) * 1000
             timings.append(elapsed)
+            if io and io_before is not None:
+                reads = io_delta(io_before, io())
+                record["io"] = reads
+                entry["io_cold" if attempt == 0 else "io_warm"] = reads
             verdict = compare(rows, answers[number - 1], CONTRACTS[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
@@ -592,6 +748,7 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             if verdict["values"] == "within_tolerance":
                 entry["values"] = "within_tolerance"
         entry["attempts"] = len(timings)
+        entry["memory"] = probe.stop()
         if scans:
             entry["cluster_scans"] = scans() - scans_before
         if timings:
@@ -600,7 +757,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             hot = timings[1:]
             entry |= {"warm_p50_ms": round(nearest_rank(hot, 0.5), 1),
                       "warm_p95_ms": round(nearest_rank(hot, 0.95), 1),
-                      "warm_min_ms": round(min(hot), 1)}
+                      "warm_min_ms": round(min(hot), 1),
+                      "warm_max_ms": round(max(hot), 1)}
         track[f"Q{number}"] = entry
         print(f"{name} Q{number}: {entry}", flush=True)
     return track
@@ -664,7 +822,35 @@ def summarize(track: dict[str, Any], query_count: int) -> dict[str, Any]:
         "cold_total_s": round(sum(e["cold_ms"] for e in timed) / 1000, 2),
         "warm_p50_total_s": round(sum(warm) / 1000, 2),
         "warm_p50_geomean_ms": geomean(warm),
-    }
+    } | {f"{key}_total": io_total([e[key] for e in timed if key in e])
+         for key in ("io_cold", "io_warm") if any(key in e for e in timed)
+         } | {"memory": memory_total([e["memory"] for e in track.values() if "memory" in e])}
+
+
+def memory_total(found: list[dict[str, Any]]) -> dict[str, Any]:
+    """The track's peaks: each process's highest per-query peak resident
+    memory, the highest pool reservation and spill, and refusals added up."""
+    rss: dict[str, float] = {}
+    for entry in found:
+        for name, mib in entry.get("rss_peak_mib", {}).items():
+            if mib is not None:
+                rss[name] = max(rss.get(name, 0.0), mib)
+    total: dict[str, Any] = {"rss_peak_mib": rss}
+    pools = [e for e in found if "pool_peak_mib" in e]
+    if pools:
+        total |= {"pool_peak_mib": max(e["pool_peak_mib"] for e in pools),
+                  "spill_peak_mib": max(e["spill_peak_mib"] for e in pools),
+                  "pool_rejections": sum(e["pool_rejections"] for e in pools)}
+    return total
+
+
+def io_total(reads: list[dict[str, int]]) -> dict[str, int]:
+    """Every query's reads of one kind of attempt, added up."""
+    total: dict[str, int] = {}
+    for entry in reads:
+        for kind, n in entry.items():
+            total[kind] = total.get(kind, 0) + n
+    return total
 
 
 def geomean(values: list[float], digits: int = 1) -> float | None:
@@ -682,6 +868,9 @@ COMPARISONS = (
     ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
+    ("LakeSpace with the data block cache vs without it", DATA_CACHE_TRACK, "iceberg"),
+    ("LakeSpace with a 64 MiB data block cache: its disk tier on vs off", DATA_DISK_TRACK,
+     SMALL_CACHE_TRACK),
 )
 
 
@@ -769,6 +958,8 @@ def main() -> int:
         "listen": "127.0.0.1:0",
         "metrics_listen": f"127.0.0.1:{free_port()}",
         "session_ttl_secs": 4 * 3600,
+        # Off for every track but the CACHE_TRACKS.
+        "data_cache_bytes": 0,
         "assertion_keys": {KEY.kid: base64.b64encode(
             KEY.private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         ).decode()},
@@ -789,7 +980,8 @@ def main() -> int:
         }],
     }
 
-    required = list(TRACKS) + ([BALLISTA_TRACK] if args.ballista else [])
+    required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
+                + ([BALLISTA_TRACK] if args.ballista else []))
     baselines = list(BASELINE_TRACKS) if args.starrocks_image else []
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
@@ -884,10 +1076,16 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
                 tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
-                                              engine_queries, answers, positions, args.warm, raw)
+                                              engine_queries, answers, positions, args.warm, raw,
+                                              io=lambda: scan_io(config["metrics_listen"]))
             tracks["parquet"] = run_track(on_schema(session, files), "parquet", files,
                                           engine_queries, answers, positions, args.warm, raw)
             cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
+            if loaded_all:
+                for track, memory, disk, hits_key in CACHE_TRACKS:
+                    run_data_cache(config, out, database, lake, engine_queries, answers,
+                                   positions, args, raw, tracks, cache_hits,
+                                   track=track, memory=memory, disk=disk, hits_key=hits_key)
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
                              positions, raw, tracks, cache_hits)
@@ -910,9 +1108,13 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
 
 
 def open_session(client: GatewayClient, database: str) -> GatewaySession:
+    """A benchmark session: warm passes run every query again, so kept
+    results are turned off (``USE_CACHED_RESULT = FALSE``)."""
     assertion = sign_assertion(KEY, principal=PRINCIPAL, role=ROLE, security_context_version=1,
                                session=f"tpch-{database}-{uuid4().hex[:6]}")
-    return client.open_session(assertion)
+    session = client.open_session(assertion)
+    list(session.query("ALTER SESSION SET USE_CACHED_RESULT = FALSE").batches)
+    return session
 
 
 def on_schema(session: GatewaySession, schema: str) -> Callable[[str], list[tuple]]:
@@ -944,6 +1146,39 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
             finally:
                 session.close()
                 client.close()
+
+
+def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
+                   queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
+                   args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
+                   cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
+                   hits_key: str) -> None:
+    """The Iceberg track again through another gateway with the Parquet
+    data block cache on (``memory`` bytes, and ``disk`` bytes of disk tier
+    when not 0): its cold pass fills the cache, warm passes read from it.
+    The first gateway stays idle. The disk tier has no key file: a random
+    key, and its directory starts empty."""
+    cached = config | {
+        "coordinator": config["coordinator"]
+        | {"name": f"{config['coordinator']['name']}-{hits_key.replace('_', '-')}"},
+        "metrics_listen": f"127.0.0.1:{free_port()}",
+        "data_cache_bytes": memory,
+    }
+    if disk:
+        cached |= {"data_disk_cache_bytes": disk,
+                   "data_disk_cache_dir": str(out / f"{hits_key}-blocks")}
+    with gateway(cached, out, f"gateway-{hits_key}.log") as address:
+        client = GatewayClient("grpc://" + address, timeout_seconds=1800)
+        session = open_session(client, database)
+        try:
+            hits = result_cache_hits(cached["metrics_listen"])
+            tracks[track] = run_track(
+                on_schema(session, lake), track, lake, queries, answers, positions,
+                args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
+            cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
+        finally:
+            session.close()
+            client.close()
 
 
 def starrocks_queries(queries: list[str]) -> list[str]:
@@ -1081,9 +1316,10 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                   f"tolerance (rel {REL_TOL:g}, abs {ABS_TOL:g}). {totals}: cold "
                   f"{track['cold_total_s']} s, warm p50 {track['warm_p50_total_s']} s, warm p50 "
                   f"geometric mean {track['warm_p50_geomean_ms']} ms.", "",
-                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms |"
+                  "| Query | Result | Attempts | Cold ms | Warm p50 ms | Warm p95 ms | "
+                  "Warm min-max ms | Peak RSS MiB | Pool / spill peak MiB |"
                   + (" Cluster scans |" if cluster else ""),
-                  "|---|---|---:|---:|---:|---:|" + ("---:|" if cluster else "")]
+                  "|---|---|---:|---:|---:|---:|---:|---|---|" + ("---:|" if cluster else "")]
         for query, entry in track["queries"].items():
             if entry["outcome"] == "match":
                 result = f"match (order {entry['order']}, values {entry['values']})"
@@ -1091,8 +1327,20 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                 result = entry["outcome"] + ": " + (entry.get("error") or entry.get("detail", ""))
             lines.append(f"| {query} | {result.replace('|', '/')} | {entry['attempts']} | "
                          f"{entry.get('cold_ms', '—')} | {entry.get('warm_p50_ms', '—')} | "
-                         f"{entry.get('warm_p95_ms', '—')} |"
+                         f"{entry.get('warm_p95_ms', '—')} | "
+                         f"{entry.get('warm_min_ms', '—')}-{entry.get('warm_max_ms', '—')} | "
+                         f"{rss_cell(entry.get('memory', {}))} | "
+                         f"{pool_cell(entry.get('memory', {}))} |"
                          + (f" {entry.get('cluster_scans', '—')} |" if cluster else ""))
+        memory = track.get("memory", {})
+        if memory.get("rss_peak_mib") or "pool_peak_mib" in memory:
+            lines += ["", f"Track peaks: resident memory {rss_cell(memory)} MiB; pool "
+                      f"reservation / spill {pool_cell(memory)} MiB; statements refused by "
+                      f"a pool {memory.get('pool_rejections', '—')}. Resident peaks are "
+                      "per query (VmHWM reset at each query's start, over its cold and warm "
+                      "attempts); pool figures are sampled every 100 ms."]
+        if any("io_cold" in e for e in track["queries"].values()):
+            lines += io_lines(track)
         if cluster:
             gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
@@ -1102,6 +1350,45 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         if name not in summary["tracks"]:
             lines += ["", f"## {name} track", "", "Not run."]
     return "\n".join(lines) + "\n"
+
+
+def rss_cell(memory: dict[str, Any]) -> str:
+    """Peak resident memory by process, e.g. ``gateway 812.3``."""
+    found = memory.get("rss_peak_mib") or {}
+    shown = [f"{name} {mib}" for name, mib in found.items() if mib is not None]
+    return ", ".join(shown) or "—"
+
+
+def pool_cell(memory: dict[str, Any]) -> str:
+    if "pool_peak_mib" not in memory:
+        return "—"
+    return f"{memory['pool_peak_mib']} / {memory['spill_peak_mib']}"
+
+
+def io_lines(track: dict[str, Any]) -> list[str]:
+    """Reads per statement on the gateway: the cold attempt, then the last
+    warm one, each as catalog loads / metadata files / manifest lists /
+    manifests / metadata cache hits / Parquet opens / footer cache hits /
+    data cache block hits / data cache block misses / footer KiB / Parquet
+    MiB."""
+    def cells(reads: dict[str, int] | None) -> str:
+        if not reads:
+            return "—"
+        counts = [str(reads.get(k, 0)) for k in IO_COLUMNS if not k.endswith("_bytes")]
+        sizes = [str(round(reads.get("footer_bytes", 0) / 1024, 1)),
+                 str(round(reads.get("parquet_bytes", 0) / 1048576, 1))]
+        return " / ".join(counts + sizes)
+    lines = ["", "Reads per statement (catalog loads / metadata files / manifest lists / "
+             "manifests / metadata cache hits / Parquet opens / footer cache hits / "
+             "data cache block hits / data cache block misses / footer KiB / "
+             "Parquet MiB):", "",
+             "| Query | Cold | Warm |", "|---|---|---|"]
+    for query, entry in track["queries"].items():
+        lines.append(f"| {query} | {cells(entry.get('io_cold'))} | "
+                     f"{cells(entry.get('io_warm'))} |")
+    lines.append(f"| Total | {cells(track.get('io_cold_total'))} | "
+                 f"{cells(track.get('io_warm_total'))} |")
+    return lines
 
 
 def comparison_lines(comparison: dict[str, Any]) -> list[str]:

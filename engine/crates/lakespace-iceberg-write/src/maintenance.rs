@@ -139,6 +139,10 @@ pub struct HealthRow {
     pub oldest_snapshot_at_ms: Option<i64>,
     pub last_optimize_at_ms: Option<i64>,
     pub recommended_action: String,
+    /// The clustering keys, and the mean clustering depth when there are
+    /// any.
+    pub cluster_by: Vec<String>,
+    pub clustering_depth: Option<f64>,
 }
 
 impl From<&TableHealth> for HealthRow {
@@ -152,6 +156,8 @@ impl From<&TableHealth> for HealthRow {
             oldest_snapshot_at_ms: h.oldest_snapshot_at_ms,
             last_optimize_at_ms: h.last_optimize_at_ms(),
             recommended_action: h.recommended_action().to_string(),
+            cluster_by: h.cluster_by.clone(),
+            clustering_depth: (!h.cluster_by.is_empty()).then_some(h.clustering_average_depth),
         }
     }
 }

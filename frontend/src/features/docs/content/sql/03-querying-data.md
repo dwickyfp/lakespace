@@ -160,6 +160,20 @@ FROM orders
 ORDER BY order_date, order_id;
 ```
 
+Snowflake's window functions work too. `RATIO_TO_REPORT` gives each row's
+share of its partition, `CONDITIONAL_TRUE_EVENT` counts the rows so far
+where a condition holds, and `INTERPOLATE_FFILL` fills a missing value
+with the one before it:
+
+```sql
+SELECT order_id, amount,
+  RATIO_TO_REPORT(amount) OVER (PARTITION BY customer_id) AS share_of_customer,
+  CONDITIONAL_TRUE_EVENT(amount > 100) OVER (ORDER BY order_id) AS large_orders_so_far,
+  INTERPOLATE_FFILL(NULLIF(status, 'new')) OVER (ORDER BY order_id) AS last_other_status
+FROM orders
+ORDER BY order_id;
+```
+
 ## Conditions
 
 ```sql
@@ -234,7 +248,33 @@ true           true         true
   example `a:qty::DOUBLE < b:qty::DOUBLE`.
 - `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`,
   `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and
-  `IS_BINARY` tell what kind of value a `VARIANT` holds.
+  `IS_BINARY` tell what kind of value a `VARIANT` holds. `AS_INTEGER`,
+  `AS_VARCHAR` and the other `AS_` functions read the value only when it is
+  of that kind, and return `NULL` otherwise.
+
+Array positions count from 0, as in Snowflake. `SPLIT_TO_TABLE` turns text
+into one row per part, numbered from 1:
+
+```sql
+SELECT ARRAY_POSITION('b', ARRAY_CONSTRUCT('a', 'b', 'c')) AS position_of_b,
+  ARRAY_EXCEPT(ARRAY_CONSTRUCT(1, 2, 2, 3), ARRAY_CONSTRUCT(2)) AS one_two_less,
+  ARRAY_GENERATE_RANGE(0, 10, 3) AS steps,
+  AS_INTEGER(PARSE_JSON('{"qty": 4}'):qty) AS qty;
+
+SELECT index, value
+FROM TABLE(SPLIT_TO_TABLE('north,south,east', ','))
+ORDER BY index;
+```
+
+```text
+position_of_b  one_two_less  steps         qty
+1              [1, 2, 3]     [0, 3, 6, 9]  4
+
+index  value
+1      north
+2      south
+3      east
+```
 
 ## Dates and times
 
@@ -251,6 +291,21 @@ FROM orders
 ORDER BY order_id;
 ```
 
+`DATE_PART` also takes `DAYOFWEEK` (Sunday is 0), `DAYOFWEEKISO` (Monday
+is 1), `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEKISO` and `EPOCH_SECOND` (seconds
+since 1970), with Snowflake's numbering:
+
+```sql
+SELECT order_id,
+  DATE_PART(DAYOFWEEK, order_date) AS weekday_number,
+  DAYNAME(order_date) AS weekday,
+  MONTHNAME(order_date) AS month_name,
+  NEXT_DAY(order_date, 'mo') AS next_monday,
+  DATE_PART(EPOCH_SECOND, order_date) AS epoch_seconds
+FROM orders
+ORDER BY order_id;
+```
+
 Use `CURRENT_DATE` and `CURRENT_TIMESTAMP` for today and now:
 
 ```sql
@@ -262,18 +317,90 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 
 | Kind | Functions |
 | --- | --- |
-| Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `REGEXP_LIKE` |
-| Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)` |
-| Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
-| Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
-| Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
-| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
+| Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `TRANSLATE`, `INSERT(s, pos, len, t)`, `EDITDISTANCE`, `SOUNDEX`, `STRTOK_TO_ARRAY`, `PARSE_URL` |
+| Patterns | `REGEXP_LIKE`, `REGEXP_SUBSTR`, `REGEXP_SUBSTR_ALL`, `REGEXP_INSTR`, `REGEXP_COUNT` |
+| Conversion | `TO_BOOLEAN('yes')`, `TO_DOUBLE('2.5')`, `TO_BINARY(text, 'HEX')`, `TO_UUID(text)`, `TO_VARIANT`, `TO_ARRAY`, `TO_OBJECT`, and `TRY_TO_BOOLEAN`, `TRY_TO_DOUBLE`, `TRY_TO_BINARY`, `TRY_TO_UUID`, which return `NULL` instead of failing |
+| Encoding | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `HEX_ENCODE`, `HEX_DECODE_STRING` and their `TRY_` forms, `MD5`, `MD5_NUMBER_LOWER64` |
+| Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)`, `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS` |
+| Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `SQUARE`, `CBRT`, `FACTORIAL`, `WIDTH_BUCKET`, `SIN`, `COS`, `ATAN2` and the other trigonometric functions, `PI()`, `CAST('42' AS INT)`, `TRY_CAST` |
+| Bits | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` on whole numbers |
+| Test data | `UNIFORM(1, 10, RANDOM())`, `NORMAL(0, 1, RANDOM())`, `ZIPF(1, 10, RANDOM())`, `RANDSTR(8, RANDOM())`; a fixed last argument gives the same value on every row |
+| Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
+| Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
+| Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `MODE`, `LISTAGG`, `ARRAY_AGG`, `ARRAY_UNIQUE_AGG`, `APPROX_TOP_K`, `CORR`, `COVAR_SAMP`, `REGR_SLOPE` and the other `REGR_` functions, `SKEW`, `KURTOSIS` |
+| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `GET_IGNORE_CASE(v, 'Name')`, `PARSE_JSON(text)`, `CHECK_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `OBJECT_PICK(v, 'a', 'b')`, `STRIP_NULL_VALUE(v)`, `IS_INTEGER(v)` and the other `IS_` checks, `AS_INTEGER(v)` and the other `AS_` reads, `FLATTEN` |
+| Arrays | `ARRAY_CONSTRUCT(1, 2)`, `ARRAY_SIZE`, `ARRAY_CONTAINS`, `ARRAY_POSITION`, `ARRAY_INSERT`, `ARRAY_REMOVE`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_GENERATE_RANGE`, `ARRAY_FLATTEN`, `ARRAYS_ZIP`, `ARRAY_MAX`, `ARRAY_MIN` and others, on arrays and on JSON arrays such as `PARSE_JSON('[1, 2]')`; positions count from 0 |
+| Vectors | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_L2_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, and the aggregates `VECTOR_SUM`, `VECTOR_AVG`, `VECTOR_MIN`, `VECTOR_MAX`, on arrays of numbers |
 
-Each function has one name. A name LakeSpace does not use is refused, and
-the message names the one to use: `NOW()` is `CURRENT_TIMESTAMP`, `NVL` and
-`IFNULL` are `COALESCE`, `GROUP_CONCAT` is `LISTAGG`, `DATEDIFF` is
-`DATE_DIFF`, `DATE_FORMAT` is `TO_VARCHAR`, `YEAR(d)` is
-`DATE_PART(YEAR, d)` and `SUBSTR` is `SUBSTRING`.
+Snowflake's names for these functions work too, so Snowflake SQL runs as
+written: `NVL` and `IFNULL`, `DATEADD`, `DATEDIFF`, `YEAR(d)` and
+`EXTRACT(MONTH FROM d)`, `TO_CHAR`, `SUBSTR`, `DECODE`, `DIV0`,
+`ADD_MONTHS`, `MONTHS_BETWEEN` and others behave as they do in Snowflake:
+
+```sql
+SELECT order_id,
+  YEAR(order_date) AS order_year,
+  DATEADD(DAY, 30, order_date) AS due_date,
+  DECODE(MONTH(order_date), 1, 'January', 'Other') AS month_label,
+  DIV0(order_id, 0) AS safe_ratio
+FROM orders
+ORDER BY order_id;
+```
+
+Snowflake's text, pattern and encoding functions take Snowflake's
+arguments:
+
+```sql
+SELECT name,
+  SOUNDEX(name) AS sounds_like,
+  EDITDISTANCE(name, 'Anna') AS edits_from_anna,
+  HEX_ENCODE(name) AS name_hex,
+  BASE64_ENCODE(name) AS name_base64,
+  INSERT(city, 1, 0, 'Kota ') AS city_label,
+  REGEXP_SUBSTR_ALL(city, '[aeiou]') AS vowels,
+  REGEXP_INSTR(city, 'a', 1, 2) AS second_a
+FROM customers
+ORDER BY customer_id;
+```
+
+`WIDTH_BUCKET` sorts values into buckets of equal width, and
+`GREATEST_IGNORE_NULLS` picks the largest value that is not missing:
+
+```sql
+SELECT order_id, amount,
+  WIDTH_BUCKET(amount, 0, 400, 4) AS amount_band,
+  GREATEST_IGNORE_NULLS(amount, NULL, 100) AS at_least_100,
+  UNIFORM(1, 6, RANDOM()) AS dice_roll
+FROM orders
+ORDER BY order_id;
+```
+
+Snowflake's conversion functions read text the way Snowflake does. A
+`TRY_` form returns `NULL` for text it cannot read:
+
+```sql
+SELECT
+  TO_BOOLEAN('yes') AS approved,
+  TRY_TO_BOOLEAN('maybe') AS unknown,
+  TO_DOUBLE('2.5e3') AS amount,
+  TRY_TO_DOUBLE('n/a') AS missing_amount,
+  TO_ARRAY('Jakarta') AS one_city,
+  TO_JSON(TO_VARIANT(42)) AS as_json;
+```
+
+`PARSE_URL` reads a web address into a JSON object, and `STRTOK_TO_ARRAY`
+splits text on any of the given characters:
+
+```sql
+SELECT
+  PARSE_URL('https://shop.example.com/orders/101?status=new'):host::VARCHAR AS host,
+  PARSE_URL('https://shop.example.com/orders/101?status=new'):parameters:status::VARCHAR AS status,
+  STRTOK_TO_ARRAY('Jakarta, Bandung;Surabaya', ',; ') AS cities;
+```
+
+A name from another database is refused, and the message names the one to
+use: `NOW()` is `CURRENT_TIMESTAMP`, `GROUP_CONCAT` is `LISTAGG` and
+`DATE_FORMAT` is `TO_VARCHAR`.
 
 ## See how a query runs
 

@@ -1,15 +1,14 @@
 """User and role administration API router.
 
-Every endpoint here is a **security-administration** surface: the service layer
-talks to StarRocks over ``_root_connect()`` (bypassing StarRocks RBAC entirely),
-so the only thing standing between a logged-in user and ``DROP ROLE``,
-``GRANT``, password resets and role membership changes is the check in this
-module. Reads that expose the full user/role inventory are gated too — the
+Every endpoint here is a **security-administration** surface: ``DROP ROLE``,
+``GRANT``, password resets and role membership changes go to the user store
+and the policy store in PostgreSQL, which check the administrator again, but
+this module's check comes first. Reads that expose the full user/role inventory are gated too — the
 frontend hides the menu, but AGENTS.md is explicit that the frontend is not a
 security boundary.
 
-Access is granted to the StarRocks administrative roles only. Users holding
-none of them get 403 from ``require_role`` before any SQL is built.
+Access is granted to the administrative roles only. Users whose active role
+is none of them get 403 from ``require_active_role`` before any SQL is built.
 """
 
 from typing import Literal
@@ -54,7 +53,7 @@ from app.modules.users.schemas import (
 router = APIRouter()
 
 # Roles permitted to administer users and roles. ACCOUNTADMIN is the LakeSpace super
-# user; the rest are the StarRocks system roles that carry user/security
+# user; the rest are the system roles that carry user/security
 # administration privileges.
 ADMIN_ROLES = ("ACCOUNTADMIN", "SECURITYADMIN", "user_admin", "security_admin")
 
@@ -93,8 +92,8 @@ def _has_engine_update(body: UserUpdate) -> bool:
 
 
 def _refusal(error: Exception) -> Exception:
-    """An ACCOUNTADMIN guard is 403. On LakeSpace a refusal of the policy
-    store keeps its own status (403, 409, 503); on StarRocks it stays 400."""
+    """An ACCOUNTADMIN guard is 403. A refusal of the policy store keeps its
+    own status (403, 409, 503)."""
     if isinstance(error, PermissionError):
         return ForbiddenSQLError(str(error))
     return error

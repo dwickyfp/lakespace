@@ -1,4 +1,4 @@
-"""Aggregate raw benchmark records into the baseline report (BENCHMARK_PROTOCOL B10, B14).
+"""Aggregate raw benchmark records into the baseline report.
 
 Percentiles are nearest-rank over raw samples of one group, never over
 already-aggregated percentiles. Each group reports its sample count, error and

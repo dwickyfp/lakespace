@@ -1,11 +1,10 @@
-# Architecture 8: Authorization (Ranger removed)
+# Architecture 8: Authorization
 
-> **Apache Ranger is gone.** It was removed with StarRocks at the W5 cutover
-> (owner decision, 7 December 2026). Authorization now comes from the LakeSpace
+> Authorization comes from the LakeSpace
 > [policy store](architecture/native-engine/POLICY_STORE.md) in PostgreSQL
-> (`lakespace_control.lakespace_meta`), enforced by the LakeSpace gateway. This
-> page keeps its old file name because other pages link to it; the operator
-> view is in [Module 29](29-ranger-access-control.md).
+> (`lakespace_control.lakespace_meta`), enforced by the LakeSpace gateway. There
+> is no Apache Ranger. This page keeps its old file name because other pages
+> link to it; the operator view is in [Module 29](29-ranger-access-control.md).
 
 > One named active role, carried in a signed identity assertion, is the only role context for every user-data path.
 
@@ -89,11 +88,6 @@ keeps its policies.
 Listings (`SHOW SCHEMAS`, `SHOW TABLES`, `information_schema` views, Flight
 SQL `GetTables`) keep only the tables the active role may read or owns.
 
-The old Ranger-era details on this page (the patched FE's
-`RangerAccessRequest.setUserRoles()`, the `information_schema` reflection
-policy, Ranger's `_any` listing rule and the `lakespace-managed/...` policies)
-no longer apply; they went with StarRocks.
-
 ## Integration Points
 
 - Auth and proxy: explicit default role and optional `lakespace_role`
@@ -115,11 +109,6 @@ no longer apply; they went with StarRocks.
   `ranger_policy_ids` column is a legacy field that new events leave empty.
 
 ## Configuration
-
-There is no Ranger configuration. The Ranger Admin URL, service name,
-control-plane credentials and managed policy prefix
-(`RANGER_MANAGED_POLICY_PREFIX`) are no longer settings in
-`backend/app/core/config.py`.
 
 The gateway reads the policy store when its configuration names it
 (`LAKESPACE_POLICY_STORE_DSN`, written into the gateway configuration by

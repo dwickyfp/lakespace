@@ -15,12 +15,15 @@
 //! natively; its default null order (`ASC NULLS LAST`, `DESC NULLS FIRST`) is
 //! LakeSpace's. The conformance tests in `tests/it/planner.rs` check the results.
 
+mod aggregates;
 pub mod ai_functions;
+mod arrays;
 mod asof;
 mod clones;
 pub mod cluster;
 pub mod connections;
 mod context;
+mod conversion;
 pub mod copy;
 mod ctas;
 mod data_policies;
@@ -48,6 +51,7 @@ pub mod maintenance;
 pub mod materialized;
 pub mod merge;
 pub mod ml_functions;
+mod numeric;
 mod object;
 mod params;
 pub mod pipes;
@@ -64,10 +68,12 @@ pub mod schedule;
 pub mod schemas;
 mod semantic_verification;
 mod semantics;
+mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
 pub mod stages;
 pub mod streams;
+mod strings;
 pub mod tasks;
 pub mod transactions;
 pub mod travel;
@@ -247,10 +253,24 @@ impl LakeSpaceSession {
         for f in variant::udfs()
             .into_iter()
             .chain(datetime::udfs())
+            .chain(strings::udfs())
+            .chain(conversion::udfs())
+            .chain(numeric::udfs())
+            .chain(arrays::udfs())
+            .chain(semistructured::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())
         {
             ctx.register_udf(f);
+        }
+        for f in aggregates::udafs()
+            .into_iter()
+            .chain(aggregates::element_wise())
+        {
+            ctx.register_udaf(f);
+        }
+        for f in aggregates::udwfs() {
+            ctx.register_udwf(f);
         }
         for name in ["greatest", "least"] {
             if let Some(f) = ctx.state().scalar_functions().get(name).cloned() {
@@ -3035,8 +3055,17 @@ impl LakeSpaceSession {
             ));
         }
         let table = self.full_name(&u.name)?;
-        let target = match &u.rename_to {
-            Some(n) => self.full_name(n)?,
+        // A one-part name stays in the table's schema, as ALTER TABLE ...
+        // RENAME TO keeps it.
+        let target = match u.rename_to.as_ref().map(|n| n.0.as_slice()) {
+            Some([sqlparser::ast::ObjectNamePart::Identifier(name)]) => {
+                datafusion::common::TableReference::full(
+                    table.catalog().unwrap_or_default().to_owned(),
+                    table.schema().unwrap_or_default().to_owned(),
+                    ddl::column_name(name),
+                )
+            }
+            Some(_) => self.full_name(u.rename_to.as_ref().expect("matched Some"))?,
             None => table.clone(),
         };
         if (target.catalog(), target.schema()) != (table.catalog(), table.schema()) {

@@ -32,6 +32,17 @@
 //! sorted file; larger groups give sorted files whose ranges may overlap).
 //! `rewrite_all` selects every file, whatever its size.
 //!
+//! **Clustering keys.** A table with clustering keys (`CLUSTER BY`,
+//! [`crate::clustering`]) is clustered by a binpack run ([`Sort::None`]):
+//! besides small, large and deleted-from files, the files that overlap
+//! another file of their partition on the keys are selected; each
+//! partition's files are grouped in order of the first key, at most twice
+//! the target file size of input per group; and each group's rows are
+//! sorted by the key (one key) or along a Hilbert curve over the keys (two
+//! to four). Clustering rewrites in the coordinator, and its files are
+//! named after the run, so files one run wrote never count as overlapping
+//! each other: a later run rewrites only what new writes overlap.
+//!
 //! By default all groups commit together, atomically. With
 //! `partial_progress`, each group commits on its own, and one group's
 //! conflict leaves the others committed. Every run is recorded in the
@@ -56,6 +67,7 @@ use iceberg::{Catalog, Error, ErrorKind, Result};
 use lakespace_iceberg::{BindOptions, LakeSpaceIcebergTableProvider, ReadSchema, StorageProfiles};
 use serde_json::json;
 
+use crate::clustering;
 use crate::exec::{LakeSpaceIcebergWriteTarget, WriteBinding};
 use crate::files;
 use crate::intent::MaintenanceRun;
@@ -241,6 +253,8 @@ pub struct CompactionReport {
     pub files_added: usize,
     pub bytes_added: u64,
     pub deletes_removed: usize,
+    /// The clustering keys the run clustered by (empty: none).
+    pub cluster_by: Vec<String>,
 }
 
 struct Thresholds {
@@ -291,6 +305,17 @@ pub(crate) fn plan_live(
 ) -> Result<Vec<Group>> {
     let th = thresholds(t, o)?;
     sort_keys(t, &o.sort)?;
+    let cluster = cluster_ids(t, o);
+    let overlapping = if cluster.is_empty() {
+        BTreeSet::new()
+    } else {
+        clustering::overlap(&live.data, &cluster).overlapping_paths
+    };
+    let max_group_bytes = if cluster.is_empty() {
+        o.max_group_bytes
+    } else {
+        o.max_group_bytes.min(th.target.saturating_mul(2).max(1))
+    };
     let scoped = scoped_deletes(&live.deletes);
     let mut by_partition: BTreeMap<(i32, String), Vec<(&LiveEntry, bool)>> = BTreeMap::new();
     for e in &live.data {
@@ -302,7 +327,12 @@ pub(crate) fn plan_live(
             .unwrap_or(0);
         let rows = e.file.record_count().max(1);
         let has_deletes = deleted > 0 && deleted as f64 / rows as f64 >= o.delete_ratio;
-        if o.rewrite_all || size < th.min || size > th.max || has_deletes {
+        if o.rewrite_all
+            || size < th.min
+            || size > th.max
+            || has_deletes
+            || overlapping.contains(path)
+        {
             by_partition
                 .entry((e.spec_id, format!("{:?}", e.file.partition())))
                 .or_default()
@@ -312,11 +342,26 @@ pub(crate) fn plan_live(
     let mut groups = Vec::new();
     for ((spec_id, partition), mut files_in) in by_partition {
         files_in.sort_by(|a, b| a.0.file.file_path().cmp(b.0.file.file_path()));
+        if !cluster.is_empty() {
+            // Neighbouring key ranges together, so each group's rewrite
+            // covers one stretch of the key space.
+            files_in.sort_by(|a, b| {
+                match (
+                    clustering::first_lower(a.0, &cluster),
+                    clustering::first_lower(b.0, &cluster),
+                ) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, _) => std::cmp::Ordering::Less,
+                    (_, None) => std::cmp::Ordering::Greater,
+                    (Some(x), Some(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
+                }
+            });
+        }
         let mut chunks: Vec<Vec<(&LiveEntry, bool)>> = vec![vec![]];
         let mut bytes = 0;
         for f in files_in {
             let size = f.0.file.file_size_in_bytes();
-            if bytes + size > o.max_group_bytes && !chunks.last().unwrap().is_empty() {
+            if bytes + size > max_group_bytes && !chunks.last().unwrap().is_empty() {
                 chunks.push(vec![]);
                 bytes = 0;
             }
@@ -327,7 +372,12 @@ pub(crate) fn plan_live(
             let bytes: u64 = chunk.iter().map(|f| f.0.file.file_size_in_bytes()).sum();
             let any_deletes = chunk.iter().any(|f| f.1);
             let oversized = chunk.iter().any(|f| f.0.file.file_size_in_bytes() > th.max);
+            let overlaps = chunk.len() > 1
+                && chunk
+                    .iter()
+                    .any(|f| overlapping.contains(f.0.file.file_path()));
             if !o.rewrite_all
+                && !overlaps
                 && chunk.len() < o.min_input_files
                 && bytes < th.target
                 && !any_deletes
@@ -356,6 +406,18 @@ pub(crate) fn plan_live(
         }
     }
     Ok(groups)
+}
+
+/// The clustering keys a run of `o` on `t` clusters by: the table's, for a
+/// binpack run; none otherwise.
+fn cluster_ids(t: &iceberg::table::Table, o: &CompactionOptions) -> Vec<i32> {
+    if o.sort != Sort::None {
+        return vec![];
+    }
+    clustering::keys(t.metadata())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
 fn now_ms() -> i64 {
@@ -424,6 +486,7 @@ pub async fn rewrite_data_files_with(
                     Sort::Keys(k) => json!(k.iter().map(|k| k.column.clone()).collect::<Vec<_>>()),
                 },
                 "rewrite_all": o.rewrite_all,
+                "cluster_by": report.cluster_by,
                 "distributed": matches!(rewriter, Rewriter::Distributed(_)),
             }),
             started_at_ms,
@@ -442,6 +505,13 @@ async fn run(
     let ident = crate::txn::parse_ident(table)?;
     let base = c.load(&ident).await?;
     report.base_snapshot_id = base.metadata().current_snapshot_id();
+    if !cluster_ids(&base, o).is_empty() {
+        report.cluster_by = clustering::keys(base.metadata())
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    }
+    let run_id = uuid::Uuid::now_v7().simple().to_string();
     let Some(base_snapshot) = report.base_snapshot_id else {
         return Ok(());
     };
@@ -462,7 +532,7 @@ async fn run(
         }
         if o.partial_progress {
             for (i, g) in report.groups.clone().iter().enumerate() {
-                match rewrite(c, table, o, rewriter, std::slice::from_ref(g)).await {
+                match rewrite(c, table, o, rewriter, std::slice::from_ref(g), &run_id).await {
                     Ok(r) => record(report, std::slice::from_ref(g), &r),
                     Err(e) => report.failed_groups.push((i, e.to_string())),
                 }
@@ -470,7 +540,7 @@ async fn run(
             Ok(())
         } else {
             let groups = report.groups.clone();
-            let r = rewrite(c, table, o, rewriter, &groups).await?;
+            let r = rewrite(c, table, o, rewriter, &groups, &run_id).await?;
             record(report, &groups, &r);
             Ok(())
         }
@@ -508,6 +578,7 @@ async fn rewrite(
     o: &CompactionOptions,
     rewriter: &Rewriter,
     groups: &[Group],
+    run_id: &str,
 ) -> Result<Rewritten> {
     let mut txn = c.begin(table, "rewrite-data-files").await?;
     let lineage = txn.base.metadata().format_version() >= FormatVersion::V3;
@@ -529,7 +600,21 @@ async fn rewrite(
             }
         }
         let keys = sort_keys(&txn.base, &o.sort)?;
+        let cluster: Vec<String> = if cluster_ids(&txn.base, o).is_empty() {
+            vec![]
+        } else {
+            clustering::keys(txn.base.metadata())
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect()
+        };
         let added = match rewriter {
+            // Clustering rewrites in the coordinator and names its files
+            // after the run.
+            _ if !cluster.is_empty() => {
+                let paths: Vec<String> = removed_data.iter().cloned().collect();
+                rewrite_clustered(c, &txn, &paths, lineage, &cluster, run_id).await?
+            }
             Rewriter::Local => {
                 let paths: Vec<String> = removed_data.iter().cloned().collect();
                 rewrite_local(c, &txn, &paths, lineage, &keys).await?
@@ -601,6 +686,58 @@ async fn rewrite_local(
     c.write_local(txn, "compact", lineage, rows).await
 }
 
+/// Rewrites `paths` ordered by clustering keys `cluster` (column names), in
+/// files named after run `run_id`.
+async fn rewrite_clustered(
+    c: &Coordinator,
+    txn: &Txn,
+    paths: &[String],
+    lineage: bool,
+    cluster: &[String],
+    run_id: &str,
+) -> Result<Vec<SpecFile>> {
+    let mut rows = Vec::new();
+    for path in paths {
+        rows.extend(files::read_live_rows(&txn.base, path).await?);
+    }
+    let rows: Vec<_> = rows.into_iter().filter(|b| b.num_rows() > 0).collect();
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let name = format!("{}{run_id}", clustering::RUN_PREFIX);
+    let batch = if let [key] = cluster {
+        sorted(txn, lineage, rows, &[SortKey::asc(key)])?
+    } else {
+        let all = conformed(txn, lineage, rows)?;
+        let columns = cluster
+            .iter()
+            .map(|k| {
+                all.column_by_name(k)
+                    .cloned()
+                    .ok_or_else(|| files::err(format!("no column '{k}' to cluster by")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let order = clustering::hilbert_order(&columns)?;
+        datafusion::arrow::compute::take_record_batch(&all, &order).map_err(files::err)?
+    };
+    c.write_local(txn, &name, lineage, vec![batch]).await
+}
+
+/// `rows` as one batch of the write schema.
+fn conformed(
+    txn: &Txn,
+    lineage: bool,
+    rows: Vec<datafusion::arrow::record_batch::RecordBatch>,
+) -> Result<datafusion::arrow::record_batch::RecordBatch> {
+    let schema = files::write_schema(txn.base.metadata().current_schema(), lineage)?;
+    let target = files::arrow_schema(&schema)?;
+    let rows = rows
+        .iter()
+        .map(|b| files::conform(b, &target))
+        .collect::<Result<Vec<_>>>()?;
+    datafusion::arrow::compute::concat_batches(&target, &rows).map_err(files::err)
+}
+
 /// `rows` as one batch of the write schema, ordered by `keys`.
 fn sorted(
     txn: &Txn,
@@ -609,15 +746,9 @@ fn sorted(
     keys: &[SortKey],
 ) -> Result<datafusion::arrow::record_batch::RecordBatch> {
     use datafusion::arrow::compute::{
-        SortColumn, SortOptions, concat_batches, lexsort_to_indices, take_record_batch,
+        SortColumn, SortOptions, lexsort_to_indices, take_record_batch,
     };
-    let schema = files::write_schema(txn.base.metadata().current_schema(), lineage)?;
-    let target = files::arrow_schema(&schema)?;
-    let rows = rows
-        .iter()
-        .map(|b| files::conform(b, &target))
-        .collect::<Result<Vec<_>>>()?;
-    let all = concat_batches(&target, &rows).map_err(files::err)?;
+    let all = conformed(txn, lineage, rows)?;
     let columns = keys
         .iter()
         .map(|k| {

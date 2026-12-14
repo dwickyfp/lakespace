@@ -1,10 +1,8 @@
 import { api } from "@/lib/api-client";
 
 /**
- * Read API for LakeSpace task orchestration (`CREATE TASK` graphs). This is a
- * different surface from `features/tasks-manager/api.ts`: that module reads
- * StarRocks' native `information_schema.tasks`, this one reads LakeSpace's
- * `CONFIG_TASK*` metadata through `/api/v1/task-orchestration`.
+ * Read API for LakeSpace task orchestration (`CREATE TASK` graphs): it reads
+ * LakeSpace's `CONFIG_TASK*` metadata through `/api/v1/task-orchestration`.
  *
  * The backend enforces ownership for reads and manual runs. A
  * graph or run the caller may not see answers `404`, which callers must render
@@ -185,7 +183,7 @@ export interface NodeRunResponse {
   attempt: number;
   state: TaskRunState;
   delegated: boolean;
-  starrocks_query_id: string | null;
+  engine_query_id: string | null;
   error_message: string | null;
   /** What a script or Python node reported (printed output, statement summary). */
   output?: string | null;

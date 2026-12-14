@@ -5,7 +5,7 @@ What: on LakeSpace a stream is the gateway's object, named
 a task after one) may still wait for one: ``WHEN STREAM s HAS DATA``. This
 module answers the three questions the scheduler asks about such a stream
 from the gateway's own ``SHOW STREAMS``, never from the app's stream registry,
-which only knows streams captured from StarRocks:
+which only knows streams captured on the retired engine:
 
 * ``bind``: at ``CREATE TASK``, in the creator's own gateway session, the
   stream exists and the creator's role may read it. The task is bound to that
@@ -38,7 +38,7 @@ from app.modules.streams.schemas import StreamError
 #: name ``SHOW STREAMS`` lists.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: A task whose ``WHEN`` is bound to something other than a gateway stream
-#: (one created against the retired StarRocks stream registry).
+#: (one created against the retired engine's stream registry).
 NOT_A_LAKESPACE_STREAM = (
     "the task's WHEN names a stream from before LakeSpace streams; create the task again"
 )

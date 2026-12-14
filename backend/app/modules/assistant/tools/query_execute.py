@@ -4,8 +4,8 @@ Non-negotiable properties (spec §5, §7):
 
 * **Delegate-first.** The tool runs on the *requesting user's* connection —
   ``username`` / ``encrypted_password`` / ``active_role`` / ``session_id`` from
-  the authenticated request — so StarRocks RBAC is the authorization source of
-  truth. There is no service-identity fallback.
+  the authenticated request — so the engine, governing that caller, is the
+  authorization source of truth. There is no service-identity fallback.
 * **In-process.** It calls ``query_service.execute_statements`` directly. It
   never imports ``asyncmy`` or ``app.core.database``, never opens a socket, and
   never calls ``POST /api/v1/query/execute``.
@@ -55,14 +55,8 @@ ASSISTANT_MAX_PREVIEW_CHARS = 4000
 #: dominate the preview. Truncated cells are marked.
 ASSISTANT_MAX_CELL_CHARS = 500
 
-#: The engine's privilege-denied error numbers. 5203 is "Access denied"; the
-#: neighbouring 52xx family is StarRocks' authorization range. A privilege
-#: error terminates the tool for that statement — no retry with elevated
-#: credentials (spec §5.3).
-_PRIVILEGE_ERROR_CODES = (5203,)
-
-#: MySQLError carries ``args[0]`` as the numeric code; StarRocks' own messages
-#: also embed ``(5203)`` in text. Both forms are checked.
+#: Words of the gateway's privilege refusals. A privilege error terminates the
+#: tool for that statement — no retry with elevated credentials (spec §5.3).
 _ENGINE_DENIED_MARKERS = ("access denied", "denied", "permission")
 
 _TOOL_PARAMETERS = {
@@ -85,24 +79,9 @@ _TOOL_PARAMETERS = {
 }
 
 
-_STARROCKS_DESCRIPTION = (
-    "Run one read-only StarRocks SELECT/SHOW/DESCRIBE/EXPLAIN on the user's "
-    "connection for explicit SQL, schema inspection, or data outside a semantic "
-    "model. Do not use for governed metrics defined by semantic_query. "
-    "To list SQL views, SELECT TABLE_NAME FROM information_schema.views with "
-    "TABLE_SCHEMA filtered to the requested database; SHOW VIEWS is unsupported. "
-    "Use SHOW CREATE VIEW db.view_name to inspect a view definition. "
-    "Queries run as the active role the user picked in LakeSpace. "
-    "USE ROLE or SET ROLE switches the session to one granted role after approval. "
-    "When access is denied and another of the user's assigned_roles may allow "
-    "it, offer that switch, run it alone, then retry; never a role outside "
-    "assigned_roles, and say which role is active now. "
-    "Destructive and DDL statements are refused."
-)
-
-#: The same guidance on the LakeSpace engine, whose discovery is ``SHOW`` and
-#: ``DESCRIBE`` and whose ``information_schema`` columns are lowercase
-#: (grammar/ddl.md §7). The StarRocks spelling would fail there.
+#: The model's guidance for the LakeSpace engine, whose discovery is ``SHOW``
+#: and ``DESCRIBE`` and whose ``information_schema`` columns are lowercase
+#: (grammar/ddl.md §7).
 _LAKESPACE_DESCRIPTION = (
     "Run one read-only LakeSpace SELECT, SHOW, DESCRIBE or EXPLAIN on the user's "
     "own session for explicit SQL, schema inspection, or data outside a semantic "
@@ -330,9 +309,9 @@ class QueryExecuteTool:
 
         if failed is not None:
             # One redacted value feeds both sinks. The engine message can echo
-            # the executed statement, which for an ``@stage`` query carries the
-            # injected credentials, so it is redacted at the source — the audit
-            # row and the SSE frame both read this variable and cannot drift.
+            # the statement and its literals, so it is redacted at the source —
+            # the audit row and the SSE frame both read this variable and
+            # cannot drift.
             # Classification reads the raw message: redaction is value-only and
             # must not be able to flip ``_is_privilege_error`` (spec §5.3).
             privileged = _is_privilege_error(failed)
@@ -658,8 +637,9 @@ def _safe_redact(sql: str) -> str:
 def _engine_error_text(error: Exception) -> str:
     """A short, value-free error message.
 
-    The exception type plus, when present, the engine's numeric code. The raw
-    message is not forwarded: it can echo the statement.
+    The exception type plus, when present, its numeric code (an ``OSError``
+    number, for example). The raw message is not forwarded: it can echo the
+    statement.
     """
     code = error.args[0] if error.args and isinstance(error.args[0], int) else None
     if code is not None:
@@ -669,7 +649,7 @@ def _engine_error_text(error: Exception) -> str:
 
 def _is_privilege_error(message: str) -> bool:
     lowered = message.lower()
-    return "5203" in lowered or any(marker in lowered for marker in _ENGINE_DENIED_MARKERS)
+    return any(marker in lowered for marker in _ENGINE_DENIED_MARKERS)
 
 
 #: Process-wide instance, registered by ``app.modules.assistant.registry``.

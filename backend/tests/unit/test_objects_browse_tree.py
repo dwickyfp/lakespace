@@ -6,10 +6,6 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from app.modules.objects import repository as repo_module
-from app.modules.objects.repository import ObjectRepository
-from tests.unit.single_engine import starrocks_path
-
 # ── On the gateway engine ─────────────────────────────────────
 
 
@@ -84,32 +80,11 @@ async def test_on_the_gateway_another_role_is_refused_not_switched(monkeypatch):
 async def test_on_the_gateway_an_unreachable_listing_is_an_error_not_an_empty_tree(
     monkeypatch,
 ):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.objects.service import ObjectService
 
     _on_gateway(monkeypatch, _Caller([], unreachable=True))
-    with pytest.raises(StarRocksError) as failed:
+    with pytest.raises(EngineQueryError) as failed:
         await ObjectService().browse_tree(username="alice", encrypted_password="", user=USER)
     assert failed.value.status_code == 503
 
-
-@starrocks_path
-async def test_on_the_gateway_starrocks_metadata_statements_are_never_sent(monkeypatch):
-    from app.core.exceptions import LakeSpaceException
-
-    class IdentityEngine:
-        signs_in_by_identity = True
-
-        def connect_as_caller(self, *args, **kwargs):
-            raise AssertionError("no session is opened")
-
-    monkeypatch.setattr(repo_module, "current_engine", lambda: IdentityEngine(), raising=False)
-    repo = ObjectRepository()
-    with pytest.raises(LakeSpaceException) as refused:
-        await repo.list_databases(username="alice", encrypted_password="")
-    assert refused.value.status_code == 501
-    with pytest.raises(LakeSpaceException):
-        await repo.list_table_types("sales", username="alice", encrypted_password="")
-    for detail in (repo.get_table_detail, repo.get_view_detail):
-        with pytest.raises(LakeSpaceException):  # not read as a missing object
-            await detail("sales", "orders", username="alice", encrypted_password="")

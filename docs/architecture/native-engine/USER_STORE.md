@@ -1,10 +1,8 @@
 # LakeSpace user store (ADR-003 D3.1, D3.2)
 
-Status: active on the LakeSpace engine. With `LAKESPACE_ENGINE=lakespace`, HTTP sign-in,
-role switch and password change go through this store and the gateway
-confirms each identity by assertion (see [Product sign-in](#product-sign-in)).
-StarRocks, the default engine until the W5 cutover, still authenticates users
-on its own path.
+Status: active. HTTP sign-in, the MySQL proxy sign-in, role switch and
+password change go through this store, and the gateway confirms each identity
+by assertion (see [Product sign-in](#product-sign-in)).
 
 ## What it holds
 
@@ -23,8 +21,6 @@ the user `root` are refused. At commit, a user's default role must be one of
 their roles (a deferred constraint trigger).
 
 A user without a password cannot sign in until an administrator sets one.
-That is the state for users carried over from StarRocks, whose password hashes
-cannot be reused (D3.6).
 
 ## Password hashing
 
@@ -149,8 +145,7 @@ change their password, before anything is signed.
   default role as the active role and security context version 1, and **no
   password** (D3.3): every engine session is opened by identity assertion.
   `app.core.security.session_password` is what every caller path opens with;
-  it answers the empty string for such a session on the gateway engine and
-  refuses one on StarRocks, where a session without its password is expired.
+  it answers the empty string for such a session.
 - Before the token is issued, the app opens one gateway session for that
   identity. The gateway checks the assertion and its own role grant. A
   refusal is a 401, a gateway outage a 503, and either removes the new
@@ -164,11 +159,11 @@ change their password, before anything is signed.
 - **Role lists** (the role picker's choices and role completions) are the
   user's stored roles, read as the signed-in user, who may read only their own
   row. A request without that user bound as its actor is refused, never
-  answered from another identity. StarRocks is not asked.
+  answered from another identity.
 - **Password change** and first-login setup call `change_own_password` as
   the signed-in user, which checks the current password and ends a forced
-  change in the same transaction. StarRocks is never asked. Setup therefore
-  takes `current_password` on the gateway engine; sign-in there never answers
+  change in the same transaction. Setup therefore
+  takes `current_password`; sign-in never answers
   `SETUP_REQUIRED`, only `PASSWORD_CHANGE_REQUIRED`, whose form sends it.
 
 `backend/tests/unit/test_lakespace_sign_in.py` covers each refusal, and
@@ -180,8 +175,8 @@ change, a role switch, the role list and a governed query against the store on P
 
 `backend/app/proxy/engine_login.py`. The proxy verifies the password with
 the same `LakeSpaceSignIn`, so lockout, audit and timing match the web
-sign-in. The StarRocks challenge relay is removed; a client always signs in
-here, and a role is activated only on its gateway session.
+sign-in. A client always signs in here, and a role is activated only on its
+gateway session.
 
 - The proxy accepts TLS connections only. Its certificate chain and key come
   from `PROXY_TLS_CERT_FILE` and `PROXY_TLS_KEY_FILE`; it does not start on
@@ -290,13 +285,6 @@ python -m app.modules.auth.first_admin --user NAME --password-out FILE
 `backend/tests/unit/test_first_admin.py` and
 `backend/tests/integration/test_metadata_first_admin.py` (PG17, CI's
 metadata job) cover it.
-
-## Importing StarRocks users
-
-Removed (owner decision, 7 December 2026): LakeSpace starts fresh and sends
-no query to StarRocks, so the StarRocks user import (W5 plan R5,
-`starrocks_import`) and its tests are deleted. The first administrator comes
-from `first_admin` above; every other user is created in Access.
 
 ## Audit
 

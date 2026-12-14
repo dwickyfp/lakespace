@@ -49,7 +49,7 @@ on the gateway, as the rest of the backend does.
 
 | Statement | Behaviour |
 |---|---|
-| `SELECT * FROM @stage.file.csv` | Rewritten to `FILES()` with injected credentials, then executed |
+| `SELECT * FROM @stage/file.csv` | Sent to the gateway as written; the gateway authorizes the stage and reads its files |
 | `SELECT ...` / DDL / DML | Executed through `QueryService`, unmodified |
 | `UPDATE` / `DELETE` / `TRUNCATE` / `DROP` | Executed directly: a MySQL client has no confirmation exchange, so the statement it sends is the explicit request. The guard, engine authorization and audit still apply |
 | `SHOW DATABASES` | Executed, then the legacy system database, `information_schema`, `sys`, `_statistics_` are filtered out |
@@ -57,20 +57,20 @@ on the gateway, as the rest of the backend does.
 | `USE 'catalog'` / `SET CATALOG <name>` | Executed; the previously selected database is no longer re-selected |
 | `SET [SESSION] TRANSACTION ...` | Forwarded; the engine accepts it as a no-op |
 | `BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` | Forwarded to the client's engine session; see [Transactions](#transactions) |
-| `SET autocommit = 0` | Forwarded. StarRocks accepts it and keeps committing each statement, as it does on a direct connection |
+| `SET autocommit = 0` | Forwarded; the engine answers for it |
 | `SET NAMES utf8mb4 [COLLATE utf8mb4_*]` | Acknowledged; the proxy always speaks UTF-8. Other character sets are refused |
-| `SET sql_dialect = <not StarRocks>` | Refused with 1235: LakeSpace parses StarRocks SQL only |
 | `KILL [QUERY] <id>` | Forwarded. The handshake announces the engine's connection id, so `CONNECTION_ID()` and the id the mysql CLI kills on Ctrl+C name the session that runs this client's statements |
 | `SET @var = value` | Tracked in the proxy's session; later `@var` references are substituted before the statement reaches the engine. Never sent to the engine as a `SET` |
-| `SET ROLE <role>` | Tracked in the proxy's session and applied to each subsequent query. Refused inside a transaction, as StarRocks does |
+| `SET ROLE <role>` | Tracked in the proxy's session and applied to each subsequent query. Refused inside a transaction |
 | `PREPARE` / `EXECUTE ... USING` / `DEALLOCATE PREPARE` | Kept in the proxy's session; `EXECUTE` binds the values as literals and runs the statement through the same path as a typed one |
 | `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` | Binary prepared-statement protocol; see [Prepared statements](#prepared-statements) |
 | `COM_FIELD_LIST` | Answered from `SHOW COLUMNS`, for clients that still list columns this way |
 | `DROP ROLE ACCOUNTADMIN` / `REVOKE ... ACCOUNTADMIN` | Refused by the guard in `QueryService` |
 
 Every statement goes through `QueryService.execute_statements`, so the
-`@stage` → `FILES()` translation, credential injection, the ACCOUNTADMIN guard
-and the audit write are the *same code* the HTTP API uses. The proxy adds
+ACCOUNTADMIN and egress guard, the gateway's analysis and execution on the
+caller's session (`native.run_statement`) and the audit write are the *same
+code* the HTTP API uses. The proxy adds
 transport, session tracking and nothing else.
 
 ### Transactions
@@ -78,11 +78,9 @@ transport, session tracking and nothing else.
 `BEGIN`, `START TRANSACTION`, `COMMIT` and `ROLLBACK` run on the client's own
 engine session. Between `BEGIN` and `COMMIT`/`ROLLBACK` the proxy sends every
 statement on that same session and does not re-select the role or database
-before it, because StarRocks refuses `SET ROLE` inside a transaction. A
-`SET ROLE` sent by the client in that window is refused for the same reason;
-`USE` still works. StarRocks decides what a transaction may contain (it
-supports `INSERT` into its own tables, for example), and its errors reach the
-client unchanged. A failed `BEGIN` leaves the session outside a transaction.
+before it. A `SET ROLE` sent by the client in that window is refused; `USE`
+still works. The engine decides what a transaction may contain, and its errors
+reach the client unchanged. A failed `BEGIN` leaves the session outside a transaction.
 
 ### Prepared statements
 
@@ -97,9 +95,6 @@ connection and are dropped with `COM_STMT_CLOSE` or when the connection ends.
 Cursor fetch (`COM_STMT_FETCH`) is not offered: results are sent in full, which
 is what drivers do when they do not request a cursor.
 
-The engine's own prepared protocol is not used because StarRocks 4.1.4 rejects
-`INSERT` and unsigned parameter types through it.
-
 A prepared read announces its result columns at prepare time, as MySQL does:
 the statement is described through the governed path as
 `SELECT * FROM (…) LIMIT 0` (a `SHOW`/`DESCRIBE` is run to learn its columns),
@@ -110,8 +105,7 @@ with the engine's error. Clients that bind results at prepare time (DuckDB's
 ### Notebook connections
 
 A LakeSpace Notebook's DuckDB logs in with a notebook data token
-(`access_control/data_tokens.py`) from `NOTEBOOK_SANDBOX_NETWORKS` only: on
-StarRocks as a `mysql_native_password` response, on the gateway engine as the
+(`access_control/data_tokens.py`) from `NOTEBOOK_SANDBOX_NETWORKS` only, as the
 password of the TLS login (`engine_login.open_token_session`). Every
 statement on that connection must be read-only (MySQL error 1792 otherwise,
 audited), and `START TRANSACTION READ ONLY` is answered by the proxy. The
@@ -157,30 +151,21 @@ into the middle of a live token (`SELECT @x$abc` → `SELECT 'V'$abc`) and make
 the stored variable unreadable. `$` is common in client-side names such as
 `@col$sum`, so this is a real shape rather than a curiosity.
 
-The last rule is decided by the *same* classifier the dialect engine uses
-(`parser._classify_at_token`), not by the presence of a dot. A name that is both
-a session variable and a stage is ambiguous, and the stage wins: substituting
-the variable would rewrite `SELECT * FROM @stage1` into `SELECT * FROM 'CSV_FILE'`
-and lose the stage, while leaving it lets the client's stage resolve. An earlier
-revision read the stored value first and only checked for a dot afterwards, so
-`SET @stage1 = 1; SELECT * FROM @stage1` substituted — the defect fixed here.
+A name that is both a session variable and a stage the statement reads is
+ambiguous, and the stage wins: substituting the variable would rewrite
+`SELECT * FROM @stage1` into `SELECT * FROM 'CSV_FILE'` and lose the stage.
 
-### Stage or variable: context decides
+### Stage or variable: the gateway decides
 
-`@x` and `@stage1` are spelled the same way, so the dialect engine classifies
-each `@name` by **position**, not by the presence of a dot:
-
-* a stage is introduced by `FROM`, `JOIN`, `INTO` or `LIST`, or is written with
-  a dotted path or a trailing `/` — `SELECT * FROM @stage1`,
-  `LIST FILES @stage1`, `@stage1/`, `@stage1.data.csv`;
-* a variable is an expression operand — after an operator, comma or opening
-  paren — so `SELECT @x`, `1 + @n` and `SET @my_stage = 1` are all variables,
-  including when the name happens to match a stage.
-
-Getting this wrong in either direction is a silent failure: reading `@x` as a
-stage breaks `SET @x; SELECT @x`, and reading `@stage1` as a variable sends
-`SELECT * FROM @stage1` to the engine untouched. Comments are skipped when the
-classification happens, because the engine skips them too.
+`@x` and `@stage1` are spelled the same way. When a statement names a stored
+variable after an `@`, the proxy asks the client's gateway session to analyse
+it without binding (`gateway_stage_names` in `session.py`); a name the gateway
+reads as a stage stays a stage, and every other stored variable is substituted.
+A statement the gateway cannot analyse names no stage. LakeSpace SQL has no
+`@name` in an expression, so a statement that uses a variable and reads a
+stage of the same name fails at execution rather than reading the wrong data.
+Literals and comments are skipped when variables are substituted, because the
+engine skips them too.
 
 ## Authentication
 
@@ -191,18 +176,19 @@ as the web sign-in, so lockout, audit and timing match
 `caching_sha2_password` with full authentication; a client that does not
 upgrade is refused before it sends a credential. A notebook or task sandbox
 may sign in with a data token instead of a password. The signed-in client
-gets its own gateway session with one active role. There is no StarRocks
-relay and no other way in.
+gets its own gateway session with one active role. There is no other way
+in.
 
 ## Security notes
 
 * **TLS.** Every connection is TLS; the certificate and key come from
   `PROXY_TLS_CERT_FILE` and `PROXY_TLS_KEY_FILE`, and the proxy does not start
   without them.
-* **Credentials never leave the process.** Storage credentials are injected into
-  `FILES()` for the engine and redacted everywhere else: the audit row, the
-  result set, and engine error messages are all run through
-  `redact_sql_credentials` before they reach the client.
+* **Credentials never leave the process.** The gateway issues a stage's storage
+  key itself and never puts it in SQL, plans or results. A secret the client
+  typed is redacted everywhere it could leave: the audit row, the result set,
+  and engine error messages are all run through `redact_sql_credentials`
+  before they reach the client.
 * **No password is stored, logged or transmitted by LakeSpace.** See the
   authentication section above.
 
@@ -230,7 +216,7 @@ relay and no other way in.
 * **Sequential per connection.** MySQL's text protocol carries one in-flight
   command per connection; concurrency comes from more connections, bounded by
   `PROXY_MAX_CONNECTIONS`.
-* **No connection pooling to StarRocks.** Each client connection holds one
+* **No connection pooling to the engine.** Each client connection holds one
   upstream session. Full pooling and richer session tracking are separate
   roadmap items.
 * **`SET @@global.x` is refused** rather than accepted and ignored — a client
@@ -245,7 +231,7 @@ relay and no other way in.
   `USE`, `SET CATALOG`, `SET ROLE` and user variables inside a script apply to
   the statements after them.
 * **Errors keep the engine's number.** An engine failure reaches the client
-  with StarRocks' own code (for example 5502 for an unknown table); proxy and
+  with the engine's own MySQL error number when it has one; proxy and
   LakeSpace refusals use 1064, or 1235 for unsupported features.
 * **Result sets stream.** Rows are read from the engine and written to the
   client in batches of 1000, so memory stays bounded whatever the result size.
@@ -254,7 +240,7 @@ relay and no other way in.
   name `@stage/...`, not the bucket path, and the storage endpoint is replaced
   by `<storage endpoint>`.
 * **An unset user variable is passed through, not rejected.** `SELECT @never_set`
-  reaches the engine and returns `NULL`, which is what StarRocks itself does.
+  reaches the engine and returns `NULL`, which is what MySQL itself does.
 
 ## Tests
 

@@ -2,7 +2,7 @@
 
 > Reference for every SQL surface LakeSpace exposes: the LakeSpace dialect as the engine runs it, stages, the ML/AI statements, LakeSpace's metadata, the execution API, and the guardrails that constrain all of it.
 
-Engine: **the LakeSpace engine** (Rust). The dialect is [ADR-002](../architecture/native-engine/ADR-002-lakespace-sql-dialect.md), parsed and planned by the `lakespace-sql` crate and executed by the gateway (Flight SQL). StarRocks and Ranger were removed in the W5 cutover (7 December 2026).
+Engine: **the LakeSpace engine** (Rust). The dialect is [ADR-002](../architecture/native-engine/ADR-002-lakespace-sql-dialect.md), parsed and planned by the `lakespace-sql` crate and executed by the gateway (Flight SQL).
 Backend: FastAPI + Python (`backend/`).
 
 ---
@@ -34,10 +34,8 @@ The normative grammar is [docs/architecture/native-engine/grammar/](../architect
 | 07 | [07-query-execution-api.md](07-query-execution-api.md) | `POST /api/v1/query/execute`, `/explain`, `/history`, the request/response contract, the MySQL proxy. |
 | 09 | [09-guardrails-invariants.md](09-guardrails-invariants.md) | Refusals before a statement runs, destructive confirmation, credential redaction, and the invariants every document must respect. |
 | 11 | [11-query-catalog.md](11-query-catalog.md) | Catalog of statement classes and who handles them (Indonesian). |
-| 12 | [12-functional-test-matrix.md](12-functional-test-matrix.md) | The StarRocks-era functional matrix and its status on the LakeSpace engine. |
+| 12 | [12-functional-test-matrix.md](12-functional-test-matrix.md) | The functional SQL suite over the MySQL proxy and its porting status. |
 | 13 | [13-lakespace-streams.md](13-lakespace-streams.md) | Streams: change tracking, reading and consuming, task conditions. |
-
-Documents `08` (plain StarRocks SQL) and `10` (StarRocks reference comparison) were removed with the StarRocks engine.
 
 ---
 
@@ -83,7 +81,7 @@ The gateway enforces roles, privileges, row access and masking policies from the
 
 All of these are part of the LakeSpace dialect and parsed by the gateway. `CREATE MODEL` is trained by the app after the gateway's analysis; `PREDICT`, `FORECAST` and the `AI_*` functions run on the gateway, which asks the app's internal ML and AI services under the caller's identity.
 
-The StarRocks-era forms `CREATE ML_MODEL`, `ML_PREDICT(...)`, `ML_FORECAST(...)`, `FILES(...)`, `ai_query()` and Routine Load are not LakeSpace SQL and are refused.
+The older forms `CREATE ML_MODEL`, `ML_PREDICT(...)`, `ML_FORECAST(...)`, `FILES(...)`, `ai_query()` and Routine Load are not LakeSpace SQL and are refused.
 
 ### Execution surfaces
 

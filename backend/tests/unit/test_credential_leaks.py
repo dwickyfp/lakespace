@@ -1,7 +1,7 @@
 """Regression tests for hardcoded credential leaks.
 
 Invariant under test (AGENTS.md): credentials come from ``lakespace.yaml`` / env and
-never appear as literals in code, FILES() injection, or API responses.
+never appear as literals in code or API responses.
 """
 
 import inspect
@@ -32,63 +32,6 @@ def test_no_hardcoded_credential_literals_in_source(module_name, literal):
     module = __import__(module_name, fromlist=["__file__"])
     source = inspect.getsource(module)
     assert literal not in source, f"{literal!r} hardcoded in {module_name}"
-
-
-class TestCredentialParamsFromConfig:
-    """get_credential_params must read lakespace.yaml, not a constant."""
-
-    def test_credentials_come_from_config(self, monkeypatch):
-        monkeypatch.setattr(
-            injector,
-            "resolve_storage_credentials",
-            lambda storage_connection=None: ("cfg-access", "cfg-secret"),
-        )
-        params = injector.get_credential_params("s3")
-        assert params["aws.s3.access_key"] == "cfg-access"
-        assert params["aws.s3.secret_key"] == "cfg-secret"
-
-    def test_params_never_contain_the_old_defaults(self, monkeypatch):
-        monkeypatch.setattr(
-            injector,
-            "resolve_storage_credentials",
-            lambda storage_connection=None: ("cfg-access", "cfg-secret"),
-        )
-        params = injector.get_credential_params("s3")
-        assert "minioadmin" not in str(params.values())
-        assert "miniopassword" not in str(params.values())
-
-    def test_unconfigured_storage_returns_no_credentials(self, monkeypatch):
-        """Fail closed: no config means no credential params, not a default."""
-        monkeypatch.setattr(
-            injector,
-            "resolve_storage_credentials",
-            lambda storage_connection=None: ("", ""),
-        )
-        assert injector.get_credential_params("s3") == {}
-
-    def test_injection_skipped_when_no_credentials_configured(self, monkeypatch):
-        monkeypatch.setattr(
-            injector,
-            "resolve_storage_credentials",
-            lambda storage_connection=None: ("", ""),
-        )
-        sql = "SELECT * FROM FILES('path'='s3://b/k', 'format'='csv')"
-        assert injector.inject_credentials_into_files(sql) == sql
-
-    def test_unsupported_storage_type_has_no_credentials(self):
-        assert injector.get_credential_params("azure") == {}
-        assert injector.get_credential_params("gcs") == {}
-
-    def test_named_connection_is_forwarded(self, monkeypatch):
-        seen = {}
-
-        def fake_resolve(storage_connection=None):
-            seen["name"] = storage_connection
-            return ("a", "b")
-
-        monkeypatch.setattr(injector, "resolve_storage_credentials", fake_resolve)
-        injector.get_credential_params("s3", storage_connection="backup")
-        assert seen["name"] == "backup"
 
 
 class TestResolveStorageCredentials:
@@ -122,16 +65,6 @@ class TestReferencedSecretGoesThroughTheSameRedaction:
 
     SENTINEL_ACCESS = "AKIA_SECRET_REF_SENTINEL"
     SENTINEL_SECRET = "SECRET_REF_SENTINEL_VALUE"
-
-    def test_resolved_credentials_reach_get_credential_params_unchanged(self, monkeypatch):
-        monkeypatch.setattr(
-            injector,
-            "resolve_storage_credentials",
-            lambda storage_connection=None: (self.SENTINEL_ACCESS, self.SENTINEL_SECRET),
-        )
-        params = injector.get_credential_params("s3")
-        assert params["aws.s3.access_key"] == self.SENTINEL_ACCESS
-        assert params["aws.s3.secret_key"] == self.SENTINEL_SECRET
 
     def test_injected_sql_carrying_a_referenced_secret_is_redactable(self):
         from app.common.sql_guard import redact_sql_credentials
@@ -237,3 +170,26 @@ class TestProviderResponseNeverCarriesPlaintextKey:
         has_key, hint = _key_projection(encrypt("abc"))
         masked = ai_service._provider({"id": "p1", "has_api_key": has_key, "api_key_masked": hint})
         assert "abc" not in str(masked)
+
+
+def test_must_change_password_is_a_setting_not_a_credential():
+    """`ALTER USER ... SET MUST_CHANGE_PASSWORD = TRUE` is echoed as written.
+
+    The key ends like a credential but takes a boolean; treating it as one made
+    the redactor refuse the statement and the API answer 500.
+    """
+    from app.common.sql_guard import is_credential_property, redact_sql_credentials
+
+    for sql in (
+        "ALTER USER qa_u SET MUST_CHANGE_PASSWORD = TRUE",
+        "alter user qa_u set must_change_password = false, DISABLED = TRUE",
+    ):
+        assert redact_sql_credentials(sql) == sql
+    assert not is_credential_property("MUST_CHANGE_PASSWORD")
+    assert not is_credential_property("must.change.password")
+    # A longer key that only contains the name is still a credential.
+    assert is_credential_property("user_must_change_password")
+    assert (
+        redact_sql_credentials("f(user_must_change_password='s3cret', password='hunter2')")
+        == "f(user_must_change_password='***', password='***')"
+    )

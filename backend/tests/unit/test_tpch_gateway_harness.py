@@ -208,11 +208,13 @@ class Session:
 
     def __init__(self, faults: dict[tuple[str, int, int], str]) -> None:
         self.faults, self.schema, self.calls = faults, "", {}
+        self.statements: list[str] = []
 
     def query(self, sql: str) -> Result:
         if sql.startswith("USE SCHEMA "):
             self.schema = sql.split()[-1]
-        if sql.startswith(("USE ", "CREATE ", "DROP ")):
+        if sql.startswith(("USE ", "CREATE ", "DROP ", "ALTER SESSION ")):
+            self.statements.append(sql)
             return Result([], 0)
         if sql.startswith("SELECT count(*)"):
             return Result([(TABLES_COUNTS[sql.split(".")[-1]],)], 1)
@@ -300,6 +302,15 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
     monkeypatch.setattr(tpch, "iceberg_config", lambda values: {
         "engine_db": "x", "uri": "u", "warehouse": "w", "credential": "id:secret"})
     monkeypatch.setattr(tpch, "result_cache_hits", lambda metrics: 0)
+    # Each read of the scan counters finds one more catalog load and manifest.
+    reads = {"catalog_loads": 0, "manifest_reads": 0, "footer_bytes": 0}
+
+    def fake_scan_io(metrics: str) -> dict[str, int]:
+        for kind in reads:
+            reads[kind] += 1 if kind != "footer_bytes" else 2048
+        return dict(reads)
+
+    monkeypatch.setattr(tpch, "scan_io", fake_scan_io)
     monkeypatch.setattr(tpch, "ballista", fake_ballista)
     monkeypatch.setattr(tpch, "starrocks", fake_starrocks)
     monkeypatch.setattr(tpch, "generate", lambda duckdb, scale, directory: (
@@ -310,6 +321,9 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
     monkeypatch.setattr(sys, "argv", ["tpch", "--warm", "5", "--out", str(tmp_path / "out"),
                                       *extra])
     code = tpch.main()
+    if gateway_starts:
+        # Warm passes run every query: kept results are turned off.
+        assert session.statements[0] == "ALTER SESSION SET USE_CACHED_RESULT = FALSE"
     out = tmp_path / "out"
     assert (out / "report.md").is_file() and (out / "raw_results.jsonl").is_file()
     return code, json.loads((out / "summary.json").read_text())
@@ -320,7 +334,21 @@ def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     assert code == 0 and summary["status"] == "pass"
     assert summary["tracks"]["iceberg"]["totals"] == "complete"
     raw = (tmp_path / "out" / "raw_results.jsonl").read_text().splitlines()
-    assert len(raw) == 2 * 22 * 6
+    # iceberg and parquet, then iceberg again with the data block cache on
+    # (512 MiB, then 64 MiB without and with its disk tier).
+    assert len(raw) == 5 * 22 * 6
+    for track in ("iceberg_data_cache", "iceberg_small_cache", "iceberg_data_disk"):
+        assert summary["tracks"][track]["totals"] == "complete"
+    # The gateway's reads per statement: cold and last warm attempt per query.
+    iceberg = summary["tracks"]["iceberg"]
+    assert iceberg["queries"]["Q1"]["io_cold"] == {"catalog_loads": 1, "manifest_reads": 1,
+                                                    "footer_bytes": 2048}
+    assert iceberg["io_warm_total"]["catalog_loads"] == 22
+    assert "io_cold" not in summary["tracks"]["parquet"]["queries"]["Q1"]
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "Reads per statement" in report
+    assert ("| Q1 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 / 2.0 / 0.0 "
+            "| 1 / 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 / 2.0 / 0.0 |") in report
 
 
 @pytest.mark.parametrize(("faults", "failure"), [
@@ -349,16 +377,22 @@ def test_main_runs_ballista_and_starrocks_after_the_gateway(tmp_path, monkeypatc
     code, summary = run_main(tmp_path, monkeypatch, {}, extra=(
         "--ballista", "2", "--starrocks-image", "starrocks/allin1-ubuntu@sha256:0"))
     assert code == 0, summary["failures"]
-    assert set(summary["tracks"]) == {"iceberg", "parquet", "iceberg_ballista",
-                                      "starrocks_iceberg", "starrocks_native"}
+    assert set(summary["tracks"]) == {"iceberg", "parquet", "iceberg_data_cache",
+                                      "iceberg_small_cache", "iceberg_data_disk",
+                                      "iceberg_ballista", "starrocks_iceberg",
+                                      "starrocks_native"}
     ballista = summary["tracks"]["iceberg_ballista"]["queries"]
     assert all(q["cluster_scans"] == 0 for q in ballista.values())
     # StarRocks' wrong Q2 is reported and left out of the comparison.
     assert summary["tracks"]["starrocks_iceberg"]["mismatches"] == 1
-    labels = {c["other"]: c["compared"] for c in summary["comparisons"]}
-    assert labels == {"starrocks_iceberg": 21, "starrocks_native": 21, "iceberg": 22}
+    labels = sorted((c["lakespace"], c["other"], c["compared"]) for c in summary["comparisons"])
+    assert labels == sorted([
+        ("iceberg", "starrocks_iceberg", 21), ("iceberg", "starrocks_native", 21),
+        ("iceberg_ballista", "starrocks_iceberg", 21), ("iceberg_ballista", "iceberg", 22),
+        ("iceberg_data_cache", "iceberg", 22), ("iceberg_data_disk", "iceberg_small_cache", 22)])
     assert summary["baseline_load"]["native"]["lineitem"]["rows"] == 10
-    assert summary["result_cache_hits"] == {"gateway": 0, "ballista": 0}
+    assert summary["result_cache_hits"] == {"gateway": 0, "data_cache": 0, "small_cache": 0,
+                                            "data_disk": 0, "ballista": 0}
     report = (tmp_path / "out" / "report.md").read_text()
     assert "LakeSpace (gateway) vs StarRocks on the same Iceberg tables" in report
     assert "PASSED" in report
@@ -381,3 +415,35 @@ def test_the_starrocks_catalog_secret_never_reaches_the_report(tmp_path, monkeyp
     out = tmp_path / "out"
     for name in ("summary.json", "report.md", "raw_results.jsonl"):
         assert "secret" not in (out / name).read_text()
+
+
+def test_memory_peaks_add_up_per_track_and_show_in_the_report(monkeypatch) -> None:
+    from tests.benchmark.engine import tpch_gateway as t
+
+    found = [
+        {"rss_peak_mib": {"gateway": 410.0, "executor-1": 200.0}, "pool_peak_mib": 96.0,
+         "spill_peak_mib": 0.0, "pool_rejections": 0},
+        {"rss_peak_mib": {"gateway": 512.5, "executor-1": None}, "pool_peak_mib": 128.0,
+         "spill_peak_mib": 8.0, "pool_rejections": 1},
+    ]
+    total = t.memory_total(found)
+    assert total == {"rss_peak_mib": {"gateway": 512.5, "executor-1": 200.0},
+                     "pool_peak_mib": 128.0, "spill_peak_mib": 8.0, "pool_rejections": 1}
+    assert t.rss_cell(total) == "gateway 512.5, executor-1 200.0"
+    assert t.pool_cell(total) == "128.0 / 8.0"
+    assert t.pool_cell({}) == "—"
+
+    # The probe keeps the highest pool reading and counts refusals during the query.
+    readings = iter([(0, 0, 2), (64 << 20, 0, 2), (32 << 20, 16 << 20, 3)])
+    last = (0, 0, 3)
+    monkeypatch.setattr(t, "pool_gauges", lambda _m: next(readings, last))
+    monkeypatch.setattr(t, "METRICS", {"gateway": "127.0.0.1:1"})
+    monkeypatch.setattr(t, "WATCHED", {})
+    probe = t.MemoryProbe()
+    probe.start()
+    probe._sample()
+    probe._sample()
+    result = probe.stop()
+    assert result["pool_peak_mib"] == 64.0
+    assert result["spill_peak_mib"] == 16.0
+    assert result["pool_rejections"] == 1

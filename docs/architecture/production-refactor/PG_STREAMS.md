@@ -7,14 +7,14 @@ Revision 0017 prepares the eight LakeSpace Stream control tables in `lakespace_m
 `AUDIT_STREAM_SOURCE_COMMITS`. `StreamMetadataRepository`
 (`backend/app/modules/streams/metadata_repository.py`) is the prepared
 replacement for the `LAKESPACE_SYSTEM` control paths of `ClaimRepository`,
-`StreamRepository`, `StarRocksConsumptionJournal` and the control half of
+`StreamRepository`, the consumption journal and the control half of
 `SourceRegistry`. Running code still uses `LAKESPACE_SYSTEM`; nothing imports the
 repository until the all-domain cutover.
 
 ## What stays in the engine
 
 Per the Wave B review, these are LakeSpace control tables only. Out of scope and
-staying in StarRocks:
+staying in the engine:
 
 - the per-source journal (`__lakespace_stream_changes_*`) and lineage
   (`__lakespace_stream_lineage_*`) tables, which must commit with the source/target
@@ -117,7 +117,7 @@ Key/column lists and receipts move from JSON strings to `jsonb`.
 
 - Wire the repository into the Stream service, SQL intercept, capture
   coordinator, scheduler maintenance and task triggers at cutover; replace the
-  StarRocks label/`WHERE NOT EXISTS` idioms with these inserts.
+  label/`WHERE NOT EXISTS` idioms with these inserts.
 - The import transform (JSON parsing, DATETIME to `timestamptz` provenance)
   and an operator path for imported overlapping or gapped receipts.
 - The schedule-and-WHEN combinations and the crash matrix from Wave B remain

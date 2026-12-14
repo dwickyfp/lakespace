@@ -35,7 +35,7 @@ visual language. ENERGY 1 / RHYTHM 1 / MOTION 2.
 
 No container, backend, authentication policy, or deployment configuration changed.
 Browser flow checks intercepted only the login response with a fixture. These
-checks prove UI behavior, not live StarRocks or Ranger authentication.
+checks prove UI behavior, not live authentication.
 The existing Vite process serves this checkout on port 5173.
 
 Commands run from `frontend/`, unless stated otherwise:

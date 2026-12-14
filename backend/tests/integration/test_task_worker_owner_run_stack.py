@@ -28,7 +28,6 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.common import audit
 from app.core import metadata_scope
-from app.modules.pipes import migration as m
 from app.modules.task_orchestration.credentials import CredentialUnavailable
 from app.modules.task_orchestration.execution import (
     DelegateExecutor,
@@ -46,6 +45,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import ADMIN, store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import admin_actor, gateway_as
 from .test_lakespace_dataset_inspection import catalog_config
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 
@@ -124,7 +124,7 @@ async def test_a_scheduled_run_acts_as_the_owner_by_the_impersonate_grant(
         address = cleanup.enter_context(running_gateway(config, tmp_path, gateway_audit))
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)  # what current_engine() returns
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(run, schema)
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL, region VARCHAR)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")

@@ -8,13 +8,12 @@
 > (its reversal restores them). Alias parameters are range-checked when the
 > alias is defined (temperature 0–2, top-p 0–1, positive integer maximum
 > tokens and timeout). The definition tables and their runtime guards remain
-> as history. The rest of this page describes the StarRocks-era contract.
+> as history. The rest of this page describes the earlier contract.
 
 Revision `0008_ai_function_definitions.sql` joins the prepared AI registry and
 alias stores to the durable queue. `ai_ml.metadata_service.AIConfigurationService`
 owns each configuration command within the caller's PG unit of work. It has no
-provider or engine network access. The running application still uses its
-StarRocks services; this is not the AI runtime cutover.
+provider or engine network access.
 
 ## Persisted contract
 
@@ -83,7 +82,7 @@ to accommodate those tests.
 
 ## Remaining runtime work
 
-PENDING means the intent is stored. It does not mean StarRocks has installed the
+PENDING means the intent is stored. It does not mean the engine has installed the
 function. A maintenance worker still needs a version-aware renderer, exact
 native-function observation, intent/receipt verification and superseded-job
 handling. An expired lease must not trigger another DROP/CREATE without proof

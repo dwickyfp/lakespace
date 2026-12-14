@@ -25,7 +25,7 @@ Semua database berikut berasal dari luar Nova, dibuat oleh perancang lain, dan f
 Ketentuan data:
 
 - **Kunci jawaban** adalah setiap foreign key satu kolom yang dideklarasikan (`PRAGMA foreign_key_list`), dari kolom anak ke kolom induk. Foreign key komposit tidak dihitung.
-- **Pemuatan.** Setiap database dimuat ke StarRocks sebagai `NOVA_FK_<nama>`, dengan nama tabel dan kolom apa adanya. Tipe dipetakan ke BIGINT, DOUBLE, DATETIME atau VARCHAR.
+- **Pemuatan.** Setiap database dimuat ke engine sebagai `NOVA_FK_<nama>`, dengan nama tabel dan kolom apa adanya. Tipe dipetakan ke BIGINT, DOUBLE, DATETIME atau VARCHAR.
 - **Sampling.** Hanya untuk tabel di atas 200.000 baris yang tidak menjadi target foreign key mana pun. Tabel seperti itu dicuplik deterministik menjadi 200.000 baris. Cuplikan anak tetap terkandung dalam induknya, jadi inklusi tidak rusak. Tabel induk tidak pernah dicuplik.
 
 ## Pengukuran

@@ -1,10 +1,11 @@
 """Query execution as the caller on the LakeSpace engine, and its result type.
 
-``executed_sql`` is the one field that carries the statement LakeSpace actually ran —
-post ``@stage`` → ``FILES()`` translation, with real storage credentials
-injected because the engine needs them. Every such statement leaves the process
-twice (API JSON body, ``LAKESPACE_SYSTEM.AUDIT_LOG``) and both destinations are on
-the never-store-credentials list in AGENTS.md §2.
+The app sends the caller's statement to the gateway as written: the gateway
+parses it, authorizes it (stages included, whose storage keys it issues itself
+and keeps out of SQL, plans and results) and runs it. ``executed_sql`` and
+``original_sql`` still leave the process in the API body and the audit row, and
+a statement can carry a secret the caller typed (a connection's ``SECRET``, a
+password), so both are on the never-store-credentials list in AGENTS.md.
 
 Redaction therefore lives here, on the constructor: this is the single point at
 which ``executed_sql`` can enter a ``QueryResult``, so no future code path —
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.common.sql_guard import redact_sql_credentials
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.query.provenance import current_dataset_query
 from app.sql_frontend.parameters import BoundParameters
 
@@ -73,20 +74,14 @@ class QueryResult:
     ``error`` is the explicit failure marker and the single source of the
     ``success`` contract (``x-request-id`` aside, ``POST /query/execute``
     serialises this object). It is ``None`` on success and carries the failure
-    message otherwise. Before it existed the router *inferred* failure from the
-    shape of the result — ``warnings`` non-empty and no columns and no rows —
-    which misreported every successful ``@stage`` DML statement, because
-    ``translate_stage_query`` always appends a warning on the success path
-    (``dialect/translator.py``) while DML returns no ``description``
-    (``columns=[]``, ``row_count=0``).
+    message otherwise. The router never infers failure from the shape of the
+    result: a successful DML statement has no columns and no rows too.
 
     The failure sites set it explicitly:
 
-    - repository execution errors — raised as ``StarRocksError``, so no result
+    - repository execution errors — raised as ``EngineQueryError``, so no result
       object reaches the caller;
     - ``execute_statements`` — the statement that raised becomes
-      ``error=str(exc)``;
-    - ``translate_stage_query`` — the statement LakeSpace refused to run becomes
       ``error=str(exc)``.
 
     ``warnings`` stays an informational channel for *non-fatal* notices and
@@ -119,7 +114,6 @@ class QueryResult:
     truncated: bool = False
     #: Rows were handed to a row sink as they arrived instead of kept in ``rows``.
     streamed: bool = False
-    engine_error_code: int | None = None
     fetch_ms: float | None = None
     engine_roundtrip_ms: float | None = None
     engine_ms: float | None = None
@@ -174,7 +168,7 @@ def _runs_its_own_statements(session: Any) -> bool:
 
 def _require_engine_session(session: Any) -> None:
     if not _runs_its_own_statements(session):
-        raise StarRocksError("This session cannot run statements on the LakeSpace engine")
+        raise EngineQueryError("This session cannot run statements on the LakeSpace engine")
 
 
 def _worker_session(connected: Any, username: str) -> bool:
@@ -214,16 +208,16 @@ class QueryRepository:
         database during connection setup would reject an authorized query.
         """
         if not role:
-            raise StarRocksError("User-data execution requires exactly one explicit active role")
+            raise EngineQueryError("User-data execution requires exactly one explicit active role")
         # A client's connection carries its own session state, so private dataset
         # SQL and bound values never run on it. The one exception is the task
         # worker's delegated session: opened for a single scheduled run, as
         # exactly this account and role, and shared with no client.
         client_socket = connected is not None and not _worker_session(connected, username)
         if parameters is not None and client_socket:
-            raise StarRocksError("Bound queries require a managed session")
+            raise EngineQueryError("Bound queries require a managed session")
         if current_dataset_query() is not None and client_socket:
-            raise StarRocksError("Dataset queries require a managed session")
+            raise EngineQueryError("Dataset queries require a managed session")
         if connected is not None:
             # Suspend before touching the shared socket. Planning first drives
             # its coroutine without an event loop and abandons it at the first

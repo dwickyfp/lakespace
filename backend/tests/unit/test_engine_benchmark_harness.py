@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
 
-from tests.benchmark.engine import report, run_baseline
+from tests.benchmark.engine import report
 from tests.benchmark.engine.cases import CASES, Case
 from tests.benchmark.engine.oracle import canonical, canonical_value, compare
 from tests.benchmark.engine.runner import (
@@ -240,53 +239,7 @@ def test_throughput_counts_successes_per_second() -> None:
     assert report.throughput(records, 0) == 0.0
 
 
-# ---------------------------------------------------------------- manifest and HTTP
-
-
-class ScriptedExecutor:
-    def __init__(self, answers: dict[str, object]) -> None:
-        self.answers = answers
-        self.seen: list[str] = []
-
-    async def run(self, sql: str) -> Execution:
-        self.seen.append(sql)
-        for prefix, value in self.answers.items():
-            if sql.startswith(prefix):
-                return Execution(True, columns=("v",), rows=((value,),))
-        return Execution(True, columns=("count",), rows=((7,),))
-
-
-def test_manifest_records_engine_dataset_and_controls() -> None:
-    executor = ScriptedExecutor({"SHOW VARIABLES": "false",
-                                 "SELECT current_version()": "4.1.4-lakespace"})
-    environment = asyncio.run(run_baseline.manifest(
-        executor, database="LAB", active_role="ANALYST", path="HTTP"))
-    assert environment["engine"]["version"] == "4.1.4-lakespace"
-    assert environment["dataset"]["row_counts"]["lineitem"] == 7
-    assert environment["controls"]["result_cache"].startswith("disabled")
-    assert environment["signoff"] == "not signed off"
-    assert environment["dataset"]["query_fixture_sha256"] == run_baseline.fixture_sha256()
-
-
-def test_manifest_refuses_when_the_query_cache_is_on() -> None:
-    executor = ScriptedExecutor({"SHOW VARIABLES": "true"})
-    with pytest.raises(run_baseline.BaselineRefused):
-        asyncio.run(run_baseline.manifest(executor, database="LAB", active_role="R", path="H"))
-
-
-def test_root_is_refused_before_sign_in(monkeypatch) -> None:
-    monkeypatch.setenv("LAKESPACE_BENCH_USER", "root")
-    monkeypatch.setenv("LAKESPACE_BENCH_PASSWORD", "unused")
-    args = run_baseline._arguments(["--out", "x"])
-    with pytest.raises(run_baseline.BaselineRefused):
-        asyncio.run(run_baseline._session(args))
-
-
-def test_arguments_parse_levels_and_rates() -> None:
-    args = run_baseline._arguments(["--out", "x", "--concurrency", "1,8", "--open-loop-rates",
-                                    "2.5,5"])
-    assert args.concurrency == [1, 8] and args.open_loop_rates == [2.5, 5.0]
-    assert args.principal == "steward"
+# ---------------------------------------------------------------- HTTP
 
 
 class FakeResponse:
@@ -331,18 +284,6 @@ def test_http_executor_reads_the_last_statement_result() -> None:
     assert result.success and result.rows == ((1,), (2,)) and result.engine_ms == 3.5
     assert client.posted == [{"path": "/query/execute", "sql": "SELECT a FROM t",
                               "max_rows": 10}]
-
-
-def test_write_outputs_creates_every_artifact(tmp_path) -> None:
-    clock = FakeClock()
-    runner = _runner(FakeExecutor(clock), clock, concurrency=(1,))
-    state = asyncio.run(runner.run())
-    run_baseline.write_outputs(tmp_path, {"run_group_id": state.run_group_id},
-                               record_dicts(state.records), 1.0)
-    names = {path.name for path in tmp_path.iterdir()}
-    assert names == {"environment.json", "raw_results.jsonl", "summary.json", "report.md"}
-    summary = json.loads((tmp_path / "summary.json").read_text())
-    assert summary["groups"] and summary["throughput_qps"] > 0
 
 
 class _FakeSession:
@@ -393,15 +334,16 @@ async def test_engine_port_executor_runs_as_the_caller_with_one_role():
 
 
 async def test_engine_port_executor_records_refusals_as_outcomes():
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.repository import QueryResult
     from tests.benchmark.engine.runner import EnginePortExecutor
 
     refused = EnginePortExecutor(
-        _FakeEngine(_FakeSession(error=StarRocksError("denied", engine_code=1045))),
+        _FakeEngine(_FakeSession(error=EngineQueryError(
+            "denied", engine_error={"code": "LAKESPACE_PERMISSION_DENIED"}))),
         username="u", password="p", role="r",
     )
-    assert (await refused.run("SELECT 1")).error_code == "ENGINE_1045"
+    assert (await refused.run("SELECT 1")).error_code == "LAKESPACE_PERMISSION_DENIED"
     failed = EnginePortExecutor(
         _FakeEngine(_FakeSession(QueryResult(error="bad", error_code="syntax_error"))),
         username="u", password="p", role="r",

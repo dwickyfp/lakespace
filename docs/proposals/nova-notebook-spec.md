@@ -166,7 +166,7 @@ flowchart TD
   A --> GOV[Governed Nova Data Gateway]
   B --> GOV
   C --> GOV
-  GOV --> SR[(StarRocks)]
+  GOV --> SR[(Engine)]
   GOV --> PG[(PostgreSQL)]
   GOV --> OTH[(Other allowed sources)]
 ```
@@ -662,7 +662,6 @@ Standalone Python project: expose `nova_runtime.bootstrap_for_process()` as an *
 | `duckdb.sql` without manual session | yes | yes after bootstrap | yes after bootstrap |
 | `nova.sales.transactions` | local demo `ATTACH` | requires explicit configured connector | requires Nova-aware DuckDB extension/protocol |
 | Read CSV/Parquet | native DuckDB | native DuckDB | native DuckDB |
-| StarRocks read | no | experiment `mysql` extension | broker / specialized adapter |
 | Query pushdown | local DuckDB compute | connector-dependent, MUST verify | planned with explicit remote pushdown |
 | Nova RBAC/RLS | local test data only | must be enforced at source | Nova Data Gateway policies |
 | Credentials visible to user Python | none for demo | source credentials are risky | prefer workload identity + broker, no global DB password |
@@ -676,16 +675,6 @@ A. **Direct connector** with per-user database-native roles/RLS and controlled e
 B. **Nova Data Gateway** and a DuckDB table function / extension / protocol that forwards scans or queries, plus enforced authorization, pushdown and result streaming.
 
 A broker returning Arrow batches can be loaded into DuckDB, but subsequent DuckDB transformations may execute locally. This must not be represented as Snowpark-like pushdown unless measured.
-
-### StarRocks compatibility checklist
-
-- Protocol handshake using official DuckDB mysql extension; verify metadata, supported datatypes, reads, errors, TLS, timeouts.
-- `ATTACH`, `CONNECT`, basic SELECT, aggregate, JOIN, projection/filter pushdown; inspect StarRocks audit/query logs.
-- RLS at database vs Nova broker; role changes mid-session; negative tests.
-- Never place shared root/admin credentials in user sandbox.
-- On source network failure, notebook remains functional for local files and displays source-specific error.
-
-DuckDB 2.0 documents `CONNECT` for PostgreSQL/MySQL remote routing, but StarRocks is not claimed officially tested by these documents. Verify before choosing this architecture.
 
 ## 7. Native DuckDB / SDK custom scope
 
@@ -1162,7 +1151,7 @@ OpenSandbox Docker Compose reference binds `/var/run/docker.sock` into trusted c
 - Notebook user may edit SQL/Python arbitrarily; data protections must be enforced where data is retrieved and before results enter sandbox.
 - Use short-lived runtime identity scoped to notebook/workspace; preferably broker-bound identity or service-managed attestation. Code inside sandbox should not hold broad database credentials.
 - Never expose raw OpenSandbox API token or Docker endpoints to the frontend; backend validates notebook ownership and binds session to an actual sandbox ID.
-- Disable direct egress from sandbox to underlying StarRocks/Postgres unless the direct connector security model is explicitly approved.
+- Disable direct egress from sandbox to underlying engine/Postgres unless the direct connector security model is explicitly approved.
 - SQL query policy: read-only at P0 for remote sources, resource/time limits; grant mutations only with explicit permissions and audit later.
 
 ## 5. Python package and DuckDB extension risks
@@ -1286,7 +1275,7 @@ Logs:
 ## 3. P1 integration tests
 
 - DataFrame interop: DuckDB relation, pandas df, Polars df, Arrow Table via registry and safe bindings.
-- Remote StarRocks adapter: schema discovery, metadata, filter/aggregate/JOIN pushdown verification, TLS, large streamed result, RLS positive/negative.
+- Remote engine adapter: schema discovery, metadata, filter/aggregate/JOIN pushdown verification, TLS, large streamed result, RLS positive/negative.
 - Variables Explorer: preview small and gigantic DataFrames without pulling all rows.
 - Scratchpad state behavior and unsaved note UX; terminal PTY resize/interrupt.
 - Result export: bounded, permission-aware, signed URL, cancel and cleanup.
@@ -1413,7 +1402,7 @@ Exit: SQL -> Python -> SQL chain works without unexpected memory copies; large d
 
 Deliverables:
 - Authorization contract (user roles/workspace/tenant), query audit, RLS enforced OUTSIDE sandbox.
-- First real data source adapter: StarRocks exploratory connector path, with tested pushdown/explain/logs; fallback broker Arrow bounded queries.
+- First real data source adapter: engine exploratory connector path, with tested pushdown/explain/logs; fallback broker Arrow bounded queries.
 - Catalog explorer with authorized tables; permission revoke and role switch mid-session.
 - Performance/security tests and negative bypass tests.
 
@@ -1530,7 +1519,6 @@ https://duckdb.org/docs/preview/operations_manual/securing_duckdb/overview
 
 ## Statements requiring Nova integration validation
 
-- DuckDB `ATTACH` to StarRocks using MySQL extension: MySQL wire-compatible does **not** guarantee full metadata/dialect/pushdown compatibility; test against real StarRocks.
 - Native `nova` remote DuckDB catalog: DOES NOT EXIST from default DuckDB bootstrap alone; requires connector/broker/extension and strict auth design.
 - OpenSandbox rich MIME dispatch / kernel interrupt APIs: may vary by server, SDK, execd and Code Interpreter image version, require pinned integration spike.
 - Production security with Docker `runc`: not VM-grade isolation; gVisor/Kata compatibility needs Linux environment validation.
@@ -1558,7 +1546,7 @@ Status: proposed Nova UI layout. No claim of pixel-identical Snowflake design.
 |     |   data/sales.csv      |    FROM nova.sales.transactions GROUP BY region   |       |
 |     |                       |    [Table] [Chart]   100 rows preview              |       |
 |     | DATA / CATALOG        |    Region       Revenue                           |       |
-|     |  > StarRocks          |    Jakarta      100,000                           |       |
+|     |  > Engine             |    Jakarta      100,000                           |       |
 |     |    > sales            |                                                    |       |
 |     |      transactions     | [Python]                     [Run]   [more ...]   |       |
 |     |                       |   df = sales_by_region                             |       |

@@ -185,7 +185,7 @@ to the model and the engine; the L3 results below break it down.
 ## L3 results
 
 Full corpus, 157 English and Indonesian cases, each run twice against the dev
-StarRocks with the configured model (2026-09-28, commit `6b0bb9a`; details in
+engine with the configured model (2026-09-28, commit `6b0bb9a`; details in
 `studio-accuracy/l3-baseline.json`):
 
 | Run | Accuracy | Silent wrong | Consistency | p50 |

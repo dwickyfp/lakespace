@@ -11,8 +11,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Tooltip,
   TooltipContent,
@@ -80,9 +78,7 @@ export function CodeCard({
   const [detail, setDetail] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [table, setTable] = useState<QueryResponse | null>(null);
-  const passwordRef = useRef<HTMLInputElement>(null);
   const runningRef = useRef(false);
-  const needsPassword = code.includes("'<temporary_password>'");
   const needsConfirmation = /\b(DROP|TRUNCATE|DELETE|UPDATE|REVOKE)\b/i.test(
     code,
   );
@@ -93,20 +89,13 @@ export function CodeCard({
   const canRun = Boolean(runnable && runContext);
 
   const run = useCallback(
-    async (confirmed = false, password?: string) => {
+    async (confirmed = false) => {
       if (!canRun || runningRef.current) return;
-      if ((needsPassword || needsConfirmation) && !confirmed) {
+      if (needsConfirmation && !confirmed) {
         setConfirmOpen(true);
         return;
       }
-      if (needsPassword && !password) return;
-      if (
-        /<[A-Za-z_][\w. -]*>/.test(
-          needsPassword
-            ? code.split("'<temporary_password>'").join("''")
-            : code,
-        )
-      ) {
+      if (/<[A-Za-z_][\w. -]*>/.test(code)) {
         setStatus("error");
         setDetail("Replace the remaining SQL placeholders before running.");
         return;
@@ -145,7 +134,6 @@ export function CodeCard({
         });
         const results = await api.post<QueryResponse[]>("/query/execute", {
           sql: code,
-          ...(needsPassword ? { temporary_password: password } : {}),
           database: runContext?.database ?? null,
           schema: runContext?.schema ?? null,
           role: runContext?.role ?? null,
@@ -222,7 +210,6 @@ export function CodeCard({
       runContext?.appContext?.editor?.documentId,
       onExecutionEvent,
       artifactId,
-      needsPassword,
       needsConfirmation,
     ],
   );
@@ -357,15 +344,10 @@ export function CodeCard({
               <TriangleAlert className="size-4" />
             </span>
             <div className="flex min-w-0 flex-col gap-0.5">
-              <DialogTitle>
-                {needsPassword
-                  ? "Create user with a temporary password"
-                  : "Confirm SQL execution"}
-              </DialogTitle>
+              <DialogTitle>Confirm SQL execution</DialogTitle>
               <DialogDescription>
-                {needsPassword
-                  ? "Enter the temporary password privately. It is sent only for execution and is not added to the conversation."
-                  : "This SQL changes or removes data. Completed statements cannot be automatically undone."}
+                This SQL changes or removes data. Completed statements cannot be
+                automatically undone.
               </DialogDescription>
             </div>
           </DialogHeader>
@@ -373,10 +355,8 @@ export function CodeCard({
             className="flex flex-col gap-3.5"
             onSubmit={(event) => {
               event.preventDefault();
-              const password = passwordRef.current?.value;
-              if (passwordRef.current) passwordRef.current.value = "";
               setConfirmOpen(false);
-              void run(true, password);
+              void run(true);
             }}
           >
             {/* A5b: the statement as a numbered, highlighted code card. */}
@@ -410,20 +390,6 @@ export function CodeCard({
                   : ""}
               </p>
             ) : null}
-            {needsPassword ? (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`${artifactId}-password`}>
-                  Temporary password
-                </Label>
-                <Input
-                  id={`${artifactId}-password`}
-                  ref={passwordRef}
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                />
-              </div>
-            ) : null}
             <DialogFooter>
               <Button
                 type="button"
@@ -432,7 +398,7 @@ export function CodeCard({
               >
                 Cancel
               </Button>
-              <Button type="submit" variant={needsPassword ? "default" : "destructive"}>
+              <Button type="submit" variant="destructive">
                 Confirm and run
               </Button>
             </DialogFooter>

@@ -96,7 +96,7 @@ table with one insert of k=4 between retained snapshots 81 and 82,
 `SELECT k FROM prices CHANGES (MODE=>APPEND_ONLY) AT (SNAPSHOT=>81) END (SNAPSHOT=>82)`
 yields just 4. Repeating the read must preserve that range. For M5-007,
 compare refreshed rows to full recomputation at the same source snapshots
-before accepting each incremental operator. [Change reader](../../../engine/crates/lakespace-iceberg-write/src/changes.rs), [stream consumption #439](https://github.com/dwickyfp/lakespace/pull/439), [task graphs #447](https://github.com/dwickyfp/lakespace/pull/447), [M5 handoff](source/IMPLEMENTATION_HANDOFF.md)
+before accepting each incremental operator. [Change reader](../../../engine/crates/lakespace-iceberg-write/src/changes.rs), [stream consumption #439](https://github.com/dwickyfp/lakespace/pull/439), [task graphs #447](https://github.com/dwickyfp/lakespace/pull/447)
 
 At the review revision, [#448](https://github.com/dwickyfp/lakespace/pull/448) had
 merged quoted CTE binding and [#449](https://github.com/dwickyfp/lakespace/pull/449) had

@@ -12,10 +12,8 @@ that takes many small writes collects many small files, deletion vectors and
 snapshots. Compaction rewrites those files into fewer, larger ones; the
 table's rows do not change.
 
-The StarRocks compaction this page used to describe (`ALTER TABLE ... COMPACT`,
-`information_schema.be_compactions`, `SHOW TABLET` compaction scores) is gone
-with StarRocks, removed at the W5 cutover. There are no BEs or tablets to
-compact and no compaction score. Table maintenance replaces it.
+There is no `ALTER TABLE ... COMPACT` statement and no compaction score; table
+maintenance does this work.
 
 ---
 
@@ -63,15 +61,16 @@ SHOW TABLE HEALTH IN SCHEMA sales.public;
 
 One row per table the role can read: `snapshot_count`, `data_file_count`,
 `small_file_ratio`, `delete_vector_ratio`, `oldest_snapshot_at`,
-`last_optimize_at` and `recommended_action`. `DESCRIBE TABLE` also shows the
+`last_optimize_at`, `recommended_action`, `cluster_by` and
+`clustering_depth`. On a table with clustering keys, `OPTIMIZE` also rewrites
+the files that overlap on the keys, sorted by them (one key) or along a
+Hilbert curve (two to four). `DESCRIBE TABLE` also shows the
 state of a table's maintenance.
 
 ---
 
 ## LakeSpace UI
 
-There is no Compaction Manager page. The mockup that used to be here showed
-StarRocks per-partition compaction scores, which have no LakeSpace
-equivalent. Run the statements above in a worksheet, and read
+There is no Compaction Manager page. Run the statements above in a worksheet, and read
 `SHOW TABLE HEALTH` to decide when a table needs `OPTIMIZE` or
 `EXPIRE SNAPSHOTS`.

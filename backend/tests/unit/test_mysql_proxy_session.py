@@ -510,12 +510,16 @@ class TestLiteralAndCommentSafety:
         session.user_variables = dict(values)
         return session
 
-    def test_escaped_quote_in_a_literal_does_not_end_the_literal(self):
-        """A naive scanner would treat the ``\\'`` as the closing quote."""
-        session = self._session(x="1")
-        result = substitute_user_variables(r"SELECT 'it\'s @x' AS s", session)
-        assert result.sql == r"SELECT 'it\'s @x' AS s"
-        assert result.substituted == []
+    def test_backslash_does_not_escape_a_quote(self):
+        """A backslash is an ordinary character in LakeSpace SQL (NSQL-LEX-003).
+
+        ``'a\\'`` ends at its second quote, as the gateway reads it, so the
+        ``@x`` after it is a reference and the ``'@y'`` after that is data.
+        """
+        session = self._session(x="1", y="2")
+        result = substitute_user_variables(r"SELECT 'a\', @x, '@y'", session)
+        assert result.sql == r"SELECT 'a\', 1, '@y'"
+        assert result.substituted == ["x"]
 
     def test_doubled_quote_in_a_literal_does_not_end_the_literal(self):
         session = self._session(x="1")
@@ -653,11 +657,8 @@ class TestShowDatabasesDetection:
     def test_not_recognised(self, statement):
         assert is_show_databases(statement) is False
 
-    def test_lakespace_system_is_hidden(self):
-        assert "LAKESPACE_SYSTEM" in HIDDEN_DATABASES
-
     def test_engine_internals_are_hidden(self):
-        assert {"information_schema", "sys", "_statistics_"} <= HIDDEN_DATABASES
+        assert {"information_schema", "sys"} <= HIDDEN_DATABASES
 
 
 @pytest.mark.parametrize(
@@ -713,7 +714,8 @@ class TestParameterBinding:
             (42, "42"),
             (1.5, "1.5e0"),
             (1e-05, "1e-05"),
-            ("it's \\ ok", "'it''s \\\\ ok'"),
+            ("it's \\ ok", "'it''s \\ ok'"),
+            ("a\\b", "'a\\b'"),
             (b"\x00\xff", "X'00ff'"),
             (__import__("datetime").date(2024, 2, 29), "CAST('2024-02-29' AS DATE)"),
         ],
@@ -729,6 +731,18 @@ class TestParameterBinding:
         bound = bind_placeholders("SELECT ?", [sql_literal("x'; DROP TABLE t; --")])
         assert bound == "SELECT 'x''; DROP TABLE t; --'"
 
+    def test_a_backslash_value_reaches_the_engine_unchanged(self):
+        from app.proxy.session import bind_placeholders, sql_literal
+
+        assert bind_placeholders("SELECT ?", [sql_literal("a\\b")]) == "SELECT 'a\\b'"
+        # A trailing backslash cannot escape the closing quote either.
+        assert bind_placeholders("SELECT ?, ?", [sql_literal("a\\"), "1"]) == "SELECT 'a\\', 1"
+
+    def test_a_backslash_before_a_quote_does_not_hide_a_marker(self):
+        from app.proxy.session import placeholder_spans
+
+        assert len(placeholder_spans("SELECT 'a\\', ?")) == 1
+
     def test_markers_in_literals_comments_and_names_are_ignored(self):
         from app.proxy.session import placeholder_spans
 
@@ -739,7 +753,9 @@ class TestParameterBinding:
     def test_unquote_literal(self):
         from app.proxy.session import unquote_literal
 
-        assert unquote_literal("'a''b\\nc'") == "a'b\nc"
+        assert unquote_literal("'a''b\\nc'") == "a'b\\nc"
+        assert unquote_literal("'a\\'") == "a\\"
+        assert unquote_literal("'a\\b'") == "a\\b"
         assert unquote_literal("'unterminated") is None
 
 

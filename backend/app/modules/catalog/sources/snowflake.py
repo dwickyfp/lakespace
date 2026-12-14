@@ -18,9 +18,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from typing import Any, ClassVar
-from urllib.parse import urlencode
-
-from app.core.database import configured_timezone
 
 from ..errors import CatalogError
 from .base import (
@@ -95,8 +92,7 @@ class SnowflakeSource(CatalogSource):
     connector_type = "snowflake"
     label = "Snowflake"
     sign_in_method = "access token"
-    # The StarRocks FE and every BE loaded this driver file (their images
-    # were removed in W5); the pin records the version they used.
+    # The retired engine loaded this driver file; the pin records its version.
     driver = JdbcDriver("snowflake-jdbc-3.28.0.jar", "net.snowflake.client.jdbc.SnowflakeDriver")
     jdbc_scheme = "snowflake"
     system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
@@ -122,13 +118,6 @@ class SnowflakeSource(CatalogSource):
                 + self.endpoint_format
             )
         return endpoint
-
-    def jdbc_uri(self, endpoint: Endpoint) -> str:
-        params = {"db": endpoint.database or ""}
-        params.update(sorted(endpoint.options.items()))
-        params["JDBC_QUERY_RESULT_FORMAT"] = "JSON"
-        params["TIMEZONE"] = configured_timezone()
-        return f"jdbc:snowflake://{endpoint.host}{_DOMAIN}/?" + urlencode(params)
 
     def _connect(self, endpoint: Endpoint, credentials: Credentials) -> Any:
         import snowflake.connector

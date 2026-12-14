@@ -69,12 +69,11 @@ class ProxyTrustUnavailable(Exception):
     """The certificate sandboxes verify the proxy against cannot be read."""
 
 
-def proxy_trust() -> str | None:
+def proxy_trust() -> str:
     """The PEM a sandbox verifies the proxy's TLS certificate against.
 
-    The proxy signs clients in over TLS only on the gateway engine, so the
-    sandbox gets ``PROXY_TLS_CA_FILE`` there, or the proxy's own self-signed
-    certificate. ``None`` on StarRocks, where the sandbox connects as before.
+    The proxy signs clients in over TLS only, so the sandbox gets
+    ``PROXY_TLS_CA_FILE``, or the proxy's own self-signed certificate.
     """
     path = (settings.PROXY_TLS_CA_FILE or settings.PROXY_TLS_CERT_FILE).strip()
     try:

@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.core import security
 from app.core.config import settings
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.intelligence import gateway_store
 from app.modules.intelligence.feature_store import FeatureStoreService
 from app.modules.intelligence.vector_backend import (
@@ -154,11 +154,11 @@ async def test_a_feature_view_table_holds_what_the_caller_reads_and_is_dropped(
     assert await _read(alice, f"SELECT id, region FROM {relation} ORDER BY id") == [
         [1, "eu"], [2, "eu"],
     ]
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await _read(_studio_user("bob", "reader"), f"SELECT id FROM {relation}")
 
     await FeatureStoreService._discard(relation, alice)
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await _read(alice, f"SELECT id FROM {relation}")
 
 
@@ -190,5 +190,5 @@ async def test_the_ai_search_service_builds_and_ranks_a_projection(stores) -> No
         assert previous == {"2": ("h2", [0.0, 1.0])}
     finally:
         await backend.drop_index(projection)
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await backend.previous(projection, ["2"])

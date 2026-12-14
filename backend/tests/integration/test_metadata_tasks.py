@@ -289,7 +289,7 @@ async def test_node_runs_use_the_source_ids_and_fence_stale_workers(tasks):
         assert await repo.finish_task_run(run_id, "success", generation=second,
                                           query_id="q-1") is True
         node = (await repo.list_task_runs("run-3"))[0]
-        assert node["state"] == "success" and node["starrocks_query_id"] == "q-1"
+        assert node["state"] == "success" and node["engine_query_id"] == "q-1"
         assert node["error_message"] is None and node["finished_at"] is not None
     with pytest.raises(MetadataIntegrityViolation):
         async with tasks.transaction("task") as (_, conn):
@@ -307,7 +307,7 @@ async def test_abandon_keeps_verification_evidence_and_refuses_stale_generation(
         )
         stored = (await repo.list_task_runs("uncertain-run"))[0]
         assert stored["state"] == "abandoned"
-        assert stored["starrocks_query_id"] == "engine-receipt"
+        assert stored["engine_query_id"] == "engine-receipt"
         assert stored["error_message"] == "External outcome is unknown"
         next_generation = await repo.claim_task_run(row["id"], ["abandoned"])
         assert next_generation == generation + 1
@@ -317,7 +317,7 @@ async def test_abandon_keeps_verification_evidence_and_refuses_stale_generation(
         )
         stored = (await repo.list_task_runs("uncertain-run"))[0]
         assert stored["state"] == "running"
-        assert stored["starrocks_query_id"] == "engine-receipt"
+        assert stored["engine_query_id"] == "engine-receipt"
 
 
 async def test_existing_occurrences_are_found_across_bounded_batches(tasks):

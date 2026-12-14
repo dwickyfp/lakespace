@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 import pyarrow as pa
 import pytest
 
-from app.core.exceptions import InsufficientRoleError, StarRocksError
+from app.core.exceptions import EngineQueryError, InsufficientRoleError
 from app.modules.catalog import service as catalog_service_module
 from app.modules.explorer import repository as repository_module
 from app.modules.explorer import service as service_module
@@ -148,7 +148,7 @@ async def test_a_table_in_another_schema_is_not_described(gateway) -> None:
 
 
 async def test_a_failed_listing_shows_nothing_and_is_not_cached(gateway) -> None:
-    gateway.failure = StarRocksError("SQL error: gateway unreachable")
+    gateway.failure = EngineQueryError("SQL error: gateway unreachable")
     async with repository_module.caller_metadata(USER) as caller:
         assert await caller.catalogs() == []
         assert caller.unreachable

@@ -42,7 +42,7 @@ importing. A complete import or cutover is not implied by the helper tests.
 ## Local verification
 
 The tests reuse the existing `docker-nova-metadata-db-1` PG17.11 TLS fixture in
-the `docker` project. No container was created or removed, and no StarRocks,
+the `docker` project. No container was created or removed, and no engine,
 Ranger, Redis or object-store data was reset. The final combined suite passed
 61 cases without skips in 14.84 seconds; its sanitized report is
 [metadata-import-local.xml](metadata-import-local.xml).
@@ -61,7 +61,7 @@ tests with four warnings in 457.59 seconds (65% combined coverage). Mypy, Ruff o
 CI for this source is pending; earlier provisioning/Studio runs do not certify
 these additions. No frontend code or executable user-doc example changed.
 
-No production recovery action changed. Existing StarRocks remains authoritative;
+No production recovery action changed. The existing engine metadata store remains authoritative;
 do not run an import or publish an epoch using these helpers alone. This work
 addresses parts of DB-11/MIG-01/MIG-02 and the redacted-import boundary. It does
 not satisfy complete schema translation, two rehearsals or release acceptance.
@@ -262,7 +262,7 @@ Revision 0009 prepares append-only audit storage, monthly/default partitions,
 actor-scoped reads and exact event/context replay. Preference, provider, model
 and alias changes now append their success audit in the same transaction, without
 configuration values or credentials. Legacy fields, nullable actors and repeated
-numeric IDs remain representable. Live audit/history callers still use StarRocks.
+numeric IDs remain representable. Live audit/history callers still use the engine metadata store.
 
 [audit-commands.json](audit-commands.json) records all twelve PG attempts. The
 final sequential run passes 333 cases without skips in 214.60 seconds: 41 audit,

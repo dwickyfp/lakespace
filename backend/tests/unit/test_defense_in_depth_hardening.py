@@ -33,7 +33,6 @@ class TestT1GuardAnchorsEachStatement:
             "SELECT 1; REVOKE ALL ON *.* FROM ROLE ACCOUNTADMIN",
             "SELECT 1; ALTER ROLE ACCOUNTADMIN RENAME TO evil",
             "SELECT 1; DROP USER root",
-            "SELECT 1; DROP GLOBAL FUNCTION AI_COMPLETE(STRING)",
             "/* lead */ SELECT 1; /* mid */ DROP ROLE `ACCOUNTADMIN`",
             "CREATE ROLE analyst; DROP ROLE ACCOUNTADMIN",
             "SELECT 1; SELECT 2; DROP ROLE ACCOUNTADMIN",

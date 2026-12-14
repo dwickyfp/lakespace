@@ -164,6 +164,47 @@ CREATE TABLE monthly_targets (
 ) PARTITION BY (MONTH(month_start), city) RETENTION = 7 DAYS;
 ```
 
+## Cluster a table
+
+**Clustering** keeps rows with close values of one to four columns, the
+clustering keys, in the same files. A query that filters on a key then skips
+the files that cannot hold matching rows, even when the table is not
+partitioned by it. Name the keys with `CLUSTER BY`:
+
+```sql
+CREATE TABLE page_views (
+  viewed_at TIMESTAMP NOT NULL,
+  country VARCHAR(2),
+  page VARCHAR(200)
+) CLUSTER BY (country, viewed_at);
+
+INSERT INTO page_views VALUES
+  (TIMESTAMP '2026-05-01 09:05:00', 'SG', '/docs'),
+  (TIMESTAMP '2026-05-01 09:00:00', 'ID', '/pricing');
+```
+
+`INSERT` and `COPY INTO` write their rows sorted by the keys (a
+`COPY INTO` with `ON_ERROR = CONTINUE` keeps each file's order). Over time, new files cover the same values as older ones:
+`ALTER TABLE page_views OPTIMIZE` rewrites only the files that overlap, so
+running it again is cheap (see
+[Keep tables fast](/docs/data/iceberg-catalogs#keep-tables-fast)).
+`SHOW TABLE HEALTH` shows the keys and the table's `clustering_depth`: 1
+means no two files share values of the keys; higher means more files to read
+for one value.
+
+Change the keys, or stop clustering, at any time. Rows already written keep
+their order until the next `OPTIMIZE`:
+
+```sql
+ALTER TABLE page_views CLUSTER BY (country);
+ALTER TABLE page_views DROP CLUSTER BY;
+```
+
+Clustering keys are columns of number, text, date, time or timestamp types,
+each named once. Renaming a key column keeps it a key; dropping it removes
+it from the keys. `CREATE TABLE ... AS` does not take `CLUSTER BY`: add the
+keys with `ALTER TABLE` after it.
+
 ## Create a table from a query
 
 `CREATE TABLE ... AS` makes the table and fills it with the query's rows in

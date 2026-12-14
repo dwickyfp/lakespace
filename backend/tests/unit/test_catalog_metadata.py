@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -31,7 +33,6 @@ from app.modules.catalog.securables import (
     relation_id,
 )
 from app.modules.catalog.sync import Harvest, Relation
-from tests.unit.single_engine import starrocks_path
 
 T0 = datetime(2026, 11, 5, 10, 0, 0)
 T1 = datetime(2026, 11, 5, 11, 0, 0)
@@ -639,45 +640,144 @@ async def test_search_needs_a_term_and_honours_the_limit(engine, audits):
 # ── Lineage ──────────────────────────────────────────────────────────────
 
 
-def _edge(source, target, kind="insert"):
-    return {"source_id": source.id, "target_id": target.id, "source_name": source.full_name,
-            "target_name": target.full_name, "statement_kind": kind, "last_seen_at": T0}
+class NativeLineage:
+    """The gateway's role-scoped lineage and the frozen PG history, faked.
+
+    The caller's session answers ``catalog_lineage`` with only the objects its
+    role may see; the frozen history rows come from PostgreSQL.
+    """
+
+    def __init__(self) -> None:
+        self.names: dict[UUID, tuple[str, str, str]] = {}
+        self.visible: dict[str, set[UUID]] = {}
+        self.edges: list[tuple[UUID, UUID, str]] = []
+        self.history: list[dict] = []
+        self.pins: dict[str, UUID] = {}
+        self.sessions: list[tuple[str, str, str]] = []
+
+    def object(self, securable: Securable | None, name: tuple[str, str, str],
+               *roles: str) -> UUID:
+        object_id = uuid4()
+        self.names[object_id] = name
+        if securable is not None:
+            self.pins[securable.id] = object_id
+        for role in roles:
+            self.visible.setdefault(role, set()).add(object_id)
+        return object_id
+
+    def answer(self, role: str, request: dict) -> dict:
+        seen = self.visible.get(role, set())
+        if "name" in request:
+            anchor = next((k for k, v in self.names.items() if v == tuple(request["name"])), None)
+        else:
+            anchor = UUID(request["object_id"])
+        if anchor is None or anchor not in seen:
+            return {"found": False}
+        edges = [
+            {"endpoint": {"kind": "engine", "object_id": str(other)}, "name": self.names[other],
+             "upstream": upstream, "statement_kind": kind, "last_seen_at": T0}
+            for source, target, kind in self.edges
+            for other, upstream in ((source, True), (target, False))
+            if (target if upstream else source) == anchor and other in seen
+        ]
+        history = [
+            {"id": str(UUID(item)), "name": self.names[UUID(item)]}
+            for item in request.get("historical_endpoints", ())
+            if UUID(item) in seen
+        ]
+        return {"anchor": {"kind": "engine", "object_id": str(anchor)},
+                "name": self.names[anchor], "edges": edges, "history": history}
 
 
-@starrocks_path
-async def test_lineage_shows_only_endpoints_the_caller_can_see(engine, audits):
+@pytest.fixture
+def native_lineage(monkeypatch):
+    from app.modules.catalog import native_lineage as module
+
+    fake = NativeLineage()
+
+    class Session:
+        def __init__(self, role):
+            self.role = role
+
+        async def catalog_lineage(self, request):
+            return fake.answer(self.role, request)
+
+    class Engine:
+        @asynccontextmanager
+        async def connect_as_caller(self, principal, password, *, identity):
+            assert password == "" and identity.principal == principal
+            fake.sessions.append((principal, identity.active_role, password))
+            yield Session(identity.active_role)
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        async def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        async def fetchall(self):
+            return self.rows
+
+    class Connection:
+        async def execute(self, sql, params):
+            if "catalog_lineage_pinned_id" in sql:
+                return Cursor([{"id": fake.pins.get(params[0])}])
+            assert "catalog_lineage_history" in sql
+            anchor = params[0]
+            return Cursor([row for row in fake.history
+                           if anchor in (row["source_id"], row["target_id"])])
+
+    @asynccontextmanager
+    async def transaction(identity, *, read_only):
+        assert read_only
+        yield SimpleNamespace(connection=Connection())
+
+    monkeypatch.setattr(module, "current_engine", Engine)
+    monkeypatch.setattr(module, "catalog_transaction", transaction)
+    return fake
+
+
+async def test_lineage_shows_only_endpoints_the_caller_can_see(native_lineage, audits):
     rollup = _relation("default_catalog", "sales", "rollup")
-    for role in ("marketing", "ACCOUNTADMIN"):
-        ENGINE[role]["default_catalog"]["sales"].add("rollup")
-    try:
-        service = _service(
-            [ORDERS, PAYROLL, GONE, rollup],
-            edges=[_edge(ORDERS, rollup), _edge(PAYROLL, rollup), _edge(GONE, rollup)],
-        )
-        analyst = await service.lineage(rollup.id, ANALYST)
-        assert [node.full_name for node in analyst.upstream] == [ORDERS.full_name]
-        admin = await service.lineage(rollup.id, ADMIN)
-        assert {node.status for node in admin.upstream} == {"live", "dropped"}
-        downstream = await service.lineage(ORDERS.id, ANALYST)
-        assert [node.full_name for node in downstream.downstream] == [rollup.full_name]
-        with pytest.raises(MetadataInvalid):
-            await _service([EMAIL, ORDERS]).lineage(EMAIL.id, ANALYST)
-    finally:
-        for role in ("marketing", "ACCOUNTADMIN"):
-            ENGINE[role]["default_catalog"]["sales"].discard("rollup")
+    orders = native_lineage.object(ORDERS, ("default_catalog", "sales", "orders"),
+                                   "marketing", "ACCOUNTADMIN")
+    payroll = native_lineage.object(PAYROLL, ("default_catalog", "hr", "payroll"),
+                                    "ACCOUNTADMIN")
+    legacy = native_lineage.object(None, ("default_catalog", "sales", "legacy_orders"),
+                                   "ACCOUNTADMIN")
+    target = native_lineage.object(rollup, ("default_catalog", "sales", "rollup"),
+                                   "marketing", "ACCOUNTADMIN")
+    native_lineage.edges += [(orders, target, "insert"), (payroll, target, "insert")]
+    # An edge frozen before the native receipts: resolved again as the caller.
+    native_lineage.history.append({"source_id": legacy, "target_id": target,
+                                   "statement_kind": "insert", "last_seen_at": T0})
+    service = _service([ORDERS, PAYROLL, GONE, rollup])
+
+    analyst = await service.lineage(rollup.id, ANALYST)
+    assert [node.full_name for node in analyst.upstream] == [ORDERS.full_name]
+    admin = await service.lineage(rollup.id, ADMIN)
+    assert {node.full_name for node in admin.upstream} == {
+        ORDERS.full_name, PAYROLL.full_name, "default_catalog.sales.legacy_orders"}
+    downstream = await service.lineage(ORDERS.id, ANALYST)
+    assert [node.full_name for node in downstream.downstream] == [rollup.full_name]
+    # An anchor the role may not see is not found, never an empty graph.
+    with pytest.raises(MetadataNotFound):
+        await service.lineage(PAYROLL.id, ANALYST)
+    # Every lookup ran on the caller's own session under the active role.
+    assert {(principal, role) for principal, role, _ in native_lineage.sessions} == {
+        ("alice", "marketing"), ("lakespace_admin", "ACCOUNTADMIN")}
 
 
-@starrocks_path
-async def test_lineage_to_an_unsynced_relation_uses_its_recorded_name(engine, audits):
-    unsynced = _relation("default_catalog", "sales", "orders_copy")
-    ENGINE["marketing"]["default_catalog"]["sales"].add("orders_copy")
-    try:
-        service = _service([ORDERS], edges=[_edge(ORDERS, unsynced, "create_table_as_select")])
-        result = await service.lineage(ORDERS.id, ANALYST)
-        assert [node.full_name for node in result.downstream] == [unsynced.full_name]
-    finally:
-        ENGINE["marketing"]["default_catalog"]["sales"].discard("orders_copy")
-    assert governance._unregistered("x", "no-dots") is None
+async def test_lineage_to_an_unsynced_relation_uses_its_recorded_name(native_lineage, audits):
+    orders = native_lineage.object(ORDERS, ("default_catalog", "sales", "orders"), "marketing")
+    copy = native_lineage.object(None, ("default_catalog", "sales", "orders_copy"), "marketing")
+    native_lineage.edges.append((orders, copy, "create_table_as_select"))
+    service = _service([ORDERS])
+    result = await service.lineage(ORDERS.id, ANALYST)
+    assert [node.full_name for node in result.downstream] == [
+        "default_catalog.sales.orders_copy"]
+    assert result.downstream[0].statement_kind == "create_table_as_select"
 
 
 # ── Links from Semantic Views and entities ───────────────────────────────
@@ -778,9 +878,10 @@ def client(engine, audits, monkeypatch):
         yield test_client, user, service
 
 
-@starrocks_path
-def test_api_maps_visibility_and_authorization(client, policy):
+def test_api_maps_visibility_and_authorization(client, policy, native_lineage):
     test_client, user, _service_ = client
+    orders = native_lineage.object(ORDERS, ("default_catalog", "sales", "orders"),
+                                   "marketing", "ACCOUNTADMIN")
     assert test_client.get(f"/api/v1/catalog/objects/{PAYROLL.id}").status_code == 404
     assert test_client.get("/api/v1/catalog/objects/not-an-id").status_code == 422
     response = test_client.put(f"/api/v1/catalog/objects/{EMAIL.id}/tags",
@@ -807,7 +908,7 @@ def test_api_maps_visibility_and_authorization(client, policy):
         "catalog": "default_catalog", "database": "sales", "object": "orders"})
     assert resolved.json()["id"] == ORDERS.id
     assert test_client.get(f"/api/v1/catalog/objects/{ORDERS.id}/lineage").json() == {
-        "id": ORDERS.id, "full_name": ORDERS.full_name, "upstream": [], "downstream": []}
+        "id": str(orders), "full_name": ORDERS.full_name, "upstream": [], "downstream": []}
 
 
 def test_control_characters_are_rejected_in_comments_and_tag_values():

@@ -47,7 +47,7 @@ function group(grants: GrantSummary[]): Subject[] {
   })
 }
 
-/** A role name as typed, trimmed; StarRocks role names are case-sensitive, so the case is kept. */
+/** A role name as typed, trimmed; the case is kept. */
 function roleName(text: string) {
   return text.trim().replace(/,+$/, '')
 }

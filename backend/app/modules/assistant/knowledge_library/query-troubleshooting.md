@@ -6,9 +6,10 @@ Begin with the actual SQL, error text, active database/schema, and what the user
 expected. A question about a slow query is a troubleshooting task, not a request
 to search business entities. Do not fabricate an error or claim a measured speedup.
 
-Use the debug-sql playbook to distinguish parsing, translation, policy, and engine
-errors. Preserve LakeSpace @stage references. Never reveal translated storage paths
-or injected credentials. Inspect schema with permitted read-only tools when
+Use the debug-sql playbook to distinguish guard, parse, name, permission and
+execution errors. Read the error code and hint: a refused spelling names the
+LakeSpace one to use. Preserve LakeSpace @stage references. Never reveal storage
+paths or credentials. Inspect schema with permitted read-only tools when
 column or object names need verification. Explain a query plan only after it has
 been provided or retrieved; a proposed optimization is not a measured improvement.
 

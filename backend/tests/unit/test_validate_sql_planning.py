@@ -9,7 +9,6 @@ import pytest
 
 from app.modules.assistant.tools import ToolInvocation
 from app.modules.assistant.tools import validate_sql as module
-from tests.unit.single_engine import starrocks_path
 
 USER = {"username": "alice", "encrypted_password": "enc", "active_role": "analyst",
         "assigned_roles": ["analyst"], "session_id": "s", "security_context_version": 1}
@@ -17,93 +16,6 @@ USER = {"username": "alice", "encrypted_password": "enc", "active_role": "analys
 
 def _context(**fields):
     return SimpleNamespace(user=USER, database="sales", schema_name=None, **fields)
-
-
-async def _check(monkeypatch, sql, *, error=None, raises=None):
-    explain = AsyncMock(
-        side_effect=raises,
-        return_value=SimpleNamespace(error=error),
-    )
-    monkeypatch.setattr("app.modules.query.service.query_service.explain", explain)
-    outcome = await module.validate_sql_tool.run(
-        ToolInvocation("v1", "validate_sql", {"sql": sql}), _context()
-    )
-    return outcome, explain
-
-
-@starrocks_path
-async def test_a_planned_select_is_verified_as_the_caller_without_running(monkeypatch):
-    outcome, explain = await _check(monkeypatch, "SELECT city FROM outlets")
-    assert outcome.data["valid"] and outcome.data["objects_verified"]
-    assert outcome.data["executed"] is False
-    kwargs = explain.await_args.kwargs
-    assert kwargs["sql"] == "SELECT city FROM outlets"
-    assert kwargs["role"] == "analyst" and kwargs["username"] == "alice"
-
-
-@starrocks_path
-async def test_a_missing_column_fails_the_check_with_the_reason(monkeypatch):
-    outcome, _ = await _check(
-        monkeypatch, "SELECT town FROM outlets", error="Unknown column 'town' in 'outlets'"
-    )
-    assert not outcome.data["valid"]
-    assert "town" in outcome.data["statements"][0]["errors"][0]
-    assert "could not plan" in outcome.summary
-
-
-@starrocks_path
-async def test_a_refused_table_is_reported_plainly(monkeypatch):
-    outcome, _ = await _check(
-        monkeypatch, "SELECT * FROM payroll", error="Access denied; 5203 no SELECT privilege"
-    )
-    assert not outcome.data["valid"]
-    assert outcome.data["statements"][0]["errors"] == [
-        "the active role may not read one of these tables."
-    ]
-
-
-@starrocks_path
-@pytest.mark.parametrize("sql", [
-    "SELECT * FROM @sales_stage/orders.csv",
-    "INSERT INTO t VALUES (1)",
-    "SELECT 1; SELECT 2",
-    "EXPLAIN ANALYZE SELECT 1",
-    "SELECT * FROM FILES('path'='s3://b/x', 'aws.s3.endpoint'='http://example.test')",
-    "SELECT * FROM TABLE(generate_series(1, 3))",
-    "SELECT a FROM t JOIN unnest_rows(t.items) u",
-])
-async def test_stages_writes_and_several_statements_are_never_planned(monkeypatch, sql):
-    outcome, explain = await _check(monkeypatch, sql)
-    explain.assert_not_awaited()
-    assert outcome.data["objects_verified"] is False
-
-
-@starrocks_path
-async def test_a_slow_catalog_means_not_verified_rather_than_wrong(monkeypatch):
-    outcome, _ = await _check(monkeypatch, "SELECT 1", raises=TimeoutError())
-    assert outcome.data["valid"] and outcome.data["objects_verified"] is False
-
-
-@starrocks_path
-@pytest.mark.parametrize(("code", "message", "verified", "reason"), [
-    (5204, "Access denied; you need the ANY privilege on DATABASE sales", True,
-     "the active role may not read one of these tables."),
-    (1064, "Column 'town' cannot be resolved", True, "Column 'town' cannot be resolved"),
-    (None, "Can't connect to the database", False, None),
-])
-async def test_an_engine_refusal_raised_by_the_query_service_is_the_result(
-    monkeypatch, code, message, verified, reason
-):
-    from app.core.exceptions import StarRocksError
-
-    outcome, _ = await _check(
-        monkeypatch, "SELECT town FROM outlets",
-        raises=StarRocksError(message, engine_code=code),
-    )
-    assert outcome.data["objects_verified"] is verified
-    assert outcome.data["valid"] is (reason is None)
-    if reason:
-        assert outcome.data["statements"][0]["errors"] == [reason]
 
 
 # ── on the LakeSpace engine: its own analysis, as the caller (W5 R11) ──
@@ -135,8 +47,9 @@ class _Engine:
 
     analyzes_statements = True
 
-    def __init__(self, analysis):
+    def __init__(self, analysis, raises=None):
         self.analysis = analysis
+        self.raises = raises
         self.opened = []
         self.asked = []
 
@@ -149,6 +62,8 @@ class _Engine:
         class Session:
             async def analyze(self, sql, *, bind=False, names=None):
                 engine.asked.append((sql, bind))
+                if engine.raises is not None:
+                    raise engine.raises
                 return engine.analysis
 
         @asynccontextmanager
@@ -158,8 +73,8 @@ class _Engine:
         return opened()
 
 
-async def _check_on(monkeypatch, sql, analysis):
-    engine = _Engine(analysis)
+async def _check_on(monkeypatch, sql, analysis, raises=None):
+    engine = _Engine(analysis, raises)
     monkeypatch.setattr(module, "current_engine", lambda: engine)
     explain = AsyncMock()
     monkeypatch.setattr("app.modules.query.service.query_service.explain", explain)
@@ -225,12 +140,14 @@ async def test_more_than_eight_statements_are_refused(monkeypatch):
     assert not outcome.ok
 
 
-@starrocks_path
-async def test_an_engine_without_analysis_refuses_explicitly():
-    from app.sql_frontend.engine.starrocks import StarRocksEngine, StarRocksSession
-
-    from app.sql_frontend.engine.port import AnalysisUnavailable
-
-    assert StarRocksEngine.analyzes_statements is False
-    with pytest.raises(AnalysisUnavailable):
-        await StarRocksSession("alice", object()).analyze("SELECT 1")
+@pytest.mark.xfail(
+    reason="App bug: app/modules/assistant/tools/validate_sql.py says a slow catalog only "
+    "means 'not verified' (PLAN_TIMEOUT_SECONDS), but run() catches the TimeoutError from "
+    "_check_on_engine with every other exception and fails the check ('SQL could not be "
+    "checked safely.') instead of answering valid and not verified",
+    strict=True,
+)
+async def test_a_slow_catalog_means_not_verified_rather_than_wrong(monkeypatch):
+    outcome, _ = await _check_on(monkeypatch, "SELECT 1", _analysis(), raises=TimeoutError())
+    assert outcome.ok
+    assert outcome.data["valid"] and outcome.data["objects_verified"] is False

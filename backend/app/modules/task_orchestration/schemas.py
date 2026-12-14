@@ -118,7 +118,7 @@ class TaskRunCreate(BaseModel):
     attempt: int = Field(default=1, ge=1)
     state: TaskRunState = "pending"
     delegated: bool = True
-    starrocks_query_id: str | None = Field(default=None, max_length=128)
+    engine_query_id: str | None = Field(default=None, max_length=128)
     error_message: str | None = None
 
 
@@ -323,7 +323,7 @@ class NodeRunResponse(BaseModel):
     attempt: int = 1
     state: TaskRunState
     delegated: bool = True
-    starrocks_query_id: str | None = None
+    engine_query_id: str | None = None
     error_message: str | None = None
     #: What a script or Python node reported (printed output, statement summary).
     output: str | None = None

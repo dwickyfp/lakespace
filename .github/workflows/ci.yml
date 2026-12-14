@@ -191,6 +191,7 @@ jobs:
               tests/integration/test_metadata_skill_sharing.py
               tests/integration/test_metadata_stages.py
               tests/integration/test_metadata_tasks.py
+              tests/integration/test_metadata_task_run_engine_query_id.py
               tests/integration/test_metadata_viz_assets.py
               tests/integration/test_metadata_workspaces.py
     steps:
@@ -525,7 +526,7 @@ jobs:
           docker compose ls
           docker compose -p lakespace-metadata-ci -f "$RUNNER_TEMP/lakespace-metadata-pg/compose.yaml" up -d --wait
 
-      - name: Migrate an app pipe, grant role privileges, run a task as its owner and create a semantic view from Ossie YAML on the gateway policy store
+      - name: Grant role privileges, run a task as its owner and create a semantic view from Ossie YAML on the gateway policy store
         working-directory: backend
         env:
           LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/debug/lakespace-gateway
@@ -534,7 +535,7 @@ jobs:
         run: |
           LAKESPACE_TEST_METADATA_ADMIN_DSN=$(jq -r .admin_dsn "$RUNNER_TEMP/lakespace-metadata-pg/connection.json")
           export LAKESPACE_TEST_METADATA_ADMIN_DSN
-          uv run --locked pytest tests/integration/test_pipe_migration_stack.py tests/integration/test_linked_postgres_stack.py tests/integration/test_users_lakespace_privileges_stack.py tests/integration/test_access_control_policy_store_stack.py tests/integration/test_task_worker_owner_run_stack.py tests/integration/test_gateway_listing_policy_store_stack.py tests/integration/test_gateway_owner_writes_policy_store_stack.py tests/integration/test_gateway_object_governance_stack.py tests/integration/test_docs_examples_stack.py::test_the_ossie_docs_examples_create_query_and_read_a_semantic_view -m gateway -v -rs
+          uv run --locked pytest tests/integration/test_linked_postgres_stack.py tests/integration/test_users_lakespace_privileges_stack.py tests/integration/test_access_control_policy_store_stack.py tests/integration/test_task_worker_owner_run_stack.py tests/integration/test_gateway_listing_policy_store_stack.py tests/integration/test_gateway_owner_writes_policy_store_stack.py tests/integration/test_gateway_object_governance_stack.py tests/integration/test_docs_examples_stack.py::test_the_ossie_docs_examples_create_query_and_read_a_semantic_view -m gateway -v -rs
 
       - name: Recover the Iceberg warehouse after object store loss
         run: bash scripts/warehouse-service-loss.sh
@@ -573,8 +574,7 @@ jobs:
     # W5 R14: TPC-H SF1 on a release gateway over the catalog stack (Polaris
     # + RustFS object store, single host), loaded into Iceberg and checked against DuckDB.
     # The same Iceberg track then runs on a Ballista cluster (2 executors), and
-    # StarRocks reads the same tables as a CI-only baseline (BENCHMARK_PROTOCOL
-    # tracks B and A). Engines run one after another. Every engine's answers are
+    # StarRocks reads the same tables as a CI-only baseline. Engines run one after another. Every engine's answers are
     # checked; LakeSpace's must match, timings are reported only.
     # The report is the run's artifact; numbers are recorded in BASELINE.md.
     name: Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks baseline)
@@ -986,7 +986,8 @@ jobs:
 
   backend-performance:
     # BR0 proxy-overhead gate (docs/roadmap/BACKEND_RUST.md): lakespace-server
-    # in front of one Uvicorn worker against the same worker direct, each
+    # in front of one Uvicorn worker serving the LakeSpace application
+    # (create_app() without startup) against the same worker direct, each
     # pinned to its own CPUs. Fails on added p99 > 1 ms at the same offered
     # load, throughput < 0.95x or an SSE frame later than 20 ms p99.
     name: Backend performance (BR0 proxy gate)
@@ -1062,17 +1063,28 @@ jobs:
       - name: Static rules
         working-directory: deploy/production
         run: docker compose -f compose.yaml config --format json | python3 check-compose.py
+      - name: The multi-node file is current and passes the same rules
+        working-directory: deploy/production
+        run: |
+          python3 multi-node.py --check
+          docker compose -f compose.multi-node.yaml config -q
+          docker compose -f compose.multi-node.yaml config --format json | python3 check-compose.py
       - name: Fails fast without secrets; infrastructure starts with them
         run: bash deploy/production/check-startup.sh
       - name: Local upgrade guards (secret rollback, image commit)
         run: bash deploy/production/local/check-upgrade-guards.sh
 
   production-full-stack:
-    name: Production full-stack startup and gateway AI
+    name: Production full-stack startup and gateway AI (${{ matrix.compose }})
     needs: [changes]
     if: (needs.changes.outputs.deploy == 'true' || needs.changes.outputs.engine_compose == 'true') && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        # Single node, and the same deployment with the distributed engine.
+        compose: [compose.yaml, compose.multi-node.yaml]
     steps:
       - uses: actions/checkout@v4
       - name: Inspect the hosted runner
@@ -1103,7 +1115,7 @@ jobs:
           docker build -f docker/backend.Dockerfile -t lakespace-backend:ci .
           docker build -f docker/frontend.Dockerfile -t lakespace-frontend:ci .
       - name: Start all services and call AI_COMPLETE through Flight SQL
-        run: bash deploy/production/check-full-stack.sh
+        run: bash deploy/production/check-full-stack.sh ${{ matrix.compose }}
 
   lakespace-engine-compose:
     # The `lakespace-engine` Compose profile (docker/lakespace-engine/README.md): the
@@ -1128,7 +1140,7 @@ jobs:
           signing_key=$(openssl rand -base64 32)
           {
             for name in LAKESPACE_CATALOG_DB_ADMIN_PASSWORD LAKESPACE_POLARIS_OWNER_PASSWORD \
-                LAKESPACE_POLARIS_APP_PASSWORD LAKESPACE_LAKE_ROOT_PASSWORD LAKESPACE_POLARIS_S3_SECRET_KEY \
+                LAKESPACE_POLARIS_APP_PASSWORD LAKESPACE_OBJECT_STORE_ROOT_PASSWORD LAKESPACE_POLARIS_S3_SECRET_KEY \
                 LAKESPACE_ENGINE_DB_OWNER_PASSWORD LAKESPACE_ENGINE_DB_APP_PASSWORD; do
               value=$(r 16); echo "::add-mask::$value" >&2; echo "$name=$value"
             done

@@ -7,12 +7,11 @@ without a socket.
 Two things live here, and both exist because LakeSpace's dialect engine would get
 them wrong if they were passed through:
 
-* **User variables set with ``SET``.** ``QueryService.execute`` runs every
-  statement through ``parse_sql``, which treats ``@name`` as a *stage*
-  reference. ``SET @x = 1`` would therefore fail with ``Stage 'x' not found``,
-  and ``SET @my_stage = 1`` would be rewritten into a ``FILES()`` call — a
-  silent mutation of the user's statement, not an error. ``SET`` is a session
-  concern, so the proxy tracks the assignments itself and never forwards them.
+* **User variables set with ``SET``.** LakeSpace SQL reads ``@name`` as a
+  *stage* reference, so ``SET @x = 1`` and a later ``SELECT @x`` would reach
+  the gateway as stage syntax. ``SET`` is a session concern, so the proxy
+  tracks the assignments itself, substitutes their values and never forwards
+  the ``SET``.
 * **The current database.** The executor validates ``USE <db>`` on the user's
   engine connection before recording it as the context for subsequent queries.
 """
@@ -25,7 +24,7 @@ from dataclasses import dataclass, field
 from app.common.sql_guard import split_sql_statements, strip_sql_comments
 
 #: Role assignment, e.g. ``SET ROLE ACCOUNTADMIN`` / ``SET ROLE 'analyst'``.
-#: StarRocks spells this without an ``=``, so it needs its own rule.
+#: It is spelled without an ``=``, so it needs its own rule.
 _SET_ROLE = re.compile(
     r"^\s*SET\s+ROLE\s+(?:TO\s+)?(?P<role>.+?)\s*;?\s*$",
     re.IGNORECASE,
@@ -257,7 +256,7 @@ def handle_set_statement(statement: str, session: SessionState) -> SetStatementR
 
 _LITERAL_VALUE = re.compile(
     r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?|NULL|TRUE|FALSE|"
-    r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\")",
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -462,16 +461,14 @@ async def gateway_stage_names(
 def _skip_single_quoted(statement: str, start: int) -> int:
     """Index just past a single-quoted literal that starts at ``start``.
 
-    Handles the doubled-quote escape (``'it''s'``) and a backslash escape, since
-    StarRocks accepts both by default.
+    Only the doubled quote (``'it''s'``) escapes: a backslash is an ordinary
+    character in a LakeSpace string literal (NSQL-LEX-003), so ``'a\\'`` ends
+    at its second quote exactly as the gateway reads it.
     """
     index = start + 1
     length = len(statement)
     while index < length:
         char = statement[index]
-        if char == "\\" and index + 1 < length:
-            index += 2
-            continue
         if char == "'":
             if index + 1 < length and statement[index + 1] == "'":
                 index += 2
@@ -482,13 +479,11 @@ def _skip_single_quoted(statement: str, start: int) -> int:
 
 
 def _skip_double_quoted(statement: str, start: int) -> int:
+    """Index just past a double-quoted name; ``""`` escapes, ``\\`` does not."""
     index = start + 1
     length = len(statement)
     while index < length:
         char = statement[index]
-        if char == "\\" and index + 1 < length:
-            index += 2
-            continue
         if char == '"':
             if index + 1 < length and statement[index + 1] == '"':
                 index += 2
@@ -549,8 +544,8 @@ _CATALOG_SWITCH = re.compile(
 def connect_database(name: str | None) -> str | None:
     """The database a handshake's database field selects, or ``None``.
 
-    StarRocks clients send ``catalog.`` to select a catalog without a
-    database (some SQL tools do so to browse schemas). For the
+    Some SQL tools send ``catalog.`` to select a catalog without a
+    database, to browse schemas. For the
     default catalog that is the same as no database; re-selecting it as a
     database name would fail every later statement.
     """
@@ -572,7 +567,7 @@ def external_catalog(database: str | None) -> str | None:
 def parse_use_statement(statement: str) -> str | None:
     """Return the target of ``USE <db>`` or ``USE <catalog>.<db>``, or ``None``.
 
-    The qualified form is StarRocks' ``catalog.database`` and is kept whole:
+    The qualified form ``catalog.database`` is kept whole:
     the proxy re-selects this value before every statement, and the engine's
     database selection resolves ``catalog.database`` itself. Recording only the
     first segment selected a database named after the catalog and broke every
@@ -612,18 +607,6 @@ def is_catalog_switch(statement: str) -> bool:
     return bool(_CATALOG_SWITCH.match(strip_sql_comments(statement)))
 
 
-def catalog_switch_target(statement: str) -> str | None:
-    """The catalog ``USE 'c'`` or ``SET CATALOG c`` selects, or ``None``."""
-    text = strip_sql_comments(statement).strip().rstrip(";").strip()
-    if not _CATALOG_SWITCH.match(text):
-        return None
-    name = text.split(None, 2)[-1] if text.upper().startswith("SET") else text.split(None, 1)[1]
-    name = name.strip()
-    if len(name) >= 2 and name[0] == name[-1] and name[0] in "'\"`":
-        name = name[1:-1]
-    return name or None
-
-
 def quote_database_target(target: str) -> str:
     """``USE`` target text for a ``COM_INIT_DB`` name (``db`` or ``catalog.db``)."""
     parts = target.split(".", 1) if target.count(".") == 1 else [target]
@@ -647,10 +630,9 @@ def is_show_databases(statement: str) -> bool:
     return bool(_SHOW_DATABASES.match(strip_sql_comments(statement)))
 
 
-#: Database names the client must never see. The system database holds the
-#: product's own configuration and audit tables; ``information_schema``,
-#: ``sys`` and ``_statistics_`` are engine internals the HTTP API already hides.
-HIDDEN_DATABASES = frozenset({"LAKESPACE_SYSTEM", "information_schema", "sys", "_statistics_"})
+#: Database names the client must never see: ``information_schema`` and
+#: ``sys`` are engine internals the HTTP API already hides.
+HIDDEN_DATABASES = frozenset({"information_schema", "sys"})
 
 
 # ── Prepared statements ────────────────────────────────────────────────────
@@ -700,21 +682,19 @@ def parse_prepared_statement(statement: str) -> PreparedSQL | None:
 
 
 def unquote_literal(text: str) -> str | None:
-    """The value of one complete single- or double-quoted SQL string literal."""
+    """The value of one complete single- or double-quoted SQL string literal.
+
+    A doubled quote is the only escape; a backslash is an ordinary character,
+    as in every LakeSpace string literal (NSQL-LEX-003).
+    """
     text = text.strip()
     if len(text) < 2 or text[0] not in "'\"" or text[-1] != text[0]:
         return None
     quote = text[0]
     out: list[str] = []
     index = 1
-    escapes = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "b": "\b", "Z": "\x1a"}
     while index < len(text) - 1:
         char = text[index]
-        if char == "\\" and index + 1 < len(text) - 1:
-            following = text[index + 1]
-            out.append(escapes.get(following, following))
-            index += 2
-            continue
         if char == quote:
             if index + 1 < len(text) - 1 and text[index + 1] == quote:
                 out.append(quote)
@@ -764,10 +744,11 @@ def bind_placeholders(sql: str, literals: list[str]) -> str:
 
 
 def sql_literal(value) -> str:
-    """Render a Python value as a StarRocks SQL literal for parameter binding.
+    """Render a Python value as a SQL literal for parameter binding.
 
-    Strings escape both the quote and the backslash, which StarRocks treats as
-    an escape character, so a bound value can never end its literal early.
+    Strings double the quote, the only escape in a LakeSpace string literal,
+    so a bound value can never end its literal early. A backslash is an
+    ordinary character there (NSQL-LEX-003) and is sent as it is.
     """
     import datetime
     import decimal
@@ -803,5 +784,5 @@ def sql_literal(value) -> str:
         hours, remainder = divmod(abs(total), 3600)
         return f"'{sign}{hours:02d}:{remainder // 60:02d}:{remainder % 60:02d}'"
     if isinstance(value, str):
-        return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+        return "'" + value.replace("'", "''") + "'"
     raise ValueError(f"Unsupported parameter type {type(value).__name__}")

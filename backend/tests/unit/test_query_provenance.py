@@ -71,11 +71,11 @@ async def test_private_execution_is_correlated_without_autopilot_source_capture(
 
 
 async def test_dataset_queries_refuse_a_borrowed_engine_session():
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
 
     with (
         dataset_query(DatasetQuery(uuid4(), "inspect")),
-        pytest.raises(StarRocksError, match="managed session"),
+        pytest.raises(EngineQueryError, match="managed session"),
     ):
         await QueryRepository().execute_as_user(
             "SELECT 1", "alice", "unused", role="ANALYST", connected=Mock(),

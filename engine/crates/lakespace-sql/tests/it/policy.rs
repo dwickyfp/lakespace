@@ -558,25 +558,38 @@ fn result_cache_binds_inputs_and_checks_access_at_fetch() {
         assert_eq!(cache.hits(), 0);
         s.execute(query).await.unwrap();
         assert_eq!(cache.hits(), 1);
+        // USE_CACHED_RESULT = FALSE runs the query again; unset, it reuses.
+        s.execute("alter session set use_cached_result = false")
+            .await
+            .unwrap();
+        s.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.stats().disabled, 1);
+        s.execute("alter session unset use_cached_result")
+            .await
+            .unwrap();
+        s.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 2);
+        let hits = 2;
 
         for query in [
             "select uuid_random()",
             "select random()",
-            "select repeat('x', 1100000)",
+            "select repeat('x', 17000000)",
             "select current_timestamp()",
             "select count(*) from emp",
         ] {
             for _ in 0..2 {
                 s.execute(query).await.unwrap();
             }
-            assert_eq!(cache.hits(), 1, "{query}");
+            assert_eq!(cache.hits(), hits, "{query}");
         }
         s.execute("begin").await.unwrap();
         s.execute(query).await.unwrap();
         s.execute("rollback").await.unwrap();
-        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.hits(), hits);
 
-        for (value, hits) in [(7, 1), (9, 1), (7, 2)] {
+        for (value, hits) in [(7, 2), (9, 2), (7, 3)] {
             let params = Parameters::values([ScalarValue::Int32(Some(value))]);
             let batches = s.execute_with("select $1::int", &params).await.unwrap();
             assert_eq!(
@@ -598,15 +611,74 @@ fn result_cache_binds_inputs_and_checks_access_at_fetch() {
             stream.next().await.unwrap().unwrap_err().code,
             ErrorCode::PermissionDenied
         );
-        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.hits(), 4);
         s.execute(query).await.unwrap();
         s.execute("alter session set timezone = 'Asia/Jakarta'")
             .await
             .unwrap();
         s.execute(query).await.unwrap();
-        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.hits(), 4);
+        // Another session of the same principal under the same role, with
+        // the same settings, reuses it.
         s.set_result_cache(cache.clone(), "second".into());
         s.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 5);
+    });
+}
+
+/// Results are shared by sessions of one principal and role, never across
+/// principals or roles.
+#[test]
+fn result_cache_is_never_shared_across_principals_or_roles() {
+    run_policy_test(|| async {
+        use datafusion_proto::logical_plan::DefaultLogicalExtensionCodec;
+        use lakespace_sql::plan::result_cache::ResultCache;
+
+        let cache = Arc::new(ResultCache::new(
+            Arc::new(DefaultLogicalExtensionCodec {}),
+            |_, _| None,
+        ));
+        /// alice and bob both hold analyst and auditor.
+        #[derive(Debug)]
+        struct Both;
+        impl PolicyProvider for Both {
+            fn table_policy(
+                &self,
+                _: &TableReference,
+                _: &str,
+            ) -> lakespace_sql::error::Result<TablePolicy> {
+                Ok(TablePolicy::default())
+            }
+            fn may_activate(&self, user: &str, role: &str) -> lakespace_sql::error::Result<bool> {
+                Ok(matches!(user, "alice" | "bob") && matches!(role, "analyst" | "auditor"))
+            }
+            fn revision(&self) -> lakespace_sql::error::Result<String> {
+                Ok("1".into())
+            }
+        }
+        let open = |user: &str, role: &str, id: &str| {
+            let mut s = session(Some(role));
+            s.set_policy_provider(Arc::new(Both));
+            s.set_user(user);
+            s.set_result_cache(cache.clone(), id.into());
+            s
+        };
+        let query = "select 40 + 2";
+        let mut alice = open("alice", "analyst", "a1");
+        alice.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 0);
+        // Same principal and role, another session: reused.
+        open("alice", "analyst", "a2").execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 1);
+        // Another principal with the same role: computed again.
+        open("bob", "analyst", "b1").execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 1);
+        // The same principal under another role: computed again.
+        open("alice", "auditor", "a3").execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 1);
+        // Each now reuses its own.
+        open("bob", "analyst", "b2").execute(query).await.unwrap();
+        open("alice", "auditor", "a4").execute(query).await.unwrap();
         assert_eq!(cache.hits(), 3);
     });
 }

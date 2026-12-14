@@ -1,4 +1,4 @@
-"""BI benchmark cases over the TPC-H lab dataset (BENCHMARK_PROTOCOL B6.1, LakeSpace BI corpus).
+"""BI benchmark cases over the TPC-H lab dataset (LakeSpace BI corpus).
 
 Each case belongs to one workload class from ``WORKLOAD_CLASSES`` and
 has deterministic parameter variants (B8 ``REPEATED_FILTER_VARIANTS``), so
@@ -7,7 +7,7 @@ Every ordered case orders by a unique key, so the oracle can compare order.
 
 The dataset is ``tests.benchmark.tpch_lab.seed`` (about scale factor 0.01).
 It is a deterministic fixture, not a production-sized dataset; reports state
-that. The classes are the workload inventory's (``WORKLOAD_INVENTORY.md``).
+that.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from tests.benchmark.tpch_lab.seed import DATABASE, PRIORITIES, REGIONS, SEGMENTS
 
-#: The workload inventory's classes (``WORKLOAD_INVENTORY.md``).
+#: The BI query classes.
 QUERY_CLASSES = (
     "kpi",
     "top_k",

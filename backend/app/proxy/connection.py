@@ -32,7 +32,7 @@ from app.modules.access_control import data_tokens
 from app.observability.metrics import PROXY_QUERIES
 from app.proxy import engine_login
 from app.proxy.auth import AuthenticatedUser
-from app.proxy.executor import PrepareRefused, ProxyQueryExecutor, WireResult
+from app.proxy.executor import ProxyQueryExecutor, WireResult
 from app.proxy.protocol import (
     CLIENT_DEPRECATE_EOF,
     CLIENT_MULTI_RESULTS,
@@ -474,8 +474,7 @@ class ProxyConnection:
 
         A notebook or task token is considered only from a sandbox network.
         Anything else, or any lookup failure, falls through to the ordinary
-        login: the StarRocks relay, which refuses a token it has never seen,
-        or the user store on the gateway engine.
+        login against the user store.
         """
         if not data_tokens.sandbox_peer_allowed(self._peer_host):
             return None
@@ -687,11 +686,7 @@ class ProxyConnection:
         else:
             await self._write_error(1064, "The engine could not check the prepared statement")
             return
-        try:
-            columns = await self._describe_prepared(sql, num_params)
-        except PrepareRefused as refused:
-            await self._write_error(refused.part.error_code, refused.part.error or "Access denied")
-            return
+        columns = await self._describe_prepared(sql, num_params)
         self._next_statement_id += 1
         statement_id = self._next_statement_id
         self._statements[statement_id] = PreparedStatement(sql, num_params)

@@ -9559,7 +9559,7 @@
           "name": "starrocks_query_id",
           "nullable": true,
           "source_type": "varchar(128)",
-          "target": "starrocks_query_id"
+          "target": "engine_query_id"
         },
         {
           "name": "error_message",

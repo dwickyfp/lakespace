@@ -94,7 +94,7 @@ importer cannot update, delete or truncate revisions.
 
 ## Findings not fixed in storage
 
-- Legacy `created_at` is a StarRocks `DATETIME` without zone written with engine
+- Legacy `created_at` is a `DATETIME` without zone written with engine
   `NOW()`; the import must state the engine time zone explicitly.
 - The source payload is JSON text; `jsonb` drops duplicate keys and key order.
   The import must compare decoded payloads and record any duplicate-key rows.

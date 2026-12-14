@@ -79,9 +79,6 @@ class FakeWorker:
 class FakeReconciler:
     """Stands in for the real reconciler; its methods are never reached here."""
 
-    async def reconcile_native(self):
-        return None
-
     async def abandon_stale_nodes(self):
         return []
 

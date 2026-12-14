@@ -73,7 +73,7 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
     "catalog_search": (catalog_search_tool.description, catalog_search_tool.parameters),
     web_search_tool.name: (web_search_tool.description, web_search_tool.parameters),
     "query_execute": (
-        "Run one read-only StarRocks SELECT/SHOW/DESCRIBE/EXPLAIN on the user's "
+        "Run one read-only LakeSpace SQL SELECT/SHOW/DESCRIBE/EXPLAIN on the user's "
         "connection for explicit SQL, schema inspection, or data outside a semantic "
         "model. Do not use it for a governed business metric that semantic_query defines. "
         "Returns columns, redacted rows, row count, and execution metadata.",
@@ -87,7 +87,7 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "semantic_query": (
         "Answer a governed business-metric question. LakeSpace selects a semantic model, "
-        "validates a SemanticPlan, resolves joins and grain, compiles StarRocks SQL, "
+        "validates a SemanticPlan, resolves joins and grain, compiles SQL, "
         "and returns verified rows. Do not use for explicit SQL or schema inspection.",
         {
             "type": "object",
@@ -98,20 +98,6 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
                 }
             },
             "required": ["question"],
-        },
-    ),
-    "semantic_search": (
-        "Resolve entity literals or discover semantic metadata through indexed text. "
-        "Use it for names such as products or customers, not for aggregating metrics. "
-        "Returns matching canonical values and citations; results are not metric totals.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Keywords to search for."},
-                "column": {"type": "string", "description": "The indexed text column."},
-                "mode": {"type": "string", "enum": ["any", "all"]},
-            },
-            "required": ["query", "column"],
         },
     ),
     "ai_search": (
@@ -343,7 +329,6 @@ BUILTIN_TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
 AGENT_BUNDLEABLE_TOOLS = (
     "catalog_search",
     "semantic_query",
-    "semantic_search",
     "ai_search",
     "semantic_view_query",
     "feature_lookup",

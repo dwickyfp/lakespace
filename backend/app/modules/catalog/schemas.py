@@ -23,7 +23,7 @@ from app.common.sql_guard import is_credential_property
 #:
 #: The name-matching rule lives in ``sql_guard`` — see
 #: ``is_credential_property`` — so the request-side check and the statement
-#: redactor share one segmentation rule. Each spelling StarRocks accepts for a
+#: redactor share one segmentation rule. Each spelling of a
 #: credential (``azure.account.key`` / ``azure.account_key``,
 #: ``gcp.gcs.service_account_private_key`` / ``...service.account.private.key``)
 #: is one name to both sides; matching only the final segment left the dotted

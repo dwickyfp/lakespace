@@ -1,11 +1,11 @@
-"""Hold new benchmark turns while the engine containers are near their memory limit.
+"""Hold new benchmark turns while the engine container is near its memory limit.
 
     uv run python -m tests.benchmark.studio_capability.monitor [--high 85 --low 75]
 
-Every interval it reads ``docker stats`` for the StarRocks FE and BE containers,
-appends a line to ``<out>/docker_stats.log`` and creates ``<out>/PAUSE`` when
-either is above ``--high`` percent of its memory limit; the file is removed once
-both are below ``--low``. The runner starts no new turn while the file exists.
+Every interval it reads ``docker stats`` for the gateway container (the Compose
+service ``lakespace-gateway``), appends a line to ``<out>/docker_stats.log`` and
+creates ``<out>/PAUSE`` when it is above ``--high`` percent of its memory limit;
+the file is removed once it is below ``--low``. The runner starts no new turn while the file exists.
 """
 
 from __future__ import annotations
@@ -16,14 +16,26 @@ import time
 
 from tests.benchmark.studio_capability import settings
 
-CONTAINERS = ("lakespace-starrocks-fe", "lakespace-starrocks-be")
+#: The Compose service whose containers are watched.
+SERVICE = "lakespace-gateway"
+
+
+def containers() -> list[str]:
+    """Names of the running containers of :data:`SERVICE`."""
+    return subprocess.run(
+        ["docker", "ps", "--filter", f"label=com.docker.compose.service={SERVICE}",
+         "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60, check=False,
+    ).stdout.split()
 
 
 def sample() -> dict[str, tuple[float, float]]:
     """Memory and CPU percent per watched container."""
+    names = containers()
+    if not names:
+        return {}
     output = subprocess.run(
         ["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.MemPerc}} {{.CPUPerc}}",
-         *CONTAINERS], capture_output=True, text=True, timeout=60, check=False).stdout
+         *names], capture_output=True, text=True, timeout=60, check=False).stdout
     out: dict[str, tuple[float, float]] = {}
     for line in output.splitlines():
         name, mem, cpu = line.split()

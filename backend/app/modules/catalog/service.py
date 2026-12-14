@@ -9,8 +9,8 @@
   credential redaction apply exactly as for a typed statement.
 * **No secret leaves.** Storage secrets are resolved by the connector at
   statement-build time; the store keeps a connection *name*; ``SHOW CREATE
-  CATALOG`` is redacted before it is returned (StarRocks 4.1.4 echoes
-  ``aws.s3.session_token`` and ``hive.metastore.password`` in full).
+  CATALOG`` is redacted before it is returned, without relying on any
+  masking of its own.
 * **Refresh is an admin action**, gated on a security-admin active role and
   audited, including refusals.
 * **Intent before the engine.** LakeSpace's row for an ``ALTER``/``DROP`` is written

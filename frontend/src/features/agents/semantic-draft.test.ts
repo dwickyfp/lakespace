@@ -23,7 +23,7 @@ function draft(overrides: Partial<SemanticDraft> = {}): SemanticDraft {
 }
 
 describe('mapDatatype', () => {
-  it('maps StarRocks types to Ossie datatypes', () => {
+  it('maps SQL column types to Ossie datatypes', () => {
     expect(mapDatatype('bigint')).toBe('Integer')
     expect(mapDatatype('decimal(14,2)')).toBe('Decimal')
     expect(mapDatatype('datetime')).toBe('DateTime')

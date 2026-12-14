@@ -174,7 +174,7 @@ async def test_the_time_zone_check_asks_the_gateway_not_the_frontend(
 
 
 async def test_readiness_is_the_gateways_alone(server, client) -> None:
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
 
     engine = _engine(client)
     lifecycle = engine.admin("engine_lifecycle")
@@ -184,7 +184,7 @@ async def test_readiness_is_the_gateways_alone(server, client) -> None:
         await lifecycle.execute("SELECT 1")
     # Lifecycle administration runs nothing else.
     for sql, params in (("SHOW DATABASES", None), ("SELECT 1", [1])):
-        with pytest.raises(StarRocksError):
+        with pytest.raises(EngineQueryError):
             await lifecycle.execute(sql, params)
 
 

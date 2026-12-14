@@ -2,7 +2,7 @@
 
 Mirrors the Snowflake task-graph limits: at most 1000 nodes, 100 parents and
 100 children per task, and no cycles. Every function here is deterministic and
-testable without a StarRocks connection.
+testable without an engine connection.
 """
 
 from __future__ import annotations

@@ -39,11 +39,11 @@ PgBouncer process; no additional Docker stack or development-data reset is used.
 
 This is a prepared metadata-boundary change. Existing migration files and their
 checksums remain unchanged; no new schema revision or metadata epoch is activated.
-The source scan confirms the same 875 reviewed StarRocks call sites. Its earlier
+The source scan confirms the same 875 reviewed engine metadata call sites. Its earlier
 live schema observation retains its original timestamps and is not represented
 as a fresh scan. No feature acceptance row changes.
 
-Runtime metadata still uses StarRocks. Durable consent, exact run/step identity,
+Runtime metadata still uses the engine metadata store. Durable consent, exact run/step identity,
 audit-session projection, job execution binding, domain ports, production Compose,
 rehearsals, cutover and whole-feature acceptance remain open. Existing live-AI
 failures and the owner's embedding/load waivers are unchanged. Frontend source

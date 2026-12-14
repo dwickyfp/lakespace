@@ -31,7 +31,7 @@ use ballista_core::execution_plans::plan_algebra::{
     PartitionSliceable, PartitionSliceableResolver,
 };
 
-use crate::descriptor::ScanDescriptor;
+use crate::descriptor::{ScanDescriptor, ScanWork};
 use crate::evidence::{EvidenceSink, ExecutorIdentity, PartitionEvidence, WorkEvidence};
 use crate::planner::{decode_schema, ice};
 use crate::storage::StorageProfiles;
@@ -39,6 +39,8 @@ use crate::task::TaskDecoder;
 
 /// Bytes read from the end of a data file to find its Parquet footer.
 pub const FOOTER_PREFETCH_BYTES: usize = 64 * 1024;
+/// Rows per batch the scan reads.
+pub const READ_BATCH_ROWS: usize = 8192;
 
 /// The distributed Iceberg scan leaf.
 pub struct LakeSpaceDistributedIcebergScanExec {
@@ -217,8 +219,38 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         profiles.check_location(&table.storage_profile, &table.metadata_location)?;
 
         let decoder = TaskDecoder::new(&self.descriptor)?;
-        let mut tasks = Vec::with_capacity(part.work.len());
-        for work in &part.work {
+        // Ranges without deletes of a table whose column names cannot have
+        // changed are plain Parquet: DataFusion's reader takes them
+        // (`parquet_read`). The rest go through iceberg-rust's reader.
+        let (direct, applied): (Vec<&ScanWork>, Vec<&ScanWork>) = part
+            .work
+            .iter()
+            .partition(|w| self.descriptor.names_stable && w.delete_indexes.is_empty());
+        let direct: Vec<ScanWork> = direct.into_iter().cloned().collect();
+        let mut tasks = Vec::with_capacity(applied.len());
+        // The data block cache serves a file only at the size its manifest
+        // records (io_cache). A scan feeding a write is served blocks but
+        // adds none while it runs.
+        for work in part.work.iter() {
+            crate::io_cache::note_data_file(&work.data_file_path, work.file_size_in_bytes);
+        }
+        let fills = scan_fills(&self.descriptor, context.session_config());
+        let writing = (!fills).then(|| {
+            crate::io_cache::reading_for_write(part.work.iter().map(|w| w.data_file_path.as_str()))
+        });
+        for work in &direct {
+            profiles.check_location(&table.storage_profile, &work.data_file_path)?;
+        }
+        let predicate: Option<iceberg::expr::Predicate> =
+            if direct.is_empty() || self.descriptor.predicate_json.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::from_str(&self.descriptor.predicate_json)
+                        .map_err(|e| DataFusionError::Internal(format!("scan predicate: {e}")))?,
+                )
+            };
+        for work in applied {
             profiles.check_location(&table.storage_profile, &work.data_file_path)?;
             let task = decoder.task(work)?;
             for d in task.deletes() {
@@ -231,7 +263,11 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         // One planned range opens its file once, so a large footer prefetch is
         // paid per range. Footers here are tens of KiB; 64 KiB covers them and
         // the parquet reader fetches more when a footer is larger.
+        // 8192-row batches (the reader's default is 1024) and page-index row
+        // selection for scans with a predicate.
         let options = ArrowReaderOptions::builder()
+            .with_batch_size(READ_BATCH_ROWS)
+            .with_row_selection_enabled(true)
             .with_data_file_concurrency_limit(4)
             .with_parquet_options(
                 ParquetReadOptions::builder()
@@ -247,19 +283,46 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                 table.table_ident.clone(),
                 table.metadata_location.clone(),
             );
+            let descriptor = self.descriptor.clone();
+            let context = context.clone();
             async move {
                 let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
-                let reader = ArrowReaderBuilder::new(file_io, runtime)
-                    .with_options(options)
-                    .build();
-                let result = reader
-                    .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))
-                    .map_err(ice)?;
-                let _ = scan_metrics.set(result.metrics().clone());
-                Ok::<_, DataFusionError>(result.stream().map_err(ice))
+                let plain = if direct.is_empty() {
+                    None
+                } else {
+                    let works: Vec<&ScanWork> = direct.iter().collect();
+                    Some(crate::parquet_read::read(
+                        &descriptor,
+                        &works,
+                        predicate.as_ref(),
+                        file_io.clone(),
+                        READ_BATCH_ROWS,
+                        FOOTER_PREFETCH_BYTES,
+                        context,
+                    )?)
+                };
+                let applied = if tasks.is_empty() {
+                    None
+                } else {
+                    let reader = ArrowReaderBuilder::new(file_io, runtime)
+                        .with_options(options)
+                        .build();
+                    let result = reader
+                        .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))
+                        .map_err(ice)?;
+                    let _ = scan_metrics.set(result.metrics().clone());
+                    Some(result.stream().map_err(ice))
+                };
+                let plain = stream::iter(plain).flatten();
+                let applied = stream::iter(applied).flatten();
+                Ok::<_, DataFusionError>(plain.chain(applied))
             }
         };
-        let batches = Box::pin(stream::once(opened).try_flatten());
+        // The write's mark lasts as long as the scan's stream.
+        let batches = Box::pin(stream::once(opened).try_flatten().map(move |batch| {
+            let _ = &writing;
+            batch
+        }));
 
         let schema = self.schema.clone();
         let rows = Arc::new(AtomicU64::new(0));
@@ -520,5 +583,40 @@ mod tests {
         let only = exec.restrict_to_partitions(vec![], &[0]).unwrap();
         assert_eq!(only.properties().partitioning.partition_count(), 1);
         assert!(exec.restrict_to_partitions(vec![], &[1]).is_err());
+    }
+}
+
+/// Whether a scan may add data blocks to the cache: not when it feeds a
+/// write, as the plan says on an executor ([`ScanDescriptor::for_write`]) and
+/// the session says on the gateway.
+fn scan_fills(descriptor: &ScanDescriptor, config: &datafusion::prelude::SessionConfig) -> bool {
+    !descriptor.for_write
+        && config
+            .get_extension::<crate::io_cache::CacheFill>()
+            .is_none_or(|fill| fill.0)
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn a_write_scan_does_not_fill_on_an_executor() {
+        // An executor's session has no CacheFill: the plan carries it.
+        let executor = datafusion::prelude::SessionConfig::new();
+        let read = ScanDescriptor::default();
+        assert!(scan_fills(&read, &executor));
+        let write = ScanDescriptor {
+            for_write: true,
+            ..ScanDescriptor::default()
+        };
+        let shipped = ScanDescriptor::decode(write.encode_to_vec().as_slice()).unwrap();
+        assert!(shipped.for_write);
+        assert!(!scan_fills(&shipped, &executor));
+        // The gateway's own session still decides for a local plan.
+        let gateway = datafusion::prelude::SessionConfig::new()
+            .with_extension(Arc::new(crate::io_cache::CacheFill(false)));
+        assert!(!scan_fills(&read, &gateway));
     }
 }

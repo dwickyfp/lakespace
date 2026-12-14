@@ -464,6 +464,11 @@ impl IcebergSource {
             .to_owned();
         let full = format!("{}.{namespace}.{name}", self.database);
         let ident = format!("{namespace}.{name}");
+        // The catalog just returned this metadata file's contents: keep them
+        // as the table, so binding and planning do not read the file again.
+        self.profiles
+            .keep_loaded(&self.profile, &ident, &location, loaded.metadata_ref())
+            .await?;
         let probe = self
             .bind_settled(namespace, name, location, &BindOptions::default())
             .await?;
@@ -497,6 +502,7 @@ impl IcebergSource {
         let ident = TableIdent::new(NamespaceIdent::new(namespace.to_owned()), name.to_owned());
         let mut waits = 0;
         loop {
+            lakespace_iceberg::io_stats::add(lakespace_iceberg::io_stats::Counter::CatalogLoads, 1);
             match self.catalog.load_table(&ident).await {
                 Ok(t) => return Ok(Some(t)),
                 Err(e)
@@ -556,35 +562,6 @@ impl IcebergSource {
         }
     }
 
-    /// Binds the current metadata file of `ident` (`namespace.table`) for a
-    /// scan.
-    async fn bind_current(
-        &self,
-        ident: &str,
-        options: &BindOptions,
-    ) -> Result<LakeSpaceIcebergTableProvider> {
-        let Some((namespace, name)) = ident.split_once('.') else {
-            return self.bind(ident, options).await;
-        };
-        let loaded = self.load(namespace, name).await?.ok_or_else(|| {
-            lakespace(LakeSpaceError::new(
-                ErrorCode::ObjectNotFound,
-                format!("table {}.{ident} no longer exists", self.database),
-            ))
-        })?;
-        if legacy::contains(
-            loaded.metadata().properties(),
-            lakespace_iceberg_write::producer::DYNAMIC_OBJECT,
-        ) {
-            return Err(lakespace(crate::dynamic_refresh::unverifiable()));
-        }
-        let location = loaded
-            .metadata_location()
-            .ok_or_else(|| lakespace(unavailable("give the table's metadata")))?
-            .to_owned();
-        self.bind_settled(namespace, name, location, options).await
-    }
-
     async fn bind_at(
         &self,
         ident: &str,
@@ -593,21 +570,6 @@ impl IcebergSource {
     ) -> Result<LakeSpaceIcebergTableProvider> {
         LakeSpaceIcebergTableProvider::bind(&self.profiles, &self.profile, ident, location, options)
             .await
-    }
-
-    async fn bind(
-        &self,
-        ident: &str,
-        options: &BindOptions,
-    ) -> Result<LakeSpaceIcebergTableProvider> {
-        LakeSpaceIcebergTableProvider::bind_from_catalog(
-            self.catalog.as_ref(),
-            &self.profiles,
-            &self.profile,
-            ident,
-            options,
-        )
-        .await
     }
 }
 
@@ -682,8 +644,9 @@ impl SchemaProvider for IcebergSchema {
     }
 }
 
-/// One Iceberg table as a statement found it; each scan binds its current
-/// snapshot.
+/// One Iceberg table as a statement found it. Its scans read the snapshot
+/// bound when the statement opened it, as pinned reads and dynamic refreshes
+/// do, without loading the table from the catalog again.
 pub struct IcebergTable {
     pub(crate) lineage: Option<crate::lineage::Endpoint>,
     source: Arc<IcebergSource>,
@@ -698,12 +661,34 @@ pub struct IcebergTable {
 }
 
 /// Freezes a scan to the binding just authorized and read for this statement.
-pub(crate) fn pin_for_result(
+pub(crate) fn pin_for_cluster(
     provider: Arc<dyn TableProvider>,
     partitions: usize,
 ) -> Option<Arc<dyn TableProvider>> {
     pin_iceberg_provider(provider, partitions)
         .map(|table| Arc::new(table) as Arc<dyn TableProvider>)
+}
+
+/// [`pin_for_cluster`] for the result cache. Its key stands for the rows the binding reads: the table, the schema and
+/// the data snapshot, without the metadata file or a `replace` snapshot that
+/// only rewrote files. A read of row lineage columns keys on the exact
+/// snapshot, whose rewrite changes `_last_updated_sequence_number`.
+pub(crate) fn pin_for_result(
+    provider: Arc<dyn TableProvider>,
+    partitions: usize,
+) -> Option<lakespace_sql::plan::result_cache::Pinned> {
+    let read = pin_iceberg_provider(provider, partitions)?;
+    let mut key = read.binding().clone();
+    if !key.row_lineage && key.data_snapshot_id != 0 {
+        key.snapshot_id = key.data_snapshot_id;
+        key.metadata_location.clear();
+    }
+    key.target_partitions = 0;
+    let key = LakeSpaceIcebergTableProvider::from_binding(key, read.schema());
+    Some(lakespace_sql::plan::result_cache::Pinned {
+        read: Arc::new(read),
+        key: Arc::new(key),
+    })
 }
 
 pub(crate) fn pin_iceberg_provider(
@@ -748,21 +733,11 @@ impl TableProvider for IcebergTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let options = BindOptions {
-            target_partitions: state.config().target_partitions() as u32,
-            ..BindOptions::default()
-        };
-        let current = self.source.bind_current(&self.ident, &options).await?;
-        if current.schema() != self.schema {
-            return Err(lakespace(
-                LakeSpaceError::new(
-                    ErrorCode::CatalogConflict,
-                    format!("table {} changed while the query was planned", self.full),
-                )
-                .with_hint("run the query again"),
-            ));
-        }
-        current.scan(state, projection, filters, limit).await
+        let mut binding = self.probe.binding().clone();
+        binding.target_partitions = (state.config().target_partitions() as u32).max(1);
+        LakeSpaceIcebergTableProvider::from_binding(binding, self.probe.schema())
+            .scan(state, projection, filters, limit)
+            .await
     }
 
     fn supports_filters_pushdown(
@@ -1478,6 +1453,8 @@ impl TableMaintenance for IcebergMaintenance {
                     oldest_snapshot_at_ms: h.oldest_snapshot_at_ms,
                     last_optimize_at_ms: h.last_optimize_at_ms,
                     recommended_action: h.recommended_action,
+                    cluster_by: h.cluster_by,
+                    clustering_depth: h.clustering_depth,
                 }),
                 // A table that cannot be measured now is left out, not
                 // reported with made-up numbers.
@@ -1735,8 +1712,7 @@ fn iceberg_type(
 }
 
 /// The Iceberg schema `CREATE TABLE` gives `columns`: top-level fields take
-/// IDs 1..n in order and nested fields follow. The table migration verifier
-/// (`lakespace-migrate`) checks a migrated table against it.
+/// IDs 1..n in order and nested fields follow.
 pub fn iceberg_schema(columns: &[NewColumn]) -> LakeSpaceResult<Schema> {
     iceberg_schema_declared(columns).map(|(schema, _)| schema)
 }
@@ -1951,6 +1927,24 @@ fn creation(
     }
     if let Some(days) = definition.retention_days {
         properties.push((RETENTION_PROPERTY.to_owned(), days.to_string()));
+    }
+    if !definition.cluster_by.is_empty() {
+        let ids = definition
+            .cluster_by
+            .iter()
+            .map(|k| {
+                schema.field_by_name(k).map(|f| f.id).ok_or_else(|| {
+                    LakeSpaceError::new(
+                        ErrorCode::ColumnNotFound,
+                        format!("the table has no column {k} to cluster by"),
+                    )
+                })
+            })
+            .collect::<LakeSpaceResult<Vec<_>>>()?;
+        properties.push((
+            lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned(),
+            lakespace_iceberg_write::clustering::property(&ids),
+        ));
     }
     let location = format!(
         "{}/{}/{}_{}",
@@ -2438,6 +2432,51 @@ impl TableDdl for IcebergDdl {
             Ok(false) => return Err(not_found(table)),
             Err(_) => return Err(unavailable("load the table")),
         }
+        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+        match change {
+            TableChange::ClusterBy(keys) => {
+                use lakespace_iceberg_write::clustering;
+                let loaded = writer
+                    .coordinator
+                    .load(&ident)
+                    .await
+                    .map_err(|_| unavailable("load the table"))?;
+                let ids = clustering::resolve(loaded.metadata(), keys).map_err(|e| {
+                    let text = e.message().to_owned();
+                    let code = if text.starts_with("no column") {
+                        ErrorCode::ColumnNotFound
+                    } else if text.contains("named twice") {
+                        ErrorCode::AmbiguousName
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {text}"))
+                })?;
+                let properties = std::collections::BTreeMap::from([(
+                    clustering::CLUSTER_PROPERTY.to_owned(),
+                    clustering::property(&ids),
+                )]);
+                return lakespace_iceberg_write::alter::set_properties(
+                    &writer.coordinator,
+                    &name,
+                    &properties,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| unavailable("change the table"));
+            }
+            TableChange::DropClusterBy => {
+                return lakespace_iceberg_write::alter::remove_properties(
+                    &writer.coordinator,
+                    &name,
+                    &[lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned()],
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| unavailable("change the table"));
+            }
+            _ => {}
+        }
         let change = match change {
             TableChange::AddColumn(c) => {
                 let ty = primitive(&c.data_type)?;
@@ -2466,9 +2505,10 @@ impl TableDdl for IcebergDdl {
                 declared: declared_type(to)?,
             },
             TableChange::DropNotNull(name) => SchemaChange::MakeOptional { name: name.clone() },
-            TableChange::SetProperties(_) => unreachable!("handled above"),
+            TableChange::SetProperties(_)
+            | TableChange::ClusterBy(_)
+            | TableChange::DropClusterBy => unreachable!("handled above"),
         };
-        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
         alter_schema(&writer.coordinator, &name, &[change])
             .await
             .map(|_| ())
@@ -2498,8 +2538,11 @@ impl TableDdl for IcebergDdl {
         let (writer, ident) = self.writer(table)?;
         let writer = &*writer;
         let current = record(writer, table, &ident).await?;
-        let location = match writer.catalog.load_table(&ident).await {
-            Ok(t) => t.metadata_location().map(str::to_owned),
+        let (location, table_location) = match writer.catalog.load_table(&ident).await {
+            Ok(t) => (
+                t.metadata_location().map(str::to_owned),
+                t.metadata().location().to_owned(),
+            ),
             Err(_) => return Err(unavailable("load the table")),
         };
         // The record keeps the last metadata file, for UNDROP, before the
@@ -2525,7 +2568,11 @@ impl TableDdl for IcebergDdl {
             }
         };
         match writer.catalog.drop_table(&ident).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Nothing of a dropped table stays in this process's caches.
+                lakespace_iceberg::io_cache::evict_location(&table_location);
+                Ok(())
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -2811,6 +2858,7 @@ impl TableDdl for IcebergDdl {
                 .retention_days
                 .and_then(|d| u32::try_from(d).ok()),
             primary_key: vec![],
+            cluster_by: vec![],
         };
         let object_id = crate::lineage::new_target("create_table_clone").await?;
         record_created(writer, target, &ident, &uuid, &definition, object_id).await
@@ -4445,6 +4493,22 @@ impl TableWrite for IcebergDdl {
             }
         })?;
         committed(table, report).map(|()| count)
+    }
+
+    async fn cluster_keys(&self, table: &TableReference) -> LakeSpaceResult<Vec<String>> {
+        // A database that takes no writes refuses the write itself.
+        let Ok((writer, ident)) = self.writer(table) else {
+            return Ok(vec![]);
+        };
+        let loaded = writer
+            .coordinator
+            .load(&ident)
+            .await
+            .map_err(|_| unavailable("load the table"))?;
+        Ok(lakespace_iceberg_write::clustering::keys(loaded.metadata())
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect())
     }
 
     async fn insert_target(

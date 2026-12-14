@@ -18,7 +18,7 @@ Adopted Snowflake semantics (design §"Semantik DAG"):
 * A join waits for **all** parents; siblings run in parallel.
 
 Every function here is deterministic, so the unit suite can enumerate the
-semantics without a StarRocks connection.
+semantics without an engine connection.
 """
 
 from __future__ import annotations

@@ -235,7 +235,7 @@ function PreviewDetail({ result }: { result: SemanticPreview }) {
     <details className='rounded-xl border p-4 text-sm'>
       <summary className='cursor-pointer text-muted-foreground'>Technical details</summary>
       <section className='mt-3'><h4 className='text-sm font-medium'>Semantic plan</h4><pre className='mt-2 max-h-64 overflow-auto rounded-xl border bg-muted p-4 font-mono text-xs'>{JSON.stringify(result.semantic_plan, null, 2)}</pre></section>
-      <section className='mt-3'><h4 className='text-sm font-medium'>Generated StarRocks SQL</h4><pre className='mt-2 max-h-64 overflow-auto rounded-xl border bg-muted p-4 font-mono text-xs'>{result.generated_sql}</pre></section>
+      <section className='mt-3'><h4 className='text-sm font-medium'>Generated SQL</h4><pre className='mt-2 max-h-64 overflow-auto rounded-xl border bg-muted p-4 font-mono text-xs'>{result.generated_sql}</pre></section>
     </details>
   </div>
 }

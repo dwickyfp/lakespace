@@ -53,7 +53,7 @@ break this down".
 
 ## Make it specific
 
-- Name the actor: "StarRocks rewrites the join", not "the join wants to be
+- Name the actor: "the optimizer rewrites the join", not "the join wants to be
   rewritten".
 - Quote the real thing: the table, column, clause, or error text in front of
   you. A concrete name beats a category.

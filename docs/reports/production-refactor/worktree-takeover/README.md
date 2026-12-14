@@ -28,7 +28,7 @@ worktree changes or the final delivered source.
   principal, role, login, security version, read-only nesting and task-local
   connection ownership; child tasks inherit identity, not a PG connection.
 - Found incomplete Catalog, Notebook, ML and runtime caller ports. Adapters and
-  worker wiring are being completed; remaining StarRocks metadata callers still
+  worker wiring are being completed; remaining engine metadata callers still
   block cutover.
 - Changed normal development startup to separate web/query/proxy and supervised
   workload processes. Added port collision checks, readiness deadline, private
@@ -51,7 +51,7 @@ worktree changes or the final delivered source.
 
 7. Collection after import/caller fixes: 10,998 unit tests collected, no errors.
 8. Second full-unit diagnostic stopped at its 400-failure limit: 5,124 passed,
-   179 failed, 221 errors. Many fixtures still targeted removed StarRocks stores.
+   179 failed, 221 errors. Many fixtures still targeted removed engine metadata stores.
    This is a failed attempt, not release coverage. Subsequent focused fixes are
    listed separately; this is not the final full-suite result.
 9. Real PG17, migrator/catalog/notebook/ML/task/stream/job selection: 198 passed.
@@ -110,7 +110,7 @@ worktree changes or the final delivered source.
     MCP trajectories. No external provider or server is used in these fixtures.
 26. Agent registry caller port is now under validation. Initial focused run:
     174 passed, 12 failed, five fixture errors (4.75 s); the failures still
-    target removed StarRocks behavior or need investigation. Mypy attempt 10
+    target removed engine metadata behavior or need investigation. Mypy attempt 10
     found one optional-owner narrowing error, repaired before the next run.
     Real-PG attempt 10 passed 35 cases (36.03 s); the next focused unit attempt
     passed 191 cases (4.52 s). This port invalidates reuse of the prior green
@@ -252,8 +252,8 @@ release evidence is not yet available.
 
 The PostgreSQL fixture contained abandoned, tagged test roles with no schema,
 owned objects or active sessions. Cleanup verified their exact deployment marker
-and database-only ACL dependencies before removing those roles. Development
-StarRocks, Redis, object storage and their volumes were not reset.
+and database-only ACL dependencies before removing those roles. The development
+engine, Redis, object storage and their volumes were not reset.
 
 ## November 13 integration checkpoint
 
@@ -262,7 +262,7 @@ StarRocks, Redis, object storage and their volumes were not reset.
   event/job identifiers, then acknowledges under the claim fence. Redis loss,
   duplicate wakeups, cancellation and unknown acknowledgments are covered by
   controlled tests. The publisher neither claims nor executes domain jobs.
-  Docker wiring gives it PG/outbox and Redis configuration without StarRocks
+  Docker wiring gives it PG/outbox and Redis configuration without engine
   credentials. This is prepared wiring, not a live deployment or a completed
   migration of every producer/consumer.
 - Agent usage/session observability now uses the caller-bound PG repository.
@@ -272,7 +272,7 @@ StarRocks, Redis, object storage and their volumes were not reset.
   opaque IDs, check the client's timestamp and use the row's revision CAS.
   Historical visualization specs are retained by migration 0030; application
   requests and the conversion CLI no longer alter/drop schema columns. Old
-  tests that required runtime DDL were replaced with no-StarRocks-call,
+  tests that required runtime DDL were replaced with no-engine-call,
   CAS, retained-definition and real-PG regressions.
 - Shared dashboards retain viewer identity and expose only charts referenced
   by the granted stored layout. Worksheet field shelves and categorical values
@@ -337,8 +337,8 @@ scorecard05 passed 54/54 scenarios with 189/189 checks.
 The PG conversation projection already used stripped values. No live leak
 or live cross-user acceptance result is claimed by this controlled regression.
 
-The read-only StarRocks connection-cancellation selection passed two cases
-(1.06 s) using the existing development FE and configured control credential.
+The read-only engine connection-cancellation selection passed two cases
+(1.06 s) using the existing development engine and configured control credential.
 It runs only constant SELECTs through test-owned TCP connections, and proves
 that a cancelled response does not become the next borrower's query result.
 It does not reseed data, stop dependencies or establish governed-user policy
@@ -409,7 +409,7 @@ includes that runtime input; it does not suppress collection or skip guards.
 This failed attempt remains evidence and is not a pass. Final CI status must
 be checked on the PR's current commit before release.
 
-The first real `./dev.sh` attempt reached the existing StarRocks, Redis and
+The first real `./dev.sh` attempt reached the existing engine, Redis and
 Ranger endpoints, then refused the missing/invalid metadata runtime configuration.
 The EXIT handler also exposed Bash 3.2's nounset behavior for an empty child-PID
 array. The launcher now exits cleanly when no child was started; regression

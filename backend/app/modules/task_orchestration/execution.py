@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
-from uuid import NAMESPACE_URL, uuid5
 
 from app.common import legacy_principals
 from app.common.identifiers import check_identifier
@@ -77,11 +76,6 @@ class TaskSpec:
     execution_session_id: str | None = None
     #: The typed work reference the task worker acts for: ``task:<id>``.
     work: str | None = None
-
-
-def native_attempt_name(run_id: str) -> str:
-    """The reconciler's lookup name for one durable node attempt."""
-    return f"lakespace_{uuid5(NAMESPACE_URL, f'lakespace/task-run/{run_id}').hex}"
 
 
 def _dict_cursor(conn: NodeConnection) -> Any:

@@ -74,5 +74,4 @@ schema inventory so it runs the same independent column checks.
 The earlier zero source counts are observations, not permission to omit a table
 from final export. Final schema comparison, source timestamps, historical
 redaction review, encrypted export storage, resumable import, and counts/key-set/
-digest validation remain open. No development rows have been moved, and
-StarRocks remains the live metadata authority.
+digest validation remain open. No development rows have been moved.

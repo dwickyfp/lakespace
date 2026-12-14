@@ -1,7 +1,11 @@
 //! The canonical function registry (ADR-002 §4).
 //!
-//! One name per function. A rejected spelling maps to the canonical call for
-//! its hint. Signatures, result types and overload resolution belong to the
+//! One canonical name per function, plus Snowflake-compatible spellings
+//! (ADR-002 §4 rule 1). A spelling with the same arguments is renamed to its
+//! canonical function before parsing ([`SPELLINGS`], [`DATE_PART_SPELLINGS`]);
+//! one with other arguments or NULL rules is a function of its own, lowered
+//! by the planner. A spelling of another dialect is rejected and maps to the
+//! canonical call for its hint ([`SYNONYMS`]). Signatures, result types and overload resolution belong to the
 //! planner and are added with the DataFusion hooks; this registry owns names,
 //! kinds, volatility and the policy allowlist.
 
@@ -117,6 +121,86 @@ pub const FUNCTIONS: &[Function] = &[
     scalar("REGEXP_REPLACE"),
     scalar("REGEXP_SUBSTR"),
     scalar("REGEXP_COUNT"),
+    // Snowflake string, binary and regular-expression functions (batch 2).
+    scalar("ASCII"),
+    scalar("UNICODE"),
+    scalar("CHR"),
+    scalar("BIT_LENGTH"),
+    scalar("OCTET_LENGTH"),
+    scalar("SPACE"),
+    scalar("TRANSLATE"),
+    scalar("RTRIMMED_LENGTH"),
+    scalar("INSERT"),
+    scalar("BASE64_ENCODE"),
+    scalar("BASE64_DECODE_STRING"),
+    scalar("BASE64_DECODE_BINARY"),
+    scalar("TRY_BASE64_DECODE_STRING"),
+    scalar("TRY_BASE64_DECODE_BINARY"),
+    scalar("HEX_ENCODE"),
+    scalar("HEX_DECODE_STRING"),
+    scalar("HEX_DECODE_BINARY"),
+    scalar("TRY_HEX_DECODE_STRING"),
+    scalar("TRY_HEX_DECODE_BINARY"),
+    scalar("MD5_NUMBER_LOWER64"),
+    scalar("MD5_NUMBER_UPPER64"),
+    scalar("EDITDISTANCE"),
+    scalar("SOUNDEX"),
+    scalar("SOUNDEX_P123"),
+    scalar("PARSE_URL"),
+    scalar("STRTOK_TO_ARRAY"),
+    scalar("REGEXP_INSTR"),
+    scalar("REGEXP_SUBSTR_ALL"),
+    scalar("TO_ARRAY"),
+    scalar("TO_BINARY"),
+    scalar("TRY_TO_BINARY"),
+    scalar("TO_BOOLEAN"),
+    scalar("TRY_TO_BOOLEAN"),
+    scalar("TO_DOUBLE"),
+    scalar("TRY_TO_DOUBLE"),
+    scalar("TO_OBJECT"),
+    scalar("TO_UUID"),
+    scalar("TRY_TO_UUID"),
+    scalar("TO_VARIANT"),
+    scalar("ACOS"),
+    scalar("ACOSH"),
+    scalar("ASIN"),
+    scalar("ASINH"),
+    scalar("ATAN"),
+    scalar("ATAN2"),
+    scalar("ATANH"),
+    scalar("CBRT"),
+    scalar("COS"),
+    scalar("COSH"),
+    scalar("COT"),
+    scalar("DEGREES"),
+    scalar("PI"),
+    scalar("RADIANS"),
+    scalar("SIN"),
+    scalar("SINH"),
+    scalar("TAN"),
+    scalar("TANH"),
+    scalar("GREATEST_IGNORE_NULLS"),
+    scalar("LEAST_IGNORE_NULLS"),
+    scalar("FACTORIAL"),
+    scalar("WIDTH_BUCKET"),
+    scalar("BITAND"),
+    scalar("BITOR"),
+    scalar("BITXOR"),
+    scalar("BITNOT"),
+    scalar("BITSHIFTLEFT"),
+    scalar("BITSHIFTRIGHT"),
+    scalar("GETBIT"),
+    scalar("UNIFORM"),
+    scalar("NORMAL"),
+    scalar("ZIPF"),
+    scalar("RANDSTR"),
+    scalar("BOOLAND"),
+    scalar("BOOLOR"),
+    scalar("BOOLXOR"),
+    scalar("BOOLNOT"),
+    scalar("REGR_VALX"),
+    scalar("REGR_VALY"),
+    scalar("SQUARE"),
     // Numeric
     scalar("ABS"),
     scalar("SIGN"),
@@ -134,6 +218,7 @@ pub const FUNCTIONS: &[Function] = &[
     // Date and time
     stable("CURRENT_DATE"),
     stable("CURRENT_TIMESTAMP"),
+    stable("CURRENT_TIME"),
     unit("DATE_TRUNC"),
     unit("DATE_ADD"),
     unit("DATE_DIFF"),
@@ -148,6 +233,13 @@ pub const FUNCTIONS: &[Function] = &[
     scalar("TO_VARCHAR"),
     scalar("TO_DATE"),
     scalar("TO_TIMESTAMP"),
+    scalar("TO_TIME"),
+    scalar("TRY_TO_TIME"),
+    scalar("TIME_FROM_PARTS"),
+    scalar("MONTHNAME"),
+    scalar("DAYNAME"),
+    scalar("NEXT_DAY"),
+    scalar("PREVIOUS_DAY"),
     scalar("TO_TIMESTAMPTZ"),
     scalar("TRY_TO_DATE"),
     scalar("TRY_TO_TIMESTAMP"),
@@ -188,7 +280,59 @@ pub const FUNCTIONS: &[Function] = &[
     scalar("IS_TIMESTAMP_NTZ"),
     scalar("IS_TIMESTAMP_TZ"),
     scalar("IS_BINARY"),
+    scalar("ARRAY_COMPACT"),
+    scalar("ARRAY_CONSTRUCT_COMPACT"),
+    scalar("ARRAY_EXCEPT"),
+    scalar("ARRAY_INTERSECTION"),
+    scalar("ARRAYS_OVERLAP"),
+    scalar("ARRAY_FLATTEN"),
+    scalar("ARRAY_GENERATE_RANGE"),
+    scalar("ARRAY_INSERT"),
+    scalar("ARRAY_MAX"),
+    scalar("ARRAY_MIN"),
+    scalar("ARRAY_POSITION"),
+    scalar("ARRAY_PREPEND"),
+    scalar("ARRAY_REMOVE"),
+    scalar("ARRAY_REMOVE_AT"),
+    scalar("ARRAY_REPEAT"),
+    scalar("ARRAY_REVERSE"),
+    scalar("ARRAYS_ZIP"),
+    scalar("ARRAYS_TO_OBJECT"),
+    scalar("VECTOR_INNER_PRODUCT"),
+    scalar("VECTOR_L1_DISTANCE"),
+    scalar("VECTOR_NORMALIZE"),
+    scalar("VECTOR_TRUNCATE"),
+    scalar("AS_ARRAY"),
+    scalar("AS_OBJECT"),
+    scalar("AS_BINARY"),
+    scalar("AS_BOOLEAN"),
+    scalar("AS_VARCHAR"),
+    scalar("AS_DATE"),
+    scalar("AS_DECIMAL"),
+    scalar("AS_DOUBLE"),
+    scalar("AS_INTEGER"),
+    scalar("AS_TIME"),
+    scalar("AS_TIMESTAMP_NTZ"),
+    scalar("AS_TIMESTAMP_TZ"),
+    scalar("CHECK_JSON"),
+    scalar("GET_IGNORE_CASE"),
+    scalar("OBJECT_PICK"),
+    scalar("STRIP_NULL_VALUE"),
     f("FLATTEN", Kind::Table, Volatility::Immutable, false, false),
+    f(
+        "SPLIT_TO_TABLE",
+        Kind::Table,
+        Volatility::Immutable,
+        false,
+        false,
+    ),
+    f(
+        "STRTOK_SPLIT_TO_TABLE",
+        Kind::Table,
+        Volatility::Immutable,
+        false,
+        false,
+    ),
     // Aggregate
     agg("COUNT"),
     agg("SUM"),
@@ -214,6 +358,39 @@ pub const FUNCTIONS: &[Function] = &[
     agg("MIN_BY"),
     agg("MAX_BY"),
     agg("GROUPING"),
+    agg("CORR"),
+    agg("COVAR_POP"),
+    agg("COVAR_SAMP"),
+    agg("REGR_AVGX"),
+    agg("REGR_AVGY"),
+    agg("REGR_COUNT"),
+    agg("REGR_INTERCEPT"),
+    agg("REGR_R2"),
+    agg("REGR_SLOPE"),
+    agg("REGR_SXX"),
+    agg("REGR_SXY"),
+    agg("REGR_SYY"),
+    agg("BITAND_AGG"),
+    agg("BITOR_AGG"),
+    agg("BITXOR_AGG"),
+    agg("BOOLXOR_AGG"),
+    agg("MODE"),
+    agg("SKEW"),
+    agg("KURTOSIS"),
+    agg("APPROX_TOP_K"),
+    agg("ARRAY_UNIQUE_AGG"),
+    agg("ARRAY_UNION_AGG"),
+    agg("ARRAY_SUM"),
+    agg("VECTOR_SUM"),
+    agg("VECTOR_MIN"),
+    agg("VECTOR_MAX"),
+    agg("VECTOR_AVG"),
+    window("CONDITIONAL_CHANGE_EVENT"),
+    window("CONDITIONAL_TRUE_EVENT"),
+    window("INTERPOLATE_BFILL"),
+    window("INTERPOLATE_FFILL"),
+    window("INTERPOLATE_LINEAR"),
+    window("RATIO_TO_REPORT"),
     // Window
     window("ROW_NUMBER"),
     window("RANK"),
@@ -240,94 +417,60 @@ pub const FUNCTIONS: &[Function] = &[
     stable("CURRENT_QUERY_ID"),
     // Generation
     volatile("UUID_RANDOM"),
+    // Snowflake spellings whose arguments or NULL rules differ from the
+    // canonical function's, each lowered to what it means in Snowflake
+    scalar("ZEROIFNULL"),
+    scalar("NULLIFZERO"),
+    scalar("NVL2"),
+    scalar("DECODE"),
+    scalar("DIV0"),
+    scalar("DIV0NULL"),
+    scalar("CHARINDEX"),
+    scalar("CONCAT_WS"),
+    scalar("ADD_MONTHS"),
+    scalar("MONTHS_BETWEEN"),
+    scalar("TO_NUMBER"),
+    scalar("TO_DECIMAL"),
+    scalar("TO_NUMERIC"),
+    scalar("TRY_TO_NUMBER"),
+    scalar("TRY_TO_DECIMAL"),
+    scalar("TRY_TO_NUMERIC"),
+    scalar("OBJECT_CONSTRUCT_KEEP_NULL"),
 ];
-
-const PART: &str = "DATE_PART(unit, t)";
 
 /// Rejected spellings and the canonical call named in the hint (§4).
 pub const SYNONYMS: &[(&str, &str)] = &[
-    ("NVL", "COALESCE"),
-    ("IFNULL", "COALESCE"),
     ("ISNULL", "COALESCE"),
-    ("ZEROIFNULL", "COALESCE(x, 0)"),
     ("IF", "IFF"),
-    ("NVL2", "IFF"),
-    ("NULLIFZERO", "NULLIF(x, 0)"),
-    ("DECODE", "CASE ... END"),
-    ("LEN", "LENGTH"),
     ("CHAR_LENGTH", "LENGTH"),
     ("CHARACTER_LENGTH", "LENGTH"),
     ("UCASE", "UPPER"),
     ("LCASE", "LOWER"),
-    ("SUBSTR", "SUBSTRING"),
     ("MID", "SUBSTRING"),
-    ("CONCAT_WS", "ARRAY_TO_STRING"),
     ("BTRIM", "TRIM"),
-    ("CHARINDEX", "POSITION"),
     ("INSTR", "POSITION"),
     ("STRPOS", "POSITION"),
     ("LOCATE", "POSITION"),
     ("REPLICATE", "REPEAT"),
     ("STRING_SPLIT", "SPLIT"),
     ("STRTOK", "SPLIT_PART"),
-    ("STARTSWITH", "STARTS_WITH"),
-    ("ENDSWITH", "ENDS_WITH"),
-    ("RLIKE", "REGEXP_LIKE"),
-    ("REGEXP", "REGEXP_LIKE"),
     ("REGEXP_EXTRACT", "REGEXP_SUBSTR"),
     ("REGEXP_MATCHES", "REGEXP_LIKE"),
-    ("TRUNCATE", "TRUNC"),
     ("CEILING", "CEIL"),
-    ("POW", "POWER"),
     ("LOG10", "LOG(10, x)"),
     ("LOG2", "LOG(2, x)"),
     ("RAND", "RANDOM"),
-    ("DIV0", "IFF(d = 0, 0, n / d)"),
-    ("DIV0NULL", "n / NULLIF(d, 0)"),
     ("NOW", "CURRENT_TIMESTAMP"),
-    ("GETDATE", "CURRENT_TIMESTAMP"),
-    ("SYSDATE", "CURRENT_TIMESTAMP"),
-    ("SYSTIMESTAMP", "CURRENT_TIMESTAMP"),
-    ("LOCALTIMESTAMP", "CURRENT_TIMESTAMP"),
     ("TODAY", "CURRENT_DATE"),
-    ("DATEADD", "DATE_ADD"),
-    ("TIMEADD", "DATE_ADD"),
-    ("TIMESTAMPADD", "DATE_ADD"),
-    ("ADD_MONTHS", "DATE_ADD(MONTH, n, t)"),
-    ("DATEDIFF", "DATE_DIFF"),
-    ("TIMEDIFF", "DATE_DIFF"),
-    ("TIMESTAMPDIFF", "DATE_DIFF"),
-    ("MONTHS_BETWEEN", "DATE_DIFF(MONTH, a, b)"),
-    ("EXTRACT", PART),
-    ("YEAR", PART),
-    ("QUARTER", PART),
-    ("MONTH", PART),
-    ("WEEK", PART),
-    ("DAY", PART),
-    ("HOUR", PART),
-    ("MINUTE", PART),
-    ("SECOND", PART),
-    ("DAYOFWEEK", PART),
-    ("DAYOFMONTH", PART),
-    ("DAYOFYEAR", PART),
-    ("WEEKOFYEAR", PART),
     ("EOMONTH", "LAST_DAY"),
     ("MAKE_DATE", "DATE_FROM_PARTS"),
     ("DATEFROMPARTS", "DATE_FROM_PARTS"),
     ("FROM_UTC_TIMESTAMP", "CONVERT_TIMEZONE"),
     ("CONVERT", "CAST"),
-    ("TO_NUMBER", "CAST(x AS DECIMAL(p,s))"),
-    ("TO_DECIMAL", "CAST(x AS DECIMAL(p,s))"),
-    ("TO_NUMERIC", "CAST(x AS DECIMAL(p,s))"),
-    ("TRY_TO_NUMBER", "TRY_CAST(x AS DECIMAL(p,s))"),
-    ("TRY_TO_DECIMAL", "TRY_CAST(x AS DECIMAL(p,s))"),
-    ("TO_CHAR", "TO_VARCHAR"),
     ("DATE_FORMAT", "TO_VARCHAR"),
     ("STRFTIME", "TO_VARCHAR"),
     ("STR_TO_DATE", "TO_DATE"),
     ("PARSE_DATE", "TO_DATE"),
-    ("TO_TIMESTAMP_NTZ", "TO_TIMESTAMP"),
-    ("TO_TIMESTAMP_LTZ", "TO_TIMESTAMPTZ"),
     ("JSON_PARSE", "PARSE_JSON"),
     ("JSON_FORMAT", "TO_JSON"),
     ("GET", "GET_PATH"),
@@ -336,18 +479,11 @@ pub const SYNONYMS: &[(&str, &str)] = &[
     ("GET_JSON_OBJECT", "GET_PATH"),
     ("JSON_VALUE", "GET_PATH"),
     ("JSON_QUERY", "GET_PATH"),
-    ("OBJECT_CONSTRUCT_KEEP_NULL", "OBJECT_CONSTRUCT"),
     ("ROW", "STRUCT_CONSTRUCT"),
     ("NAMED_STRUCT", "STRUCT_CONSTRUCT"),
     ("CARDINALITY", "ARRAY_SIZE"),
     ("ARRAY_LENGTH", "ARRAY_SIZE"),
-    ("ARRAY_CAT", "ARRAY_CONCAT"),
     ("ARRAY_JOIN", "ARRAY_TO_STRING"),
-    ("TYPEOF", "VARIANT_TYPE"),
-    ("IS_NULL_VALUE", "IS_VARIANT_NULL"),
-    ("IS_REAL", "IS_DOUBLE"),
-    ("IS_CHAR", "IS_VARCHAR"),
-    ("IS_DATE_VALUE", "IS_DATE"),
     ("UNNEST", "FLATTEN"),
     ("EXPLODE", "FLATTEN"),
     ("MEAN", "AVG"),
@@ -357,16 +493,11 @@ pub const SYNONYMS: &[(&str, &str)] = &[
     ("COLLECT_LIST", "ARRAY_AGG"),
     ("STRING_AGG", "LISTAGG"),
     ("GROUP_CONCAT", "LISTAGG"),
-    ("STDDEV", "STDDEV_SAMP"),
-    ("VARIANCE", "VAR_SAMP"),
     ("PERCENTILE", "PERCENTILE_CONT"),
     ("QUANTILE", "PERCENTILE_CONT"),
     ("APPROX_DISTINCT", "APPROX_COUNT_DISTINCT"),
     ("NDV", "APPROX_COUNT_DISTINCT"),
-    ("HLL", "APPROX_COUNT_DISTINCT"),
     ("ARBITRARY", "ANY_VALUE"),
-    ("BOOLAND_AGG", "BOOL_AND"),
-    ("BOOLOR_AGG", "BOOL_OR"),
     ("EVERY", "BOOL_AND"),
     ("ARG_MIN", "MIN_BY"),
     ("ARG_MAX", "MAX_BY"),
@@ -382,6 +513,116 @@ pub const SYNONYMS: &[(&str, &str)] = &[
     ("GEN_RANDOM_UUID", "UUID_RANDOM"),
     ("NEWID", "UUID_RANDOM"),
 ];
+
+/// Snowflake spellings with the canonical function's arguments, renamed to
+/// it before parsing.
+pub const SPELLINGS: &[(&str, &str)] = &[
+    ("NVL", "COALESCE"),
+    ("IFNULL", "COALESCE"),
+    ("LEN", "LENGTH"),
+    ("CHAR", "CHR"),
+    ("AS_CHAR", "AS_VARCHAR"),
+    ("AS_NUMBER", "AS_DECIMAL"),
+    ("AS_REAL", "AS_DOUBLE"),
+    ("GROUPING_ID", "GROUPING"),
+    ("SUBSTR", "SUBSTRING"),
+    ("STARTSWITH", "STARTS_WITH"),
+    ("ENDSWITH", "ENDS_WITH"),
+    ("RLIKE", "REGEXP_LIKE"),
+    ("TRUNCATE", "TRUNC"),
+    ("POW", "POWER"),
+    ("GETDATE", "CURRENT_TIMESTAMP"),
+    ("SYSDATE", "CURRENT_TIMESTAMP"),
+    ("SYSTIMESTAMP", "CURRENT_TIMESTAMP"),
+    ("LOCALTIMESTAMP", "CURRENT_TIMESTAMP"),
+    ("DATEADD", "DATE_ADD"),
+    ("TIMEADD", "DATE_ADD"),
+    ("TIMESTAMPADD", "DATE_ADD"),
+    ("DATEDIFF", "DATE_DIFF"),
+    ("TIMEDIFF", "DATE_DIFF"),
+    ("TIMESTAMPDIFF", "DATE_DIFF"),
+    ("TO_CHAR", "TO_VARCHAR"),
+    ("TO_TIMESTAMP_NTZ", "TO_TIMESTAMP"),
+    ("TO_TIMESTAMP_LTZ", "TO_TIMESTAMPTZ"),
+    ("LOCALTIME", "CURRENT_TIME"),
+    ("TIME", "TO_TIME"),
+    ("ARRAY_CAT", "ARRAY_CONCAT"),
+    ("TYPEOF", "VARIANT_TYPE"),
+    ("IS_NULL_VALUE", "IS_VARIANT_NULL"),
+    ("IS_REAL", "IS_DOUBLE"),
+    ("IS_CHAR", "IS_VARCHAR"),
+    ("IS_DATE_VALUE", "IS_DATE"),
+    ("STDDEV", "STDDEV_SAMP"),
+    ("VARIANCE", "VAR_SAMP"),
+    ("HLL", "APPROX_COUNT_DISTINCT"),
+    ("BOOLAND_AGG", "BOOL_AND"),
+    ("BOOLOR_AGG", "BOOL_OR"),
+];
+
+/// Snowflake one-argument date part functions and the `DATE_PART` unit
+/// each is written as: `YEAR(t)` is `DATE_PART(YEAR, t)`. `EXTRACT(unit FROM
+/// t)` is `DATE_PART(unit, t)` as well.
+pub const DATE_PART_SPELLINGS: &[(&str, &str)] = &[
+    ("YEAR", "YEAR"),
+    ("QUARTER", "QUARTER"),
+    ("MONTH", "MONTH"),
+    ("WEEK", "WEEK"),
+    ("WEEKOFYEAR", "WEEK"),
+    ("DAY", "DAY"),
+    ("DAYOFMONTH", "DAY"),
+    ("HOUR", "HOUR"),
+    ("MINUTE", "MINUTE"),
+    ("SECOND", "SECOND"),
+    ("DAYOFWEEK", "DAYOFWEEK"),
+    ("DAYOFWEEKISO", "DAYOFWEEKISO"),
+    ("DAYOFYEAR", "DAYOFYEAR"),
+    ("WEEKISO", "WEEKISO"),
+    ("YEAROFWEEK", "YEAROFWEEK"),
+    ("YEAROFWEEKISO", "YEAROFWEEKISO"),
+];
+
+/// Units only `DATE_PART` takes (Snowflake's): the day of the week with
+/// Sunday as 0 (`DAYOFWEEK`) or Monday as 1 to Sunday as 7
+/// (`DAYOFWEEKISO`), the day of the year, the ISO week and its year
+/// (`YEAROFWEEK` follows the ISO week, as `WEEK` does), and the time since
+/// 1970-01-01 00:00:00 in whole seconds, milliseconds, microseconds or
+/// nanoseconds.
+pub const DATE_PART_UNITS: &[&str] = &[
+    "DAYOFWEEK",
+    "DAYOFWEEKISO",
+    "DAYOFYEAR",
+    "WEEKISO",
+    "YEAROFWEEK",
+    "YEAROFWEEKISO",
+    "EPOCH_SECOND",
+    "EPOCH_MILLISECOND",
+    "EPOCH_MICROSECOND",
+    "EPOCH_NANOSECOND",
+];
+
+/// Whether `word` is a unit only `DATE_PART` takes ([`DATE_PART_UNITS`]).
+pub fn date_part_unit(word: &str) -> Option<&'static str> {
+    DATE_PART_UNITS
+        .iter()
+        .find(|u| u.eq_ignore_ascii_case(word))
+        .copied()
+}
+
+/// The canonical function a Snowflake spelling is renamed to.
+pub fn spelling(name: &str) -> Option<&'static str> {
+    SPELLINGS
+        .iter()
+        .find(|(s, _)| s.eq_ignore_ascii_case(name))
+        .map(|(_, c)| *c)
+}
+
+/// The `DATE_PART` unit a Snowflake date part function is written as.
+pub fn date_part_spelling(name: &str) -> Option<&'static str> {
+    DATE_PART_SPELLINGS
+        .iter()
+        .find(|(s, _)| s.eq_ignore_ascii_case(name))
+        .map(|(_, u)| *u)
+}
 
 /// Date and time units, written as bare keywords (§4 rule 3).
 pub const DATE_UNITS: &[&str] = &[
@@ -446,6 +687,26 @@ mod tests {
             assert!(
                 lookup(head).is_some() || ["CASE", "n"].contains(&head),
                 "{s} points to {c}, which is not canonical"
+            );
+        }
+    }
+
+    #[test]
+    fn spellings_are_disjoint_and_point_to_canonical_names() {
+        let mut seen = HashSet::new();
+        for (s, c) in SPELLINGS.iter().chain(DATE_PART_SPELLINGS) {
+            assert!(seen.insert(*s), "{s} is listed twice");
+            assert!(lookup(s).is_none(), "{s} is both canonical and a spelling");
+            assert!(synonym(s).is_none(), "{s} is both accepted and rejected");
+            let _ = c;
+        }
+        for (s, c) in SPELLINGS {
+            assert!(lookup(c).is_some(), "{s} points to {c}, not canonical");
+        }
+        for (s, u) in DATE_PART_SPELLINGS {
+            assert!(
+                DATE_UNITS.contains(u) || DATE_PART_UNITS.contains(u),
+                "{s} points to {u}, not a unit"
             );
         }
     }

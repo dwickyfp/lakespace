@@ -3,11 +3,11 @@
 Drivers read server settings before the first statement: Connector/J sends
 ``SELECT @@session.auto_increment_increment AS auto_increment_increment,
 @@character_set_client AS …`` and the mysql CLI reads ``@@version_comment``.
-StarRocks answers these itself. The gateway engine has no MySQL system
-variables, so on that engine the proxy answers a ``SELECT`` made only of
-``@@`` variables from the values below, which describe how the proxy and the
-engine behave. Setting one of them to the value it already has is accepted;
-any other change reaches the engine, which refuses it.
+The gateway engine has no MySQL system variables, so the proxy answers a
+``SELECT`` made only of ``@@`` variables from the values below, which
+describe how the proxy and the engine behave. Setting one of them to the
+value it already has is accepted; any other change reaches the engine, which
+refuses it.
 """
 
 from __future__ import annotations

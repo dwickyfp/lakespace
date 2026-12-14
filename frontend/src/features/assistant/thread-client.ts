@@ -1,6 +1,6 @@
 import { api } from "@/lib/api-client";
 
-// History is persisted in StarRocks; list and detail reads request bounded pages.
+// History is persisted by the backend; list and detail reads request bounded pages.
 
 export type ThreadView = {
   thread_id: string;

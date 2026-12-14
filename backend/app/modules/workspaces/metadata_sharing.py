@@ -2,7 +2,7 @@
 
 The authenticated session supplies assigned roles for file sharing. Data queries
 retain the actor's single active role. ``SpaceService`` is the runtime caller;
-this repository never falls back to StarRocks or writes file objects.
+this repository never falls back to another store or writes file objects.
 """
 
 from __future__ import annotations

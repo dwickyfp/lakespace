@@ -59,24 +59,17 @@ class SetupRequiredError(LakeSpaceException):
         super().__init__(message, status_code=200)  # 200 with SETUP_REQUIRED status
 
 
-class StarRocksError(LakeSpaceException):
+class EngineQueryError(LakeSpaceException):
     """Engine query execution error.
 
-    ``engine_code`` is the MySQL-protocol error number the engine returned, when
-    the failure came from the engine rather than from the connection itself.
     An error response names it ``EngineError``, not the legacy class name.
     """
 
     api_type = "EngineError"
 
-    #: Engine codes that refuse the connection for capacity, not the request:
-    #: too many connections in total (1040) or for this user (1203).
-    CAPACITY_CODES = frozenset({1040, 1203})
-
-    def __init__(self, message: str, status_code: int = 400, *, engine_code: int | None = None,
+    def __init__(self, message: str, status_code: int = 400, *,
                  overloaded: bool = False, engine_error: dict | None = None):
         super().__init__(message, status_code=status_code)
-        self.engine_code = engine_code
         #: The LakeSpace engine's structured error (``code``, ``sqlstate``,
         #: ``message``, ``hint``, ``line``, ``column``), when it sent one.
         self.engine_error = engine_error
@@ -86,28 +79,10 @@ class StarRocksError(LakeSpaceException):
         self.overloaded = overloaded
 
     @property
-    def access_denied(self) -> bool:
-        return self.engine_code in {1044, 1142, 1143, 1227, 5203, 5204}
-
-    @property
-    def deny_reason(self) -> str | None:
-        # Protocol codes describe the scope of the denial without echoing SQL or values.
-        return {
-            1044: "The engine denied access to the database.",
-            1142: "The engine denied the command on the table.",
-            1143: "The engine denied the command on the column.",
-            1227: "The engine requires an additional privilege for this command.",
-        }.get(self.engine_code) if self.engine_code is not None else None
-
-    @property
     def engine_unavailable(self) -> bool:
-        """The engine could not be reached, had no capacity or was overloaded:
-        not a refusal of the request."""
-        if self.overloaded:
-            return True
-        if self.engine_code is None:
-            return self.message.startswith("Connection error")
-        return self.engine_code in self.CAPACITY_CODES
+        """The engine could not be reached or asked for a retry: not a refusal
+        of the request."""
+        return self.overloaded or self.message.startswith("Connection error")
 
 
 class StorageError(LakeSpaceException):
@@ -144,9 +119,9 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: LakeSpaceException
     ) -> "SanitizingJSONResponse":
         # Deliberately *not* a plain ``JSONResponse``: ``exc.message`` can carry
-        # an engine error that echoes the statement StarRocks rejected, and for
-        # a ``@stage`` query that statement has the injected storage credentials
-        # in it. ``SanitizingJSONResponse`` reruns the same value-only,
+        # an engine error that echoes the statement the engine rejected, and
+        # that statement can carry a secret the caller typed.
+        # ``SanitizingJSONResponse`` reruns the same value-only,
         # fail-closed redaction the success path uses, so this handler — which
         # is global and therefore the error path of *every* route — is not the
         # one call site that forgets. Reverting this to ``JSONResponse``
@@ -171,7 +146,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         # handler renders with a plain ``JSONResponse``, so a module that
         # surfaces a service error as ``raise HTTPException(400, detail=str(exc))``
         # bypasses ``SanitizingJSONResponse`` entirely. ``detail`` is routinely
-        # the engine's own error text, and StarRocks echoes the rejected
+        # the engine's own error text, which can echo the rejected
         # statement in it — for a repository/catalog statement that text carries
         # the storage keys. Registering this handler applies the same
         # fail-closed value-only redaction to every ``HTTPException`` in the

@@ -1,7 +1,7 @@
 # Governance, publication and bootstrap boundaries
 
 User identities, passwords, role markers, default roles and engine properties
-remain in StarRocks. The user/auth services' system calls are restricted engine
+remained in the engine at this review. The user/auth services' system calls are restricted engine
 administration or observations. PG must not become an authentication store.
 Ranger role projections, policy status and data-scope assignments are LakeSpace
 control records. Their timestamp producer is Python UTC-naive. Creating a
@@ -56,7 +56,7 @@ cutover in favor of explicit indexes. No runtime app role may execute this DDL.
 
 The readiness `SELECT 1` remains an engine dependency probe; production readiness
 also needs role-specific PG/epoch checks. Global timezone initialization is
-engine administration. `StarRocksConnectionFactory.execute_system` is the mixed
+engine administration. The engine connection factory's `execute_system` is the mixed
 root-capable terminal adapter that must be split, not redirected to PG.
 
 AI function usage flush writes only `USAGE_LLM_FUNCTIONS`, using Python UTC-naive

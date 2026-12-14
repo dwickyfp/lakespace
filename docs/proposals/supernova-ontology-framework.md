@@ -74,7 +74,7 @@ Snowflake mengusulkan tapi lemah di evaluasi. Databricks kuat di evaluasi tapi t
 2. **Setiap klaim berupa probabilitas terkalibrasi.** "0,92" harus berarti sekitar 92% klaim dengan skor itu benar. Ini diukur dengan ECE dan diagram reliabilitas.
 3. **Manusia hanya di pita ragu.** Klaim dengan probabilitas tinggi diputuskan mesin. Yang menengah masuk antrian aktif, diurutkan menurut dampak (pemakaian dan sentralitas). Setiap keputusan steward menjadi label untuk melatih ulang.
 4. **Semua yang ditampilkan bisa diukur, dan semua ukuran punya interval kepercayaan.** Bentuknya "akurasi 96% (93–98%, n=240, diverifikasi 3 hari lalu)", bukan "akurasi tinggi".
-5. **Patuh kebijakan.** Profil data dijalankan di bawah principal yang berwenang. Yang disimpan hanya sketch dan statistik, nilai mentah tidak keluar dari StarRocks. Kolom yang di-mask atau difilter tidak menyumbang sampel.
+5. **Patuh kebijakan.** Profil data dijalankan di bawah principal yang berwenang. Yang disimpan hanya sketch dan statistik, nilai mentah tidak keluar dari engine. Kolom yang di-mask atau difilter tidak menyumbang sampel.
 6. **General.** Tidak ada aturan khusus satu domain. Kosakata tipe dan aturan berlaku untuk retail, keuangan, operasi, dan domain lain.
 7. **Terbuka.** Impor dan ekspor Open Semantic Interchange (OSI), plus API/MCP untuk agent.
 
@@ -105,13 +105,13 @@ L6 Penyajian      konteks graf untuk Studio · indeks nilai patuh kebijakan · a
 ### 5.1 L0: observasi
 
 - **Profiler kolom (baru).**
-  - Untuk setiap kolom di dataset yang dipakai Semantic View, dihitung di StarRocks dengan fungsi bawaan (`approx_count_distinct`/HLL, null rate, min/max, pola karakter):
+  - Untuk setiap kolom di dataset yang dipakai Semantic View, dihitung di engine dengan fungsi bawaan (`approx_count_distinct`/HLL, null rate, min/max, pola karakter):
     - NDV dan rasio unik;
     - null rate, rentang, dan kelas pola;
     - sketch MinHash nilai, untuk menghitung irisan antar kolom tanpa memindahkan nilai.
   - Disimpan sebagai statistik dan sketch berversi di `NOVA_SYSTEM`.
   - Eksekusi memakai principal yang diputuskan di [§10](#10-keputusan-yang-perlu-diambil). Bukan root, dan tidak pernah dengan kredensial pemanggil lain.
-- **Penambang riwayat query.** Sumbernya `USAGE_QUERY_STATS` dan Query Autopilot families. Query di-parse dengan grammar StarRocks yang sudah ada, lalu diambil:
+- **Penambang riwayat query.** Sumbernya `USAGE_QUERY_STATS` dan Query Autopilot families. Query di-parse dengan parser SQL, lalu diambil:
   - pasangan join dan frekuensinya;
   - fingerprint agregat yang mengabaikan literal;
   - alias kolom (`AS omzet`);
@@ -231,8 +231,8 @@ Ini fase lanjut yang dibangun di atas L0–L5:
 
 Semua komponen "sekarang" berjalan di CPU:
 
-- statistik lewat SQL StarRocks;
-- sketch di Python (`datasketch`, atau hash di StarRocks);
+- statistik lewat SQL engine;
+- sketch di Python (`datasketch`, atau hash di engine);
 - ranker dan kalibrasi lewat ML engine Nova yang sudah ada;
 - LLM lewat provider yang dikonfigurasi, hanya untuk nama dan penengah.
 

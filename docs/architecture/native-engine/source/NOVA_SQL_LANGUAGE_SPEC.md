@@ -75,7 +75,7 @@ The table is a proposed normative baseline to validate against pinned Arrow, Dat
 
 ## 4. Function registry, dialect compatibility, and object SQL
 
-Initial namespace: ANSI-compatible core plus registered Nova extensions. Each overload has signature, return type, null propagation, volatility (`IMMUTABLE`, statement `STABLE`, `VOLATILE`), privilege, pushdown permission, serialization version. Volatile functions disable deterministic result reuse and unsafe write retry. UDFs registered only through vetted artifact manifest; user-defined code isolated. Function resolution rejects ambiguous overloads. Implement date/time, strings, numeric, arrays/struct/maps/JSON, aggregate/window functions incrementally. Track StarRocks incompatibilities via machine-readable `compatibility.json`: source pattern, target rewrite, semantic difference, supported state, tests, migration warning. Do not advertise full ANSI/PostgreSQL compatibility.
+Initial namespace: ANSI-compatible core plus registered Nova extensions. Each overload has signature, return type, null propagation, volatility (`IMMUTABLE`, statement `STABLE`, `VOLATILE`), privilege, pushdown permission, serialization version. Volatile functions disable deterministic result reuse and unsafe write retry. UDFs registered only through vetted artifact manifest; user-defined code isolated. Function resolution rejects ambiguous overloads. Implement date/time, strings, numeric, arrays/struct/maps/JSON, aggregate/window functions incrementally. Do not advertise full ANSI/PostgreSQL compatibility.
 
 ### Proposed feature families
 
@@ -101,6 +101,6 @@ Return structured `code`, `sqlstate` (where meaningful), safe message, `span`, `
 | LANG-003 | Timestamp DST boundaries, precision and session zone | Same instants and defined failures across all paths |
 | LANG-004 | Nested field ID evolution, JSON null, MAP duplicate keys, UUID | Lossless supported roundtrip or explicit rejection |
 | LANG-005 | Feature/codec mismatch, UDF volatility and unsupported operator | Rejected before unsafe execution; no hidden fallback/cache |
-| LANG-006 | StarRocks migration query corpus, error and metadata conformance | Published compatibility report, no silent semantic changes |
+| LANG-006 | Error and metadata conformance | Published conformance report, no silent semantic changes |
 
 Gate M0 language core before exposing SELECT. M1/M2 add storage roundtrips before accepting managed writes. Every feature adds parser, binder, local/distributed, storage/driver (if applicable) and authorization fixtures. Baseline references: https://datafusion.apache.org/library-user-guide/extending-sql.html ; https://iceberg.apache.org/spec/ ; https://arrow.apache.org/docs/format/Columnar.html . Exact upstream APIs and rounding behavior must be compiled and tested; proposed Nova rules override accidental upstream behavior.

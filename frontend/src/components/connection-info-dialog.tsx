@@ -113,7 +113,7 @@ export function ConnectionInfoDialog({
                     value: user?.roles.join(", ") ?? "",
                   },
                   { label: "Console URL", value: window.location.origin },
-                  { label: "SQL engine", value: "StarRocks" },
+                  { label: "SQL engine", value: "LakeSpace" },
                   { label: "Client protocol", value: "MySQL" },
                 ]}
               />
@@ -153,7 +153,7 @@ export function ConnectionInfoDialog({
                       { label: "Username", value: user?.username ?? "" },
                       {
                         label: "Authentication",
-                        value: "Your StarRocks account",
+                        value: "Your LakeSpace password",
                       },
                     ]}
                   />

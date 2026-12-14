@@ -29,7 +29,6 @@ from app.modules.access_control.security_context import SecurityContext
 from app.modules.access_control.service import AccessControlError, AccessControlService
 from app.modules.catalog import visibility
 from app.modules.intelligence.newsroom_cache import proof_cache
-from app.modules.pipes import migration as m
 from app.modules.users import lakespace_roles
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.gateway import GatewayClient
@@ -38,6 +37,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import ADMIN, store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import admin_actor, gateway_as
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 from .test_users_lakespace_privileges_stack import _config
 
@@ -88,7 +88,7 @@ async def test_access_control_grants_filters_and_masks_through_the_gateway(
         )
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)  # what current_engine() returns
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(run, f"{database}.{space}")
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL, region_id BIGINT, email VARCHAR)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")
@@ -104,7 +104,7 @@ async def test_access_control_grants_filters_and_masks_through_the_gateway(
             ADMIN, role=role, catalog=database, database=space, table="*",
             accesses=["USAGE"]), "the schema grant was accepted")
 
-        reader = m._gateway(SecurityContext(person, role, session_id="login-" + person))
+        reader = gateway_as(SecurityContext(person, role, session_id="login-" + person))
 
         async def read(run_as: Any = reader) -> list[tuple[Any, Any]]:
             return [(r["id"], r["email"]) for r in await run_as(

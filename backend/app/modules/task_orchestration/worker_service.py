@@ -84,35 +84,28 @@ class WorkerService:
         return processed
 
     async def reconcile_once(self) -> bool:
-        """Reconcile native state, settle stale nodes, then re-enqueue.
+        """Settle stale nodes, end runs they hold, then re-enqueue.
 
         Three independent recoveries, run in order:
 
-        1. **Native state reconciliation** — advance nodes whose delegated
-           ``SUBMIT TASK`` has settled in ``information_schema.task_runs`` and
-           surface an auto-paused task, so a DAG never hangs silently (NOVA-37).
-        2. **Lost trace by heartbeat** — a node whose worker died stops stamping
-           ``heartbeat_at``; it is abandoned from durable ``LAKESPACE_SYSTEM`` state,
-           never inferred from the engine's (engine-wide, uninformative) archive
-           failure (NOVA-46). Without this the row stays ``running`` and the DAG
-           cannot re-evaluate it.
-        3. **Abandoned-node settlement** — an abandoned node holds its run
-           ``running``. A native attempt with a verified trace takes that
-           outcome and its run is driven again; otherwise, once no effect of
-           the attempt can still be in flight, the run is settled ``failed``
-           without repeating the node.
-        4. **Lost-delivery re-enqueue** — covers a run persisted but never
+        1. **Lost progress by heartbeat** — a node whose worker died stops
+           stamping ``heartbeat_at``; it is abandoned from durable metadata,
+           never inferred from the engine (NOVA-46). Without this the row stays
+           ``running`` and the DAG cannot re-evaluate it.
+        2. **Abandoned-node settlement** — an abandoned node holds its run
+           ``running``. Once no effect of the attempt can still be in flight,
+           the run is settled ``failed`` without repeating the node.
+        3. **Lost-delivery re-enqueue** — covers a run persisted but never
            published (Redis flushed before the push, or the scheduler died
            between the two), and a run a worker abandoned mid-node.
 
         Re-processing an already-settled run is a no-op, so this is safe to run
         alongside live deliveries.
         """
-        native_ok = await self._reconcile_native()
         heartbeat_ok = await self._abandon_stale_nodes()
-        settled_ok, verified = await self._settle_abandoned_runs()
+        settled_ok = await self._settle_abandoned_runs()
         report = await self._reconciler.scan()
-        candidates = [*report.pending_graph_runs, *report.abandoned_graph_runs, *verified]
+        candidates = [*report.pending_graph_runs, *report.abandoned_graph_runs]
         for graph_run_id in dict.fromkeys(candidates):
             run = await self._repository.get_graph_run(graph_run_id)
             if run is None:
@@ -128,34 +121,12 @@ class WorkerService:
             logger.warning(
                 "Learning admission is unavailable; pending source messages are retained"
             )
-        return native_ok and heartbeat_ok and settled_ok
-
-    async def _reconcile_native(self) -> bool:
-        """Advance running nodes from the engine's native task state.
-
-        A NATIVE reconciliation failure must not stop lost-delivery recovery,
-        so it is caught and logged: the two paths are independent.
-        """
-        try:
-            report = await self._reconciler.reconcile_native()
-        except Exception:
-            logger.exception("native-state reconciliation failed; continuing")
-            return False
-        if report.advanced or report.lost_traces or report.auto_paused:
-            logger.info(
-                "native reconcile: %d observed, %d advanced, %d lost traces, "
-                "%d auto-pause suspects",
-                report.observed,
-                len(report.advanced),
-                len(report.lost_traces),
-                len(report.auto_paused),
-            )
-        return True
+        return heartbeat_ok and settled_ok
 
     async def _abandon_stale_nodes(self) -> bool:
         """Settle nodes whose worker heartbeat lapsed — the durable lost trace.
 
-        Isolated like the native pass: a failure here must not stop re-enqueue.
+        Isolated from the other passes: a failure here must not stop re-enqueue.
         A node that could not be settled this pass stays a candidate for the
         next one, because the write is conditional.
         """
@@ -168,24 +139,22 @@ class WorkerService:
             logger.info("abandoned %d stale node(s)", len(abandoned))
         return True
 
-    async def _settle_abandoned_runs(self) -> tuple[bool, list[str]]:
-        """End or continue runs held by abandoned nodes; isolated like the others.
+    async def _settle_abandoned_runs(self) -> bool:
+        """End runs held only by expired abandoned nodes; isolated like the others.
 
-        Returns whether the pass completed and the graph runs to drive again
-        because a node now has a verified outcome.
+        Returns whether the pass completed.
         """
         try:
             report = await self._reconciler.settle_abandoned_runs()
         except Exception:
             logger.exception("abandoned-node settlement failed; continuing")
-            return False, []
-        if report.verified or report.settled:
+            return False
+        if report.settled:
             logger.info(
-                "abandoned nodes: %d verified, %d run(s) settled with an unknown outcome",
-                len(report.verified),
+                "abandoned nodes: %d run(s) settled with an unknown outcome",
                 len(report.settled),
             )
-        return True, list(report.requeue)
+        return True
 
     async def run_forever(self, stop_event: asyncio.Event) -> None:
         logger.info("lakespace-worker started; waiting for graph runs")

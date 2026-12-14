@@ -72,22 +72,9 @@ role and context version. Workload queries and EXPLAIN continue to use the
 enrolled workload identity. An expired or changed approval identity leaves
 metadata unauthorized and cannot produce a SUCCESS outcome.
 
-## Isolated retail acceptance
+## Policy acceptance
 
-The StarRocks retail fixture loader, protocol report, statistics and pipeline
-runners (`load_retail`, `protocol`, `statistics_live`, `pipeline_live`) and the
-contention case were removed with StarRocks (W5 R19 B2): they planted partition,
-visible-version and queue conditions only that engine had. Their retained
-reports stay under `docs/benchmarks/` as historical evidence. The window helpers
-the retained contention evidence is checked with remain in
-`tests.benchmark.query_autopilot.contention_live`.
-
-The governed fixture cycle (`verify_autopilot_governed_cycle.py`) ran on the
-patched StarRocks FE and grouped statements with the app's StarRocks grammar.
-It was removed with that grammar (W5 R11).
-
-The patched-FE Ranger fixture (`verify_autopilot_ranger.py`) was removed with
-Ranger in W5. Autopilot's proofs now record the policy store revision
+Autopilot's proofs record the policy store revision
 (`policy_store_revision()`), and a revision change between proof and apply
 refuses the apply as `policy_revision_changed`.
 The acceptance proof is `policy_acceptance` evidence from the

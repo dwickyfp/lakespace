@@ -78,6 +78,16 @@ fn placeholder(expr: &Expr) -> Option<(&str, datafusion::sql::sqlparser::tokeniz
     None
 }
 
+/// A function a dataset may call: a canonical LakeSpace function
+/// (`lakespace_sql::functions`) that is scalar, aggregate or window and
+/// returns the same value for the same arguments. Table functions, the
+/// session context and generators are refused: a dataset's columns and rows
+/// come from its relations and its typed parameters only.
+fn dataset_function(name: &str) -> bool {
+    use lakespace_sql::functions::{Kind, Volatility, lookup};
+    lookup(name).is_some_and(|f| f.kind != Kind::Table && f.volatility == Volatility::Immutable)
+}
+
 fn fixed(expr: &Expr) -> bool {
     matches!(expr, Expr::Value(v) if matches!(&v.value, Value::Number(n,false) if n.bytes().all(|b| b.is_ascii_digit())))
 }
@@ -168,61 +178,7 @@ impl Visitor for DatasetRead<'_> {
             self.lists.insert((span.start.line, span.start.column));
         }
         if let Expr::Function(f) = expr
-            && !matches!(
-                f.name.to_string().to_ascii_lowercase().as_str(),
-                "abs"
-                    | "ceil"
-                    | "floor"
-                    | "round"
-                    | "coalesce"
-                    | "ifnull"
-                    | "nullif"
-                    | "date_trunc"
-                    | "date_format"
-                    | "year"
-                    | "month"
-                    | "day"
-                    | "hour"
-                    | "lower"
-                    | "upper"
-                    | "length"
-                    | "substring"
-                    | "concat"
-                    | "sum"
-                    | "count"
-                    | "avg"
-                    | "min"
-                    | "max"
-                    | "date_add"
-                    | "date_sub"
-                    | "datediff"
-                    | "convert_tz"
-                    | "last_day"
-                    | "dayofweek"
-                    | "dayofyear"
-                    | "week"
-                    | "weekofyear"
-                    | "monthname"
-                    | "str_to_date"
-                    | "trim"
-                    | "ltrim"
-                    | "rtrim"
-                    | "concat_ws"
-                    | "substr"
-                    | "char_length"
-                    | "replace"
-                    | "split_part"
-                    | "power"
-                    | "sqrt"
-                    | "ln"
-                    | "log"
-                    | "log10"
-                    | "exp"
-                    | "sign"
-                    | "truncate"
-                    | "greatest"
-                    | "least"
-            )
+            && !dataset_function(&f.name.to_string())
         {
             return ControlFlow::Break(());
         }
@@ -356,4 +312,129 @@ pub(crate) async fn prepare(
         "digest":format!("{:x}",Sha256::digest(source.statement.to_sql().as_bytes())),
         "slots":slots,"columns":columns,"relations":analysis.objects.iter().map(|o|&o.name).collect::<Vec<_>>() }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dataset_function;
+
+    #[test]
+    fn datasets_call_canonical_functions() {
+        // Every function Dataviz calculations lower to (viz/calc/lower.py).
+        for name in [
+            "ABS",
+            "CEIL",
+            "FLOOR",
+            "POWER",
+            "SQRT",
+            "EXP",
+            "LN",
+            "LOG",
+            "SIGN",
+            "ROUND",
+            "TRUNC",
+            "LENGTH",
+            "LEFT",
+            "RIGHT",
+            "SUBSTRING",
+            "UPPER",
+            "LOWER",
+            "TRIM",
+            "LTRIM",
+            "RTRIM",
+            "STARTS_WITH",
+            "ENDS_WITH",
+            "REPLACE",
+            "REGEXP_LIKE",
+            "REGEXP_REPLACE",
+            "CONTAINS",
+            "SPLIT_PART",
+            "CONCAT",
+            "COALESCE",
+            "NULLIF",
+            "IFF",
+            "GREATEST",
+            "LEAST",
+            "DATE_PART",
+            "DATE_TRUNC",
+            "DATE_ADD",
+            "DATE_DIFF",
+            "DATE_FROM_PARTS",
+            "TO_VARCHAR",
+            "SUM",
+            "AVG",
+            "MIN",
+            "MAX",
+            "COUNT",
+            "STDDEV_SAMP",
+            "STDDEV_POP",
+            "VAR_SAMP",
+            "VAR_POP",
+            "PERCENTILE_CONT",
+            "ROW_NUMBER",
+            "RANK",
+            "DENSE_RANK",
+            "PERCENT_RANK",
+            "LAG",
+            "LEAD",
+        ] {
+            assert!(dataset_function(name), "{name}");
+            assert!(dataset_function(&name.to_ascii_lowercase()), "{name}");
+        }
+    }
+
+    #[test]
+    fn datasets_refuse_other_names() {
+        for name in [
+            // Other dialects' spellings of canonical functions. Snowflake
+            // spellings (IFNULL, DATEDIFF, YEAR) are renamed by the parser
+            // and never reach this check under their own name.
+            "IFNULL",
+            "DATEDIFF",
+            "CHAR_LENGTH",
+            "SUBSTR",
+            "TRUNCATE",
+            "LOG10",
+            // Names that are not LakeSpace functions.
+            "STR_TO_DATE",
+            "DATE_FORMAT",
+            "YEAR",
+            // Context, generators and table functions.
+            "CURRENT_DATE",
+            "CURRENT_TIME",
+            "CURRENT_USER",
+            "RANDOM",
+            "UUID_RANDOM",
+            "FLATTEN",
+            // Qualified names are user functions, not built-ins.
+            "db.schema.abs",
+        ] {
+            assert!(!dataset_function(name), "{name}");
+        }
+        // Snowflake functions of their own are canonical functions.
+        for name in [
+            "CONCAT_WS",
+            "DECODE",
+            "DIV0",
+            "ADD_MONTHS",
+            "TO_NUMBER",
+            "MONTHNAME",
+            "NEXT_DAY",
+            "TIME_FROM_PARTS",
+            "SOUNDEX",
+            "HEX_ENCODE",
+            "REGEXP_INSTR",
+            "TO_BOOLEAN",
+            "TO_DOUBLE",
+            "WIDTH_BUCKET",
+            "BOOLAND",
+            "BITAND",
+            "MODE",
+            "CORR",
+            "ARRAY_POSITION",
+            "AS_INTEGER",
+        ] {
+            assert!(dataset_function(name), "{name}");
+        }
+    }
 }

@@ -34,7 +34,10 @@ use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConve
 use datafusion_proto::protobuf;
 use prost::Message;
 
-use super::{context, datetime, flatten, object, sample, semantics, variant, variant_order};
+use super::{
+    aggregates, arrays, context, conversion, datetime, flatten, numeric, object, sample, semantics,
+    semistructured, strings, variant, variant_order,
+};
 
 /// Marks a function definition written by LakeSpace.
 const MAGIC: &[u8] = b"lakespace1";
@@ -48,6 +51,11 @@ fn shippable() -> Vec<ScalarUDF> {
         .chain(variant::internal())
         .chain(variant_order::internal())
         .chain(datetime::udfs())
+        .chain(strings::udfs())
+        .chain(conversion::udfs())
+        .chain(numeric::udfs())
+        .chain(arrays::udfs())
+        .chain(semistructured::udfs())
         .chain(object::udfs())
         .chain(flatten::udfs())
         .chain(flatten::internal())
@@ -199,7 +207,10 @@ impl LogicalExtensionCodec for LakeSpaceLogicalCodec {
     }
 
     fn try_decode_udaf(&self, name: &str, buf: &[u8]) -> DfResult<Arc<AggregateUDF>> {
-        self.inner.try_decode_udaf(name, buf)
+        match aggregates::udaf(name) {
+            Some(f) => Ok(f),
+            None => self.inner.try_decode_udaf(name, buf),
+        }
     }
 
     fn try_encode_udaf(&self, node: &AggregateUDF, buf: &mut Vec<u8>) -> DfResult<()> {
@@ -207,7 +218,10 @@ impl LogicalExtensionCodec for LakeSpaceLogicalCodec {
     }
 
     fn try_decode_udwf(&self, name: &str, buf: &[u8]) -> DfResult<Arc<WindowUDF>> {
-        self.inner.try_decode_udwf(name, buf)
+        match aggregates::udwf(name) {
+            Some(f) => Ok(f),
+            None => self.inner.try_decode_udwf(name, buf),
+        }
     }
 
     fn try_encode_udwf(&self, node: &WindowUDF, buf: &mut Vec<u8>) -> DfResult<()> {
@@ -285,7 +299,10 @@ impl PhysicalExtensionCodec for LakeSpacePhysicalCodec {
     }
 
     fn try_decode_udaf(&self, name: &str, buf: &[u8]) -> DfResult<Arc<AggregateUDF>> {
-        self.inner.try_decode_udaf(name, buf)
+        match aggregates::udaf(name) {
+            Some(f) => Ok(f),
+            None => self.inner.try_decode_udaf(name, buf),
+        }
     }
 
     fn try_encode_udaf(&self, node: &AggregateUDF, buf: &mut Vec<u8>) -> DfResult<()> {
@@ -293,7 +310,10 @@ impl PhysicalExtensionCodec for LakeSpacePhysicalCodec {
     }
 
     fn try_decode_udwf(&self, name: &str, buf: &[u8]) -> DfResult<Arc<WindowUDF>> {
-        self.inner.try_decode_udwf(name, buf)
+        match aggregates::udwf(name) {
+            Some(f) => Ok(f),
+            None => self.inner.try_decode_udwf(name, buf),
+        }
     }
 
     fn try_encode_udwf(&self, node: &WindowUDF, buf: &mut Vec<u8>) -> DfResult<()> {

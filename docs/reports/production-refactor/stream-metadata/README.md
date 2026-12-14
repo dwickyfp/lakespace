@@ -7,7 +7,7 @@ Source parent: `ed4afed3`. This checkpoint adds revision 0017 and
 `AUDIT_STREAM_CONSUMPTION_OPERATIONS`, `AUDIT_STREAM_CONSUMPTIONS`,
 `AUDIT_STREAM_SOURCE_COMMITS`). Runtime callers are not cut over; nothing in
 the running application imports the repository. The engine journal/lineage
-tables and engine observers stay in StarRocks. See
+tables and engine observers stay in the engine. See
 [the contract](../../../architecture/production-refactor/PG_STREAMS.md).
 
 ## What the tests establish

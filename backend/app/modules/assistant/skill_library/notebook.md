@@ -58,16 +58,16 @@ audited.
   `mysql_query('lakespace', '<LakeSpace SQL>')`. DuckDB 2.0 relations have no
   `fetchone()` (use `.limit(1).fetchall()`), and `.arrow()` returns a reader:
   read it fully (`.arrow().read_all()`) before the next query.
-- **LakeSpace DDL.** `con.sql("CALL mysql_execute('lakespace', 'CREATE TABLE IF NOT
-  EXISTS db.t (...) PRIMARY KEY (id) DISTRIBUTED BY HASH(id)')")` runs a
-  statement in LakeSpace, for example a primary-key table before upserting.
-- **Write LakeSpace tables with SQL.** `INSERT INTO lakespace.db.t SELECT ...` (also from
-  a pandas frame by name), `UPDATE`, `DELETE ... WHERE ...` and
-  `CREATE TABLE lakespace.db.t AS ...`. On a primary-key table `INSERT` of an
-  existing key replaces the row, which is the upsert; `MERGE INTO` is not
-  available on LakeSpace tables. `DELETE` needs a `WHERE` (`WHERE true` empties a
-  table); `TRUNCATE` is refused. Each statement takes effect as it runs:
-  `ROLLBACK` does not undo it.
+- **Change LakeSpace tables with LakeSpace SQL.** `con.sql("CALL
+  mysql_execute('lakespace', '<LakeSpace SQL>')")` runs a statement that
+  returns no rows as the person: `CREATE TABLE ... AS SELECT`, `INSERT`,
+  `UPDATE`, `DELETE ... WHERE ...`, `MERGE INTO` or `INSERT OVERWRITE INTO`.
+  Write LakeSpace SQL inside the quotes (single quotes doubled) and full
+  `database.schema.table` names. `INSERT` always adds rows; use `MERGE INTO`
+  with a key for an upsert. `TRUNCATE` is not LakeSpace SQL. Each statement
+  takes effect as it runs, without the worksheet's confirmation, so check the
+  `WHERE` first; a timed-out write has an uncertain outcome, so query the table
+  before repeating it.
 - **Postgres and Snowflake writes** are refused through SQL. Only when the
   person needs one, the connection still accepts the older calls
   `con.write(data, "catalog.schema.table", mode="append")` and
@@ -94,7 +94,7 @@ audited.
    readable.
 4. Writing data: say plainly what will change (which table, append or
    upsert, by which key) in the cell's title or a comment, and prefer
-   `merge_into` with a key over an overwrite. If the target table does not
+   `MERGE INTO` with a key over an overwrite. If the target table does not
    exist yet, propose the cell that creates it first.
 5. Running: run a cell only when the person asked you to, or approved running
    the cell you proposed. Each run asks for their approval. Report what the

@@ -109,7 +109,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-QRY-012 | v1 | `SAMPLE (n ROWS)` returns `n` rows; with `SEED` the result repeats on one snapshot |
 | NSQL-QRY-013 | v1 | `TABLESAMPLE` is `LAKESPACE_SYNONYM_NOT_ALLOWED` |
 | NSQL-QRY-014 | v1 | `IGNORE NULLS` on `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE` |
-| NSQL-QRY-015 | v1 | Positional arguments to a table function are rejected |
+| NSQL-QRY-015 | v1 | Positional arguments to a table function are rejected, except to `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE`, which take only positional ones |
 | NSQL-QRY-016 | v1 | Single-node `ASOF JOIN` matches a reference result for all four operators under the active role's policies and memory limit |
 | NSQL-QRY-017 | v1 | `PIVOT` with a value list, `ANY ORDER BY` and a subquery; `UNPIVOT [INCLUDE NULLS]`; the role's policies apply to the source and to the values `ANY` finds |
 | NSQL-QRY-018 | v1 | Distributed execution rejects `ASOF JOIN` with `LAKESPACE_FEATURE_UNSUPPORTED` before submission |
@@ -175,6 +175,7 @@ The VARIANT writer also has an independent Iceberg Java readback test.
 | NSQL-FN-005 | v1 | `CURRENT_TIMESTAMP` is one value for the whole statement on every worker |
 | NSQL-FN-006 | v1 | Volatile functions disable result reuse |
 | NSQL-FN-007 | v1 | An ambiguous overload is rejected, not resolved by a hidden cast |
+| NSQL-FN-008 | v1 | Snowflake spellings of ADR-002 §4 are accepted with Snowflake's arguments and NULL rules; other dialects' spellings stay refused |
 
 ## DML (LANG-002, LANG-005)
 

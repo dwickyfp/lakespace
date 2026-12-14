@@ -73,8 +73,8 @@ def task_scope(task: dict[str, Any]) -> tuple[str | None, str | None]:
     On the LakeSpace engine a task the app scheduler kept through the W5
     cutover carries the LakeSpace database and schema its translated body
     runs in (``handler_config.gateway_scope``, written by the task transfer's
-    ``rewrite-bodies``); its stored names stay the StarRocks ones, which its
-    graph is keyed by.
+    ``rewrite-bodies``); its stored names stay the ones it was created with on
+    the retired engine, which its graph is keyed by.
     """
 
     config = task.get("handler_config")
@@ -595,14 +595,16 @@ class GraphRunWorker:
     async def _execute_pipe(
         self, job: GraphRunJob, task: dict[str, Any], run_id: str, lease: int, owner: str,
     ) -> None:
-        """Load a pipe's new files as the owner role's scheduled-task account."""
-        # On LakeSpace a pipe is the gateway's: the gateway loads its files.
+        """Refuse a pipe task row left from the retired engine.
+
+        On LakeSpace a pipe is the gateway's: the gateway loads its files, so
+        a stored ``pipe.load`` task can only fail with a way forward.
+        """
         await self._finalize(
             job, task, run_id, lease, owner, NodeState.FAILED,
-            error="This pipe was made for StarRocks; on LakeSpace the gateway runs "
-                  "pipes. Create it again with CREATE PIPE ... AS COPY INTO",
+            error="This pipe was made for the retired engine and can no longer run. "
+                  "Create it again as a LakeSpace pipe with CREATE PIPE ... AS COPY INTO",
         )
-        return
 
     async def _heartbeat(self, job: GraphRunJob, run_id: str, lease: int) -> None:
         """Renew both leases; a lost lease stops this delivery's execution."""

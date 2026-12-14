@@ -24,7 +24,6 @@ from app.modules.task_orchestration.execution import (
     TaskSpec,
 )
 from app.sql_frontend.engine.lakespace import LakeSpaceCursor
-from tests.unit.single_engine import starrocks_path_in_part
 
 
 class GatewaySession:
@@ -140,16 +139,7 @@ async def test_a_manual_run_from_a_session_without_a_role_is_refused(monkeypatch
             pass
 
 
-@starrocks_path_in_part
-@pytest.mark.parametrize(("identity", "expected"), [(True, "sql_script"), (False, "submit")])
-async def test_a_single_statement_node_runs_on_the_gateway_not_submit_task(
-    monkeypatch, identity, expected
-) -> None:
-    from app.sql_frontend import engine as engine_package
-
-    monkeypatch.setattr(
-        engine_package, "current_engine",
-        lambda: SimpleNamespace(signs_in_by_identity=identity), raising=False)
+async def test_a_single_statement_node_runs_on_the_gateway_not_submit_task(monkeypatch) -> None:
     ran: list[str] = []
 
     class Executor:
@@ -173,4 +163,4 @@ async def test_a_single_statement_node_runs_on_the_gateway_not_submit_task(
         "definition": "INSERT INTO etl.public.scores SELECT 1",
     }
     await graph._execute_one(worker.GraphRunJob("gr1", "g1"), task, "run-1", 1)
-    assert ran == [expected]
+    assert ran == ["sql_script"]

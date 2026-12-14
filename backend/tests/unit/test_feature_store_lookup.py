@@ -6,10 +6,8 @@ from unittest.mock import AsyncMock
 from app.modules.intelligence.entities import entity_registry
 from app.modules.intelligence.feature_store import FeatureLookup, feature_store
 from app.modules.query.service import query_service
-from tests.unit.single_engine import starrocks_path
 
 
-@starrocks_path
 async def test_lookup_queries_the_source_as_the_caller(monkeypatch):
     async def group(_name, _user, _version=None):
         return ({"entity_id": "entity-1"}, {"version": 1}, [{"view_name": "orders", "version": 1}])
@@ -22,7 +20,7 @@ async def test_lookup_queries_the_source_as_the_caller(monkeypatch):
 
     async def version(_name, _version, user):
         return {
-            "relation_name": "`_LAKESPACE_FEATURES`.`FV_abc_V1`",
+            "relation_name": '"_lakespace_features"."fv_abc_v1"',
             "definition": {
                 "source_relation": "sales.orders",
                 "feature_columns": ["orders_7d"],
@@ -54,8 +52,13 @@ async def test_lookup_queries_the_source_as_the_caller(monkeypatch):
     assert result["source"] == "offline"
     call = execute.await_args.kwargs
     assert call["username"] == "alice" and call["role"] == "analyst"
-    assert call["database"] == "sales"
-    assert "`sales`.`orders`" in call["sql"]
+    # ``sales.orders`` is schema.table in the session's default database.
+    assert call["database"] is None
+    assert call["sql"] == (
+        'SELECT "event_ts","orders_7d" FROM "sales"."orders" WHERE "customer_id"=\'1\' '
+        'ORDER BY "event_ts" DESC LIMIT 1'
+    )
+    assert call["max_rows"] == 1 and call["session_id"] == "s1"
 
 
 async def test_model_lineage_checks_frozen_views_and_label_columns_as_current_actor(monkeypatch):

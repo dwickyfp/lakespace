@@ -14,7 +14,6 @@ from app.modules.assistant.tools.provision_user import ProvisionUserTool
 from app.modules.assistant.tools.query_mutate import QueryMutateTool, validated_write_sql
 from app.modules.assistant.tools.search_knowledge import search_references
 from app.modules.query.repository import QueryResult
-from tests.unit.single_engine import starrocks_path
 
 
 def context(role="ACCOUNTADMIN"):
@@ -157,7 +156,8 @@ def test_planning_context_is_bounded_and_new_threads_are_empty():
     assert _planning_history(AssistantThread("two", "user", "two"), "user tadi") == []
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
 async def test_sql_batch_stops_on_returned_error(monkeypatch):
     from app.modules.query.service import QueryService
 
@@ -167,9 +167,11 @@ async def test_sql_batch_stops_on_returned_error(monkeypatch):
     )
     monkeypatch.setattr(service, "execute", execute)
     results = await service.execute_statements(
-        "SELECT missing; DROP TABLE t", "u", "encrypted", confirm_destructive=True
+        "SELECT missing; DROP TABLE t", "u", "encrypted", role="analyst",
+        confirm_destructive=True,
     )
     assert len(results) == 1 and execute.await_count == 1
+    assert execute.await_args.kwargs["sql"] == "SELECT missing"
 
 
 async def test_password_input_cleared_on_validation_failure(monkeypatch):
@@ -179,31 +181,6 @@ async def test_password_input_cleared_on_validation_failure(monkeypatch):
         ToolInvocation("p", "provision_user", {"username": "alice", "role": "analyst"}), ctx
     )
     assert not outcome.ok and secret == {} and ctx.secure_input is None
-
-
-@pytest.mark.requires_gateway
-@pytest.mark.parametrize(
-    "role,target,exists",
-    [
-        ("analyst", "alice", True),
-        ("ACCOUNTADMIN", "root", True),
-        ("ACCOUNTADMIN", "missing", False),
-    ],
-)
-async def test_password_flag_cannot_bypass_admin_or_user_checks(monkeypatch, role, target, exists):
-    from app.modules.query import service as module
-    flag, audit = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(module, "set_must_change_password", flag)
-    monkeypatch.setattr(module, "write_audit_log", audit)
-    result = await module.QueryService().execute(
-        sql=f"ALTER USER '{target}' REQUIRE PASSWORD CHANGE",
-        username="caller",
-        encrypted_password="encrypted",
-        role=role,
-    )
-    assert result.error
-    flag.assert_not_awaited()
-    assert audit.call_args.kwargs["status"] == "ERROR"
 
 
 def test_draft_plan_rejects_mutation_capability():
@@ -221,34 +198,39 @@ def test_draft_plan_rejects_mutation_capability():
         )
 
 
-def test_protected_sql_binding_masks_request_and_adds_password_policy():
-    from app.modules.query.router import QueryRequest, _bind_temporary_password
+async def test_a_temporary_password_never_travels_with_sql():
+    from fastapi import HTTPException
 
-    req = QueryRequest(
-        sql="CREATE USER 'audit.user' IDENTIFIED BY '<temporary_password>'",
-        temporary_password="private123'p\\x",
-    )
-    assert "private" not in repr(req) + req.model_dump_json()
-    sql = _bind_temporary_password(req)
-    assert "IDENTIFIED BY 'private123\\'p\\\\x'" in sql
-    assert "ALTER USER 'audit.user' REQUIRE PASSWORD CHANGE" in sql
+    from app.modules.query.router import QueryRequest, execute_query
+
+    req = QueryRequest(sql="CREATE USER bob DEFAULT_ROLE = analyst",
+                       temporary_password="private-marker1")
+    assert "private-marker1" not in repr(req) + req.model_dump_json()
+    user = {"username": "admin", "session_id": "s", "roles": ["ACCOUNTADMIN"],
+            "active_role": "ACCOUNTADMIN", "security_context_version": 1}
+    with pytest.raises(HTTPException) as refused:
+        await execute_query(req, user)
+    assert refused.value.status_code == 400
+    assert "private-marker1" not in str(refused.value.detail)
 
 
 @pytest.mark.parametrize(
-    "sql",
+    ("sql", "allowed"),
     [
-        "SELECT '<temporary_password>'",
-        "CREATE USER 'a' IDENTIFIED BY '<temporary_password>'; SELECT '<temporary_password>'",
-        "SELECT 1",
+        ("CREATE USER bob DEFAULT_ROLE = analyst", False),
+        ("CREATE OR REPLACE USER bob DEFAULT_ROLE = analyst", False),
+        ("ALTER USER bob SET MUST_CHANGE_PASSWORD = TRUE", True),
+        ("ALTER USER bob SET DISABLED = TRUE", True),
     ],
 )
-def test_protected_input_cannot_be_used_to_echo_password(sql):
-    from fastapi import HTTPException
+def test_query_mutate_leaves_account_creation_to_provision_user(sql, allowed):
+    from app.modules.assistant.tools.query_mutate import validated_write_sql
 
-    from app.modules.query.router import QueryRequest, _bind_temporary_password
-
-    with pytest.raises(HTTPException):
-        _bind_temporary_password(QueryRequest(sql=sql, temporary_password="private-marker1"))
+    if allowed:
+        assert validated_write_sql({"sql": sql}) == sql
+    else:
+        with pytest.raises(ValueError, match="provision_user"):
+            validated_write_sql({"sql": sql})
 
 
 @pytest.mark.parametrize(
@@ -274,21 +256,6 @@ def test_account_credentials_redacted_in_responses_and_audit(sql):
     assert "***" in redacted
     assert redact_sql_credentials(redacted) == redacted
     assert b"private" not in SanitizingJSONResponse({"sql": sql}).body
-
-
-def test_password_with_escaped_quote_and_semicolon_remains_one_statement():
-    from app.common.sql_guard import split_sql_statements
-    from app.modules.query.router import QueryRequest, _bind_temporary_password
-
-    sql = _bind_temporary_password(
-        QueryRequest(
-            sql="CREATE USER 'audit.user' IDENTIFIED BY '<temporary_password>'",
-            temporary_password="private1';not a statement\\suffix",
-        )
-    )
-    statements = split_sql_statements(sql)
-    assert len(statements) == 2
-    assert statements[1] == "ALTER USER 'audit.user' REQUIRE PASSWORD CHANGE"
 
 
 def test_lakespace_grammar_reference_matches_the_docs():

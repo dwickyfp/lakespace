@@ -43,7 +43,9 @@ INSERT INTO sales.public.orders (order_id, amount)
 SELECT $1, $2 FROM @sales.public.landing/orders.csv (FORMAT => (TYPE = CSV HEADER = TRUE));
 ```
 
-Unload a table or a query to a stage (needs `WRITE` on the stage):
+Unload a table or a query to a stage (needs `WRITE` on the stage; the person
+runs it in the SQL worksheet, which asks to confirm, because Astro's query
+tools cannot unload):
 
 ```sql
 COPY INTO @sales.public.exports/daily FROM (SELECT * FROM sales.public.orders)

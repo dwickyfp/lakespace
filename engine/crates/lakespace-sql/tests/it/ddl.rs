@@ -434,6 +434,7 @@ fn create_table_reaches_the_hook_in_its_checked_form() {
         comment: None,
         retention_days: None,
         primary_key: vec![],
+        cluster_by: vec![],
     };
     assert_eq!(
         calls,
@@ -600,6 +601,52 @@ fn a_variant_column_reaches_the_table_hook() {
     assert!(calls[0].contains("Variant"), "{calls:?}");
 }
 
+/// CLUSTER BY keys reach the hook in order, on CREATE and ALTER; a key that
+/// is not a column, is named twice, has no order, or a fifth key is refused
+/// before the hook is called.
+#[test]
+fn cluster_by_keys_reach_the_table_hook() {
+    let (out, _, calls) = run(
+        "builder",
+        "create table x (a INT, b VARCHAR, \"C\" DATE) cluster by (b, \"C\", a)",
+    );
+    out.unwrap();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].contains(r#"cluster_by: ["b", "C", "a"]"#),
+        "{calls:?}"
+    );
+    let (out, _, calls) = run("builder", "alter table t cluster by (n)");
+    out.unwrap();
+    assert_eq!(calls, vec![r#"alter lakespace.public.t ClusterBy(["n"])"#]);
+    let (out, _, calls) = run("builder", "alter table t drop cluster by");
+    out.unwrap();
+    assert_eq!(calls, vec!["alter lakespace.public.t DropClusterBy"]);
+    for (sql, expected) in [
+        (
+            "create table x (a INT) cluster by (z)",
+            ErrorCode::ColumnNotFound,
+        ),
+        (
+            "create table x (a INT) cluster by (a, a)",
+            ErrorCode::AmbiguousName,
+        ),
+        (
+            "create table x (a INT, v VARIANT) cluster by (v)",
+            ErrorCode::TypeMismatch,
+        ),
+        (
+            "create table x (a INT, b INT, c INT, d INT, e INT) cluster by (a, b, c, d, e)",
+            ErrorCode::InvalidProperty,
+        ),
+        ("alter table t cluster by (n, n)", ErrorCode::AmbiguousName),
+    ] {
+        let (out, _, calls) = run("builder", sql);
+        assert_eq!(code(&out), Some(expected), "{sql}");
+        assert!(calls.is_empty(), "{sql}: {calls:?}");
+    }
+}
+
 /// An informational PRIMARY KEY reaches the hook in key order, and its
 /// columns become NOT NULL. It is not enforced.
 #[test]
@@ -649,7 +696,7 @@ fn what_the_table_cannot_keep_is_refused() {
         "create table x (n INT DEFAULT 1) as select 1 as n",
         "create table x (r DOUBLE DEFAULT random())",
         "create table x (n INT, primary key (n)) as select 1",
-        "create table x (n INT) cluster by (n)",
+        "create table x (n INT) cluster by (n) as select 1 as n",
         "alter table t add column m INT NOT NULL",
         "alter table t alter column n set not null",
         "alter table t rename to u",
@@ -729,6 +776,8 @@ impl TableMaintenance for Upkeep {
                 oldest_snapshot_at_ms: Some(1_800_000_000_000),
                 last_optimize_at_ms: None,
                 recommended_action: "OPTIMIZE".into(),
+                cluster_by: vec!["d".into(), "n".into()],
+                clustering_depth: Some(2.5),
             })
             .chain(std::iter::once(HealthRow {
                 // Not asked for: the session drops it.
@@ -740,6 +789,8 @@ impl TableMaintenance for Upkeep {
                 oldest_snapshot_at_ms: None,
                 last_optimize_at_ms: None,
                 recommended_action: "NONE".into(),
+                cluster_by: vec![],
+                clustering_depth: None,
             }))
             .collect())
     }
@@ -1049,6 +1100,15 @@ fn nsql_mnt_009_show_table_health() {
         text(&rows[0], "recommended_action", 0).as_deref(),
         Some("OPTIMIZE")
     );
+    assert_eq!(text(&rows[0], "cluster_by", 0).as_deref(), Some("d, n"));
+    let depth = rows[0]
+        .column_by_name("clustering_depth")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<datafusion::arrow::array::Float64Array>()
+        .unwrap()
+        .value(0);
+    assert_eq!(depth, 2.5);
     assert_eq!(calls.len(), 1);
 
     for sql in [
@@ -1215,6 +1275,12 @@ fn undrop_needs_create_on_its_schema_and_stays_in_it() {
         calls,
         ["undrop lakespace.public.gone as lakespace.public.back"]
     );
+    // A one-part new name stays in the table's own schema, not the
+    // session's: `other.gone` is restored as `other.back`, so the check is
+    // CREATE on `other` (which builder lacks), not a cross-schema refusal.
+    let (out, _, calls) = run("builder", "undrop table other.gone rename to back");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
     // A role without CREATE learns nothing.
     let (out, _, calls) = run("reader", "undrop table gone");
     assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
@@ -1736,6 +1802,7 @@ fn nsql_ddl_015_ctas_takes_its_columns_from_the_query() {
         comment: Some("copy".into()),
         retention_days: Some(3),
         primary_key: vec![],
+        cluster_by: vec![],
     };
     let [call] = calls.as_slice() else {
         panic!("{calls:?}")

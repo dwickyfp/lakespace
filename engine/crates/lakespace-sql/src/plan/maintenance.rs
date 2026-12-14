@@ -107,6 +107,11 @@ pub struct HealthRow {
     pub oldest_snapshot_at_ms: Option<i64>,
     pub last_optimize_at_ms: Option<i64>,
     pub recommended_action: String,
+    /// The clustering keys (`CLUSTER BY`), in order; empty when none.
+    pub cluster_by: Vec<String>,
+    /// The mean clustering depth of a clustered table: 1 when no two files
+    /// of a partition overlap on the keys.
+    pub clustering_depth: Option<f64>,
 }
 
 /// The privilege `m` needs on its table (grammar/maintenance.md §1).
@@ -305,7 +310,7 @@ pub(crate) fn outcome_batch(o: &MaintenanceOutcome) -> Result<RecordBatch> {
 }
 
 /// The columns of `SHOW TABLE HEALTH` (grammar/maintenance.md §2).
-pub const HEALTH_COLUMNS: [&str; 10] = [
+pub const HEALTH_COLUMNS: [&str; 12] = [
     "name",
     "database_name",
     "schema_name",
@@ -316,6 +321,8 @@ pub const HEALTH_COLUMNS: [&str; 10] = [
     "oldest_snapshot_at",
     "last_optimize_at",
     "recommended_action",
+    "cluster_by",
+    "clustering_depth",
 ];
 
 /// `SHOW TABLE HEALTH` rows, ordered by database, schema and name.
@@ -333,6 +340,8 @@ pub(crate) fn health_batch(mut rows: Vec<HealthRow>) -> Result<RecordBatch> {
         oldest,
         optimized,
         action,
+        cluster_by,
+        depth,
     ] = HEALTH_COLUMNS;
     let fields = Schema::new(vec![
         Field::new(name, DataType::Utf8, false),
@@ -345,6 +354,8 @@ pub(crate) fn health_batch(mut rows: Vec<HealthRow>) -> Result<RecordBatch> {
         Field::new(oldest, ts(), true),
         Field::new(optimized, ts(), true),
         Field::new(action, DataType::Utf8, false),
+        Field::new(cluster_by, DataType::Utf8, true),
+        Field::new(depth, DataType::Float64, true),
     ]);
     let text = |f: &dyn Fn(&HealthRow) -> String| -> ArrayRef {
         Arc::new(StringArray::from_iter_values(rows.iter().map(f)))
@@ -382,6 +393,14 @@ pub(crate) fn health_batch(mut rows: Vec<HealthRow>) -> Result<RecordBatch> {
             .with_timezone("UTC"),
         ),
         text(&|r| r.recommended_action.clone()),
+        Arc::new(StringArray::from(
+            rows.iter()
+                .map(|r| (!r.cluster_by.is_empty()).then(|| r.cluster_by.join(", ")))
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(Float64Array::from(
+            rows.iter().map(|r| r.clustering_depth).collect::<Vec<_>>(),
+        )),
     ];
     RecordBatch::try_new(Arc::new(fields), cols).map_err(|e| super::engine_error(e.into()))
 }

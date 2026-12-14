@@ -16,7 +16,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.core.exceptions import InsufficientRoleError, StarRocksError
+from app.core.exceptions import EngineQueryError, InsufficientRoleError
 from app.modules.access_control.security_context import SecurityContext, SecurityContextError
 from app.sql_frontend.engine import current_engine
 
@@ -56,7 +56,7 @@ class GatewayCallerMetadata:
         if self._listing is None:
             try:
                 self._listing = await self._session._tables(None, None, None)
-            except StarRocksError as exc:
+            except EngineQueryError as exc:
                 self.unreachable = True
                 log.info("Gateway catalog listing failed: %s", exc)
                 self._listing = []

@@ -202,6 +202,12 @@ pub trait TableWrite: Debug + Send + Sync {
         Err(unsupported("COPY INTO for this database"))
     }
 
+    /// The clustering keys of `table` (`CLUSTER BY`), in order: rows
+    /// written to it are sorted by them. Empty when it has none.
+    async fn cluster_keys(&self, _table: &TableReference) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+
     /// The columns of `table`, or `None` when there is no table of that
     /// name. A view or stream of the name is `LAKESPACE_FEATURE_UNSUPPORTED`.
     async fn insert_target(&self, table: &TableReference) -> Result<Option<Vec<InsertColumn>>>;
@@ -513,8 +519,10 @@ impl LakeSpaceSession {
             ));
         }
 
+        let cluster = hook.cluster_keys(&reference).await?;
         // Boxed: its future would make every statement's larger.
-        let rows = Box::pin(self.shaped_rows(plan, access, &target, &slots, false)).await?;
+        let rows =
+            Box::pin(self.shaped_rows(plan, access, &target, &slots, false, &cluster)).await?;
         if let Some((target, context)) = binding {
             let transaction = self.transaction.as_mut().ok_or_else(|| {
                 LakeSpaceError::new(
@@ -550,7 +558,9 @@ impl LakeSpaceSession {
     /// source column `k` goes to target column `slots[k]`, cast to its type,
     /// and a column no source column names takes `NULL`. A `NULL` in a
     /// `NOT NULL` column fails the stream before any commit, and so does a
-    /// change of the role's access to the inputs (`access`).
+    /// change of the role's access to the inputs (`access`). Rows are sorted
+    /// by the target's clustering keys `cluster` unless they must keep their
+    /// read order (`ordered`); the sort spills to disk like any other.
     pub(super) async fn shaped_rows(
         &self,
         plan: datafusion::logical_expr::LogicalPlan,
@@ -558,6 +568,7 @@ impl LakeSpaceSession {
         target: &[InsertColumn],
         slots: &[usize],
         ordered: bool,
+        cluster: &[String],
     ) -> Result<SendableRecordBatchStream> {
         // One expression per target column, in table order.
         let qualified: Vec<Expr> = plan
@@ -586,10 +597,21 @@ impl LakeSpaceSession {
             };
             exprs.push(value.alias(column.name.clone()));
         }
-        let plan = LogicalPlanBuilder::from(plan)
+        let mut plan = LogicalPlanBuilder::from(plan)
             .project(exprs)
-            .and_then(|b| b.build())
             .map_err(engine_error)?;
+        let keys: Vec<_> = cluster
+            .iter()
+            .filter(|k| target.iter().any(|c| &c.name == *k))
+            .map(|k| {
+                Expr::Column(datafusion::common::Column::new_unqualified(k.clone()))
+                    .sort(true, true)
+            })
+            .collect();
+        if !ordered && !keys.is_empty() {
+            plan = plan.sort(keys).map_err(engine_error)?;
+        }
+        let plan = plan.build().map_err(engine_error)?;
 
         let df = self
             .ctx

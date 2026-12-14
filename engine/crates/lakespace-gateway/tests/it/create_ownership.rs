@@ -98,6 +98,7 @@ fn table(columns: &[&str]) -> NewTable {
         comment: None,
         retention_days: None,
         primary_key: vec![],
+        cluster_by: vec![],
     }
 }
 

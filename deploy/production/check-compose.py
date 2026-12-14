@@ -282,6 +282,14 @@ def seconds(text: str) -> float:
     return total
 
 
+def caches(memory: int, data_cache: int) -> int:
+    """The memory the gateway's caches take from its pool, as the gateway
+    computes it (io_cache::CacheBudget): the data cache plus each metadata
+    cache at the smaller of its size and an eighth of the pool."""
+    mib = 1 << 20
+    return data_cache + sum(min(full, memory // 8) for full in (256 * mib, 128 * mib, 128 * mib))
+
+
 def gateway_sizing(services: dict) -> list[str]:
     """The gateway's workload pool fits its container.
 
@@ -307,6 +315,7 @@ def gateway_sizing(services: dict) -> list[str]:
 
     memory = setting("LAKESPACE_GATEWAY_POOL_MEMORY_BYTES")
     spill = setting("LAKESPACE_GATEWAY_POOL_SPILL_BYTES")
+    data_cache = setting("LAKESPACE_GATEWAY_DATA_CACHE_BYTES")
     drain = setting("LAKESPACE_GATEWAY_DRAIN_SECS")
     limit = size(gateway.get("mem_limit", "0"))
     tmp = next((entry for entry in gateway.get("tmpfs", []) if entry.startswith("/tmp:")), None)
@@ -317,6 +326,9 @@ def gateway_sizing(services: dict) -> list[str]:
                 "lakespace-gateway: pool memory plus spill plus 1 GiB is more than its mem_limit")
         if spill > tmp_size:
             errors.append("lakespace-gateway: pool spill is more than its /tmp tmpfs")
+    if memory is not None and data_cache is not None and caches(memory, data_cache) > memory // 2:
+        errors.append("lakespace-gateway: its caches would take more than half of the pool's "
+                      "memory, which the gateway refuses at start")
     grace = seconds(gateway.get("stop_grace_period", "10s"))
     if drain is not None and drain >= grace:
         errors.append("lakespace-gateway: LAKESPACE_GATEWAY_DRAIN_SECS is not below its "

@@ -8,8 +8,8 @@ statement here with the analysis's ``task`` or ``task_alter`` detail, and this
 module applies it through the scheduler's own lowering, without the app's
 SQL grammar.
 
-How: :func:`lower_definition` maps a ``CREATE TASK`` detail to the same
-:class:`LoweredTask` the StarRocks path builds, and
+How: :func:`lower_definition` maps a ``CREATE TASK`` detail to a
+:class:`LoweredTask`, and
 :func:`apply_task_statement` persists it, changes the lifecycle, the schedule
 or the overlap policy, drops the task or queues a manual run, with the
 ownership rules every task API uses. A property the app scheduler has no

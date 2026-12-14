@@ -21,12 +21,9 @@ app scheduler (`task_orchestration/gateway_ddl.py`); `ALTER`, `DROP` and
 `EXECUTE TASK` follow the task they name. Everything else stays on the
 gateway. Both kinds appear on the **Tasks** page.
 
-> **Removed with StarRocks (W5).** `SUBMIT TASK`, StarRocks'
-> `information_schema.tasks` / `task_runs`, the FE task configs
-> (`task_runs_concurrency`, `task_runs_ttl_second`, …), auto-pause after
-> consecutive failures, and one-shot native tasks per graph node are gone.
-> The native `/api/v1/tasks` route still exists but answers `501` ("not
-> available on LakeSpace; run the SQL in a worksheet"). The app's earlier
+> **Not available.** `SUBMIT TASK`, auto-pause after consecutive failures,
+> one-shot tasks per graph node and a native `/api/v1/tasks` route do not
+> exist. The app's earlier
 > Snowflake-style spellings (`SCHEDULE = 'USING CRON …'`, `OVERLAP_POLICY`,
 > `FINALIZE`, `SYSTEM$STREAM_HAS_DATA`) are not LakeSpace SQL; use the forms
 > below.
@@ -247,7 +244,7 @@ Startup creates no tables; the one-shot metadata migrator does.
 | `config_task_graph_runs` | One row per graph run: trigger, state, overlap policy, execution user and role, timings |
 | `config_task_runs` | One row per node attempt: state, output, redacted error, heartbeat |
 | `config_task_role_bindings` | The execution user bound to an owner role for scheduled runs |
-| `config_task_transfers` | Graphs moved to the gateway at the W5 cutover (`ownership_migration.py`) |
+| `config_task_transfers` | Graphs moved to the gateway scheduler; the scheduler reads each row's fence |
 
 ### Scheduler and worker
 

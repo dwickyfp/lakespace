@@ -9,7 +9,7 @@ aggregated marks, legends, axis domains and totals.
 The aggregation is idempotent: when the input rows already carry the
 aggregated labels the spec asks for (the SQL pushdown path), grouping is
 skipped, so one function serves both execution paths — in-core compute for
-chat results, StarRocks pushdown for artifact refresh.
+chat results, SQL pushdown for artifact refresh.
 """
 
 from __future__ import annotations

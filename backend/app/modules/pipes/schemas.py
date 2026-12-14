@@ -10,8 +10,7 @@ class PipeCreate(BaseModel):
     schema_name: str = Field(
         default="", max_length=256, pattern=r"^(?:[A-Za-z_][A-Za-z0-9_$]*)?$"
     )
-    #: StarRocks: INSERT INTO ... SELECT FROM FILES(...). LakeSpace: COPY INTO
-    #: table FROM @stage.
+    #: The pipe's load: COPY INTO table FROM @stage.
     sql: str = Field(..., min_length=1)
     auto_ingest: bool = True
     poll_interval: int = Field(300, ge=1, le=3600)

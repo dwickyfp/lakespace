@@ -160,7 +160,6 @@ def test_a_clean_multi_statement_payload_still_passes():
         "REVOKE ALL ON *.* FROM ROLE ACCOUNTADMIN",
         "ALTER ROLE ACCOUNTADMIN RENAME TO admin",
         "DROP USER root",
-        "DROP GLOBAL FUNCTION AI_COMPLETE(string)",
     ],
 )
 def test_existing_blocked_patterns_still_refuse(sql):

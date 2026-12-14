@@ -7,8 +7,9 @@ description: The statements LakeSpace SQL has, where each is explained, how erro
 
 LakeSpace has its own SQL. It reads like the SQL of other databases, with
 one rule throughout: **each statement, type and function has one spelling**.
-A spelling from another database is refused, and the message names the one to
-use. This page lists the statements by area and where each is explained.
+Functions also accept their Snowflake names, such as `NVL`, `DATEADD` and
+`YEAR(d)`. A spelling from another database is refused, and the message names
+the one to use. This page lists the statements by area and where each is explained.
 
 Every statement runs with your account and active role, and goes through the
 same checks in the worksheet, in MySQL clients, in notebooks and in
@@ -44,7 +45,8 @@ help. Messages never contain the values from your data.
 | `UNDROP DATABASE <name>`, `UNDROP SCHEMA <database>.<schema>` | [Bring back a dropped schema or database](/docs/administration/backup-and-restore#bring-back-a-dropped-schema-or-database) |
 | `CREATE [OR REPLACE] TABLE <name> CLONE <table> [AT (...) \| BEFORE (...)]`, `CREATE SCHEMA <name> CLONE <schema>` | [Copy a table or schema without copying its data](/docs/administration/backup-and-restore#copy-a-table-or-schema-without-copying-its-data) |
 | `CREATE SCHEMA`, `DROP SCHEMA [CASCADE]`, `SHOW SCHEMAS`, `USE SCHEMA <database>.<schema>` | [Create schemas and tables](/docs/sql/databases-and-tables#create-a-schema) |
-| `CREATE [OR REPLACE] TABLE <name> (<columns>) [PARTITION BY (...)] [COMMENT = ...] [RETENTION = <n> DAYS]` | [Create a table](/docs/sql/databases-and-tables#create-a-table) |
+| `CREATE [OR REPLACE] TABLE <name> (<columns>) [PARTITION BY (...)] [CLUSTER BY (...)] [COMMENT = ...] [RETENTION = <n> DAYS]` | [Create a table](/docs/sql/databases-and-tables#create-a-table) |
+| `ALTER TABLE ... CLUSTER BY (<columns>)`, `ALTER TABLE ... DROP CLUSTER BY` | [Cluster a table](/docs/sql/databases-and-tables#cluster-a-table) |
 | `CREATE TABLE <name> [(<columns>)] AS <query>` | [Create a table from a query](/docs/sql/databases-and-tables#create-a-table-from-a-query) |
 | `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`, `ALTER COLUMN ... SET DATA TYPE`, `SET COMMENT` | [Change a table](/docs/sql/databases-and-tables#change-a-table) |
 | `ALTER TABLE ... SET RETENTION = <n> DAYS`, `... AT (...)`, `... BEFORE (...)` | [Protect and restore data](/docs/administration/backup-and-restore) |
@@ -141,7 +143,7 @@ LakeSpace statement instead:
 | `INSERT INTO FILES(...)`, `SELECT ... INTO OUTFILE`, `EXPORT TABLE` | | `COPY INTO @<stage>/<folder>/`. |
 | `SELECT ... FROM FILES(...)` | | `SELECT ... FROM @<stage>/<path> (FORMAT => (...))`. |
 | `FILE_FORMAT = (...)` | `file_format is not a LakeSpace property` | `FORMAT = (...)`. |
-| `NOW()`, `NVL`, `GROUP_CONCAT`, `DATE_FORMAT` and other function names | `now is not LakeSpace SQL` | The function the hint names; see [Common functions](/docs/sql/querying-data#common-functions). |
+| `NOW()`, `GROUP_CONCAT`, `DATE_FORMAT` and other function names from other databases | `now is not LakeSpace SQL` | The function the hint names; see [Common functions](/docs/sql/querying-data#common-functions). |
 | `DATETIME`, `JSON`, `STRING` and other type names | `datetime is not a LakeSpace type` | The type the message names; see [Column types](/docs/sql/databases-and-tables#column-types). |
 
 Some statements are refused for everyone, whatever their role:

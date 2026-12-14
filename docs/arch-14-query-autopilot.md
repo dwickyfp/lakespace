@@ -54,8 +54,7 @@ named active role remain visible but cannot enroll for replay. Two people with
 the same role never share a cohort.
 
 The available policy revision is the LakeSpace policy store's revision
-(`lakespace_meta.policy_store_revision()`); there is no Ranger mode since the W5
-cutover. Enrollment and each proof record the current revision; delegated
+(`lakespace_meta.policy_store_revision()`). Enrollment and each proof record the current revision; delegated
 connections and statements recheck it, and a change between proof and apply
 refuses the apply as `policy_revision_changed`. Changed or newly available revisions
 invalidate the old scope; a metadata outage blocks delegated work. Observation
@@ -89,9 +88,7 @@ the history period. Completed periodic housekeeping jobs expire separately.
 ## Evidence and deterministic decisions
 
 Evidence is read through the caller's governed SQL path and distinguishes
-unavailable, expired, unsupported, and unauthorized. The StarRocks-era sources
-(ANALYZE PROFILE, EXPLAIN COSTS, resource-group metrics and BE logs) were removed
-with StarRocks.
+unavailable, expired, unsupported, and unauthorized.
 
 On the LakeSpace gateway (`gateway_evidence.py`) the plan is `EXPLAIN <sample>`
 (the `logical_plan` row, summarized as operators, depth and scanned tables),
@@ -113,10 +110,10 @@ table's health recommends compaction for a family with at least 20
 executions, and `SORT_KEY` (`ALTER TABLE t CLUSTER BY (...)`). A proposal
 queues a `recommend` job in which the gateway analyzes the statement in the
 owner-acting service session; a refusal blocks the candidate with its reason.
-A saved candidate is analyzed in the caller's session. Kinds that only the
-removed StarRocks engine served (statistics, histograms, indexes, resource
-groups, plan baselines, plan advisor, refresh-policy changes) are refused
-before any SQL is written, because the gateway has no statement for them.
+A saved candidate is analyzed in the caller's session. Kinds the gateway
+has no statement for (statistics, histograms, indexes, resource groups, plan
+baselines, plan advisor, refresh-policy changes) are refused before any SQL is
+written.
 
 A `MATERIALIZED_VIEW` candidate becomes a dynamic table on the gateway
 (`dynamic_tables.py`). Its owner recommendation is
@@ -135,10 +132,7 @@ exact cohort; paths do not enter responses. Log diagnoses require an explicit
 engine error on a line naming the exact query UUID. Nearby timestamps alone do
 not prove a cause.
 
-On the earlier StarRocks engine, the pinned profile adapter read FE admission
-pending time separately from pipeline waits and retained exact row counters when
-the engine printed both a rounded and complete value. Counter pairs come from the same execution. A
-resource snapshot without a matching query ID cannot establish contention.
+A resource snapshot without a matching query ID cannot establish contention.
 
 Mergeable logarithmic latency distributions retain counts. Percentiles are
 recomputed from merged bins. The rolling 30-minute window compares with 14 days
@@ -205,35 +199,6 @@ application before maintenance begins. Setup grants use the access-control
 service's explicit database, table and materialized-view resource scopes;
 select remains a column resource, while creation and maintenance use their
 engine-defined resource levels.
-
-> The resource-group and refresh-policy trials below were designed for the
-> StarRocks engine. The LakeSpace gateway has no resource groups and no
-> materialized-view refresh policies, so those candidate kinds are refused
-> before any SQL is written (see above).
-
-Resource-group trials create a disposable group and select it explicitly on the
-replay connection. The engine-required classifier matches only `0.0.0.0/32`,
-which cannot be a TCP client's source address. The trial copies inspectable CPU,
-memory, concurrency and large-query limits from the enrolled sandbox group;
-proposed limits cannot exceed that budget. Unavailable CPU limits, exclusive CPU
-reservations and alternate warehouses block the trial. Durable ownership and
-cleanup checks include the engine group ID, properties and classifiers, so a
-replaced or externally modified group is not dropped. The original group is
-not altered. Trials require the enrolled sandbox baseline to have the same
-inspectable limits as the target production group. Otherwise the trial blocks
-rather than attributing a gain to a different baseline. The experiment binds both
-engine group identities, properties and classifiers; changing either group
-invalidates application before an action intent or DDL. Production resource-group
-changes still require exact approval.
-
-Refresh-policy trials clone the exact owned MV's supported query and schedule
-onto registered snapshot tables, alter only the disposable clone, and bind the
-original engine identity and definition to the experiment. Changed ownership
-invalidates application. A redundant refresh reported as SKIPPED is ready only
-when the pinned FE confirms a valid rewrite, zero errors, freshness at or after
-the last successful refresh, and compatible base-table versions. Missing fields
-leave freshness unproven. Refresh trials retain the same scoped policy
-acceptance gate as MV creation.
 
 GOVERNED is the initial mode. Bounded enrolled basic statistics maintenance can
 be AUTO after a passing trial. Explicitly enrolled native feedback follows the

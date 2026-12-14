@@ -196,13 +196,12 @@ router = APIRouter()
 #: ``agents.registry.KNOWN_TOOLS``; the two lists change together.
 #: Retired tools are dropped from a saved selection instead of rejected, so an
 #: agent created before a tool was removed can still be saved.
-RETIRED_TOOLS = frozenset({"smart_report", "dashboard_build"})
+RETIRED_TOOLS = frozenset({"smart_report", "dashboard_build", "semantic_search"})
 
 KNOWN_TOOLS = {
     "load_skill",
     "query_execute",
     "semantic_query",
-    "semantic_search",
     "ai_search",
     "semantic_view_query",
     "feature_lookup",

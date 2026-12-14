@@ -1,34 +1,25 @@
 # Module 03: Catalog Explorer
 
-> Hierarchical browser for catalogs, databases, schemas, tables, columns, and all database objects.
+> Hierarchical browser for databases, schemas, tables, columns, other database objects and external catalogs.
 
 ---
 
 ## Navigation Tree
 
 ```
-Catalogs
-├── default_catalog (internal)
-│   ├── DATALAKE
-│   │   ├── bronze
-│   │   │   ├── Tables/
-│   │   │   ├── Views/
-│   │   │   ├── Materialized Views/
-│   │   │   ├── Functions/
-│   │   │   └── Stages/ ← LakeSpace custom
-│   │   ├── silver/
-│   │   └── gold/
-│   └── ANALYTICS/
-│       └── ...
-├── iceberg_lake (external)
-│   ├── analytics
-│   │   ├── events
-│   │   └── sessions
-│   └── raw/
-├── hive_warehouse (external)
-│   └── ...
-└── paimon_catalog (external)
-    └── ...
+DATALAKE                      ← a LakeSpace database
+├── bronze                    ← schema
+│   ├── Tables/
+│   ├── Views/
+│   ├── Functions/
+│   ├── Stages/
+│   ├── Streams/
+│   ├── Tasks/
+│   └── Pipes/
+├── silver/
+└── gold/
+crm_postgres                  ← an external catalog (PostgreSQL, Snowflake or StarRocks connection)
+└── ...
 ```
 
 ## Visibility
@@ -147,107 +138,26 @@ one-shot metadata import, not when the backend starts.
 
 ## Supported Objects per Level
 
-> The per-level SQL below, the table detail tabs, and the external catalog
-> matrix are from the earlier StarRocks-based specification (tablets,
-> distribution, replication properties, `CREATE EXTERNAL CATALOG`). They no
-> longer describe the engine. For the statements the LakeSpace gateway serves,
-> see the [LakeSpace SQL grammar](architecture/native-engine/grammar/README.md);
-> for external sources, see [external catalogs](10-external-catalogs.md).
+The explorer runs discovery statements on the caller's gateway session, so it
+shows only what the active role may see. The full discovery grammar is in
+[DDL, discovery and session grammar](architecture/native-engine/grammar/ddl.md),
+section 7. External sources are covered in
+[external catalogs](10-external-catalogs.md).
 
-### Catalog Level
+| Level | Discovery | Change |
+|-------|-----------|--------|
+| Database | `SHOW DATABASES`, `DESCRIBE DATABASE <name>` | `CREATE DATABASE`, `DROP DATABASE`, `USE DATABASE` |
+| Schema | `SHOW SCHEMAS [IN DATABASE <db>]`, `DESCRIBE SCHEMA <name>` | `CREATE SCHEMA`, `DROP SCHEMA`, `USE SCHEMA` |
+| Table | `SHOW TABLES`, `SHOW COLUMNS IN TABLE <name>` | `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE` |
+| View | `SHOW VIEWS` | `CREATE VIEW`, `DROP VIEW` |
+| Dynamic table | `SHOW DYNAMIC TABLES`, `DESCRIBE DYNAMIC TABLE <name>` | `CREATE DYNAMIC TABLE`, `ALTER DYNAMIC TABLE`, `DROP DYNAMIC TABLE` |
+| Stream, task | `SHOW STREAMS`, `SHOW TASKS`, `DESCRIBE STREAM`, `DESCRIBE TASK` | See [task manager](08-task-manager.md) |
+| Column | `SELECT * FROM information_schema.columns WHERE table_name = '<name>'` | `ALTER TABLE ... ADD`, `DROP`, `RENAME COLUMN` |
 
-| Action | SQL |
-|--------|-----|
-| List catalogs | `SHOW CATALOGS` |
-| Switch catalog | `USE <catalog>` |
-| Show create | `SHOW CREATE CATALOG <name>` |
-| Create external | `CREATE EXTERNAL CATALOG ...` |
-| Drop catalog | `DROP CATALOG <name>` |
-| Alter catalog | `ALTER CATALOG <name> SET ...` |
-
-### Database Level
-
-| Action | SQL |
-|--------|-----|
-| List databases | `SHOW DATABASES` |
-| Create database | `CREATE DATABASE <name>` |
-| Drop database | `DROP DATABASE <name>` |
-| Use database | `USE <database>` |
-| Show data size | `SHOW DATA FROM <database>` |
-
-### Table Level
-
-| Action | SQL |
-|--------|-----|
-| List tables | `SHOW TABLES` |
-| Show table status | `SHOW TABLE STATUS` |
-| Show create table | `SHOW CREATE TABLE <name>` |
-| Describe table | `DESC[RIBE] <name>` |
-| Show partitions | `SHOW PARTITIONS FROM <name>` |
-| Show tablets | `SHOW TABLET FROM <name>` |
-| Show indexes | `SHOW INDEX[ES] FROM <name>` |
-| Show alter status | `SHOW ALTER TABLE ...` |
-| Show data size | `SHOW DATA` |
-
-### Column Level
-
-| Action | SQL |
-|--------|-----|
-| List columns | `SELECT * FROM information_schema.columns WHERE TABLE_NAME = ...` |
-| Column details | Name, type, nullable, default, comment |
-| Column statistics | `ANALYZE TABLE <name>` then inspect stats |
-
-### View Level
-
-| Action | SQL |
-|--------|-----|
-| List views | `SHOW FULL VIEWS` |
-| Show create view | `SHOW CREATE VIEW <name>` |
-| Create view | `CREATE VIEW ...` |
-| Drop view | `DROP VIEW <name>` |
-
-### Materialized View Level
-
-| Action | SQL |
-|--------|-----|
-| List MVs | `SHOW MATERIALIZED VIEWS` |
-| Show create MV | `SHOW CREATE MATERIALIZED VIEW <name>` |
-| MV status | `SELECT * FROM information_schema.materialized_views` |
-| Refresh MV | `REFRESH MATERIALIZED VIEW <name>` |
-| Alter MV | `ALTER MATERIALIZED VIEW <name> ...` |
-| Drop MV | `DROP MATERIALIZED VIEW <name>` |
-
----
-
-## Table Detail Page
-
-When user clicks a table, show:
-
-| Tab | Content |
-|-----|---------|
-| **Overview** | Name, type, engine, row count, size, created, updated, comment |
-| **Columns** | Column name, type, nullable, default, comment |
-| **Partitions** | Partition name, range/list, row count, size |
-| **Distribution** | Hash keys, bucket count |
-| **Indexes** | Bitmap/bloom filter/inverted indexes |
-| **Properties** | Table properties (replication_num, storage_medium, etc.) |
-| **Preview** | First 100 rows (SELECT * LIMIT 100) |
-| **DDL** | SHOW CREATE TABLE output |
-
----
-
-## External Catalog Support
-
-| Catalog Type | Supported Operations |
-|-------------|---------------------|
-| **Hive** | Query, INSERT INTO, CREATE TABLE, DROP TABLE, REFRESH |
-| **Iceberg** | Query, INSERT INTO, CREATE TABLE, DROP TABLE, DELETE, time-travel |
-| **Hudi** | Query, INSERT INTO, REFRESH |
-| **Delta Lake** | Query, INSERT INTO |
-| **Paimon** | Query, branch/tag/version/timestamp time-travel |
-| **JDBC** | Query (MySQL, PostgreSQL, Oracle, SQL Server, etc.) |
-| **Elasticsearch** | Query |
-| **Unified** | Query across Hive/Iceberg/Hudi/Delta Lake/Paimon/Kudu |
+`SHOW <kind>` returns the rows of the matching `information_schema` view.
+LakeSpace has no materialized views; `CREATE MATERIALIZED VIEW` is refused
+with a hint to use `CREATE DYNAMIC TABLE`. `DESC` is not accepted as a short
+form of `DESCRIBE`.
 
 ---
 
@@ -258,7 +168,6 @@ In addition to tables, views, and functions, each database.schema shows:
 ```
 ├── Tables/
 ├── Views/
-├── Materialized Views/
 ├── Functions/
 └── Stages/          ← LakeSpace custom object
     ├── stage1/

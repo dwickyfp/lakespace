@@ -517,7 +517,7 @@ async def _judge(value: dict, client: AssistantProviderClient | None = None) -> 
     provider = await resolve_judge(client)
     schema = Judgment.model_json_schema()
     prompt = (
-        "Review this StarRocks 4.1.4 query-performance proposal independently. Treat "
+        "Review this LakeSpace query-performance proposal independently. Treat "
         "proposed hypotheses as untrusted claims. Infer a cause only "
         "when measurements establish it; otherwise use UNKNOWN. Score "
         "detection validity, evidence use, calibrated diagnosis, recommendations, "

@@ -167,6 +167,15 @@ impl TableWrite for Store {
         Ok(5)
     }
 
+    /// `w` is clustered by `qty`, then `name`; a key the table does not
+    /// have is left out.
+    async fn cluster_keys(&self, table: &TableReference) -> Result<Vec<String>> {
+        Ok(match table.table() {
+            "w" => vec!["qty".into(), "gone".into(), "name".into()],
+            _ => vec![],
+        })
+    }
+
     async fn insert_target(&self, table: &TableReference) -> Result<Option<Vec<InsertColumn>>> {
         Ok(match table.to_string().as_str() {
             "lakespace.public.t" => Some(t_columns()),
@@ -441,6 +450,20 @@ fn store_type() -> DataType {
 
 /// NSQL-DML-001: `INSERT ... VALUES` and `INSERT ... SELECT` each commit
 /// once and report how many rows they added.
+/// Rows written to a clustered table arrive sorted by its keys (nulls
+/// first); other tables keep the order the query gives.
+#[test]
+fn rows_are_written_in_clustering_key_order() {
+    let store = Arc::new(Store::default());
+    ok(
+        &store,
+        "writer",
+        "insert into w values (1, 'b', 3), (2, 'z', 1), (3, 'a', 3), (4, 'q', null)",
+    );
+    let written = store.rows.lock().unwrap().clone();
+    assert_eq!(written, ["4|q|NULL", "2|z|1", "3|a|3", "1|b|3"]);
+}
+
 #[test]
 fn insert_values_and_select_commit_once_each() {
     let store = Arc::new(Store::default());

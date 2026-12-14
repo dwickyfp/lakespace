@@ -6,8 +6,7 @@ names are in [README.md](README.md).
 The root contract still applies to every statement here: the PostgreSQL
 user store authenticates users, the policy store in `lakespace_meta`
 ([POLICY_STORE.md](../POLICY_STORE.md)) holds roles, privileges and row
-access and masking policies, and the gateway decides from it (Ranger and
-StarRocks were removed, owner decision 7 December 2026). Each session has
+access and masking policies, and the gateway decides from it. Each session has
 exactly one active role,
 and `ACCOUNTADMIN` cannot be dropped, altered, renamed or have its privileges
 revoked. Every governed action and every refusal produces a redacted audit
@@ -250,8 +249,8 @@ unset_tags ::= ALTER kind object_name UNSET TAGS '(' list(object_name) ')'
 tag_mask   ::= ALTER TAG object_name SET MASKING POLICY object_name
 ```
 
-Decision Q6: tags and tag-based masking arrive in phase 2, together with the
-Ranger tag service and tag synchronization. In v1 and v1.x the parser
+Decision Q6: tags and tag-based masking arrive in phase 2, together with a
+tag service and tag synchronization. In v1 and v1.x the parser
 recognizes these forms and the `TAGS` property, and the validator rejects
 them with `LAKESPACE_FEATURE_UNSUPPORTED`.
 

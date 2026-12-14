@@ -1,4 +1,4 @@
-"""Canonical, lossless result hashing for the engine benchmark (BENCHMARK_PROTOCOL B9).
+"""Canonical, lossless result hashing for the engine benchmark.
 
 Results are compared as the client receives them. Each value is serialized
 with an explicit type tag, so ``1`` and ``"1"`` and ``1.0`` never hash alike.
@@ -64,7 +64,7 @@ class CanonicalResult:
     def sha256(self) -> str:
         digest = hashlib.sha256()
         digest.update(json.dumps(["columns", list(self.columns), "ordered", self.ordered])
-                      .encode())
+                    .encode())
         for row in self.rows:
             digest.update(b"\n")
             digest.update(row.encode())

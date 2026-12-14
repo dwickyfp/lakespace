@@ -214,9 +214,7 @@ uv run pytest tests/benchmark/test_assistant_loop.py \
 Governed Studio metadata lives in PostgreSQL 17. Its suites are the
 `metadata_pg` and `gateway` integration suites CI runs, with a disposable
 PostgreSQL 17 fixture and the `lakespace-gateway` binary on loopback; follow
-the commands and environment in [CI](../.github/workflows/ci.yml). The earlier
-StarRocks test stack (`docker-compose.test.yml`), its `-m engine` suites and
-their FE heap and seed notes were removed with StarRocks (W5 R19 B2).
+the commands and environment in [CI](../.github/workflows/ci.yml).
 
 Inspect collection, failures, errors, and skips in each JUnit report. Zero
 collected or all skipped is not a pass.

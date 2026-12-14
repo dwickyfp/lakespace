@@ -1,7 +1,7 @@
 """Query Autopilot evidence in the LakeSpace dialect (W5 R1).
 
-What: on the LakeSpace gateway (``LAKESPACE_ENGINE=lakespace``) Autopilot reads
-the same three things it reads from StarRocks, with gateway statements:
+What: Autopilot reads three things from the LakeSpace gateway, with gateway
+statements:
 
 - the plan of a replay sample: ``EXPLAIN <query>``, whose ``logical_plan`` row
   is the optimized plan without the role's policy expressions;

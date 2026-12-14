@@ -40,7 +40,7 @@ not proof that target DML failed.
 
 ## Stream control metadata versus engine journals
 
-`ClaimRepository`, `StreamRepository` and `StarRocksConsumptionJournal` receive
+`ClaimRepository`, `StreamRepository` and the consumption journal receive
 an injected executor whose normal default is `db.execute_system`. Their SQL was
 missing from a scan of direct method invocations. The inventory now records
 indirect candidates as well as their adapter bindings; a candidate still needs
@@ -51,8 +51,8 @@ These three repositories address LakeSpace control tables only:
 `AUDIT_STREAM_NAMESPACE_OPERATIONS`, `AUDIT_STREAM_CONSUMPTION_OPERATIONS` and
 `AUDIT_STREAM_CONSUMPTIONS`. Their immutable operation facts, claim digests,
 epoch/generation identities and exact receipt checks must survive the PG port.
-The class name `StarRocksConsumptionJournal` must not be mistaken for the
-source-table transaction journal that must remain in StarRocks.
+The consumption journal class must not be mistaken for the source-table
+transaction journal that must remain in the engine.
 
 `SourceRegistry` mixes control metadata with engine observations. Its
 `engine_identity`, `partition_versions` and `columns` methods query the engine's
@@ -64,7 +64,7 @@ wholesale to a PG connection.
 source row images, journal rows and lineage proof must commit with source/target
 data in the existing engine transaction. Recovery verifies that evidence before
 publishing the corresponding control receipt in PG. No PG transaction claims
-to commit StarRocks data atomically.
+to commit engine data atomically.
 
 Offset publication requires the same verified immutable consumption identity.
 The current `committed_cursor` checks an unbroken chain and refuses conflicting

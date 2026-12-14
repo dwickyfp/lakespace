@@ -114,7 +114,6 @@ def scripted_turn_plan(script: list[dict[str, Any]]) -> dict[str, Any]:
     data_tools = {
         "query_execute",
         "semantic_query",
-        "semantic_search",
         "ai_search",
         "semantic_view_query",
         "feature_lookup",
@@ -128,7 +127,7 @@ def scripted_turn_plan(script: list[dict[str, Any]]) -> dict[str, Any]:
         intent = "compound_analytics" if "data_to_chart" in required else "machine_learning"
     elif "data_to_chart" in required:
         intent = "chart"
-    elif "semantic_search" in required or "ai_search" in required:
+    elif "ai_search" in required:
         intent = "semantic_search"
     elif any(
         name in required for name in ("semantic_query", "semantic_view_query", "feature_lookup")

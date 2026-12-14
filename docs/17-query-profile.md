@@ -6,10 +6,8 @@
 > `EXPLAIN` and its execution figures from the gateway's query inspector
 > (`SHOW QUERIES`, `DESCRIBE QUERY`)
 > ([DDL grammar](architecture/native-engine/grammar/ddl.md), sections 7 and 9).
-> StarRocks query profiles (`ANALYZE PROFILE`, the FE `/api/profile` endpoint,
-> `EXPLAIN VERBOSE`, `information_schema.be_metrics`, fragment, exchange and
-> tablet statistics) were removed with StarRocks at the W5 cutover. There is
-> no operator-level profile graph.
+> There is no `ANALYZE PROFILE`, `EXPLAIN VERBOSE` or operator-level profile
+> graph.
 
 ---
 

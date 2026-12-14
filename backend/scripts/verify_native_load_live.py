@@ -59,11 +59,13 @@ def api_rss_kib(port: int) -> int | None:
 
 
 def engine_running() -> bool:
-    state = subprocess.run(
-        ["docker", "inspect", "-f", "{{.State.Running}}", "lakespace-starrocks-fe"],
+    """Whether the gateway container reports ready (its ``/ready`` health check)."""
+    healthy = subprocess.run(
+        ["docker", "ps", "-q", "--filter", "label=com.docker.compose.service=lakespace-gateway",
+         "--filter", "health=healthy"],
         capture_output=True, text=True, timeout=20,
-    ).stdout.strip()
-    return state == "true"
+    ).stdout.split()
+    return bool(healthy)
 
 
 async def run(args: argparse.Namespace) -> dict[str, Any]:

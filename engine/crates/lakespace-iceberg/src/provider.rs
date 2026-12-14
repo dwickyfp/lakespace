@@ -108,7 +108,7 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
         state: &dyn Session,
         projection: Option<&[usize]>,
         filters: &[Expr],
-        _limit: Option<usize>,
+        limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let profiles = StorageProfiles::from_config(state.config())?;
         let table = planner::load_table(
@@ -130,11 +130,15 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
         } else {
             None
         };
-        let planned = planner::plan_scan_filtered(
+        // A limit with filters on the scan says nothing about how many rows
+        // the files must hold, so only an unfiltered limit stops early.
+        let limit = limit.filter(|_| filters.is_empty());
+        let planned = planner::plan_scan_limited(
             &table,
             &self.binding,
             columns.as_deref(),
             predicate.as_ref(),
+            limit,
         )
         .await?;
         log::info!(
@@ -143,8 +147,13 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
             self.binding.snapshot_id,
             planned.metrics
         );
+        let mut descriptor = planned.descriptor;
+        descriptor.for_write = state
+            .config()
+            .get_extension::<crate::io_cache::CacheFill>()
+            .is_some_and(|fill| !fill.0);
         Ok(Arc::new(
-            LakeSpaceDistributedIcebergScanExec::try_new(planned.descriptor)?
+            LakeSpaceDistributedIcebergScanExec::try_new(descriptor)?
                 .with_statistics(planned.statistics)?,
         ))
     }

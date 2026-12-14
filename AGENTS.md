@@ -58,12 +58,46 @@ and ask a concrete question. Do not interrupt authorized, reversible work for
 routine implementation choices. Do not leave required TODOs or only a happy
 path and describe the request as complete.
 
+## LakeSpace at a glance
+
+One deployment is one Compose project
+([`deploy/production/compose.yaml`](deploy/production/compose.yaml)); the
+development stack runs the same processes ([Docker guide](docker/AGENTS.md)).
+
+| Process | Code | What it does |
+| --- | --- | --- |
+| `lakespace-server` | `engine/crates/lakespace-server` | Public HTTP front door: app routes (the manifest `routes.json`) to web and query, everything else to the frontend |
+| `lakespace-frontend` | `frontend/` | The React UI: Console, LakeStudio and `/docs`, served by nginx |
+| `lakespace-web`, `lakespace-query` | `backend/app` (FastAPI) | API, assistant and Studio (web); worksheet and query API (query) |
+| `lakespace-proxy` | `backend/app/proxy` | MySQL-protocol endpoint for MySQL clients |
+| `lakespace-scheduler`, `lakespace-*-worker` | `backend/app/scheduler`, `backend/app/worker --role …` | Schedules and long-running work: task, ml, notebook, automation, autopilot, maintenance, outbox |
+| `lakespace-gateway` | `engine/` | The LakeSpace engine: Flight SQL (and Spark Connect) sessions, LakeSpace SQL, the policy store, DataFusion planning, Ballista workers, Iceberg reads and writes |
+| `lakespace-metadata-db` | PostgreSQL 17 | Control metadata, users, roles and policies (`lakespace_control.lakespace_meta`) |
+| `lakespace-redis` | Redis | Sessions, caches, wakeups |
+| `lakespace-polaris`, `lakespace-catalog-db` | Apache Polaris | The Iceberg REST catalog and its database |
+| `lakespace-lake` | S3-compatible object store | Table data, stages, workspace and model files |
+| `lakespace-opensandbox` | OpenSandbox | Notebook, Python and MCP sandboxes |
+
+The data path: the app opens one gateway session per caller with a signed
+identity assertion (`backend/app/sql_frontend/engine/gateway.py`), as the
+caller's principal and active role. The gateway parses and validates the
+statement (`lakespace-sql`), authorizes it from the policy store
+(`lakespace-policy`), plans it with DataFusion (Ballista for distributed
+reads) and reads or commits Iceberg tables through Polaris with credentials
+it vends per table. MySQL clients reach the same sessions through the proxy;
+notebooks reach data through data tokens, never infrastructure credentials.
+
+External catalogs are connections a user adds (Add catalog): PostgreSQL,
+Snowflake and StarRocks. StarRocks exists in LakeSpace only as such an
+external catalog type. It is never the engine: do not add StarRocks dialect
+compatibility, engine fallbacks, StarRocks-shaped SQL or names outside that
+connector.
+
 ## Architecture contracts
 
 ### Identity and governed data
 
-- LakeSpace runs on one engine, the Rust LakeSpace engine (owner decision,
-  7 December 2026; StarRocks and Ranger are removed). The PG user store in
+- LakeSpace runs on one engine, the Rust LakeSpace engine. The PG user store in
   `lakespace_meta` (`lakespace_users` / `lakespace_user_roles`, ADR-003 D3) authenticates
   users. Do not create any other user or password store.
   Preserve principal, exactly one named active role, login/session identity and
@@ -188,8 +222,9 @@ that section is updated when the redesign branch is rebased.
   hard cut that refuses to start on old `NOVA_*` names, with no fallback. <!-- rebrand-r8: keep -->
 - History is not rewritten: applied migrations, reports, ticket IDs
   (`NOVA-<n>`), protocol document IDs (`NOVA-TXN-002`) and `NSQL-*` registry <!-- rebrand-r8: keep -->
-  IDs stay. StarRocks names (`LAKESPACE_SYSTEM`, `LAKESPACE_DEMO`, `lakespace_admin`) stay
-  until the W5 cutover window. The metadata database and schema are renamed
+  IDs stay. `lakespace_admin` is the bootstrap administrator of the PG user
+  store; `LAKESPACE_SYSTEM` and `LAKESPACE_DEMO` are retired and no code
+  reads or creates them. The metadata database and schema are renamed
   (`lakespace_control`, `lakespace_meta`); applied migrations keep the earlier
   names, which the installer reads as the new ones. The engine schema and
   logins are renamed (`lakespace_engine`, `lakespace_engine_owner`,
@@ -312,6 +347,10 @@ of copying their instructions. Remove superseded guidance in the same change;
 label target behavior and historical material explicitly. Check every affected
 parent/child guide when architecture changes. Never describe a prepared port,
 new service definition or unrun acceptance case as completed behavior.
+
+Each `AGENTS.md` has a `CLAUDE.md` beside it that only imports it
+(`@AGENTS.md`), so Claude Code loads the same rules other agents read. Edit
+the `AGENTS.md`; add the `CLAUDE.md` pair with any new scoped guide.
 
 <!-- antislop:start -->
 ## Task-specific skills

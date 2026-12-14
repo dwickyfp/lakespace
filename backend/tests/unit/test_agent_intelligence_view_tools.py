@@ -145,3 +145,17 @@ async def test_manifest_pin_rejects_version_and_detected_result_drift(monkeypatc
     assert query.await_args.args[1].version == 2
     assert query.await_args.kwargs["expected_fingerprint"] == "pinned"
     assert query.await_args.args[2]["session_id"] == "session-1"
+
+
+def test_semantic_search_is_retired_but_a_saved_selection_still_loads():
+    """Its MATCH_ANY full-text predicate has no LakeSpace SQL form. An agent
+    saved with it keeps running without it and saves with it dropped."""
+    from app.modules.agents import router, tool_catalog
+    from app.modules.agents.registry import KNOWN_TOOLS
+
+    assert "semantic_search" in router.RETIRED_TOOLS
+    assert "semantic_search" not in router.KNOWN_TOOLS | KNOWN_TOOLS
+    assert "semantic_search" not in tool_catalog.AGENT_BUNDLEABLE_TOOLS
+    registry = build_registry({"default_tools": ["semantic_search", "feature_lookup"]})
+    assert registry.get("semantic_search") is None
+    assert registry.get("feature_lookup") is not None

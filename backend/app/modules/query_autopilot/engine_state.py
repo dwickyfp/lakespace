@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import dataclass
-from datetime import datetime
 
 from app.common.identifiers import check_identifier
 from app.modules.query_autopilot.models import ActionKind, Candidate, Scope, digest
@@ -48,99 +46,21 @@ class ObjectState:
 
 
 async def inspect_object(sql, candidate: Candidate, scope: Scope, connection) -> ObjectState:
-    if candidate.kind == ActionKind.PLAN_BASELINE:
-        identity = (candidate.owned_object or "").removeprefix("baseline:")
-        if not identity.isdecimal():
-            raise ValueError("baseline_ownership_identity_required")
-        result = await sql.execute(
-            f"SHOW BASELINE WHERE Id = {identity}",
-            scope,
-            connection=connection,
-            category="diagnostic",
-        )
-        return baseline_state(result, identity)
-    name = object_name(candidate)
-    if candidate.kind == ActionKind.MATERIALIZED_VIEW and _native():
+    """The engine state of the object this candidate owns.
+
+    On LakeSpace only a materialized-view candidate owns an object: a dynamic
+    table. Every other kind is refused before any statement is sent.
+    """
+    if candidate.kind == ActionKind.MATERIALIZED_VIEW:
         from app.modules.query_autopilot import dynamic_tables
 
+        object_name(candidate)  # refuses a name Autopilot does not own
         result = await sql.execute(
             dynamic_tables.inventory(candidate, scope.database), scope,
             connection=connection, category="diagnostic",
         )
         return dynamic_tables.state(result, candidate)
-    database = check_identifier(scope.database, field="database")
-    if candidate.kind in {ActionKind.MATERIALIZED_VIEW, ActionKind.REFRESH_POLICY}:
-        statement = f"SHOW MATERIALIZED VIEWS FROM `{database}`"
-        result = await sql.execute(statement, scope, connection=connection, category="diagnostic")
-        if result.truncated:
-            raise ValueError("object_inventory_truncated")
-        for row in result.rows:
-            data = dict(zip(result.columns, row, strict=True))
-            if data.get("name") == name:
-                return ObjectState(
-                    True,
-                    str(data["id"]),
-                    digest(data["text"]),
-                    materialized_view_ready(data),
-                )
-        return ObjectState(False)
-    if candidate.kind == ActionKind.ADD_INDEX:
-        table = quote_path(candidate.targets[0])
-        result = await sql.execute(
-            f"SHOW INDEX FROM {table}", scope, connection=connection, category="diagnostic"
-        )
-        if result.truncated:
-            raise ValueError("object_inventory_truncated")
-        for row in result.rows:
-            data = dict(zip(result.columns, row, strict=True))
-            if data.get("Key_name") == name:
-                jobs = await sql.execute(
-                    f"SHOW ALTER TABLE COLUMN FROM `{database}`",
-                    scope,
-                    connection=connection,
-                    category="diagnostic",
-                )
-                if jobs.truncated:
-                    raise ValueError("object_inventory_truncated")
-                unfinished = [dict(zip(jobs.columns, row, strict=True)) for row in jobs.rows]
-                ready = not any(
-                    item.get("TableName") == candidate.targets[0].split(".")[-1].strip("`")
-                    and item.get("State") not in {"FINISHED", "CANCELLED"}
-                    for item in unfinished
-                )
-                return ObjectState(True, name, digest(data), ready)
-        return ObjectState(False)
     raise ValueError("object_reconciliation_unsupported")
-
-
-def materialized_view_ready(data: dict) -> bool:
-    if str(data.get("is_active")).lower() != "true":
-        return False
-    state = data.get("last_refresh_state")
-    if state == "SUCCESS":
-        return True
-    if (
-        state != "SKIPPED"
-        or data.get("query_rewrite_status") != "VALID"
-        or str(data.get("last_refresh_error_code")) != "0"
-        or data.get("last_refresh_error_message") not in (None, "", "NULL")
-    ):
-        return False
-    # The pinned FE can finish a redundant refresh as SKIPPED after a successful
-    # refresh. Require its explicit freshness confirmation and base versions.
-    try:
-        versions = data.get("base_table_refresh_version_times")
-        if isinstance(versions, str):
-            versions = json.loads(versions)
-        if not isinstance(versions, dict) or not versions:
-            return False
-        confirmed = datetime.fromisoformat(str(data["last_freshness_confirmed_at"]))
-        refreshed = datetime.fromisoformat(str(data["last_refresh_time"]))
-        return confirmed >= refreshed and all(
-            confirmed >= datetime.fromisoformat(str(value)) for value in versions.values()
-        )
-    except (KeyError, TypeError, ValueError):
-        return False
 
 
 async def wait_ready(
@@ -157,70 +77,14 @@ async def wait_ready(
         raise ValueError("engine_object_not_ready_outcome_uncertain") from None
 
 
-def _native() -> bool:
-
-    return True
-
-
 def compensation_sql(candidate: Candidate, *, database: str | None = None) -> str:
     """The statement that removes the object; ``database`` is the one it was created in."""
-    if candidate.kind == ActionKind.PLAN_BASELINE:
-        identity = (candidate.owned_object or "").removeprefix("baseline:")
-        if not identity.isdecimal():
-            raise ValueError("baseline_ownership_identity_required")
-        return f"DROP BASELINE {identity}"
-    name = object_name(candidate)
-    if candidate.kind == ActionKind.MATERIALIZED_VIEW and _native():
+    if candidate.kind == ActionKind.MATERIALIZED_VIEW:
         from app.modules.query_autopilot import dynamic_tables
 
+        object_name(candidate)  # refuses a name Autopilot does not own
         return dynamic_tables.drop(candidate, database or candidate.scope.database)
-    if candidate.kind == ActionKind.MATERIALIZED_VIEW:
-        return f"DROP MATERIALIZED VIEW `{name}`"
-    if candidate.kind == ActionKind.ADD_INDEX:
-        from app.modules.indexes.router import DropIndexRequest, build_drop_index_sql
-
-        # A target is database.schema.table, so its database is the first part.
-        # A shorter name is in the scope's database (gateway_evidence.table_parts).
-        parts = [part.strip('`"') for part in candidate.targets[0].split(".")]
-        return build_drop_index_sql(
-            DropIndexRequest(
-                database=parts[0] if len(parts) == 3 else candidate.scope.database,
-                table=parts[-1],
-                index_name=name,
-            )
-        )
     raise ValueError("no_proven_reversible_operation")
-
-
-def baseline_state(result, identity: str | None = None) -> ObjectState:
-    if result.truncated:
-        raise ValueError("baseline_inventory_truncated")
-    rows = [dict(zip(result.columns, row, strict=True)) for row in result.rows]
-    if identity is not None:
-        rows = [row for row in rows if str(row.get("Id")) == identity]
-    if not rows:
-        return ObjectState(False)
-    if len(rows) != 1:
-        raise ValueError("baseline_identity_ambiguous")
-    row = rows[0]
-    identifier = str(row.get("Id", ""))
-    required = {"Id", "global", "enable", "bindSQL", "planSQL", "source", "updateTime"}
-    if not identifier.isdecimal() or not required.issubset(row):
-        raise ValueError("baseline_inventory_unsupported")
-    return ObjectState(
-        True,
-        identifier,
-        digest({key: row[key] for key in sorted(required)}),
-        row["global"] == "Y" and row["enable"] == "Y" and row["source"] == "USER",
-    )
-
-
-async def baseline_for_sample(sql, sample: str, scope: Scope, connection) -> ObjectState:
-    await connection.autopilot_structure(sample)
-    result = await sql.execute(
-        "SHOW BASELINE ON " + sample, scope, connection=connection, category="diagnostic"
-    )
-    return baseline_state(result)
 
 
 async def registered_snapshot_state(sql, enrollment, scope: Scope, connection) -> str | None:

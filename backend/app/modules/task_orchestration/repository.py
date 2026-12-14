@@ -4,7 +4,7 @@ Every call runs in an actor-bound metadata transaction: the caller's own
 context for requests, the captured graph owner for scheduled reservations, or
 an explicit SERVICE actor for orchestration work. :meth:`unit` groups several
 calls in one transaction; otherwise each call is its own short transaction.
-There is no StarRocks metadata path and no fallback.
+There is no other metadata path and no fallback.
 
 Runs are fenced: a claim returns a lease generation and every later heartbeat
 or transition of that run or node names it, so a worker that lost its lease

@@ -149,9 +149,7 @@ operators change these with the `LAKESPACE_ML_*` gateway settings. Past a
 limit the statement fails with `LAKESPACE_RESOURCE_EXHAUSTED`. To keep the
 scores, use `CREATE TABLE ... AS SELECT * FROM TABLE(PREDICT(...))`.
 
-The earlier `ML_PREDICT(...)` interception, its StarRocks-AST planner, the Java
-scalar HTTP UDF, and `ML_PREDICT_TABLE(...)` were removed with StarRocks in the
-W5 cutover. `CREATE ML_MODEL`, `ML_PREDICT`, `ML_FORECAST`, and
+`ML_PREDICT_TABLE(...)` does not exist. `CREATE ML_MODEL`, `ML_PREDICT`, `ML_FORECAST`, and
 `ML_MATERIALIZE` are refused with an error that names the forms above.
 
 For large results through the API, use `POST /api/v1/ml/predict/materialize`.
@@ -286,21 +284,8 @@ Reference run on the local development stack (100,000 rows, 2026-09-22):
 | Path | Rows | Input bytes | Batches | Wall time | IPC dataset bytes |
 |---|---:|---:|---:|---:|---:|
 | Synthetic Arrow construction | 100,000 | 1,300,000 | 2 | 0.011 s extraction | n/a |
-| Worker-direct Flight + ridge training | 100,000 | 1,600,000 | 25 | 11.367 s | 0 |
 
-The worker-direct number includes process spawn, Flight extraction,
-materialization, preprocessing, and model training. It is evidence of the real
-production boundary, not a latency guarantee.
-
-The worker-direct row came from a StarRocks root-account path that was removed
-with StarRocks (W5 R19 B2); the script now measures the synthetic columnar and
-synthetic worker paths only. The row stays as historical evidence.
-
-The same run recorded 0 bytes of API peak-RSS growth, 376,619,008 bytes API
-peak RSS (the process had already reached that high-water mark), and 354,172,928
-bytes worker peak RSS. Worker startup was 1.963 seconds and measured training
-was 0.023 seconds. RSS values are process high-water marks, not retained-memory
-measurements.
+The script measures the synthetic columnar and synthetic worker paths.
 
 ## Limitations
 

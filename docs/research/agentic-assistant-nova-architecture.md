@@ -1,7 +1,7 @@
 # Riset: Opsi Arsitektur Agentic Assistant di Atas Stack Nova
 
 > **Workstream:** NOVA-61 §1 (arsitektur) + §5 (skill SQL). **Pemilik:** Nova DW Research & Roadmap.
-> **Tanggal akses sumber web:** 2026-09-18. **Engine:** StarRocks 4.1.4.
+> **Tanggal akses sumber web:** 2026-09-18. **Engine:** engine lokal saat riset.
 > **Sifat dokumen:** riset + opsi, **bukan** implementasi. Tidak ada kode produksi yang disentuh.
 > **Aturan:** tidak ada secret/credential di dokumen ini; tempat nilai sensitif memakai placeholder.
 
@@ -89,7 +89,7 @@ untuk eksekusi SQL.
 - **Delegate-first menjadi lebih sulit.** Sidecar tidak memegang password user. Untuk menjalankan SQL
   atas nama user, sidecar harus meminta FastAPI mengeksekusi (callback), atau memegang kredensial
   sementara — yang terakhir melanggar invariant. Desain yang benar: sidecar **tidak** menyentuh
-  StarRocks; ia memanggil endpoint internal Nova yang sudah memegang koneksi user.
+  engine; ia memanggil endpoint internal Nova yang sudah memegang koneksi user.
 - Kompleksitas operasional naik (proses, health, queue, idempotensi).
 - State percakapan harus disinkronkan antara control plane dan sidecar.
 
@@ -134,7 +134,7 @@ Kolom **Rekomendasi** adalah opini yang ditandai, bukan fakta.
 | **(b) Sidecar `nova-agent`** | **M–L** | delegate-first sulit; kompleksitas ops; sinkronisasi state | Redis Streams; pola `nova-scheduler`/`nova-worker`; endpoint internal | **COBA di v2** setelah v1 stabil; hanya jika beban agent terbukti mengganggu API |
 | **(c) Framework — LangGraph / Pydantic AI (MIT)** | **M** | lock-in bentuk state & tool contract; upgrade framework memaksa migrasi | paket baru (MIT); model runtime baru | **TAHAN** sampai kebutuhan multi-agent nyata; jika diadopsi, pilih LangGraph atau Pydantic AI |
 | **(c-neg) AutoGen (CC-BY-4.0 + stale)** | — | lisensi tidak jelas untuk komersial; maintenance mandek | — | **JANGAN** — sampai review legal |
-| **Embed LLM via StarRocks `AI_*` functions (bukan assistant)** | **S** | bukan agentic (tidak ada loop/tool/consent); satu panggilan tanpa konteks kaya | fungsi `AI_*` yang sudah ada | **BUKAN alternatif** — berguna sebagai tool di dalam opsi (a), bukan pengganti assistant |
+| **Embed LLM via fungsi `AI_*` engine (bukan assistant)** | **S** | bukan agentic (tidak ada loop/tool/consent); satu panggilan tanpa konteks kaya | fungsi `AI_*` yang sudah ada | **BUKAN alternatif** — berguna sebagai tool di dalam opsi (a), bukan pengganti assistant |
 
 ---
 
@@ -200,7 +200,7 @@ Usulan bentuk (nama tabel & kolom adalah **usulan**, bukan existing):
 ## 8. Konfirmasi jalur `query_execute` (dengan file:line)
 
 **Pernyataan:** tool `query_execute` **harus** lewat `QueryService.execute` / `POST /api/v1/query/execute`,
-**tidak pernah** langsung ke port `9030` (StarRocks FE MySQL).
+**tidak pernah** langsung ke port `9030` (port MySQL engine saat itu).
 
 Jalur yang menegakkan jaminan:
 
@@ -239,10 +239,6 @@ diredaksi. Itu berarti tool assistant juga tidak boleh membuat jalur error sendi
    memegang koneksi user — belum diidentifikasi.
 6. **Kebijakan retensi** riwayat percakapan (berapa lama disimpan, apakah bisa dihapus user) —
    keputusan produk, belum ditetapkan.
-7. **`StarRocks/mcp-server-starrocks` sebagai jalur alternatif** — ada (Apache-2.0, v0.4.0
-   2026-05-05), tetapi melewati pipeline Nova (tidak ada guard/audit Nova) dan membuka koneksi
-   sendiri, sehingga **tidak cocok** dengan invariant Nova. Dicatat sebagai "belum dianalisis lebih
-   jauh", bukan rekomendasi.
 
 ---
 

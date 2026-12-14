@@ -25,7 +25,7 @@ from app.modules.query.provenance import current_dataset_query
 
 #: Recorded as the active role of an event that has none: a sign-in attempt,
 #: a refusal before role activation or a system step acting for a person.
-#: Every StarRocks user holds PUBLIC, so it claims no privilege.
+#: Every user holds PUBLIC, so it claims no privilege.
 NO_ACTIVE_ROLE = "PUBLIC"
 #: Recorded as the principal of an event that names nobody.
 ANONYMOUS = "anonymous"

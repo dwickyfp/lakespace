@@ -1,6 +1,7 @@
 """The BR0 proxy-overhead gate (docs/roadmap/BACKEND_RUST.md, "backend-performance").
 
-Starts one Uvicorn worker serving a small FastAPI fixture and one
+Starts one Uvicorn worker serving the LakeSpace application (``create_app()``
+without its startup, plus two benchmark routes; see ``FIXTURE``) and one
 lakespace-server in front of it, then measures the same workloads direct and
 through the proxy on this host:
 
@@ -46,6 +47,8 @@ from pathlib import Path
 
 import httpx
 
+BACKEND = Path(__file__).resolve().parents[1]
+
 #: Proposed acceptance limits for BR0 alone (BACKEND_RUST.md).
 ADDED_P99_MS = 1.0
 THROUGHPUT_RATIO = 0.95
@@ -56,13 +59,30 @@ NOISE = 0.10
 FRAMES = 32
 FRAME_INTERVAL = 0.005
 
+#: The application under the proxy is LakeSpace's own: ``create_app()`` with
+#: its middleware, exception handlers and every router, so each request pays
+#: what a real one pays before its handler runs (the cheapest real route,
+#: ``/health``, spends about 0.85 ms of app CPU on it, against about 0.1 ms
+#: for a bare FastAPI app). Only startup is skipped: it needs the metadata
+#: database and the engine. The two benchmark routes are added after every
+#: router, where ``/health`` is.
 FIXTURE = textwrap.dedent(
     f"""
     import asyncio
-    from fastapi import FastAPI
+    from contextlib import asynccontextmanager
+
     from fastapi.responses import StreamingResponse
 
-    app = FastAPI()
+    from app.main import create_app
+
+
+    @asynccontextmanager
+    async def no_startup(app):
+        yield
+
+
+    app = create_app()
+    app.router.lifespan_context = no_startup
     ROWS = [{{"id": index, "name": f"row-{{index}}", "value": index * 1.5}} for index in range(20)]
 
     @app.get("/api/v1/bench/items")
@@ -439,7 +459,7 @@ async def measure(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--server", required=True, help="the lakespace-server binary")
-    parser.add_argument("--requests", type=int, default=20000)
+    parser.add_argument("--requests", type=int, default=8000)
     parser.add_argument("--concurrency", type=int, default=32)
     parser.add_argument("--streams", type=int, default=10)
     parser.add_argument("--rounds", type=int, default=5)
@@ -469,6 +489,7 @@ def main() -> int:
                 "--no-access-log",
             ],
             cwd=directory,
+            env={**os.environ, "PYTHONPATH": str(BACKEND)},
             preexec_fn=pinned(app_cpus),
         )
         target = f"http://127.0.0.1:{app_port}"

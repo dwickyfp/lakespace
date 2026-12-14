@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.pipes.gateway import GatewayPipeError
 from app.modules.pipes.service import PipeService
@@ -89,7 +89,7 @@ class Session:
     async def execute(self, sql: str, *, role: str, **_: object) -> QueryResult:
         self.engine.statements.append((sql, role))
         if self.engine.refuse:
-            raise StarRocksError(
+            raise EngineQueryError(
                 "SQL error: 'aws.s3.access_key'='AKIA1', 'aws.s3.secret_key'='s3cr3t' "
                 "refused (LAKESPACE_PERMISSION_DENIED)"
             )
@@ -192,7 +192,7 @@ async def test_the_api_creates_a_pipe_without_starrocks_defaults(engine) -> None
     created = await router.create_pipe(PipeCreate(**create_body()), user)
     assert created.name == "orders_pipe"
     assert engine.statements[0][0].startswith('CREATE PIPE "sales"."public"."orders_pipe"')
-    with pytest.raises(GatewayPipeError, match="poll_interval are StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="poll_interval are not LakeSpace pipe properties"):
         await router.create_pipe(PipeCreate(**create_body(poll_interval=30)), user)
 
 
@@ -200,7 +200,7 @@ async def test_the_api_creates_a_pipe_without_starrocks_defaults(engine) -> None
     "field,value", [("poll_interval", 30), ("batch_size", "10MB"), ("batch_files", 5)]
 )
 async def test_starrocks_pipe_properties_are_refused(engine, field, value) -> None:
-    with pytest.raises(GatewayPipeError, match="StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="not LakeSpace pipe properties"):
         await PipeService().create_pipe(create_body(**{field: value}), **CALLER)
     assert engine.statements == []
 
@@ -348,14 +348,9 @@ def test_the_scheduler_skips_pipe_loads_on_the_gateway(engine) -> None:
 
 
 async def test_the_worker_refuses_a_pipe_load_on_the_gateway(engine, monkeypatch) -> None:
-    from app.modules.pipes import runner
     from app.modules.task_orchestration.dag import NodeState
     from app.modules.task_orchestration.worker import GraphRunWorker
 
-    async def never(*_args, **_kwargs):
-        raise AssertionError("the StarRocks pipe runner must not run on LakeSpace")
-
-    monkeypatch.setattr(runner, "run_pipe_task", never, raising=False)
     finalized: list[tuple] = []
     worker = object.__new__(GraphRunWorker)
 

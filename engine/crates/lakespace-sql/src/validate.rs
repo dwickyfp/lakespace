@@ -1293,7 +1293,7 @@ impl Validator<'_> {
                         return Err(not_lakespace(span, "SETTINGS"));
                     }
                     self.table_function_name(name)?;
-                    self.table_function_args(args, span)?;
+                    self.table_function_args(name, args, span)?;
                     args.iter().try_for_each(|a| self.function_arg(a))?;
                 }
                 self.opt_alias(alias)
@@ -1312,7 +1312,7 @@ impl Validator<'_> {
                 if let Expr::Function(f) = expr
                     && let FunctionArguments::List(list) = &f.args
                 {
-                    self.table_function_args(&list.args, span)?;
+                    self.table_function_args(&f.name, &list.args, span)?;
                 }
                 self.expr(expr)?;
                 self.opt_alias(alias)
@@ -1329,7 +1329,7 @@ impl Validator<'_> {
                 }
                 self.object_name(name)?;
                 self.table_function_name(name)?;
-                self.table_function_args(args, span)?;
+                self.table_function_args(name, args, span)?;
                 for a in args {
                     self.function_arg(a)?;
                 }
@@ -1445,7 +1445,8 @@ impl Validator<'_> {
         self.opt_alias(alias)
     }
 
-    /// The only v1 table function is `FLATTEN`; its synonyms get a hint.
+    /// The table functions are `FLATTEN`, `SPLIT_TO_TABLE` and
+    /// `STRTOK_SPLIT_TO_TABLE`; synonyms get a hint.
     fn table_function_name(&self, name: &ObjectName) -> Result<()> {
         if let [ObjectNamePart::Identifier(id)] = name.0.as_slice()
             && let Some(canonical) = functions::synonym(&id.value)
@@ -1455,8 +1456,27 @@ impl Validator<'_> {
         Ok(())
     }
 
-    /// Table functions take named arguments only (NSQL-QRY-015).
-    fn table_function_args(&self, args: &[FunctionArg], span: Span) -> Result<()> {
+    /// Table functions take named arguments only (NSQL-QRY-015), except
+    /// `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE`, which take positional
+    /// ones.
+    fn table_function_args(
+        &self,
+        name: &ObjectName,
+        args: &[FunctionArg],
+        span: Span,
+    ) -> Result<()> {
+        if let [ObjectNamePart::Identifier(id)] = name.0.as_slice()
+            && (id.value.eq_ignore_ascii_case("split_to_table")
+                || id.value.eq_ignore_ascii_case("strtok_split_to_table"))
+        {
+            if args.iter().any(|a| !matches!(a, FunctionArg::Unnamed(_))) {
+                return Err(
+                    syntax(span, "this table function takes positional arguments")
+                        .with_hint("write SPLIT_TO_TABLE(text, delimiter)"),
+                );
+            }
+            return Ok(());
+        }
         if args.iter().any(|a| matches!(a, FunctionArg::Unnamed(_))) {
             return Err(syntax(span, "table function arguments are named")
                 .with_hint("write FLATTEN(INPUT => ...)"));
@@ -1640,9 +1660,16 @@ impl Validator<'_> {
                     None => Ok(()),
                 }
             }
-            Expr::RLike { regexp, .. } => {
-                let written = if *regexp { "regexp" } else { "rlike" };
-                Err(synonym(span, written, "REGEXP_LIKE(s, pattern)"))
+            // Snowflake's operator spellings of REGEXP_LIKE; the planner
+            // lowers them to it.
+            Expr::RLike {
+                negated: _,
+                expr,
+                regexp: _,
+                pattern,
+            } => {
+                self.expr(expr)?;
+                self.expr(pattern)
             }
             Expr::AnyOp {
                 left,
@@ -2040,6 +2067,13 @@ fn date_unit_arg(a: &FunctionArg, function: &str, call: Span) -> Result<()> {
         }
     };
     match expr {
+        Expr::Identifier(id)
+            if id.quote_style.is_none()
+                && function == "DATE_PART"
+                && functions::date_part_unit(&id.value).is_some() =>
+        {
+            Ok(())
+        }
         Expr::Identifier(id) if id.quote_style.is_none() => match functions::date_unit(&id.value) {
             Ok(_) => Ok(()),
             Err(Some(canonical)) => Err(synonym(id.span, &id.value.to_lowercase(), canonical)),

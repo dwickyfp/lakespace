@@ -48,19 +48,17 @@ async def test_metadata_outage_blocks_delegated_statement_before_engine_executio
     execute.assert_not_awaited()
 
 
-@pytest.mark.parametrize("code,refused", [
-    (1044, True), (1045, True), (1142, True), (1143, True), (5203, True), (5204, True),
-    (1064, False), (2003, False),
+@pytest.mark.parametrize("status,refused", [
+    (401, True), (403, True), (400, False), (503, False),
 ])
-async def test_engine_authorization_codes_remain_distinct_from_operational_outages(
-    monkeypatch, code, refused,
+async def test_engine_authorization_refusals_remain_distinct_from_operational_outages(
+    monkeypatch, status, refused,
 ):
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.modules.query.service import query_service
 
     monkeypatch.setattr(runtime.repository, "policy_revision", AsyncMock(return_value=58))
-    failure = StarRocksError("redacted engine refusal")
-    failure.__cause__ = RuntimeError(code, "fixture failure")
+    failure = EngineQueryError("redacted engine refusal", status_code=status)
     execute = AsyncMock(side_effect=failure)
     monkeypatch.setattr(query_service, "execute", execute)
     scope = Scope(principal="alice", active_role="analyst", security_context_version=1,

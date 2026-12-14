@@ -382,15 +382,39 @@ impl Pools {
         })
     }
 
-    /// The pools of a gateway configuration, which is checked already.
-    pub fn from_config(config: &crate::config::GatewayConfig) -> std::result::Result<Self, String> {
+    /// The pools of a gateway configuration, which is checked already, with
+    /// `reserved` bytes (the process caches) taken from the `default` pool's
+    /// memory: the caches live outside the pools, so the pools and the
+    /// caches together stay within what the configuration gives queries.
+    pub fn from_config(
+        config: &crate::config::GatewayConfig,
+        reserved: u64,
+    ) -> std::result::Result<Self, String> {
+        let mut pools = if config.pools.is_empty() {
+            vec![builtin_default()]
+        } else {
+            config.pools.clone()
+        };
+        if let Some(default) = pools.iter_mut().find(|p| p.name == DEFAULT_POOL) {
+            default.memory_bytes = default.memory_bytes.saturating_sub(reserved);
+        }
         Pools::new(
-            &config.pools,
+            &pools,
             config
                 .users
                 .iter()
                 .filter_map(|u| u.pool.clone().map(|p| (u.name.clone(), p))),
         )
+    }
+
+    /// The memory a configuration gives the `default` pool, before the
+    /// caches are taken from it.
+    pub fn default_memory(config: &crate::config::GatewayConfig) -> u64 {
+        config
+            .pools
+            .iter()
+            .find(|p| p.name == DEFAULT_POOL)
+            .map_or(builtin_default().memory_bytes, |p| p.memory_bytes)
     }
 
     /// The built-in `default` pool alone.

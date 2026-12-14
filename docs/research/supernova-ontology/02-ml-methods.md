@@ -7,7 +7,7 @@ Researched 7 November 2026 (literature and web). Figures marked "≈" come from 
 | # | Area | What it adds to Nova | Reported accuracy | Labels needed | On-premise / compute | Recommendation |
 |---|---|---|---|---|---|---|
 | 1 | Semantic column types (Sherlock, Sato, DoDuo, LLM) | Field types (email, country, currency), entity hints, features for joins | DoDuo ≈0.93 weighted F1 on VizNet; ArcheType 85.97 weighted F1 on SOTAB; large drop out of domain | Pretrained, or none for LLM zero-shot | Sherlock on CPU; DoDuo inference on CPU; LLM on site | **Now:** profilers, regexes, value-embedding features, LLM zero-shot over a fixed label set. **Later:** fine-tuned DoDuo |
-| 2 | Join / FK / IND discovery (statistical + ML ranking) | The relationship graph; the biggest win | Auto-BI F1 >0.9 on 100K real BI models; hybrid statistics + LLM precision 78–100% on clean schemas | None for statistics; a small gold set for the ranker | CPU; SQL sketches in StarRocks | **Now, top priority** |
+| 2 | Join / FK / IND discovery (statistical + ML ranking) | The relationship graph; the biggest win | Auto-BI F1 >0.9 on 100K real BI models; hybrid statistics + LLM precision 78–100% on clean schemas | None for statistics; a small gold set for the ranker | CPU; SQL sketches in the engine | **Now, top priority** |
 | 3 | Entity resolution (Magellan, Ditto, ZeroER, Splink, LLM) | Confirms two datasets share instances (the same customer in CRM and ERP) | Ditto up to state of the art; zero-shot GPT-4 beat Ditto on 3 of 5 benchmarks | Ditto: hundreds to thousands of pairs; ZeroER and Splink: none | Splink and ZeroER on CPU; Ditto trains on GPU | **Later** |
 | 4 | KG embeddings / GNN link prediction | Predicts missing ontology edges | FB15k-237 MRR ≈0.33–0.36 on a large, dense graph | Many triples per relation | Cheap, but data-starved | **Not worth it** for graphs of hundreds to thousands of nodes |
 | 5 | Ontology learning with LLMs, synonyms, metrics from query logs | Concept names, hierarchy, aliases, metric candidates | LLMs4OL: GPT-4 ≈78% F1 on UMLS taxonomy; GPT-3.5 67.8 F1 on GeoNames; fine-tuning helps a lot | None to few | Local or configured LLM | **Now:** query-log mining and embedding synonyms; the LLM proposes, statistics verify |
@@ -65,7 +65,7 @@ They do not define business concepts.
 - "Scalable Join Inference for Large Context Graphs" (2026). Prunes statistically, has an LLM adjudicate PK/IND candidates, then refines from query history. Precision 78–100% on TPC-H, TPC-DS, BIRD and production data; worse on poorly normalized schemas. ([paper](https://arxiv.org/abs/2603.04176))
 - **Nexus** (2026). Infers joins from metadata only, by low-rank matrix completion with an LLM in an EM loop, for settings where values cannot be read. The abstract gives no figures. ([paper](https://www.alphaxiv.org/abs/2602.08186))
 
-**Cardinality.** Compute it directly in StarRocks:
+**Cardinality.** Compute it directly in the engine:
 - NDV from an approximate distinct count (HLL);
 - null rate;
 - containment |A∩B|/|A| from sketches.
@@ -86,7 +86,7 @@ Rank pairs with a logistic or gradient-boosted model trained on:
 - existing Semantic View relationships;
 - steward decisions.
 
-Then select a global arborescence, as Auto-BI does. Profile under the security context of the caller or of an authorized service principal, and keep only sketches so raw values never leave StarRocks.
+Then select a global arborescence, as Auto-BI does. Profile under the security context of the caller or of an authorized service principal, and keep only sketches so raw values never leave the engine.
 
 ## 3. Entity resolution
 
@@ -132,7 +132,7 @@ Results: MRR ≈0.33–0.36 on FB15k-237 (14K entities, 237 relations, about 270
 Treat each source as a separate noisy signal rather than trusting any one of them.
 
 **Metric discovery from query logs.**
-- Parse the query history (e.g. with sqlglot; Nova already has the StarRocks grammar), normalize aggregate expressions into AST fingerprints, cluster them, and rank by frequency, distinct users and dashboards.
+- Parse the query history (e.g. with sqlglot), normalize aggregate expressions into AST fingerprints, cluster them, and rank by frequency, distinct users and dashboards.
 - GROUP BY and JOIN usage give the fact and dimension roles.
 - **AskData** profiles the database and mines query logs; reported at 81.95% on the BIRD test set (venue not verified).
 - Commercial practice: Momenta ("semantic layer from your SQL history") and MotherDuck ("AI writes the semantic layer", [blog](https://motherduck.com/blog/AI-writes-the-semantic-layer.md)).
@@ -181,7 +181,7 @@ Treat each source as a separate noisy signal rather than trusting any one of the
 
 ## Recommended pipeline
 
-1. **Profile** (CPU, inside StarRocks). Per column:
+1. **Profile** (CPU, inside the engine). Per column:
    - NDV via HLL, null rate, min/max, pattern classes;
    - a MinHash sketch;
    - value-embedding centroids for categorical columns.

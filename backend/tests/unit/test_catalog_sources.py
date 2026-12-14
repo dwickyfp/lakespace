@@ -31,7 +31,6 @@ from app.modules.catalog.sources import (
     source_for,
     validate_connector_type,
 )
-from app.modules.catalog.sources import snowflake as snowflake_source
 
 PASSWORD = "Pg-s3cr3t\\'pw"
 CREDENTIALS = Credentials("reader", PASSWORD)
@@ -86,9 +85,6 @@ def test_a_new_source_is_one_subclass():
 
     endpoint = DuckSource().parse_endpoint("lake:99/main?mode=ro")
     assert endpoint == Endpoint("lake", 99, "main", {"mode": "ro"})
-    assert DuckSource().jdbc_uri(endpoint) == "jdbc:duck://lake:99/main?mode=ro"
-    sql = DuckSource().build_catalog_sql("d", endpoint, CREDENTIALS)
-    assert "'jdbc_uri' = 'jdbc:duck://lake:99/main?mode=ro'" in sql
 
 
 @pytest.mark.parametrize(
@@ -169,57 +165,7 @@ def test_endpoints_that_could_carry_credentials_or_are_malformed_are_refused(
         parse_endpoint(connector_type, endpoint)
 
 
-# ── Engine catalogs ───────────────────────────────────────────────────────
-
-
-def _sql(connector_type="postgres", endpoint="pg:5432/shop", properties=None):
-    return source_for(connector_type).build_catalog_sql(
-        "sales",
-        parse_endpoint(connector_type, endpoint),
-        CREDENTIALS,
-        comment="Sales",
-        properties=properties,
-    )
-
-
-def test_postgres_catalog_uses_the_bundled_driver_and_the_connection_endpoint():
-    sql = _sql()
-    assert sql.startswith("CREATE EXTERNAL CATALOG sales COMMENT 'Sales' PROPERTIES (")
-    assert "'type' = 'jdbc'" in sql
-    assert "'jdbc_uri' = 'jdbc:postgresql://pg:5432/shop'" in sql
-    assert "'driver_url' = 'file:///opt/starrocks/drivers/postgresql-42.7.12.jar'" in sql
-    assert "'driver_class' = 'org.postgresql.Driver'" in sql
-    assert "http" not in sql  # never a download at create time
-
-
-def test_starrocks_catalog_reads_the_other_cluster_through_the_mariadb_driver():
-    sql = _sql("starrocks", "sr-fe:19030")
-    assert "'jdbc_uri' = 'jdbc:mariadb://sr-fe:19030'" in sql
-    assert "'driver_class' = 'org.mariadb.jdbc.Driver'" in sql
-    assert "mariadb-java-client-3.3.2.jar" in sql
-
-
-def test_snowflake_catalog_pins_json_results_and_the_lakespace_timezone(monkeypatch):
-    monkeypatch.setattr(snowflake_source, "configured_timezone", lambda: "Asia/Jakarta")
-    sql = _sql("snowflake", "ORGNAME-ACCT01/LAKESPACE_DB?warehouse=WH&role=READER")
-    assert (
-        "'jdbc_uri' = 'jdbc:snowflake://ORGNAME-ACCT01.snowflakecomputing.com/?db=LAKESPACE_DB"
-        "&role=READER&warehouse=WH&JDBC_QUERY_RESULT_FORMAT=JSON&TIMEZONE=Asia%2FJakarta'"
-    ) in sql
-    assert "'driver_class' = 'net.snowflake.client.jdbc.SnowflakeDriver'" in sql
-    assert "'driver_url' = 'file:///opt/starrocks/drivers/snowflake-jdbc-3.28.0.jar'" in sql
-    # The PAT travels as the hidden JDBC password, never in the URI.
-    assert "authenticator" not in sql and "token" not in sql.lower()
-    assert "'user' = 'reader'" in sql
-
-
-def test_password_is_escaped_for_the_engine_and_redacted_everywhere_else():
-    sql = _sql()
-    # Backslash and quote doubled, so the engine reads the password unchanged.
-    assert "'password' = 'Pg-s3cr3t\\\\''pw'" in sql
-    redacted = redact_sql_credentials(sql)
-    assert "s3cr3t" not in redacted
-    assert "'password' = '***'" in redacted
+# ── Credentials and properties ───────────────────────────────────────────────────
 
 
 def test_credentials_never_appear_in_their_repr():
@@ -250,7 +196,6 @@ def test_properties_that_choose_driver_endpoint_or_identity_are_refused(key):
 def test_engine_tuning_properties_are_accepted():
     props = {"jdbc_meta_default_cache_enable": "false", "jdbc_connection_pool_size": "4"}
     assert check_jdbc_properties(props) == props
-    assert "'jdbc_connection_pool_size' = '4'" in _sql(properties=props)
 
 
 # ── Alter and drop of existing catalogs ───────────────────────────────────

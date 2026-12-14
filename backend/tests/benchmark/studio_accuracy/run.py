@@ -1,7 +1,7 @@
 """Studio accuracy benchmark runner.
 
     cd backend && uv run python -m tests.benchmark.studio_accuracy.run            # L0, offline
-    cd backend && uv run python -m tests.benchmark.studio_accuracy.run --engine   # L2, StarRocks
+    cd backend && uv run python -m tests.benchmark.studio_accuracy.run --engine   # L2, gateway
     cd backend && LAKESPACE_LIVE_ASSISTANT_TEST=1 \\
         uv run python -m tests.benchmark.studio_accuracy.run --live [--subset N]  # L3, model
 
@@ -777,7 +777,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Studio accuracy benchmark")
-    parser.add_argument("--engine", action="store_true", help="L2: execute on StarRocks")
+    parser.add_argument("--engine", action="store_true", help="L2: execute on the gateway")
     parser.add_argument("--live", action="store_true", help="L3: run the agent with a model")
     parser.add_argument("--load", action="store_true", help="(re)build LAKESPACE_BENCH first")
     parser.add_argument("--subset", type=int, default=None)

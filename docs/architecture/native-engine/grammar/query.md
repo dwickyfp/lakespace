@@ -197,6 +197,13 @@ output columns are `seq BIGINT`, `key VARCHAR`, `path VARCHAR`,
 empty or NULL input produces one row of NULLs. It is used as
 `, LATERAL FLATTEN(...)` or `TABLE(FLATTEN(...))`.
 
+`SPLIT_TO_TABLE(text, delimiter)` and `STRTOK_SPLIT_TO_TABLE(text [,
+delimiters])` are used the same way, with positional arguments. They are
+`FLATTEN` over `SPLIT` and `STRTOK_TO_ARRAY`, with the columns `seq BIGINT`,
+`index BIGINT` (from 1) and `value VARCHAR`. A `NULL` text gives no rows; an
+empty text gives one empty row from `SPLIT_TO_TABLE` and none from
+`STRTOK_SPLIT_TO_TABLE`.
+
 ### 2.4 Pivot and unpivot `[v1]`
 
 ```ebnf
@@ -278,9 +285,7 @@ database (used at its current version) or one of the caller's model aliases
 there; an unquoted name is folded to lower case.
 
 **Why.** Models are trained and stored by the LakeSpace app (`CREATE MODEL`,
-[ddl.md §6](ddl.md)). On StarRocks the app read its own ML syntax
-(`ML_FORECAST`, `ML_PREDICT`) with its own grammar. On
-LakeSpace the gateway owns the syntax: it runs the `INPUT` query as the
+[ddl.md §6](ddl.md)). The gateway owns the syntax: it runs the `INPUT` query as the
 caller, so grants, row filters and masks apply to the rows a model sees,
 and asks the app only for what it owns, the model's answer. The app's ML
 syntax is refused on LakeSpace with a hint to these forms.

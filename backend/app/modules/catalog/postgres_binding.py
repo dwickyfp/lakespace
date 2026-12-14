@@ -53,7 +53,7 @@ async def gateway_connection_exists(name: str, identity: SecurityContext) -> boo
     ``None`` when the gateway gave no clear answer. A create uses this to know
     whether it made the gateway connection itself, and so may remove it again.
     """
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.sql_frontend.engine import current_engine
 
     from .errors import safe_catalog_name
@@ -66,7 +66,7 @@ async def gateway_connection_exists(name: str, identity: SecurityContext) -> boo
             result = await session.execute(
                 f'DESCRIBE CONNECTION "{identifier}"', role=identity.active_role
             )
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         return False if (exc.engine_error or {}).get("code") == _NOT_FOUND else None
     if getattr(result, "error", None):
         engine_error = getattr(result, "engine_error", None) or {}
@@ -78,7 +78,7 @@ async def gateway_binding(
     name: str, identity: SecurityContext, expected: Endpoint
 ) -> PostgresBinding | None:
     """Capture the engine object an administrator is entering credentials for."""
-    from app.core.exceptions import StarRocksError
+    from app.core.exceptions import EngineQueryError
     from app.sql_frontend.engine import current_engine
 
     from .errors import CatalogError, safe_catalog_name
@@ -93,7 +93,7 @@ async def gateway_binding(
             result = await session.execute(
                 f'DESCRIBE CONNECTION "{identifier}"', role=identity.active_role
             )
-    except StarRocksError as exc:
+    except EngineQueryError as exc:
         raise CatalogError(
             f"The gateway could not verify the PostgreSQL connection: {exc.message}"
         ) from None

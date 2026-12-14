@@ -72,4 +72,7 @@ Semantics:
 `SHOW TABLE HEALTH [ IN scope ]` (grammar in [ddl.md](ddl.md)) returns one row
 per table with `name`, `database_name`, `schema_name`, `snapshot_count`,
 `data_file_count`, `small_file_ratio`, `delete_vector_ratio`,
-`oldest_snapshot_at`, `last_optimize_at` and `recommended_action`.
+`oldest_snapshot_at`, `last_optimize_at`, `recommended_action`, `cluster_by`
+(the clustering keys, comma-separated; `NULL` when none) and
+`clustering_depth` (the mean number of files of a partition whose key ranges
+contain a file's, itself included; `NULL` when the table has no keys).

@@ -1,6 +1,6 @@
 # Group 11 Access
 
-44c saves one target role per operation on StarRocks. The role picker stays below the condition and explains that each role is saved separately. The confirmation identifies the saved role and distinguishes pending Ranger sync from enforcement. An unconfirmed save identifies the role for verification. This accepted deviation ends when the W5 authority can apply a multi-role change atomically.
+44c saves one target role per operation on the earlier engine. The role picker stays below the condition and explains that each role is saved separately. The confirmation identifies the saved role and distinguishes pending Ranger sync from enforcement. An unconfirmed save identifies the role for verification. This accepted deviation ends when the W5 authority can apply a multi-role change atomically.
 
 ## Latest frame captures
 
@@ -102,7 +102,7 @@ The 44d inspector labels both tables as synthetic examples, an accepted wording 
 The intersection checks include ordinary scope values, a missing attribute and a physical row with the sentinel value. The focused backend run passed 74 tests. The PG17 migration and projection test passed after correcting the fixture’s actor revision. It verifies that a pending write fences a second writer, both rules appear separately and a later scope update retains the named rule. The local test uses a Ranger stand-in. The light 44c image still differs substantially from the frame.
 
 
-Frames 40, 40b and 41 keep account lock controls disabled while StarRocks authenticates users. The explanation names the W5 authentication cutover. This accepted deviation switches to the serving PostgreSQL user store’s revision-checked lock and unlock operations when it owns authentication. Protected accounts remain read-only.
+Frames 40, 40b and 41 keep account lock controls disabled while the earlier engine authenticates users. The explanation names the W5 authentication cutover. This accepted deviation switches to the serving PostgreSQL user store’s revision-checked lock and unlock operations when it owns authentication. Protected accounts remain read-only.
 
 
 | Current capture | Light | Dark | Light shot | Dark shot |
@@ -112,12 +112,12 @@ Frames 40, 40b and 41 keep account lock controls disabled while StarRocks authen
 | 40b | 2.02% | 2.10% | `.lakespace-audit/shots/11-access/40b-light.png` | `.lakespace-audit/shots/11-access/40b-dark.png` |
 | 41 | 2.32% | 2.35% | `.lakespace-audit/shots/11-access/41-light.png` | `.lakespace-audit/shots/11-access/41-dark.png` |
 
-The Users fixture has 42 accounts, including one locked account and two services. Its StarRocks screenshots keep the lock action disabled. Three lock-route tests passed, including rejection before a PostgreSQL call on StarRocks and the revision and protected-user checks on the PostgreSQL path. The migration 0092 test passed on PostgreSQL 17. It checks administrator display-name access and confirms that account profiles remain private. Its first attempt expected a permission error for updating an invisible row, which returned a revision conflict. The repeat verifies a refused insert instead.
+The Users fixture has 42 accounts, including one locked account and two services. Its screenshots on the earlier engine keep the lock action disabled. Three lock-route tests passed, including rejection before a PostgreSQL call on the earlier engine and the revision and protected-user checks on the PostgreSQL path. The migration 0092 test passed on PostgreSQL 17. It checks administrator display-name access and confirms that account profiles remain private. Its first attempt expected a permission error for updating an invisible row, which returned a revision conflict. The repeat verifies a refused insert instead.
 
 
 Frame 40c measures 2.09% light and 2.18% dark. Shots are `.lakespace-audit/shots/11-access/40c-light.png` and `.lakespace-audit/shots/11-access/40c-dark.png`.
 
-Frame 42a keeps **Copy privileges from a role** disabled in its frame position on StarRocks. Ranger cannot check the source revision and publish destination grants in the same transaction. This accepted deviation ends when the PostgreSQL policy store serves grants, filters and masks after W5. The backend refuses direct copy requests before any writes. All 69 focused Ranger tests passed, including refusal for SALES_EU with both a region filter and an email mask.
+Frame 42a keeps **Copy privileges from a role** disabled in its frame position on the earlier engine. Ranger cannot check the source revision and publish destination grants in the same transaction. This accepted deviation ends when the PostgreSQL policy store serves grants, filters and masks after W5. The backend refuses direct copy requests before any writes. All 69 focused Ranger tests passed, including refusal for SALES_EU with both a region filter and an email mask.
 
 42a measures 4.31% light and 3.24% dark. The shots are `.lakespace-audit/shots/11-access/42a-light.png` and `.lakespace-audit/shots/11-access/42a-dark.png`.
 
@@ -128,7 +128,7 @@ Frame 42a keeps **Copy privileges from a role** disabled in its frame position o
 
 The grant dialog shows role descriptions and member counts. Its default-role switch applies after the selected grants succeed. The revoke dialog shows the date and administrator from the latest grant for the account and host. Migration 0094 adds the host to new membership audit events. A PG17 test passed for two host identities and an older event format with no host.
 
-Frame 41a measures 4.36% light and 3.26% dark. Shots are `.lakespace-audit/shots/11-access/41a-light.png` and `.lakespace-audit/shots/11-access/41a-dark.png`. The enabled switch reads “Ask sara to choose a new one at next Console sign-in” on StarRocks. This accepted wording returns to “at next sign-in” once the PG user store enforces the requirement across client paths after W5. A successful reset replaces the account password and revokes existing application sessions. A login that started before the reset cannot create a usable session afterward. Running queries continue. The focused session tests include an old-format session, a notebook token and overlapping resets. The first combined PG and sign-in run passed the PG test and failed a StarRocks sign-in fixture that omitted the session store. The fixture now supplies a session epoch and the 25-test repeat passed.
+Frame 41a measures 4.36% light and 3.26% dark. Shots are `.lakespace-audit/shots/11-access/41a-light.png` and `.lakespace-audit/shots/11-access/41a-dark.png`. The enabled switch reads “Ask sara to choose a new one at next Console sign-in” on the earlier engine. This accepted wording returns to “at next sign-in” once the PG user store enforces the requirement across client paths after W5. A successful reset replaces the account password and revokes existing application sessions. A login that started before the reset cannot create a usable session afterward. Running queries continue. The focused session tests include an old-format session, a notebook token and overlapping resets. The first combined PG and sign-in run passed the PG test and failed an earlier-engine sign-in fixture that omitted the session store. The fixture now supplies a session epoch and the 25-test repeat passed.
 
 | Frame | Light | Dark | Light shot | Dark shot |
 | --- | ---: | ---: | --- | --- |

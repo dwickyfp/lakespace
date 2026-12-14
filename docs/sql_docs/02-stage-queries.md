@@ -47,7 +47,7 @@ The Stage Manager page runs the same statements (`SHOW STAGES`, stage DDL, `LIST
 
 - The stage name is an ordinary object name: one, two or three parts, completed
   from the session's current database and schema. The path follows the first `/`.
-- The dotted file forms of the StarRocks-era dialect (`@stage1.data.csv`) are not
+- Dotted file forms (`@stage1.data.csv`) are not
   a path: the dots make a qualified *stage name*. Write `@stage1/data.csv`.
 - A stage is recognised as a relation only directly after `FROM` or `JOIN`, and as
   the stage of `COPY INTO`, `LIST`, `REMOVE`, `GET` and `PUT`. Text inside string

@@ -60,8 +60,7 @@ Calculated fields (`WorksheetSpec.calculations`: name, formula, optional
 
 `GET /studio/viz/calc/functions` serves the catalog with syntax and
 descriptions. Every function lowers to an engine built-in (for example `MEDIAN` → `PERCENTILE_CONT(CAST(x AS DOUBLE),
-0.5)`; `DATEDIFF` counts part boundaries by comparing truncated dates). The
-lowerings were verified on StarRocks, the engine before the W5 cutover.
+0.5)`; `DATEDIFF` counts part boundaries by comparing truncated dates).
 
 The analyzer gives every expression a data type and an evaluation level —
 `row`, `aggregate` or `table` — and enforces the rules that make a worksheet

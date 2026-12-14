@@ -17,7 +17,7 @@ from fastapi import HTTPException
 
 from app.common.sql_cpu import run_sql_cpu
 from app.core.database import configured_timezone
-from app.core.exceptions import LakeSpaceException, SessionExpiredError, StarRocksError
+from app.core.exceptions import EngineQueryError, LakeSpaceException, SessionExpiredError
 from app.core.security import session_password
 from app.modules.access_control.security_context import SecurityContext, SecurityContextError
 from app.modules.agents.semantic.compiler import SemanticCompiler
@@ -134,10 +134,9 @@ async def held_engine_session(user: Mapping[str, Any]) -> AsyncIterator[None]:
     request ends, timed out or not. A scheduled run already holds its worker's
     session for this account and keeps it.
 
-    StarRocks signs the session in with the caller's stored password; without
-    one nothing is held. The gateway engine signs it in by the caller's
-    identity, so it needs no password, and an identity it refuses ends the
-    session as a changed password does.
+    The gateway engine signs the session in by the caller's identity, so it
+    needs no password, and an identity it refuses ends the session as a
+    changed password does.
     """
     from app.modules.query.service import delegated_connection, delegated_connection_for
 
@@ -157,7 +156,7 @@ async def held_engine_session(user: Mapping[str, Any]) -> AsyncIterator[None]:
     except EngineIdentityRefused:
         raise SessionExpiredError() from None
     except OSError:
-        raise StarRocksError("Connection error: unreachable") from None
+        raise EngineQueryError("Connection error: unreachable") from None
     try:
         with delegated_connection(username, connection):
             yield
@@ -165,7 +164,7 @@ async def held_engine_session(user: Mapping[str, Any]) -> AsyncIterator[None]:
         await opened.__aexit__(None, None, None)
 
 
-def _engine_refusal(error: StarRocksError, refused: str) -> LakeSpaceException:
+def _engine_refusal(error: EngineQueryError, refused: str) -> LakeSpaceException:
     """403 for anything the engine refused; 503 when the engine did not answer.
 
     A refusal, a missing object and an analysis error keep one wording, so the
@@ -173,10 +172,11 @@ def _engine_refusal(error: StarRocksError, refused: str) -> LakeSpaceException:
     overloaded engine is not a refusal and must not read as one.
     """
     if error.engine_unavailable:
-        logger.warning("Dataviz read failed: engine unavailable (code %s)", error.engine_code)
+        logger.warning("Dataviz read failed: engine unavailable")
         return LakeSpaceException(
             "The data engine is not responding. Try again in a moment.", status_code=503)
-    logger.info("Dataviz read refused by the engine (code %s)", error.engine_code)
+    logger.info("Dataviz read refused by the engine (code %s)",
+                (error.engine_error or {}).get("code"))
     return LakeSpaceException(refused, status_code=403)
 
 
@@ -372,7 +372,7 @@ class NativeDatasetService:
                 raise LakeSpaceException(
                     "Dataset preview is unavailable or unsupported", status_code=422
                 ) from None
-            except StarRocksError as error:
+            except EngineQueryError as error:
                 raise _engine_refusal(error, "Dataset is unavailable or not permitted") from None
 
     async def _preview(
@@ -476,7 +476,7 @@ class NativeDatasetService:
                 raise LakeSpaceException(
                     "Dataset query is unavailable or unsupported", status_code=422
                 ) from None
-            except StarRocksError as error:
+            except EngineQueryError as error:
                 raise _engine_refusal(error, "Dataset is unavailable or not permitted") from None
 
     async def _query_snapshot(
@@ -709,7 +709,7 @@ class NativeDatasetService:
                     raise LakeSpaceException(
                         "Draft query is unavailable or unsupported", status_code=422
                     ) from None
-                except StarRocksError as error:
+                except EngineQueryError as error:
                     raise _engine_refusal(error, "Data is unavailable or not permitted") from None
 
     async def _query_statement(
@@ -774,7 +774,7 @@ class NativeDatasetService:
                 raise LakeSpaceException(
                     "Source schema is unavailable or unsupported", status_code=422
                 ) from None
-            except StarRocksError as error:
+            except EngineQueryError as error:
                 raise _engine_refusal(error, "Source is unavailable or not permitted") from None
 
     async def _inspect(

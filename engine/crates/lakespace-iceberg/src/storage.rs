@@ -11,6 +11,11 @@
 //! cached per table until shortly before they expire, and only for files
 //! under the table location they were vended for: a table made again under
 //! the same name gets credentials of its own.
+//!
+//! A profile also keeps the tables it loaded ([`StorageProfiles::load_table`]):
+//! a metadata file is immutable, so a table loaded from it is reused, with the
+//! manifests it already parsed, until the credential it reads with is
+//! replaced. Every `FileIO` counts its reads ([`crate::io_stats`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -22,13 +27,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionConfig;
 use iceberg::io::{FileIO, FileIOBuilder, LocalFsStorageFactory};
+use iceberg::spec::TableMetadataRef;
+use iceberg::table::{StaticTable, Table};
 use iceberg::{Catalog, TableIdent};
 use iceberg_catalog_rest::RestCatalog;
 use iceberg_storage_opendal::OpenDalStorageFactory;
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::catalog::{self, RestCatalogConfig};
+use crate::io_stats::{self, CountedFactory, Counter};
 use crate::planner::ice;
+
+/// Tables a profile keeps loaded (see [`StorageProfiles::load_table`]).
+pub const TABLE_CACHE_ENTRIES: usize = 32;
 
 /// Storage properties a vended credential may set. Anything else the catalog
 /// returns (or the catalog client's own configuration) stays out of the `FileIO`.
@@ -70,6 +81,29 @@ pub struct StorageProfile {
     vending: Option<Arc<Vending>>,
     /// Reload a cached vended credential this long before it expires.
     refresh_before: Duration,
+    /// Tables loaded through this profile, most recently used last.
+    tables: Arc<std::sync::Mutex<std::collections::VecDeque<LoadedTable>>>,
+}
+
+/// A table loaded from one metadata file with one credential.
+struct LoadedTable {
+    table_ident: String,
+    metadata_location: String,
+    /// The credential it reads with: 0 for a keyed profile, else the vended
+    /// credential's generation. A new credential is a new entry.
+    generation: u64,
+    /// When that credential expires; never for a keyed profile.
+    expires_at_ms: Option<u64>,
+    table: Table,
+}
+
+/// The `FileIO` for one table and the credential behind it.
+struct TableIo {
+    file_io: FileIO,
+    generation: u64,
+    expires_at_ms: Option<u64>,
+    /// For a vended credential, the location it covers.
+    covers: Option<String>,
 }
 
 /// Per-table credential vending through the REST catalog, as this process's
@@ -96,6 +130,8 @@ struct Vended {
     /// The table's location when it was vended: the credential covers only
     /// files under it. A table made again under the same name has a new one.
     location: String,
+    /// Which load this is (counted per profile from 1).
+    generation: u64,
 }
 
 impl StorageProfile {
@@ -106,6 +142,7 @@ impl StorageProfile {
             private_props: BTreeMap::new(),
             vending: None,
             refresh_before: DEFAULT_REFRESH_BEFORE,
+            tables: Arc::default(),
         }
     }
 
@@ -118,6 +155,7 @@ impl StorageProfile {
             private_props: BTreeMap::new(),
             vending: None,
             refresh_before: DEFAULT_REFRESH_BEFORE,
+            tables: Arc::default(),
         }
     }
 
@@ -159,27 +197,92 @@ impl StorageProfile {
                     .into(),
             ));
         }
-        Ok(self.build_file_io(self.private_props.clone()))
+        let mut props = self.private_props.clone();
+        // The profile's key reads its whole root, so its metadata disk cache
+        // covers the root (io_cache).
+        if let Root::S3(root) = &self.root {
+            props.insert(crate::io_cache::COVERS_PROP.to_string(), root.clone());
+        }
+        Ok(self.build_file_io(props))
     }
 
     fn build_file_io(&self, props: impl IntoIterator<Item = (String, String)>) -> FileIO {
-        let builder = match &self.root {
-            Root::Local(_) => FileIOBuilder::new(Arc::new(LocalFsStorageFactory)),
-            Root::S3(_) => FileIOBuilder::new(Arc::new(OpenDalStorageFactory::S3 {
+        // Every read is counted by kind (io_stats).
+        let counted: Arc<dyn iceberg::io::StorageFactory> = match &self.root {
+            Root::Local(_) => Arc::new(CountedFactory::new(Arc::new(LocalFsStorageFactory))),
+            Root::S3(_) => Arc::new(CountedFactory::new(Arc::new(OpenDalStorageFactory::S3 {
                 customized_credential_load: None,
-            })),
+            }))),
         };
-        builder.with_props(props).build()
+        FileIOBuilder::new(counted).with_props(props).build()
     }
 
     /// The `FileIO` for one table: this profile's own for a keyed profile, or
     /// the table's vended credentials for a vended one, to read `file` when
     /// it is known.
     async fn table_file_io(&self, table: &str, file: Option<&str>) -> Result<FileIO> {
+        Ok(self.table_io(table, file).await?.file_io)
+    }
+
+    async fn table_io(&self, table: &str, file: Option<&str>) -> Result<TableIo> {
         match &self.vending {
-            None => self.file_io(),
-            Some(v) => Ok(self.load_vended(v, table, file).await?.file_io),
+            None => Ok(TableIo {
+                file_io: self.file_io()?,
+                generation: 0,
+                expires_at_ms: None,
+                covers: None,
+            }),
+            Some(v) => {
+                let vended = self.load_vended(v, table, file).await?;
+                Ok(TableIo {
+                    file_io: vended.file_io,
+                    generation: vended.generation,
+                    expires_at_ms: Some(vended.expires_at_ms),
+                    covers: Some(vended.location),
+                })
+            }
         }
+    }
+
+    /// The table loaded from `metadata_location` with `io`'s credential, if
+    /// this profile still holds it. Entries whose credential expired go.
+    fn cached_table(
+        &self,
+        table_ident: &str,
+        metadata_location: &str,
+        io: &TableIo,
+    ) -> Option<Table> {
+        let mut tables = self.tables.lock().ok()?;
+        let now = now_ms();
+        tables.retain(|t| t.expires_at_ms.is_none_or(|e| e > now));
+        let i = tables.iter().position(|t| {
+            t.table_ident == table_ident
+                && t.metadata_location == metadata_location
+                && t.generation == io.generation
+        })?;
+        let entry = tables.remove(i)?;
+        let table = entry.table.clone();
+        tables.push_back(entry);
+        Some(table)
+    }
+
+    fn keep_table(&self, table_ident: &str, metadata_location: &str, io: &TableIo, table: &Table) {
+        let Ok(mut tables) = self.tables.lock() else {
+            return;
+        };
+        tables.retain(|t| {
+            !(t.table_ident == table_ident && t.metadata_location == metadata_location)
+        });
+        while tables.len() >= TABLE_CACHE_ENTRIES {
+            tables.pop_front();
+        }
+        tables.push_back(LoadedTable {
+            table_ident: table_ident.to_string(),
+            metadata_location: metadata_location.to_string(),
+            generation: io.generation,
+            expires_at_ms: io.expires_at_ms,
+            table: table.clone(),
+        });
     }
 
     /// The table's vended credential, from the cache unless it expires within
@@ -218,7 +321,8 @@ impl StorageProfile {
             .get_or_try_init(|| catalog::connect_vending(&v.config))
             .await?;
         let loaded = catalog.load_table(&ident).await.map_err(ice)?;
-        v.loads.fetch_add(1, Ordering::Relaxed);
+        io_stats::add(Counter::CatalogLoads, 1);
+        let generation = v.loads.fetch_add(1, Ordering::Relaxed) + 1;
         let location = loaded.metadata().location().to_string();
         self.check_location(&location)?;
         let config = loaded.file_io().config();
@@ -257,11 +361,19 @@ impl StorageProfile {
         // The profile's own non-secret settings win (for example a reachable endpoint).
         props.extend(self.private_props.clone());
         let vended = Vended {
-            file_io: self.build_file_io(props.clone()),
+            // The storage learns the table its credential covers, so its
+            // disk cache serves only files under that location (io_cache).
+            file_io: self.build_file_io(
+                props
+                    .clone()
+                    .into_iter()
+                    .chain([(crate::io_cache::COVERS_PROP.to_string(), location.clone())]),
+            ),
             props,
             expires_at_ms,
             loaded_at: std::time::Instant::now(),
             location,
+            generation,
         };
         *cache = Some(vended.clone());
         Ok(vended)
@@ -511,6 +623,79 @@ impl StorageProfiles {
         self.profile(name)?.table_file_io(table, None).await
     }
 
+    /// The table `table_ident` as `metadata_location` describes it, read with
+    /// this process's credential for it. A metadata file never changes, so
+    /// the table (and the manifests it has parsed) is kept and reused until
+    /// that credential is replaced or expires; at most
+    /// [`TABLE_CACHE_ENTRIES`] tables per profile.
+    pub async fn load_table(
+        &self,
+        name: &str,
+        table_ident: &str,
+        metadata_location: &str,
+    ) -> Result<Table> {
+        let profile = self.profile(name)?;
+        profile.check_location(metadata_location)?;
+        let io = profile
+            .table_io(table_ident, Some(metadata_location))
+            .await?;
+        if let Some(table) = profile.cached_table(table_ident, metadata_location, &io) {
+            return Ok(table);
+        }
+        let ident = TableIdent::from_strs(table_ident.split('.')).map_err(|e| {
+            DataFusionError::Plan(format!("invalid table name '{table_ident}': {e}"))
+        })?;
+        let table = StaticTable::from_metadata_file(metadata_location, ident, io.file_io.clone())
+            .await
+            .map_err(ice)?
+            .into_table();
+        profile.keep_table(table_ident, metadata_location, &io, &table);
+        Ok(table)
+    }
+
+    /// Keeps `metadata`, which the catalog returned for `metadata_location`,
+    /// as that table, so a load of the same file does not read it again.
+    /// Nothing is kept when the table's credential does not cover the file
+    /// (the name now holds another table): a load then reads it and fails
+    /// as it would have.
+    pub async fn keep_loaded(
+        &self,
+        name: &str,
+        table_ident: &str,
+        metadata_location: &str,
+        metadata: TableMetadataRef,
+    ) -> Result<()> {
+        let profile = self.profile(name)?;
+        profile.check_location(metadata_location)?;
+        let io = profile
+            .table_io(table_ident, Some(metadata_location))
+            .await?;
+        if io
+            .covers
+            .as_deref()
+            .is_some_and(|c| !under(metadata_location, c))
+            || profile
+                .cached_table(table_ident, metadata_location, &io)
+                .is_some()
+        {
+            return Ok(());
+        }
+        let ident = TableIdent::from_strs(table_ident.split('.')).map_err(|e| {
+            DataFusionError::Plan(format!("invalid table name '{table_ident}': {e}"))
+        })?;
+        let table = Table::builder()
+            .metadata(metadata)
+            .metadata_location(metadata_location)
+            .identifier(ident)
+            .file_io(io.file_io.clone())
+            .runtime(iceberg::Runtime::try_current().map_err(ice)?)
+            .readonly(true)
+            .build()
+            .map_err(ice)?;
+        profile.keep_table(table_ident, metadata_location, &io, &table);
+        Ok(())
+    }
+
     /// How many times this process loaded vended credentials for profile `name`
     /// (0 for a keyed profile).
     pub fn vended_loads(&self, name: &str) -> Result<u64> {
@@ -645,7 +830,7 @@ fn denied(location: &str) -> DataFusionError {
 
 /// Whether `location` is `prefix` or inside it, by whole path segments: a
 /// credential for `.../orders` does not cover `.../orders_2/...`.
-fn under(location: &str, prefix: &str) -> bool {
+pub(crate) fn under(location: &str, prefix: &str) -> bool {
     let prefix = prefix.trim_end_matches('/');
     location
         .strip_prefix(prefix)

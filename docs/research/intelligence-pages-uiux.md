@@ -23,7 +23,7 @@ The sidebar had separate URLs for AI Search, Semantic Views, Feature Store, and 
 
 ## Review criteria
 
-- A new user can tell what each page does and where to start without knowing Ossie or StarRocks terminology.
+- A new user can tell what each page does and where to start without knowing Ossie or engine terminology.
 - Visiting a sidebar URL directly shows its own content; switching destination changes the URL.
 - Advanced authoring remains available without dominating the initial view.
 - Keyboard users can identify selected items, form controls, and expandable sections.

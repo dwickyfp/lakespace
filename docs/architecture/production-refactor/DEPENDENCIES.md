@@ -18,9 +18,9 @@ flowchart LR
     LOOP --> SQL
     LOOP --> PROVIDER[Configured model and search providers]
     LOOP --> TOOLS[Authorized tools and MCP]
-    CP --> META[StarRocks LAKESPACE_SYSTEM]
-    API --> AUTH[StarRocks authentication and role markers]
-    SQL --> DATA[Caller StarRocks session and Ranger enforcement]
+    CP --> META[Engine LAKESPACE_SYSTEM]
+    API --> AUTH[Engine authentication and role markers]
+    SQL --> DATA[Caller engine session and policy enforcement]
     SCHED[Scheduler] --> CP
     SCHED --> REDIS[Redis sessions leases queues and wakeups]
     WORKER[Seven dedicated worker processes] --> CP
@@ -69,7 +69,7 @@ participant receipts, role admission and actual capacity remain open. Interactiv
 agents and outbox processes are not separated yet. The target role
 assignments are recorded in `ENTRYPOINTS.csv`.
 
-The scheduler uses Redis leadership/transport and StarRocks control rows. The
+The scheduler uses Redis leadership/transport and engine control rows. The
 Task worker has an explicit dedicated unprivileged execution identity contract;
 interactive SQL still uses the authenticated caller. These are separate data
 execution paths and must not collapse into PG service credentials.
@@ -96,8 +96,8 @@ fresh schemas without an authoritative epoch; see [PG_MIGRATIONS.md](PG_MIGRATIO
 
 ## Security boundaries to preserve
 
-StarRocks authenticates users; PG receives an already validated actor and one
-active role. Metadata RLS must preserve private, shared-workspace, verified-role
+The PG user store authenticates users; metadata transactions receive an
+already validated actor and one active role. Metadata RLS must preserve private, shared-workspace, verified-role
 sharing and deployment-wide stewardship semantics. A service identity is not an
 implicit cross-user read grant. Table unions in `TABLE_ACCESS_REVIEW.csv` are
 source dependencies, not grants that can be copied into a database role.

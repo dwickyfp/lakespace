@@ -2,18 +2,17 @@
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.core.exceptions import EngineQueryError
 from app.modules.intelligence import feature_runs as runs_module
 from app.modules.intelligence import feature_store as store_module
 from app.modules.intelligence.feature_runs import feature_runs, next_run, schedule_text
 from app.modules.intelligence.feature_store import FeatureRunRefused, FeatureSchedule, feature_store
-from tests.unit.single_engine import starrocks_path
 
 NOW = datetime(2026, 11, 30, 3, 0, tzinfo=UTC)
 VIEW = {
@@ -111,6 +110,19 @@ def _install(monkeypatch, repo):
     return actors
 
 
+def _owner_gateway(monkeypatch, answers=None):
+    """The gateway engine a scheduled run signs in to as the view's owner."""
+    from tests.unit.test_intelligence_gateway_stores import _Engine, _Session
+
+    engine = _Engine(_Session(answers))
+    monkeypatch.setattr("app.sql_frontend.engine.current_engine", lambda: engine)
+    monkeypatch.setattr(runs_module.settings, "LAKESPACE_ENGINE_DATABASE", "lake")
+    monkeypatch.setattr(runs_module.settings, "WORKER_IMPERSONATION_USER", "svc_task_worker")
+    monkeypatch.setattr(runs_module.settings, "WORKER_IMPERSONATION_PASSWORD", "")
+    monkeypatch.setattr(runs_module.settings, "WORKER_IMPERSONATION_ROLE", "task_worker")
+    return engine
+
+
 async def test_tick_runs_due_schedule_as_the_scheduler(monkeypatch):
     view = {**VIEW, "schedule": {"every_minutes": 15}}
     repo = FakeRepo(
@@ -149,7 +161,6 @@ async def test_tick_skips_runs_not_due_and_manual_views(monkeypatch):
     materialize.assert_not_awaited()
 
 
-@starrocks_path
 async def test_daily_run_refuses_a_day_without_rows(monkeypatch):
     monkeypatch.setattr(runs_module.settings, "LAKESPACE_TIMEZONE", "UTC")
     view = {**VIEW, "schedule": {"daily_at": "03:00"}}
@@ -158,8 +169,7 @@ async def test_daily_run_refuses_a_day_without_rows(monkeypatch):
         {view["name"]: [{"version": 4, "status": "READY", "created_at": NOW - timedelta(days=1)}]},
     )
     _install(monkeypatch, repo)
-    admin = SimpleNamespace(execute=AsyncMock(return_value={"rows": [[0]]}))
-    monkeypatch.setattr(runs_module, "_admin", lambda: admin)
+    gateway = _owner_gateway(monkeypatch, {"SELECT COUNT(*)": [[0]]})
     materialize = AsyncMock(side_effect=FeatureRunRefused("refused"))
     monkeypatch.setattr(feature_store, "_materialize", materialize)
 
@@ -168,9 +178,11 @@ async def test_daily_run_refuses_a_day_without_rows(monkeypatch):
     assert materialize.await_args.kwargs["refuse_empty"] == (
         "The source table ops_db.store_visits had no rows for Nov 29."
     )
+    # The day was counted as the view's owner, under the role the view records.
+    assert [acting.owner for *_rest, acting in gateway.services] == ["dwicky"]
+    assert [role for _sql, role in gateway.session.statements] == ["ANALYST"]
 
 
-@starrocks_path
 async def test_stalled_run_is_verified_not_rebuilt(monkeypatch):
     view = {**VIEW, "schedule": {"every_minutes": 15}}
     repo = FakeRepo(
@@ -182,16 +194,8 @@ async def test_stalled_run_is_verified_not_rebuilt(monkeypatch):
         },
     )
     _install(monkeypatch, repo)
-    admin = SimpleNamespace(
-        execute=AsyncMock(
-            side_effect=[
-                {"rows": [[1]]},  # the table exists
-                {"rows": [[120, 120, 108]]},  # rows and non-null counts
-            ]
-        )
-    )
-    monkeypatch.setattr(runs_module, "_admin", lambda: admin)
-    monkeypatch.setattr(feature_store, "_starrocks_types", AsyncMock(return_value={}))
+    # Rows and non-null counts of the run's table, as the owner reads them.
+    gateway = _owner_gateway(monkeypatch, {"SELECT COUNT(*)": [[120, 120, 108]]})
     monkeypatch.setattr(runs_module, "_column_stats", lambda *_: {"visits_7d": {}})
     materialize = AsyncMock()
     monkeypatch.setattr(feature_store, "_materialize", materialize)
@@ -211,11 +215,10 @@ async def test_stalled_run_is_verified_not_rebuilt(monkeypatch):
             },
         )
     ]
-    statements = [call.args[0] for call in admin.execute.await_args_list]
-    assert not any("CREATE" in sql or "DROP" in sql for sql in statements)
+    statements = [sql for sql, _role in gateway.session.statements]
+    assert statements and not any("CREATE" in sql or "DROP" in sql for sql in statements)
 
 
-@starrocks_path
 async def test_stalled_run_without_a_table_fails_with_a_reason(monkeypatch):
     view = {**VIEW, "schedule": {"every_minutes": 15}}
     repo = FakeRepo(
@@ -227,8 +230,14 @@ async def test_stalled_run_without_a_table_fails_with_a_reason(monkeypatch):
         },
     )
     _install(monkeypatch, repo)
-    admin = SimpleNamespace(execute=AsyncMock(return_value={"rows": [[0]]}))
-    monkeypatch.setattr(runs_module, "_admin", lambda: admin)
+    gateway = _owner_gateway(monkeypatch)
+
+    async def missing(sql, *, role, max_rows=None):
+        raise EngineQueryError(
+            "SQL error: table does not exist (LAKESPACE_OBJECT_NOT_FOUND, SQLSTATE 42P01)"
+        )
+
+    monkeypatch.setattr(gateway.session, "execute", missing)
     discard = AsyncMock()
     monkeypatch.setattr(feature_store, "_discard", discard)
 

@@ -112,6 +112,15 @@ impl ScalarUDFImpl for VariantKey {
     }
 }
 
+/// Appends `v` to `out` in its canonical encoding, the one `=` and
+/// `GROUP BY` compare: equal values get equal bytes.
+pub(super) fn append_canonical(
+    out: &mut VariantArrayBuilder,
+    v: Variant<'_, '_>,
+) -> Result<(), ArrowError> {
+    canonical(out, v)
+}
+
 /// Appends `v` to `b` with each object's keys in order, as the encoding
 /// keeps them, and each number in its smallest exact form.
 fn canonical<B: VariantBuilderExt>(b: &mut B, v: Variant<'_, '_>) -> Result<(), ArrowError> {
@@ -195,7 +204,7 @@ struct VariantRank {
 }
 
 /// The place of a kind of value in `ORDER BY`.
-fn rank(v: &Variant<'_, '_>) -> i8 {
+pub(super) fn rank(v: &Variant<'_, '_>) -> i8 {
     match v {
         Variant::BooleanFalse | Variant::BooleanTrue => 0,
         Variant::Int8(_)

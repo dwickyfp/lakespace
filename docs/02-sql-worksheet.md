@@ -26,7 +26,6 @@
 | Run selection | Execute selected text only |
 | Run statement | Execute statement under cursor (detect `;` boundaries) |
 | Run all | Execute entire worksheet sequentially |
-| Cancel query | `KILL QUERY <id>` via backend |
 | Execution time | Show elapsed time per query |
 | Multi-statement | Execute multiple statements separated by `;` sequentially |
 
@@ -65,35 +64,28 @@
 
 ## @stage Syntax Reference
 
+The full syntax is in [02 — Stage Queries](sql_docs/02-stage-queries.md).
+A stage name is an object name; the file path follows the first `/`.
+Without a stage `FORMAT`, the read names one.
+
 ```sql
--- Basic: file in root of current stage
-SELECT * FROM @stage1.data.csv;
+-- A file in the stage
+SELECT $1, $2 FROM @landing/orders.csv (FORMAT => (TYPE = CSV HEADER = TRUE));
 
--- With path: file in subfolder
-SELECT * FROM @stage1.folder.subfolder.data.parquet;
+-- Every file below a folder
+SELECT * FROM @landing/2026/;
 
--- Schema override (different schema, same database)
-SELECT * FROM @silver.stage1.data.csv;
+-- A stage in another schema, or fully qualified
+SELECT * FROM @silver.landing/orders.parquet;
+SELECT * FROM @datalake.bronze.landing/orders.json;
 
--- Full qualified (database.schema.stage.file)
-SELECT * FROM @DATALAKE.bronze.stage1.data.json;
+-- CTAS and INSERT from a stage
+CREATE TABLE new_orders AS SELECT * FROM @landing/import/orders.parquet;
+INSERT INTO orders SELECT * FROM @landing/daily/orders.parquet;
 
--- CTAS from stage
-CREATE TABLE new_table AS SELECT * FROM @stage1.import.csv;
-
--- INSERT from stage
-INSERT INTO existing SELECT * FROM @stage1.daily.parquet;
-
--- JOIN stage + table
-SELECT a.*, b.name
-FROM @stage1.transactions.csv a
-JOIN customers b ON a.id = b.id;
-
--- Aggregate on stage
-SELECT COUNT(*) FROM @stage1.events.parquet WHERE dt > '2026-01-01';
-
--- Export to stage
-INSERT INTO @stage1.exports.backup.parquet SELECT * FROM orders;
+-- Load and unload
+COPY INTO sales.public.orders FROM @landing/2026/ FORMAT = (TYPE = CSV HEADER = TRUE);
+COPY INTO @exports/orders/ FROM (SELECT * FROM sales.public.orders) FORMAT = (TYPE = PARQUET);
 ```
 
 ---
@@ -118,10 +110,6 @@ query history. The full stage grammar (`LIST`, `GET`, `PUT`, `REMOVE`,
 `COPY INTO`, external stages) is in
 [the stage grammar](architecture/native-engine/grammar/pipelines.md).
 
-> The dotted `@stage1.folder.file.ext` forms in the reference above come from
-> the earlier StarRocks-based release, which rewrote them into `FILES()`. The
-> current grammar names files as `@stage/path`.
-
 ---
 
 ## Supported Statements
@@ -129,11 +117,11 @@ query history. The full stage grammar (`LIST`, `GET`, `PUT`, `REMOVE`,
 LakeSpace SQL Worksheet runs LakeSpace SQL on the gateway
 ([grammar](architecture/native-engine/grammar/README.md)):
 
-- **DDL:** CREATE/ALTER/DROP (TABLE, VIEW, MV, DATABASE, FUNCTION, PIPE, TASK, CATALOG, etc.)
-- **DML:** SELECT, INSERT, UPDATE, DELETE, TRUNCATE, and LakeSpace `MERGE INTO`
+- **DDL:** CREATE/ALTER/DROP (DATABASE, SCHEMA, TABLE, VIEW, DYNAMIC TABLE, FUNCTION, STAGE, PIPE, STREAM, TASK, CONNECTION, MODEL, etc.)
+- **DML:** SELECT, INSERT (and `INSERT OVERWRITE`), UPDATE, DELETE and `MERGE INTO`
   (see [MERGE INTO](#merge-into))
-- **LOAD:** `COPY INTO` a table from a stage, `COPY INTO @stage FROM (query)` (unload), `INSERT ... SELECT FROM @stage`
-- **ADMIN:** SHOW, DESCRIBE, EXPLAIN, SET, USE, KILL
+- **Load and unload:** `COPY INTO` a table from a stage, `COPY INTO @stage FROM (query)`, `INSERT ... SELECT FROM @stage`
+- **Session and discovery:** SHOW, DESCRIBE, EXPLAIN, USE, `ALTER SESSION SET`, `CANCEL QUERY`
 - **Stage files:** `@stage` reads, `LIST`, `GET`, `PUT`, `REMOVE`
 
 ## MERGE INTO
@@ -161,6 +149,3 @@ WHEN NOT MATCHED THEN INSERT (order_id, region, amount) VALUES (s.order_id, s.re
 - **Confirmation.** A MERGE that can update or delete rows asks for
   confirmation like `UPDATE`; the gateway's statement analysis decides which
   statements are destructive.
-
-The earlier release lowered `MERGE` into StarRocks statements on Primary Key
-tables; that lowering was removed with StarRocks in the W5 cutover.

@@ -22,8 +22,7 @@ def _screen(sql: str) -> None:
     """Refuse a draft that is empty, too long or holds a credential."""
     if not sql.strip() or len(sql) > 16000:
         raise ValueError("Provide SQL of 1 to 16000 characters.")
-    screened = sql.replace("'<temporary_password>'", "''")
-    if redact_sql_credentials(screened) != screened:
+    if redact_sql_credentials(sql) != sql:
         raise ValueError("Use placeholders instead of credentials in SQL drafts.")
 
 
@@ -32,7 +31,7 @@ class ValidateSQLTool:
     description = (
         "Check draft SQL without running it. The database checks each statement's syntax, and "
         "checks as the active role that the tables and columns a query reads exist and may be "
-        "read; nothing runs and no row is read. Supports '<temporary_password>' placeholders."
+        "read; nothing runs and no row is read."
     )
     parameters = {
         "type": "object",

@@ -584,11 +584,26 @@ fn parse_view_columns(p: &mut Parser) -> Result<Vec<ViewColumn>> {
 
 fn parse_partition_transform(p: &mut Parser) -> Result<PartitionTransform> {
     let tok = p.peek_token();
-    let word = word_upper(&tok).unwrap_or_default();
+    let mut word = word_upper(&tok).unwrap_or_default();
     let call = p.peek_nth_token_ref(1).token == Token::LParen;
     if call {
+        // The parser's spelling pass writes `YEAR(c)` as `DATE_PART(YEAR, c)`
+        // and `TRUNCATE(n, c)` as `TRUNC(n, c)` (`rewrite_spellings`).
+        if word == "DATE_PART"
+            && let Some(unit) = word_upper(p.peek_nth_token_ref(2))
+            && matches!(unit.as_str(), "YEAR" | "MONTH" | "DAY" | "HOUR")
+            && p.peek_nth_token_ref(3).token == Token::Comma
+        {
+            // `DATE_PART` and `(`; the arm below takes the unit and `,`.
+            p.next_token();
+            p.next_token();
+            word = unit;
+        } else if word == "TRUNC" {
+            word = "TRUNCATE".to_owned();
+        }
         match word.as_str() {
             "YEAR" | "MONTH" | "DAY" | "HOUR" => {
+                // `YEAR` and `(`, or the unit and `,` of `DATE_PART(YEAR, c)`.
                 p.next_token();
                 p.next_token();
                 let c = parse_ident(p)?;

@@ -140,8 +140,8 @@ def _redact_error_message(message: str) -> str:
     """The credential-free form of an engine error message, for the audit row.
 
     An engine failure message can echo the rejected statement, and a statement
-    that carried resolved storage credentials would put the keys in
-    ``LAKESPACE_SYSTEM.AUDIT_LOG``. ``redact_for_output`` fails closed on a
+    can carry a secret the caller typed, which must not reach the audit row.
+    ``redact_for_output`` fails closed on a
     credential value it cannot rewrite; this runs on the exception path, so a
     refusal must not replace the original error with a redaction error — the
     row gets a fixed placeholder instead, never the raw string.
@@ -150,168 +150,6 @@ def _redact_error_message(message: str) -> str:
         return redact_for_output(message)
     except CredentialsRedactionError:
         return "[redacted: unredactable error message]"
-
-
-#: A table reference whose schema segment is the UI's ``default`` placeholder:
-#: ``<db>.default.<table>`` preceded by a table-introducing keyword.
-#:
-#: The positional anchor is what makes this safe. Without it,
-#: ``config.default.value`` (a catalogue path) and ``mydb.default.orders`` (a
-#: table reference) are the same token shape and cannot be told apart; with it,
-#: only a position the engine would read as a table is rewritten.
-#:
-#: Identifier quoting is accepted on the database and table segments.
-_SEGMENT = r"`?[A-Za-z_][\w$]*`?"
-
-#: A position the engine reads as a table: after ``FROM``/``JOIN``/``INTO``/
-#: ``UPDATE``/``TABLE``, or after a comma separating entries in a table list.
-#:
-#: The middle segment must be exactly an *unquoted* ``default`` — that
-#: placeholder is the whole point, and requiring it keeps the routine from
-#: touching ordinary three-part names such as ``mydb.bronze.orders``. ``DEFAULT``
-#: is reserved in StarRocks, so the bare spelling can only be the placeholder.
-#: A backquoted ``\`default\``` is a real database name — Hive, Iceberg and Paimon
-#: catalogs expose one, addressed as ``catalog.\`default\`.table`` — and is passed
-#: to the engine unchanged.
-#:
-#: The comma alternative is intentionally *not* anchored to a FROM clause: doing
-#: so needs real clause tracking, which is the parser's job, not this routine's.
-#: A comma-separated list inside a function call (``f(a.default.b, c.default.d)``)
-#: would therefore also be collapsed. That shape is not valid as a table position
-#: and the placeholder is a UI-only affordance, so the exposure is a rewrite that
-#: the user asked for elsewhere, not corruption of a legal name — and it is
-#: recorded here rather than hidden.
-_DEFAULT_SCHEMA_TABLE_REF = re.compile(
-    rf"""(?:\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+|,\s*)
-         (?P<db>{_SEGMENT})\s*\.\s*default\s*\.\s*(?P<table>{_SEGMENT})""",
-    re.IGNORECASE | re.VERBOSE,
-)
-
-#: A ``DESCRIBE``/``DESC`` target carrying the UI's ``default`` placeholder.
-#:
-#: ``DESCRIBE`` is its own statement shape, not a table position after a
-#: keyword: the target starts immediately after ``DESCRIBE``/``DESC`` (with an
-#: optional ``EXTENDED``/``FORMATTED`` modifier the engine rejects but the UI
-#: can still emit). The table-reference anchor above does not cover it, so
-#: ``DESCRIBE LAKESPACE_ANALYTICS.default.channel_performance`` reached StarRocks
-#: untranslated and the engine answered with a syntax error at the first dot —
-#: ``DESCRIBE`` accepts ``[catalog.]db.table`` but has no ``default``
-#: placeholder. This anchor collapses the middle segment the same way the table
-#: anchor does.
-#:
-#: The optional leading ``catalog.`` is part of the match so a three-part
-#: ``catalog.db.default.table`` collapses to ``catalog.db.table`` rather than
-#: leaving a stray ``catalog.`` behind; only the ``db.default.table`` span is
-#: replaced below.
-_DESCRIBE_TABLE_REF = re.compile(
-    rf"""\b(?:DESCRIBE|DESC)\s+
-         (?:{_SEGMENT}\s*\.\s*)?
-         (?P<db>{_SEGMENT})\s*\.\s*default\s*\.\s*(?P<table>{_SEGMENT})""",
-    re.IGNORECASE | re.VERBOSE,
-)
-
-
-def _mask_literals_and_comments(sql: str) -> str:
-    """Blank out string literals, comments and ``@stage`` paths, preserving offsets.
-
-    Masked spans are replaced character-for-character with ``\\x00`` so
-    :data:`_DEFAULT_SCHEMA_TABLE_REF` sees a string of identical length that
-    cannot match inside them, while match spans still map onto the original
-    text. ``\\x00`` cannot occur in SQL text and is not whitespace, so it can
-    never create or destroy a word boundary around live SQL.
-
-    Backtick-quoted *identifiers* are deliberately **not** masked: the database
-    and table segments around the placeholder may be quoted. Single
-    quotes are always a string literal. Double quotes are ambiguous in StarRocks
-    (identifier or string depending on ``ANSI_QUOTES``), and masking them is the
-    safe direction — a genuine string must never be rewritten, and an identifier
-    whose *name* contains ``.default.`` is not the placeholder this routine
-    looks for.
-    """
-    chars = list(sql)
-    i = 0
-    length = len(sql)
-    while i < length:
-        ch = sql[i]
-
-        # ``$$ ... $$`` body (a function, script or Python task): opaque text.
-        if (
-            ch == "$"
-            and sql.startswith("$$", i)
-            and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$"))
-        ):
-            close = sql.find("$$", i + 2)
-            end = length if close == -1 else close + 2
-            for k in range(i, end):
-                chars[k] = "\x00"
-            i = end
-            continue
-
-        # ``--`` line comment: to end of line.
-        if ch == "-" and i + 1 < length and sql[i + 1] == "-":
-            while i < length and sql[i] != "\n":
-                chars[i] = "\x00"
-                i += 1
-            continue
-
-        # ``/* ... */`` block comment; first ``*/`` closes it, as the engine does.
-        if ch == "/" and i + 1 < length and sql[i + 1] == "*":
-            chars[i] = "\x00"
-            chars[i + 1] = "\x00"
-            i += 2
-            while i < length and not (sql[i] == "*" and i + 1 < length and sql[i + 1] == "/"):
-                chars[i] = "\x00"
-                i += 1
-            if i < length:
-                chars[i] = "\x00"
-                chars[i + 1] = "\x00"
-                i += 2
-            continue
-
-        # Single-quoted literal with ``''`` escaping.
-        if ch == "'":
-            chars[i] = "\x00"
-            i += 1
-            while i < length:
-                if sql[i] == "'":
-                    chars[i] = "\x00"
-                    if i + 1 < length and sql[i + 1] == "'":
-                        chars[i + 1] = "\x00"
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                chars[i] = "\x00"
-                i += 1
-            continue
-
-        # Double-quoted spans: masked as a string (see the docstring on the
-        # ANSI_QUOTES ambiguity).
-        if ch == '"':
-            chars[i] = "\x00"
-            i += 1
-            while i < length and sql[i] != '"':
-                chars[i] = "\x00"
-                i += 1
-            if i < length:
-                chars[i] = "\x00"
-                i += 1
-            continue
-
-        # ``@stage`` reference: ``@name`` plus its ``.part.part`` path, which may
-        # itself contain a ``default`` segment. Masked whole so no part of a stage
-        # path is ever treated as a table reference.
-        if ch == "@":
-            chars[i] = "\x00"
-            i += 1
-            while i < length and (sql[i].isalnum() or sql[i] in "_-."):
-                chars[i] = "\x00"
-                i += 1
-            continue
-
-        i += 1
-
-    return "".join(chars)
 
 
 #: Owner-bound connection for a scheduled automation run, which has no session.
@@ -384,7 +222,7 @@ def _object_kind(table_type: object) -> str | None:
 
 
 class QueryService:
-    """Orchestrates SQL execution with @stage dialect support."""
+    """Runs the caller's SQL on the gateway: guard, analysis, execution, audit."""
 
     def __init__(self) -> None:
         self._repo = QueryRepository()
@@ -410,7 +248,13 @@ class QueryService:
         client_transaction: bool = False,
         parameters: BoundParameters | None = None,
     ) -> QueryResult:
-        """Execute SQL with full @stage dialect pipeline.
+        """Run ``sql`` as the caller on the LakeSpace gateway.
+
+        The guard (``guard_user_statement``) refuses protected and egress
+        statements first; then ``native.run_statement`` asks the gateway to
+        analyse the statement on the caller's session, applies the destructive
+        confirmation and runs it there. ``@stage`` references reach the gateway
+        as written: it authorizes the stage and reads its files itself.
 
         Args:
             sql: The SQL statement to execute
@@ -431,17 +275,12 @@ class QueryService:
 
         provenance = current_dataset_query()
         native_dataset = provenance is not None
-        # Normalize LakeSpace's editor-friendly db.default.table notation to the
-        # StarRocks-compatible db.table form before validation/execution.
-        normalized_sql = sql if native_dataset else await run_sql_cpu(
-            len(sql), self._normalize_default_schema_qualification, sql
-        )
 
         try:
             await run_sql_cpu(
-                len(normalized_sql),
+                len(sql),
                 guard_user_statement,
-                normalized_sql,
+                sql,
                 allow_stage_export=allow_stage_export,
             )
         except ForbiddenSQLError as exc:
@@ -506,7 +345,7 @@ class QueryService:
                     )
             from app.modules.query import native
 
-            if native.is_ml_statement(normalized_sql):
+            if native.is_ml_statement(sql):
                 return await native.refuse_ml_syntax(
                     sql, username=username, role=role, database=database,
                     session_id=session_id, file_id=file_id,
@@ -516,7 +355,7 @@ class QueryService:
                 username, security, database, connection,
             ) as session:
                 return await native.run_statement(
-                    normalized_sql, session=session, security=security,
+                    sql, session=session, security=security,
                     database=database, schema=schema, role=role, max_rows=max_rows,
                     session_id=session_id, file_id=file_id,
                     confirm_destructive=confirm_destructive,
@@ -572,10 +411,10 @@ class QueryService:
     ) -> None:
         """Record a statement that never reached the engine.
 
-        The two paths that use this — the guard refusing a statement and the
-        ``@stage`` translation failing — both return or raise *before* the
-        repository call, so the success/exception audit pair further down
-        ``execute`` never runs for them. Without this, a refused
+        The paths that use this — the guard or the security context refusing a
+        statement — raise *before* the statement reaches the gateway, so the
+        success/exception audit pair further down ``execute`` never runs for
+        them. Without this, a refused
         ``DROP ROLE ACCOUNTADMIN`` left no row at all: audit showed engine
         failures as ``status=ERROR`` and pre-engine refusals as nothing, so the
         absence of an ERROR row did not mean the absence of a failed attempt.
@@ -798,11 +637,6 @@ class QueryService:
                     break
                 finally:
                     SQL_SOURCE.reset(metric_token)
-            if results and file_id:
-                from app.modules.query.worksheet_session import discard_state
-
-                notices = await discard_state(session_id=session_id, file_id=file_id)
-                results[0].warnings[:0] = notices
             return results
 
     @staticmethod
@@ -828,7 +662,6 @@ class QueryService:
             if analysis
             else None,
             execution_failure=getattr(exc, "execution_failure", None),
-            engine_error_code=getattr(exc, "engine_code", None),
         )
 
     async def get_history(
@@ -912,18 +745,16 @@ class QueryService:
     ) -> QueryResult:
         """Get EXPLAIN plan for a SQL statement.
 
-        Translates @stage references first, then runs EXPLAIN.
-
-        The signal path is the mirror of ``execute()``'s and leaks the same way:
-        the translation injects real storage credentials. The statement handed
-        to the engine therefore keeps them (EXPLAIN has to plan against a real
-        path and real credentials), while ``QueryResult`` replaces the values
-        with ``***`` before the result — the only object the router serialises
-        into the HTTP body — can leave this method.
+        Runs ``EXPLAIN`` through ``execute()``, so the guard, the gateway's
+        analysis and the audit apply as for any statement. The gateway plans
+        ``@stage`` reads itself and keeps storage keys out of the plan;
+        ``QueryResult`` still redacts any secret the caller typed before the
+        result — the only object the router serialises into the HTTP body —
+        can leave this method.
         """
 
         # The gateway's analysis of the EXPLAIN decides (W5 R11).
-        guard_user_statement(self._normalize_default_schema_qualification(sql))
+        guard_user_statement(sql)
         result = await self.execute(
             sql=sql if re.match(r"^\s*EXPLAIN\b", sql, re.IGNORECASE) else "EXPLAIN " + sql,
             username=username,
@@ -1257,93 +1088,8 @@ class QueryService:
             )
         return completions
 
-    @staticmethod
-    def _normalize_default_schema_qualification(sql: str) -> str:
-        """Collapse the workspace UI's ``db.default.table`` to ``db.table``.
-
-        ``default`` is a *placeholder* for the connection's default schema, so
-        ``mydb.default.orders`` means "the ``orders`` table in mydb's default
-        schema" and StarRocks, which has no such placeholder, must receive
-        ``mydb.orders``.
-
-        The previous implementation was a bare regex over the whole string and
-        corrupted valid SQL in four distinct ways (all reproduced as regression
-        fixtures in ``tests/unit/test_default_schema_normalization.py``):
-
-        1. A ``.default.`` segment *inside an ``@stage`` path* was collapsed —
-           ``@stage1.data.default.csv`` became ``@stage1.data.csv``, silently
-           pointing the stage reference at a different file. The old
-           ``(?<!@)`` only guarded the character immediately before the first
-           identifier, so a ``.default.`` later in the path was unprotected.
-        2. A three-part *object path* that is not a table reference was
-           collapsed — ``config.default.value`` became ``config.value``. That
-           is a well-formed ``catalog.schema.object`` reference, not a UI path.
-           A bare dotted triple is syntactically identical whether it is a
-           table reference or a column reference, so it cannot be resolved by
-           regex; it has to be resolved by position.
-        3. ``.default.`` inside a *string literal* was rewritten, changing
-           user data (``SELECT 'a.default.b'`` returned ``'a.b'``).
-        4. ``.default.`` inside a *comment* was rewritten, corrupting the
-           statement text that is echoed back and audited.
-
-        The fix is therefore positional, not textual: ``default`` is collapsed
-        only when it is the middle segment of a *table reference*, meaning it
-        is preceded by ``FROM``/``JOIN``/``INTO``/``UPDATE``/``TABLE`` and
-        followed by a table name. A ``DESCRIBE``/``DESC`` target is a second
-        position, because the target follows the statement keyword rather than
-        a table-introducing one; see :data:`_DESCRIBE_TABLE_REF`. Strings,
-        comments and ``@stage`` paths are masked out first so nothing inside
-        them is considered, and mask characters preserve offsets so the rewrite
-        is exact.
-
-        This is deliberately the narrow fix, not the parser fix. NOVA-17 has
-        accepted ANTLR4 with the official StarRocks grammar as the real
-        solution for the whole dialect; this routine keeps its exact
-        pre-parser role and the cases below become grammar-level assertions
-        once that lands.
-        """
-        masked = _mask_literals_and_comments(sql)
-        out = sql
-        # Applied right-to-left so each replacement is expressed in the
-        # original string's coordinates and earlier offsets stay valid.
-        for match in reversed(list(_DEFAULT_SCHEMA_TABLE_REF.finditer(masked))):
-            # Replace only the ``db.default.table`` span, keeping the leading
-            # keyword and any whitespace exactly as the user wrote them. The
-            # mask is offset-preserving, so spans map onto ``out`` directly.
-            start = match.start("db")
-            end = match.end("table")
-            out = out[:start] + f"{match.group('db')}.{match.group('table')}" + out[end:]
-        # ``DESCRIBE db.default.table`` is a separate anchor: the target is not
-        # in a table-introducing-keyword position, so the pattern above misses
-        # it. Same right-to-left, same span replacement.
-        for match in reversed(list(_DESCRIBE_TABLE_REF.finditer(masked))):
-            start = match.start("db")
-            end = match.end("table")
-            out = out[:start] + f"{match.group('db')}.{match.group('table')}" + out[end:]
-        return out
-
 
 query_service = QueryService()
-
-
-def _context_after(
-    statement: str, database: str | None, schema: str | None
-) -> tuple[str | None, str | None]:
-    """The database context a script statement leaves for the next one.
-
-    ``USE db`` and ``USE catalog.db`` select that database; ``USE 'c'`` and
-    ``SET CATALOG c`` select the catalog with no database (``c.``, the form a
-    MySQL client sends), and ``default_catalog`` means no context at all.
-    """
-    from app.proxy.session import catalog_switch_target, connect_database, parse_use_statement
-
-    target = parse_use_statement(statement)
-    if target:
-        return target, None
-    catalog = catalog_switch_target(statement)
-    if catalog:
-        return connect_database(f"{catalog}."), None
-    return database, schema
 
 
 async def _stage_identities(

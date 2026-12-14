@@ -38,7 +38,7 @@ partially deleted empty Agent remains recorded as already absent, not a new pass
 After final UI checks, only the owned QA Notebook was removed, with its runtime
 confirmed stopped. Final cleanup targeted only the recorded QA IDs; no shared
 volume was reset.
-All 157 retained StarRocks source metadata versions still matched the frozen
+All 157 retained engine source metadata versions still matched the frozen
 snapshot at 04:51:45 UTC. The final bounded secret scan checked 36 artifacts
 against 32 configured values, including the decryptable live provider credential,
 with zero findings. This does not replace whole-sandbox/canary acceptance.
@@ -75,7 +75,7 @@ After two interrupted/resumed schema-0044 rehearsals, the final frozen import
 validated 1,009,174 rows across 163 inventory entries (157 present source tables),
 453 managed payload references, full row/key digests and semantic checks, with
 zero blocking conflicts. Historical engine timestamps use owner-confirmed
-Asia/Jakarta; reviewed Python UTC writers retain UTC. Original StarRocks
+Asia/Jakarta; reviewed Python UTC writers retain UTC. Original engine
 metadata and payloads remain in place.
 
 - Snapshot: `1bcf2c78-2852-4463-ab5c-e27a86b5a0b9`.
@@ -86,7 +86,7 @@ metadata and payloads remain in place.
   `dev.sh` started at 03:22:47 UTC in the original checkout. Web, query, proxy,
   scheduler, eight supervised workload processes and Vite passed readiness.
 - At 03:46:09 UTC all 157 source metadata tables still matched the frozen source
-  versions after live QA. No StarRocks metadata fallback was used.
+  versions after live QA. No fallback to the engine metadata was used.
 
 The first fresh-process check rejected valid PG settings in the shared dotenv.
 The configuration repair keeps metadata fields with `MetadataRuntimeSettings`,
@@ -100,7 +100,7 @@ SHA-256 checks (2,314 files), manifest
 `63adc1c431e9cd5f74848e47a8d6c38d5ef29dd0efb37f425215528c68df40f5`.
 This is a local recovery copy, not proof of restore/PITR or off-host recovery.
 The live PG volume is no longer a disposable fixture. Never reset its schema or
-roles. Recovery after new writes uses PG and receipts, never the old StarRocks copy.
+roles. Recovery after new writes uses PG and receipts, never the old engine copy.
 
 ## Runtime QA and follow-up repair
 
@@ -110,7 +110,7 @@ directory outside Git. No credentials or source rows are included here.
 | Check | Observed result |
 | --- | --- |
 | API and MySQL smoke | Login, assigned active role, proxy/query result 42, imported Agent threads and a 55-cell Notebook, Workspace create/edit/read/versions/delete, Catalog listing, Superset author-role listing and runtime health passed |
-| Refusals | Anonymous/invalid tokens, invalid SQL and user SQL against PG metadata refused. The initial fixture incorrectly expected ACCOUNTADMIN to be denied access to the retained historical StarRocks copy; that expectation was corrected, with the failed attempt retained |
+| Refusals | Anonymous/invalid tokens, invalid SQL and user SQL against PG metadata refused. The initial fixture incorrectly expected ACCOUNTADMIN to be denied access to the retained historical engine copy; that expectation was corrected, with the failed attempt retained |
 | Documented SQL | SHOW FRONTENDS/BACKENDS passed. Synthetic INSERT SELECT returned the expected row; scheduled lineage harvesting exposed the expected edge after 261.83 seconds. The owned database was removed |
 | Notebook | Create/edit initially failed because two routes passed a username instead of the session to Workspace. Eight regressions reproduced this; the fix passed 44 focused tests and full unit run 19: 11,161 passed, 64%, 510.62 seconds. A subsequent runtime start failed while Docker timed out pulling the pinned egress image; after the exact image was downloaded, duplicate admission, stale edit 409, SQL/Python/named results, governed role, Python error, cancellation, restart and retained outputs passed |
 | Live chat | Three fresh standard-context trials on `cx/gpt-6.1-sol` returned exact count 3, sum 60 and mean 20, with terminal replies persisted. The earlier fixture attempted an ACCOUNTADMIN Agent binding, which the existing guard refused; three later trials with a 3,000-token context budget terminated as context_overflow. All attempts remain recorded |
@@ -181,8 +181,8 @@ PG lost a server process and performed WAL recovery; the backup failed and
 workload readiness dropped. Serial backup 03 subsequently passed verification
 for 2,316 files, manifest
 `2c67e1f30f33b71591b13b990f79efcf0841f30ef009aaad48354d1207227db8`.
-StarRocks FE also exited with code 255 without a container OOM flag. The same
-FE container and original development checkout were restarted without reset.
+The engine frontend also exited with code 255 without a container OOM flag. The same
+engine container and original development checkout were restarted without reset.
 All dev roles became ready again. The separate Python Command+Enter retry
 returned the expected one-row value 42 in 2.0 seconds. The interrupted attempt
 remains retained. The later schema-0045 activation is recorded above.
@@ -273,7 +273,7 @@ including 970 PG17 cases without skips. Engine integration reached 216 passes,
 24 skips, one failure and zero setup errors. The remaining Studio consolidation
 failure requires schema 0040 and recovery admission in 0041; validation is recorded below.
 At that earlier checkpoint, no development cutover or backend/workload startup had occurred. A frontend-only
-preview reached the login screen; authenticated docs inspection awaits cutover. Existing StarRocks
+preview reached the login screen; authenticated docs inspection awaits cutover. Existing engine
 metadata and payloads have not been modified by import rehearsal.
 
 ## Implemented source
@@ -292,7 +292,7 @@ metadata and payloads have not been modified by import rehearsal.
   complete source/target row/key digests, managed payload verification and
   cross-row semantic checks. Epoch publication checks the committed PG receipt.
 - Task role-binding import trigger correction in migration 0038. Application
-  startup no longer attempts StarRocks audit DDL for Autopilot or migration
+  startup no longer attempts engine audit DDL for Autopilot or migration
   metadata DDL for ingestion. Retired migration source CRUD helpers are removed.
 - News story writes check scope ownership before comparing revisions, preserving
   the existing 404 refusal for a different owner/role/security context.
@@ -327,7 +327,7 @@ unchanged `docker` development project. No second engine stack was created.
 | Pure import suite 05 | 120 passed; the earlier truncated-read fixture used the correct length accidentally, then was corrected and rerun |
 | Legacy Agent helper replacement | 45 unit tests passed |
 | Agent scorecard 02 | 54/54 scenarios, 189/189 checks |
-| Agent eval 02 → 03 | First attempt: 357 passed, one obsolete StarRocks memory fixture failed. Updated actor-bound trajectory: 358 passed |
+| Agent eval 02 → 03 | First attempt: 357 passed, one obsolete engine memory fixture failed. Updated actor-bound trajectory: 358 passed |
 | Full application mypy 07 | PASS, 733 source files |
 | Engine collection 03 | 241 engine cases collected without the former 11 collection errors; execution is still required |
 | Selected engine cases 01/02 | Earlier attempts retained fixture identity/Redis errors and a cross-scope 404/409 defect; fixes are under retest |
@@ -395,7 +395,7 @@ remain refusals, not implicit Jakarta defaults.
   Stream failures used synthetic consumption without a published generation;
   fixtures now import that legacy generation into their owned PG target.
 - BI caller unit attempt 01: 101 passed, 26 failed, three errors from obsolete
-  StarRocks mocks and incomplete session fixtures. Attempt 02: 137 passed.
+  engine mocks and incomplete session fixtures. Attempt 02: 137 passed.
 - Real PG caller/bootstrap suite 01: 94 passed. Covers publication CAS and
   duplicate scope, cross-user preview refusal, author-role revocation/rollback,
   semantic mapping/context and query history filters/RLS/maintenance reads.

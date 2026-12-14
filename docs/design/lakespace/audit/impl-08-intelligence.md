@@ -7,7 +7,7 @@ What is red everywhere and is not ours: the shell's nav item weights and the use
 Coordinator decisions (5 December 2026):
 - Agent tabs: the frame 11 tab set and the O1–O5 tab set conflict. Option B was chosen. The product tabs (Overview, Configuration, Access, Observability, Improve) stay. Inside Configuration, a second tab row (Instructions, Data 3, Tools 5, Evaluations, Usage) carries frames 11 and 11a–11f.
 - Transfer ownership (10d): built in 0076. Only the owner or a security admin can transfer. The recipient's roles must already reach every source and tool, otherwise the refusal names what is missing. The transfer is audited. The recipient is told through the S1 feed.
-- 02n/02o: #526 (startup without StarRocks) is in main. After group 08, the coordinator will merge main into the UI branch, and then I reshoot 02n/02o live. Not done in this round.
+- 02n/02o: #526 (startup without the earlier engine) is in main. After group 08, the coordinator will merge main into the UI branch, and then I reshoot 02n/02o live. Not done in this round.
 
 ## Accepted deviations from the frames
 

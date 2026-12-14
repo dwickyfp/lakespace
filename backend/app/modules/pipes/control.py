@@ -42,6 +42,19 @@ class PipeError(ValueError):
     """A refused pipe statement; the message is safe to show."""
 
 
+async def _table_access(owner: str, role: str, database: str, table: str) -> str | None:
+    """Why ``role`` may not insert into the table (the policy store), or ``None`` when it may."""
+    from app.modules.access_control.service import access_control_service
+
+    effective = await access_control_service.effective_access(
+        principal=owner, active_role=role, resource=f"{database}.{table}",
+    )
+    allowed = {str(item).upper() for item in effective.get("object_access", [])}
+    if allowed & {"INSERT", "ALL"}:
+        return None
+    return f"The role {role} cannot insert into {database}.{table}"
+
+
 @dataclass(frozen=True, slots=True)
 class PipeCaller:
     username: str
@@ -283,14 +296,13 @@ class PipeControl:
 
     async def _check_access(self, row: dict[str, Any], caller: PipeCaller) -> None:
         from app.modules.pipes import storage
-        from app.modules.pipes.runner import table_access
         from app.modules.stages.access import StageAccessDenied
 
         database, table = str(row["target_table"]).split(".", 1)
         role = str(caller.role)
-        reason = await table_access(caller.username, role, database, table)
+        reason = await _table_access(caller.username, role, database, table)
         if reason is not None:
-            raise PipeError(reason.replace("can no longer insert", "cannot insert"))
+            raise PipeError(reason)
         try:
             stage = await storage.authorize_stage(caller.username, role,
                                                   source_of(row)["stage_id"])

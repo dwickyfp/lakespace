@@ -63,8 +63,6 @@ Workspaces UI (.ipynb tab) ──REST──► notebooks module ──► Redis 
 - **Transactions.** DuckDB opens a transaction around writes. The proxy
   answers `START TRANSACTION`/`COMMIT`/`ROLLBACK` on a notebook connection
   itself and each statement commits as it runs (a `ROLLBACK` undoes nothing).
-  This began because StarRocks explicit transactions refused DDL and MERGE;
-  the proxy still behaves this way on the LakeSpace gateway.
 - **No secret in the sandbox environment.** The Jupyter token is the only
   environment value. The data token travels in a one-time file the kernel reads
   and deletes; DuckDB redacts it in `duckdb_secrets()`. User code can still read
@@ -152,8 +150,7 @@ the shared workspaces they own or that are shared with one of their roles.
   `check_stage_access(..., "write")` for the role, uploads through the stage
   service and audits (`notebook_put`).
 - **Postgres and Snowflake.** A DuckDB write through a Postgres or Snowflake
-  catalog attach is refused by the proxy with a pointer (the rule dates from
-  StarRocks 4.1.4 JDBC catalogs, which refused every write), and `con.write` /
+  catalog attach is refused by the proxy with a pointer, and `con.write` /
   `con.merge_into` go to **write-back** (`catalog/writeback.py`):
   1. The policy store first: `role_allows` reads the active role's effective
      access for the exact `catalog.schema.table` and action (INSERT to append;

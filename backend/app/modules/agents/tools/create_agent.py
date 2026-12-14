@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 _ALLOWED_TOOLS = {
     "load_skill",
     "semantic_query",
-    "semantic_search",
     "ai_search",
     "semantic_view_query",
     "feature_lookup",
@@ -71,7 +70,7 @@ _PARAMETERS = {
             "items": {"type": "string"},
             "description": (
                 "Tools to bundle. Valid: load_skill, semantic_query, "
-                "semantic_search, ai_search, semantic_view_query, feature_lookup, "
+                "ai_search, semantic_view_query, feature_lookup, "
                 "data_to_chart, ml_execute. Free-form SQL is available in Astro only."
             ),
         },

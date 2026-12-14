@@ -14,7 +14,7 @@ LakeSpace's rule for "which databases may this role see" is ``SHOW DATABASES``
 * columns: the scanner's own query first; when the engine refuses it,
   ``SHOW TABLES`` and ``SHOW FULL COLUMNS`` through the governed path, so the
   answer lists only what the role may describe;
-* indexes and size: answered locally. StarRocks has no MySQL indexes, and the
+* indexes and size: answered locally. LakeSpace tables have no MySQL indexes, and the
   size only feeds DuckDB's ``database_size``.
 
 Only these exact query shapes are recognised; anything else runs unchanged.

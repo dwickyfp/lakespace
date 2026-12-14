@@ -1,75 +1,77 @@
 ---
 name: stage-query
 title: Query files through @stage
-summary: Read and load files with LakeSpace's @stage abstraction, which rewrites to FILES() with credentials injected.
+summary: Read and load files with LakeSpace's @stage paths and FORMAT options, without storage paths or credentials.
 triggers: stage, @stage, file, csv, parquet, load file, read file, copy into, s3, bucket, upload, export
-source: docs/sql_docs/02-stage-queries.md, docs/sql_docs/01-dialect-pipeline.md
+source: frontend/src/features/docs/content/sql/06-query-files-in-stages.md, frontend/src/features/docs/content/data/02-stages.md
 ---
 
 # Skill: stage-query
 
 `@stage` is LakeSpace's file-access abstraction and the **required** way to read files.
 Never write a storage path (S3/MinIO/Azure/GCS) or a credential in SQL; `@stage`
-exists so the user never types one. LakeSpace rewrites `@stage` to a `FILES(...)` call
-and injects credentials before StarRocks sees it.
+exists so the user never types one. LakeSpace checks the role's `READ` on the
+stage and supplies storage access itself.
 
 ## Forms
 
 ```
-@name                          -- the stage itself
-@name/                         -- a directory
-@name.file.csv                 -- a file (extension sets the format)
-@silver.stage1.folder.file.parquet   -- cross-schema (schema.stage.path…)
+@landing                              -- every file in the stage
+@landing/orders/                      -- every file in a folder
+@landing/orders/data_1.csv            -- one file
+@lake.stage_demo.landing/orders/      -- the same folder, by full stage name
 ```
 
-## Stage vs. user variable (position decides)
+The stage name is a table-style name (`stage`, `schema.stage` or
+`database.schema.stage`); the path after it uses `/`.
 
-- A token with a dotted path or a trailing `/`, or one that follows
-  `FROM`/`JOIN`/`INTO`/`LIST`/`FILES`/`USING`, is a **stage**.
-- In an expression (`SELECT @x`, `1 + @n`, `SET @x = 1`) it is a **user variable**.
-- `@@name` is never a stage.
-- `@x` inside a string literal or a comment is data, not a stage.
+## Format
+
+Give the format after the path with `(FORMAT => (...))`. Without it the
+stage's own `FORMAT` applies; a stage without one refuses the query.
+
+- CSV with a header line: `(FORMAT => (TYPE = CSV HEADER = TRUE))`
+- CSV with `;` between values: `(FORMAT => (TYPE = CSV DELIMITER = ';'))`
+- JSON, one record per line: `(FORMAT => (TYPE = JSON))`
+- Parquet: `(FORMAT => (TYPE = PARQUET))`
+
+CSV columns are text named `$1`, `$2`, … by position; a header line is skipped,
+not used for names. Parquet and JSON files carry their own column names.
 
 ## Templates
 
-Read a CSV file:
+Read CSV files:
 
 ```sql
-SELECT * FROM @stage1.data.csv
+SELECT CAST($1 AS INT) AS order_id, CAST($4 AS DECIMAL(10,2)) AS amount
+FROM @lake.stage_demo.landing/orders/ (FORMAT => (TYPE = CSV HEADER = TRUE))
+ORDER BY order_id;
 ```
 
-Cross-schema read:
+Read Parquet files:
 
 ```sql
-SELECT * FROM @silver.stage1.folder.file.parquet
+SELECT order_id, amount
+FROM @lake.stage_demo.landing/prices/ (FORMAT => (TYPE = PARQUET));
 ```
 
 Load into a table:
 
 ```sql
-INSERT INTO LAKESPACE_DEMO.orders SELECT * FROM @stage1.orders.csv;
+INSERT INTO lake.stage_demo.orders (order_id, amount)
+SELECT CAST($1 AS INT), CAST($4 AS DECIMAL(10,2))
+FROM @lake.stage_demo.landing/orders/ (FORMAT => (TYPE = CSV HEADER = TRUE));
 ```
 
-Inspect source and target columns before using SELECT * for loading.
-Stage export requires a verified dedicated capability. COPY INTO loading is
-lowered to executable StarRocks SQL by the translator.
-
-## What LakeSpace injects (do not write these yourself)
-
-`FILES('path'=…, 'format'=…)` plus CSV properties
-(`csv.column_separator`, `csv.trim_space`, `csv.skip_header`, `csv.enclose`,
-`csv.escape`). LakeSpace adds the stage's storage credentials itself and hides them
-(`***`) wherever they could be shown; never ask for or write credentials.
+Inspect source and target columns before loading. `COPY INTO` loads each file
+once; load copy-into for it, for `LIST`/`REMOVE` and for unloading to a stage.
 
 ## Errors and limits
 
-- Unknown stage → `Stage '…' not found` (audited as ERROR).
-- No file extension → defaults to CSV with a warning.
-- `LIST @stage1/` lists file metadata through FILES listing options.
-- `COPY INTO db.table FROM @stage1.file.csv` lowers to INSERT SELECT.
-  The supported form has one stage source and no Snowflake load-option clauses.
-
-## Caveats
-
-- `csv.trim_space` is not in the official `FILES()` parameter list — mention it
-  only as a caveat if accuracy matters.
+- `stage ... has no FORMAT; give one` → add `(FORMAT => (TYPE = ...))`.
+- `role ... does not hold READ on stage ...` → the active role may not read the
+  stage; its owner grants `READ`.
+- Point a path at files of one kind; `AVRO` and `ORC` cannot be read yet.
+- A view, task or dynamic table cannot read a stage; load the files into a table.
+- `FILES(...)`, `FILE_FORMAT = (...)` and dotted file paths such as
+  `@stage.file.csv` are not LakeSpace SQL.

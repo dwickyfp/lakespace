@@ -19,7 +19,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.common.identifiers import InvalidIdentifierError
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.role_activation import RoleActivationError, RoleAssignments
 from app.sql_frontend.engine import gateway, lakespace
 from app.sql_frontend.engine.assertion import AssertionKey
@@ -214,22 +214,22 @@ async def test_a_statement_returns_the_notice_the_gateway_left(server, session, 
 
 @pytest.mark.parametrize("role", ["", "ADMIN"])
 async def test_execution_runs_only_as_the_asserted_role(server, session, role) -> None:
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await session.execute("SELECT 1", role=role)
     assert server.statements == []
 
 
 async def test_bound_parameters_are_refused_until_prepared_statements(server, session) -> None:
-    with pytest.raises(StarRocksError, match="prepared statements"):
+    with pytest.raises(EngineQueryError, match="prepared statements"):
         await session.execute("SELECT ?", role="ANALYST", parameters=object())  # type: ignore[arg-type]
     async with session.cursor() as cur:
-        with pytest.raises(StarRocksError, match="prepared statements"):
+        with pytest.raises(EngineQueryError, match="prepared statements"):
             await cur.execute("SELECT %s", (1,))
     assert server.statements == []
 
 
 async def test_a_gateway_error_keeps_its_lakespace_code_and_sqlstate(session) -> None:
-    with pytest.raises(StarRocksError) as failed:
+    with pytest.raises(EngineQueryError) as failed:
         await session.execute("SELECT * FROM missing", role="ANALYST")
     assert failed.value.message == (
         "SQL error: table missing does not exist (LAKESPACE_OBJECT_NOT_FOUND, SQLSTATE 42P01)"
@@ -290,7 +290,7 @@ async def test_a_refused_create_model_keeps_the_permission_code(server, session)
         "lakespace-code": "LAKESPACE_PERMISSION_DENIED",
         "lakespace-sqlstate": "42501",
     }
-    with pytest.raises(StarRocksError) as refused:
+    with pytest.raises(EngineQueryError) as refused:
         await session.authorize_create_model("sales", None)
     assert "LAKESPACE_PERMISSION_DENIED" in refused.value.message
 
@@ -433,7 +433,7 @@ async def test_a_caller_session_fails_closed_without_the_callers_identity(
     from app.core.metadata_scope import acting_as
 
     engine = StandInEngine(server, client)
-    with pytest.raises(StarRocksError, match="security context"):
+    with pytest.raises(EngineQueryError, match="security context"):
         if bound is None:
             async with engine.connect_as_caller("alice", ""):
                 pass
@@ -520,7 +520,7 @@ def test_engine_surface_outside_user_data(server, client) -> None:
     engine = StandInEngine(server, client)
     with pytest.raises(ValueError, match="Unknown engine administration purpose"):
         engine.admin("system_metadata")
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         engine.adopt_authenticated("alice", None, None)  # type: ignore[arg-type]
 
 
@@ -549,7 +549,7 @@ async def test_a_refused_assertion_reads_as_an_engine_refusal(server, client) ->
         def _open(self, identity) -> LakeSpaceSession:
             raise GatewaySignInRefused("The gateway refused the identity assertion")
 
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with Refused(server, client).connect_as_caller("alice", "", identity=_actor()):
             pass
 
@@ -639,7 +639,7 @@ async def test_a_session_that_expires_after_the_statement_started_is_not_replaye
         return info
 
     monkeypatch.setattr(server, "get_flight_info", plan_then_expire)
-    with pytest.raises(StarRocksError, match="sign in first"):
+    with pytest.raises(EngineQueryError, match="sign in first"):
         await session.execute("SELECT * FROM orders", role="ANALYST")
     assert _ran(server, "SELECT * FROM orders") == 1
     assert len(signer.signed) == 1  # no renewal, no second run
@@ -647,7 +647,7 @@ async def test_a_session_that_expires_after_the_statement_started_is_not_replaye
 
 async def test_a_session_without_a_signer_reports_its_expiry(server, session) -> None:
     server.sessions.clear()
-    with pytest.raises(StarRocksError, match="sign in first"):
+    with pytest.raises(EngineQueryError, match="sign in first"):
         await session.execute("SELECT * FROM orders", role="ANALYST")
     assert _ran(server, "SELECT * FROM orders") == 0
 
@@ -657,7 +657,7 @@ async def test_a_refused_renewal_reads_as_an_engine_refusal(server, client, monk
     session = signer.open(client)
     signer.refuse = True  # e.g. the role was revoked meanwhile
     server.sessions.clear()
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         await session.execute("SELECT * FROM orders", role="ANALYST")
     assert _ran(server, "SELECT * FROM orders") == 0
 
@@ -817,7 +817,7 @@ async def test_a_refused_service_assertion_reads_as_an_engine_refusal(
     server, client, monkeypatch
 ) -> None:
     Signer(server, monkeypatch).refuse = True
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with StandInEngine(server, client).connect_as_service_principal(
             "task_worker", "", purpose="task_worker_impersonation", role="TASK_ROLE",
             acting_as=ActingAs("carol", "ANALYST", "task:42"),

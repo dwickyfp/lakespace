@@ -603,6 +603,30 @@ async fn gated(
     r
 }
 
+/// Removes the properties `keys` from `table` (other properties are kept).
+pub async fn remove_properties(
+    c: &Coordinator,
+    table: &str,
+    keys: &[String],
+) -> Result<AlterReport> {
+    let ident = parse_ident(table)?;
+    gated(c, table, async |c: &Coordinator| {
+        let base = c.load(&ident).await?;
+        let requirements = vec![TableRequirement::UuidMatch {
+            uuid: base.metadata().uuid(),
+        }];
+        let updates = vec![TableUpdate::RemoveProperties {
+            removals: keys.to_vec(),
+        }];
+        let landed = |t: &Table| {
+            let p = t.metadata().properties();
+            keys.iter().all(|k| !p.contains_key(k)).then_some(0)
+        };
+        send(c, &ident, table, requirements, updates, landed).await
+    })
+    .await
+}
+
 /// Sets `properties` on `table` (other properties are kept).
 pub async fn set_properties(
     c: &Coordinator,

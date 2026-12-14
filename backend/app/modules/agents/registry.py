@@ -28,7 +28,6 @@ KNOWN_TOOLS = frozenset(
         "load_skill",
         "query_execute",
         "semantic_query",
-        "semantic_search",
         "ai_search",
         "semantic_view_query",
         "feature_lookup",
@@ -106,14 +105,6 @@ def build_registry(agent: dict[str, Any]) -> ToolRegistry:
             from app.modules.agents.tools.semantic_query import semantic_query_tool
 
             registry.register(semantic_query_tool)
-        except ImportError:  # pragma: no cover - stage ordering only
-            pass
-
-    if "semantic_search" in selected:
-        try:
-            from app.modules.agents.tools.semantic_search import semantic_search_tool
-
-            registry.register(semantic_search_tool)
         except ImportError:  # pragma: no cover - stage ordering only
             pass
 

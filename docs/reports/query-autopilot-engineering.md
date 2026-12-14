@@ -12,7 +12,7 @@ does not mark failed or incomplete acceptance as passing.
 The backend `query_autopilot` domain implements observation, aggregation,
 baselines, diagnosis, scoped evidence, experiments, approvals, application,
 verification and compensation. QueryService, the SQL frontend, authenticated
-StarRocks connections, audit, managed storage, scheduler and nova-worker remain
+engine connections, audit, managed storage, scheduler and nova-worker remain
 the execution owners. The shared provider interface supplies the independent
 judge. See [architecture](../arch-14-query-autopilot.md) and
 [runbook](../30-query-autopilot.md).

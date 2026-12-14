@@ -1,8 +1,7 @@
 """Governed writes to Postgres and Snowflake catalogs (notebook write-back).
 
-StarRocks reads these sources through JDBC catalogs but cannot write to them
-(4.1.4: INSERT/UPDATE/DELETE fail to open a transaction), so a notebook's
-``con.write`` / ``con.merge_into`` into such a catalog lands here. The rules:
+A notebook's ``con.write`` / ``con.merge_into`` into such a catalog lands
+here, and LakeSpace writes to the source itself. The rules:
 
 * **The gateway first.** The caller's active role must be allowed the write on the
   exact ``catalog.schema.table`` (INSERT to append; INSERT and UPDATE to merge

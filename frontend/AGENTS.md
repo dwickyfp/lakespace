@@ -132,7 +132,7 @@ project for lint-rule tests. Wall-clock budgets (`*.perf.test.tsx`) are a third
 project, `perf`: `pnpm test:perf` runs them alone, one file at a time, because
 other test files running alongside slow every frame. CI runs it as its own step
 after coverage. A mocked browser test does not prove real API or
-Ranger behavior. Add focused tests for meaningful behavior changes; verify
+policy-store behavior. Add focused tests for meaningful behavior changes; verify
 reversible copy/style changes through applicable checks and visual inspection
 without inventing tests that merely mirror markup. Documentation-only edits
 follow the root documentation-validation route.

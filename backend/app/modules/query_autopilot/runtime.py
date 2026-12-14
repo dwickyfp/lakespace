@@ -75,7 +75,7 @@ class AuthorizedSQL:
         )
 
     async def capabilities(self):
-        """The selected engine's capabilities; LakeSpace answers without StarRocks."""
+        """The selected engine's capabilities."""
         from app.sql_frontend.engine import current_engine
 
         return await current_engine().capabilities()
@@ -153,16 +153,7 @@ class AuthorizedSQL:
                     confirm_destructive=confirm,
                 )
         except Exception as exc:
-            cause = exc.__cause__ or exc
-            code = cause.args[0] if cause.args and isinstance(cause.args[0], int) else None
-            if getattr(exc, "status_code", None) in {401, 403} or code in {
-                1044,
-                1045,
-                1142,
-                1143,
-                5203,
-                5204,
-            }:
+            if getattr(exc, "status_code", None) in {401, 403}:
                 raise AuthorizationUnavailable("engine_authorization_refused") from None
             raise EvidenceUnavailable("engine_operation_unavailable") from None
         if result.needs_confirmation:

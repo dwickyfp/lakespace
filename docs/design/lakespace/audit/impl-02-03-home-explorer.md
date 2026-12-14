@@ -97,7 +97,7 @@ Images: `.lakespace-audit/shots/02-03-home-explorer/<frame>-<light|dark>{,-heat,
 | 04i External catalog | 3.59 → 2.63 | 2.65 | 6 → 3 | blocked | Refresh metadata is security-admin only (API refuses ANALYST); connection sign-in method not exposed by the catalog API. |
 | 06 Stage files | 3.05 → 2.20 | 2.23 | 5 → 3 | blocked | Query keeps the `@stage/path` form; format and pager counts cover the open folder, not the whole stage. |
 | T2 Tablet Explorer | 6.68 → 6.75 (pane 5.30) | 6.77 (pane 5.02) | layout → 0 | blocked | Detail pane built in our folder; remaining red is shared mock text and the 28 px status bar offset. |
-| 02n Query details | 4.52 (mock) | 4.62 | — | blocked | Live shot not possible: the backend with `NOVA_ENGINE=nova` does not start without StarRocks (trace below). Coordinator decision: no StarRocks; reshoot after the engine lane fixes startup. |
+| 02n Query details | 4.52 (mock) | 4.62 | — | blocked | Live shot not possible: the backend with `NOVA_ENGINE=nova` does not start without the earlier engine (trace below). Coordinator decision: no earlier engine; reshoot after the engine lane fixes startup. |
 | 02o Query running | 3.19 (mock) | 3.29 | — | blocked | Same as 02n. |
 | P1 bell, S1 Notifications | — | — | — | blocked | Waiting for the shell wave (outside this group's folders). |
 
@@ -140,7 +140,7 @@ numbers).
   is optional and shows "—" until the Nova engine's `rows_scanned`
   (`nova_engine.gateway_queries`, #503, only with `NOVA_ENGINE=nova`) reaches
   this branch through the monitoring backend; live data appears after main is
-  merged. No StarRocks audit work.
+  merged. No audit work on the earlier engine.
 - Migration `0070_home_preferences.sql` with rollback: adds `home.pins` and
   `home.layout` to `nova_meta.preference_is_personal`. Test
   `tests/integration/test_metadata_home_preferences.py` (own rows, other user
@@ -211,7 +211,7 @@ when the branch merges):
   Not written yet: dashboard widget renders (a semantic dataset query carries
   no dashboard id) and `SEMANTIC_VIEW` SQL.
 - Both tests added to CI; `PG_STORAGE_OWNERSHIP.csv` rows added/updated (new
-  PG-only tables have no StarRocks source row in `METADATA_OWNERSHIP.csv`).
+  PG-only tables have no engine source row in `METADATA_OWNERSHIP.csv`).
 
 ## Shared files changed
 
@@ -234,7 +234,7 @@ when the branch merges):
 - Table Details moved to the ⋯ menu ("Details and properties"); views and materialized views do the same.
 - Phone and tablet Home cards are compact below 1024 px (one trend, rendered once).
 - Popularity = this table's quartile by 30-day queries among its schema's tables; Owner from the catalog.
-- 02n/02o (coordinator, round 4): no StarRocks in any form for the live shots; the startup dependency is a cutover bug for the engine lane, and the two frames are reshot after its fix.
+- 02n/02o (coordinator, round 4): no earlier engine in any form for the live shots; the startup dependency is a cutover bug for the engine lane, and the two frames are reshot after its fix.
 - 04n (owner, round 4): routine load retires at W5, so the Throughput line, Rows today and the "behind since 09:40" caption show the pipe ledger's progress for the routine load's target table (rows per second in 12 two-hour steps over 24 h, rows since local midnight, oldest waiting file, "larger than usual" when waiting files average over 1.5 × the 7-day median loaded file); COPY INTO keeps no history of its own, so only pipe loads count.
 
 ## Checks
@@ -287,7 +287,7 @@ No migration: the change list is stored in the existing sync run's detail
 | 04i External catalog | 2.63 → 2.25 | 2.28 | 3 → 0 | match | `04i-{light,dark}{,-heat,-comp}.png` |
 | 06 Stage files | 2.20 → 2.16 | 2.19 | 3 → 0 | match | `06-…` |
 | T2 Tablet Explorer | 6.75 → 4.11 | 4.08 | 3 → 1 | match | `T2-…` (diff hanya area frame, `CROP_TOP=28`) |
-| 02n / 02o | — | — | — | blocked | Menunggu Lane C: app `NOVA_ENGINE=nova` harus start tanpa StarRocks. |
+| 02n / 02o | — | — | — | blocked | Menunggu Lane C: app `NOVA_ENGINE=nova` harus start tanpa engine lama. |
 
 - 04i: Refresh metadata kini untuk security admin, role pemilik catalog (owner securable bertipe ROLE), atau role yang diberi `refresh` oleh rule Data Access aktif pada seluruh catalog (`catalog/refresh_access.py`; rule schema/tabel tidak cukup; ragu = tolak). `GET /explorer/catalogs/{c}/insights` menambah `can_refresh`. Catalog dari connection menambah `sign_in_method` (hanya nama metode: Snowflake "access token", PostgreSQL "password"). Harness: ANALYST punya REFRESH, `sign_in_method: 'key pair'` dan pohon dibuka seperti frame. Sisa: hitungan Tables 3 (frame menulis 24 tapi hanya menggambar 3 baris), label default_catalog, banner "Nova" → LakeSpace (keputusan rename), lonceng shell.
 - 06: All dan pager menghitung seluruh stage (214) dari listing rekursif terbatas; pohon menampilkan `@raw_stage`. Sisa: hitungan database yang belum dibuka.
@@ -329,10 +329,10 @@ Same harness and clock as Group 02. Object frames open through tree clicks (`?ob
 | 04e | 2.16 | 2.23 | match | |
 | 04f | 3.34 | 3.40 | match | |
 | 04g | 3.93 | 3.46 | match | Drop dialog now sits at the frame's y 150 (`placement='top'`). Dependents are mock data. |
-| 04h | 3.91 | 3.92 | match | New **Access** and **Changes** tabs on a schema. Access uses the new `GET /explorer/databases/{database}/access` (schema-scoped Data Access grants, own role unless security admin, 404 for a schema the caller does not list). Not built: schema DDL tab and Popularity, which need an engine read this pass cannot verify without StarRocks. |
+| 04h | 3.91 | 3.92 | match | New **Access** and **Changes** tabs on a schema. Access uses the new `GET /explorer/databases/{database}/access` (schema-scoped Data Access grants, own role unless security admin, 404 for a schema the caller does not list). Not built: schema DDL tab and Popularity, which need an engine read this pass cannot verify without the earlier engine. |
 | 04r | 3.29 | 3.32 | match | |
 | 04j | 3.12 | 3.20 | match | |
-| 04k | 3.61 | 3.66 | partial | Not built: Refreshes card (success rate, last 48 refreshes), Answers queries for you, next refresh and the Refresh history tab. They need MV task-run and rewrite reads that cannot be verified without a StarRocks run. |
+| 04k | 3.61 | 3.66 | partial | Not built: Refreshes card (success rate, last 48 refreshes), Answers queries for you, next refresh and the Refresh history tab. They need MV task-run and rewrite reads that cannot be verified without a run on the earlier engine. |
 | 04l | 2.21 | 2.25 | match | Harness: stream status READY, stream insights and consumers mocks. |
 | 04m | 1.72 | 1.74 | match | Harness: pipe insights mock from `source/explorer.mjs` 04m. |
 | 04n | 1.67 | 1.75 | match | |
@@ -390,7 +390,7 @@ Checks: `tsc` clean, eslint 0 errors, vitest database-explorer, lib, docs and st
   - functions and database-explorer browser tests: 82 passed;
   - docs tests pass;
   - tsc clean.
-- Docs: `sql/10-user-defined-functions.md` has the form steps and "Let a role call a function". The `GRANT/REVOKE USAGE ON FUNCTION` examples were **not run live** because this machine has no engine (no local StarRocks), so they must run on the seeded CI engine before release.
+- Docs: `sql/10-user-defined-functions.md` has the form steps and "Let a role call a function". The `GRANT/REVOKE USAGE ON FUNCTION` examples were **not run live** because this machine has no engine running locally, so they must run on the seeded CI engine before release.
 
 ### Data-limited partials
 

@@ -15,7 +15,7 @@ uv run python -m app.scheduler
 ```
 
 The process requires the scheduler PG login, an installed schema and published
-epoch, plus StarRocks and Redis. Startup probes authority and refuses schema or
+epoch, plus the LakeSpace engine (the gateway) and Redis. Startup probes authority and refuses schema or
 epoch mismatches; it never migrates or imports metadata. The engine pool serves
 timezone observations and Stream maintenance. It does not own control metadata.
 

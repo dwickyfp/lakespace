@@ -145,6 +145,9 @@ struct Call {
     outer: bool,
     recursive: bool,
     mode: Mode,
+    /// `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE`: the columns `seq`,
+    /// `index` (from 1) and `value` (`VARCHAR`).
+    split: bool,
 }
 
 fn syntax(message: impl Into<String>) -> LakeSpaceError {
@@ -230,6 +233,82 @@ fn call(args: &[FunctionArg]) -> Result<Call> {
         outer: outer.unwrap_or(false),
         recursive: recursive.unwrap_or(false),
         mode: mode.unwrap_or(Mode::Both),
+        split: false,
+    })
+}
+
+fn is_split(name: &sqlparser::ast::ObjectName) -> Option<&'static str> {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(id)] if id.quote_style.is_none() => {
+            match id.value.to_ascii_uppercase().as_str() {
+                "SPLIT_TO_TABLE" => Some("SPLIT_TO_TABLE"),
+                "STRTOK_SPLIT_TO_TABLE" => Some("STRTOK_SPLIT_TO_TABLE"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `SPLIT_TO_TABLE(text, delimiter)` and `STRTOK_SPLIT_TO_TABLE(text [,
+/// delimiters])`: `FLATTEN` over `SPLIT` and `STRTOK_TO_ARRAY`.
+fn split_call(which: &str, args: &[FunctionArg]) -> Result<Call> {
+    let lower = which.to_lowercase();
+    let usage = || {
+        LakeSpaceError::new(
+            ErrorCode::SyntaxError,
+            format!("{lower} takes positional arguments"),
+        )
+        .with_hint(if which == "SPLIT_TO_TABLE" {
+            "write SPLIT_TO_TABLE(text, delimiter)"
+        } else {
+            "write STRTOK_SPLIT_TO_TABLE(text [, delimiters])"
+        })
+    };
+    let values: Vec<SqlExpr> = args
+        .iter()
+        .map(|a| match a {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => Ok(e.clone()),
+            _ => Err(usage()),
+        })
+        .collect::<Result<_>>()?;
+    let allowed: &[usize] = if which == "SPLIT_TO_TABLE" {
+        &[2]
+    } else {
+        &[1, 2]
+    };
+    if !allowed.contains(&values.len()) {
+        return Err(usage());
+    }
+    let function = if which == "SPLIT_TO_TABLE" {
+        "SPLIT"
+    } else {
+        "STRTOK_TO_ARRAY"
+    };
+    let input = SqlExpr::Function(sqlparser::ast::Function {
+        name: sqlparser::ast::ObjectName(vec![ObjectNamePart::Identifier(Ident::new(function))]),
+        uses_odbc_syntax: false,
+        parameters: FunctionArguments::None,
+        args: FunctionArguments::List(sqlparser::ast::FunctionArgumentList {
+            duplicate_treatment: None,
+            args: values
+                .into_iter()
+                .map(|e| FunctionArg::Unnamed(FunctionArgExpr::Expr(e)))
+                .collect(),
+            clauses: vec![],
+        }),
+        filter: None,
+        null_treatment: None,
+        over: None,
+        within_group: vec![],
+    });
+    Ok(Call {
+        input,
+        path: String::new(),
+        outer: false,
+        recursive: false,
+        mode: Mode::Array,
+        split: true,
     })
 }
 
@@ -244,11 +323,17 @@ fn quote_string(s: &str) -> String {
 
 /// The marker subquery for call `n`.
 fn marker(n: usize, c: Call) -> Result<Query> {
-    let columns = COLUMNS
-        .iter()
-        .map(|c| format!("\"lakespace$row\"['{c}'] AS \"{c}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let columns = if c.split {
+        "\"lakespace$row\"['seq'] AS \"seq\", \"lakespace$row\"['index'] + 1 AS \"index\", \
+         CAST(\"lakespace$row\"['value'] AS VARCHAR) AS \"value\""
+            .to_string()
+    } else {
+        COLUMNS
+            .iter()
+            .map(|c| format!("\"lakespace$row\"['{c}'] AS \"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let sql = format!(
         "SELECT {columns} FROM (SELECT {ROW}(\"lakespace$input\", {}, {}, {}, '{}') AS \"lakespace$row\") AS \"{ALIAS}{n}\"",
         quote_string(&c.path),
@@ -296,9 +381,49 @@ impl Lower {
             args: Some(_),
             ..
         } = t
-            && is_flatten(name)
+            && (is_flatten(name) || is_split(name).is_some())
         {
             return Err(not_lateral());
+        }
+        let split = match t {
+            TableFactor::Function {
+                lateral,
+                name,
+                args,
+                alias,
+                ..
+            } => is_split(name).map(|w| (w, *lateral, args.clone(), alias)),
+            TableFactor::TableFunction {
+                expr: SqlExpr::Function(f),
+                alias,
+            } => is_split(&f.name).map(|w| {
+                let args = match &f.args {
+                    FunctionArguments::List(list) => list.args.clone(),
+                    _ => vec![],
+                };
+                (w, true, args, alias)
+            }),
+            _ => None,
+        };
+        if let Some((which, lateral, args, alias)) = split {
+            if !lateral {
+                return Err(not_lateral());
+            }
+            let alias = alias.take();
+            let subquery = marker(self.count, split_call(which, &args)?)?;
+            self.count += 1;
+            *t = TableFactor::Derived {
+                lateral: true,
+                subquery: Box::new(subquery),
+                alias: Some(alias.unwrap_or(TableAlias {
+                    explicit: true,
+                    at: None,
+                    name: Ident::new(which.to_lowercase()),
+                    columns: vec![],
+                })),
+                sample: None,
+            };
+            return Ok(());
         }
         let (args, alias) = match t {
             TableFactor::Function {
@@ -375,6 +500,8 @@ struct Marker {
     args: Vec<Expr>,
     /// The marker's output columns, with their qualifier.
     fields: Vec<(Option<TableReference>, FieldRef)>,
+    /// The marker's output expressions over its row struct.
+    columns: Vec<Expr>,
     correlated: bool,
 }
 
@@ -425,6 +552,7 @@ fn find_marker(plan: &LogicalPlan) -> Option<Marker> {
     Some(Marker {
         args: f.args,
         fields,
+        columns: columns.expr.clone(),
         correlated,
     })
 }
@@ -460,11 +588,16 @@ fn expand(input: LogicalPlan, marker: Marker) -> DfResult<LogicalPlan> {
         .unnest_column(Column::from_name(ROWS_COLUMN))?
         .build()?;
     let mut last = kept;
-    for (i, (qualifier, field)) in marker.fields.iter().enumerate() {
-        let get = datafusion::functions::core::expr_fn::get_field(
-            Expr::Column(Column::from_name(ROWS_COLUMN)),
-            COLUMNS[i],
-        );
+    for ((qualifier, field), column) in marker.fields.iter().zip(marker.columns) {
+        let get = column
+            .unalias()
+            .transform(|e| match e {
+                Expr::Column(c) if c.name == "lakespace$row" => Ok(Transformed::yes(Expr::Column(
+                    Column::from_name(ROWS_COLUMN),
+                ))),
+                e => Ok(Transformed::no(e)),
+            })?
+            .data;
         last.push(get.alias_qualified(qualifier.clone(), field.name()));
     }
     LogicalPlanBuilder::from(unnested).project(last)?.build()

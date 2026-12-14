@@ -22,7 +22,7 @@ export interface BuiltinFunctionsResponse {
 export interface UserDefinedFunction {
   name: string
   database: string
-  /** The function's schema on LakeSpace; StarRocks functions have none. */
+  /** The function's schema, when it has one. */
   schema_name?: string | null
   function_type: string
   scope: string
@@ -69,7 +69,7 @@ const quoted = (name: string) => (LOWER.test(name) ? name : `"${name.replace(/"/
  * DROP FUNCTION for one listed function. It runs in a SQL file on the caller's
  * session, like any other statement, so the engine's own authorization decides.
  * A LakeSpace function (it has a schema) is named database.schema.name without
- * its argument types; a StarRocks overload is named by its argument types.
+ * its argument types; a function without a schema is named by its argument types.
  */
 export function dropFunctionSql(fn: Pick<UserDefinedFunction, 'database' | 'schema_name' | 'name' | 'args'>): string {
   if (fn.schema_name) return `DROP FUNCTION ${quoted(fn.database)}.${quoted(fn.schema_name)}.${quoted(fn.name)};`

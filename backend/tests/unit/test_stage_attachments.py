@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi import HTTPException
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.query.repository import QueryResult
 from app.modules.stages import router
@@ -62,9 +62,9 @@ STAGE = [
 PDF = b"%PDF-1.7 quarterly terms"
 
 
-def engine_error(message: str, code: str, sqlstate: str) -> StarRocksError:
+def engine_error(message: str, code: str, sqlstate: str) -> EngineQueryError:
     """A gateway failure as the engine session reports it (``lakespace.py`` ``_engine_error``)."""
-    return StarRocksError(f"SQL error: {message} ({code}, SQLSTATE {sqlstate})")
+    return EngineQueryError(f"SQL error: {message} ({code}, SQLSTATE {sqlstate})")
 
 
 class Gateway:

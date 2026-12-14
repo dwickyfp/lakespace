@@ -344,13 +344,13 @@ What still keeps its old name, and until when:
 
 - History: applied migrations, reports, ticket IDs (`NOVA-<n>`), protocol
   document IDs and `NSQL-*` registry IDs. Never renamed.
-- StarRocks names (`NOVA_SYSTEM`, `NOVA_DEMO`, `nova_admin`) and the physical
+- Earlier engine names (`NOVA_SYSTEM`, `NOVA_DEMO`, `nova_admin`) and the physical
   PostgreSQL names (`nova_control.nova_meta`), until the W5 cutover window.
 - Names that belong to a phase that is not done yet, such as the Astro
   persona identifiers (R4) and the SQL frontend types (R3a).
 - Brand-neutral contracts: API paths, route paths (`/studio` stays
   `/studio`), query keys, storage and cookie keys and `data-*` hooks.
-- StarRocks, Ranger and ACCOUNTADMIN wording and flows.
+- Ranger and ACCOUNTADMIN wording and flows.
 - The notebook client is `lakespace` (R3c). Saved notebooks keep working
   through a one-release `novaduck` shim.
 
@@ -584,7 +584,7 @@ Nothing is half-done: stage 3 had not started.
 
 **Mock vs real stack**
 
-- In the `docker` project only the metadata database and the sandbox server run. StarRocks FE/BE, Redis, Ranger and MinIO are stopped.
+- In the `docker` project only the metadata database and the sandbox server run. The engine, Redis, Ranger and MinIO are stopped.
 - The worker may not start them, so stage 2 screenshots used a Playwright harness with a mocked `/api/v1`.
 - Real-data verification of each page needs the owner to start the stack. Until then, each page report must say it was checked against mocks.
 

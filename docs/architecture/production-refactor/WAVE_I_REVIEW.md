@@ -43,7 +43,7 @@ and are not LakeSpace PG metadata connections.
 User administration's raw factory is mixed: SHOW USERS/AUTHENTICATION/role
 edges remain engine observations, while last-login aggregation moves to PG
 audit. Login/password verification and the authenticated role lookup stay with
-StarRocks. The monitoring blank-root probe is a security observation, not a
+the engine. The monitoring blank-root probe is a security observation, not a
 fallback credential path. Core user connections remain caller data; the core
 system pool remains mixed until all consumers are replaced.
 

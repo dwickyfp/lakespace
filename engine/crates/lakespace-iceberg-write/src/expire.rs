@@ -293,6 +293,11 @@ async fn run(
         rounds += 1;
         let base = c.load(&ident).await?;
         let md = base.metadata();
+        if !opts.dry_run {
+            // What the expired snapshots referenced leaves this process's
+            // caches (the whole table's entries: they refill when read).
+            lakespace_iceberg::io_cache::evict_location(md.location());
+        }
         let phase1 = candidates(md, now_ms(), opts)?;
         let mut report = ExpireReport {
             table: table.to_string(),

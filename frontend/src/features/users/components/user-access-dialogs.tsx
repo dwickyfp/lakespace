@@ -34,7 +34,7 @@ import {
   PropertyList,
 } from "@/features/monitoring/components/lake-overlays";
 
-/** The part of a StarRocks user the access dialogs need. */
+/** The part of a LakeSpace user the access dialogs need. */
 export type AccessDialogUser = {
   lock_revision?: number | null;
   membershipGrants?: Record<string, {granted_by: string; granted_at: string}>;

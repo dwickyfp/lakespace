@@ -1,14 +1,13 @@
 # M1 exit record: distributed Iceberg reads (Lane B)
 
-State on 2026-12-01, on `main`. This record maps the M1 items of the
-[implementation handoff](source/IMPLEMENTATION_HANDOFF.md) (H3) and the M1
-acceptance cases of the [master spec](source/NOVA_NATIVE_ENGINE_MASTER_SPEC.md) <!-- rebrand-r8: keep (file name of the verbatim source spec) -->
+State on 2026-12-01, on `main`. This record maps the M1 work items and the
+M1 acceptance cases of the draft engine specs ([source/](source/README.md))
 to their tests. A gate marked *ignored* needs a stack and runs in CI's
 `engine-stack` job; *catalog stack* is the production-shaped
 [`engine/catalog-stack/`](../../../engine/catalog-stack/README.md) (Polaris on
 PostgreSQL, one principal per engine function, vended credentials).
 
-## Handoff items
+## Work items
 
 | Item | State | Evidence |
 |---|---|---|
@@ -19,7 +18,7 @@ PostgreSQL, one principal per engine function, vended credentials).
 | M1-004 `LakeSpaceDistributedIcebergScanExec` across executors | Done | `g2_lite.rs` (three executors, every range read exactly once) |
 | M1-005 Codecs in client, scheduler and executor | Done | `lakespace-iceberg` `codec`; `plan_safety.rs` (checksums, tampered plans, files outside the profile) |
 | M1-006 Version compatibility and credential resolution | Done | Pinned DataFusion/Ballista 56, iceberg-rust rev in `Cargo.lock`; Iceberg Java 1.12 read-back gate (`write_gate.rs`); vended credentials (`vended.rs`, #329) |
-| M1-007 Read metrics and baseline | Partial | Scan metrics (bytes, rows, wall time) per partition; the SF10 TPC-H report is in progress. No StarRocks baseline is run (owner, 2026-11-30) |
+| M1-007 Read metrics and baseline | Partial | Scan metrics (bytes, rows, wall time) per partition; the SF10 TPC-H report is in progress |
 
 ## Acceptance cases
 

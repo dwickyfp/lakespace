@@ -1,11 +1,10 @@
 """Closed action templates; every returned statement still passes LakeSpace's SQL frontend.
 
-On StarRocks they are StarRocks statements. On the LakeSpace gateway only the
-kinds the LakeSpace dialect has are written, as gateway SQL: ``TABLE_OPTIMIZE``
-(``ALTER TABLE t OPTIMIZE``) and ``SORT_KEY`` (``ALTER TABLE t CLUSTER BY``),
-both recommendations the table's owner runs, and ``MATERIALIZED_VIEW`` as a
-``CREATE DYNAMIC TABLE`` the owner runs after a sandbox trial
-(``dynamic_tables.py``). Every other kind names the StarRocks statement it
+Only the kinds the LakeSpace dialect has are written, as gateway SQL:
+``TABLE_OPTIMIZE`` (``ALTER TABLE t OPTIMIZE``) and ``SORT_KEY``
+(``ALTER TABLE t CLUSTER BY``), both recommendations the table's owner runs,
+and ``MATERIALIZED_VIEW`` as a ``CREATE DYNAMIC TABLE`` the owner runs after a
+sandbox trial (``dynamic_tables.py``). Every other kind names the statement it
 would need and is refused before any SQL is written.
 """
 
@@ -16,8 +15,8 @@ from app.modules.query_autopilot.models import ActionKind, Candidate
 #: Recommendations written as LakeSpace gateway statements; the owner runs them.
 GATEWAY_RECOMMENDATIONS = frozenset({ActionKind.TABLE_OPTIMIZE, ActionKind.SORT_KEY})
 
-#: Kinds that only have a StarRocks statement, and why the gateway has none.
-_STARROCKS_ONLY = {
+#: Kinds the LakeSpace engine has no statement for, and why.
+_UNSUPPORTED_KINDS = {
     ActionKind.STATISTICS: "LakeSpace has no ANALYZE TABLE; table maintenance refreshes "
                            "statistics when the table's health recommends it",
     ActionKind.HISTOGRAM: "LakeSpace has no ANALYZE TABLE ... UPDATE HISTOGRAM",
@@ -29,8 +28,8 @@ _STARROCKS_ONLY = {
 
 
 def require_native_action(kind: ActionKind) -> None:
-    if kind in _STARROCKS_ONLY:
-        raise ValueError(_STARROCKS_ONLY[kind])
+    if kind in _UNSUPPORTED_KINDS:
+        raise ValueError(_UNSUPPORTED_KINDS[kind])
     if kind == ActionKind.REFRESH_POLICY:
         raise ValueError("LakeSpace does not support ALTER MATERIALIZED VIEW REFRESH ASYNC "
                          "or cloning a materialized view with SHOW CREATE")

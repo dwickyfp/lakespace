@@ -1,8 +1,7 @@
 # M3 exit record: row-level DML and DDL (Lane B)
 
 State on 2026-12-01, on `main` plus #358 (M3-005). This record maps the
-M3 items of the [implementation handoff](source/IMPLEMENTATION_HANDOFF.md)
-(H5) and the related cases of the
+M3 work items and the related cases of the
 [transaction protocol](source/NOVA_TRANSACTION_PROTOCOL.md) (NOVA-TXN-002) <!-- rebrand-r8: keep (file name of the verbatim source spec) -->
 to their tests.
 
@@ -16,7 +15,7 @@ Iceberg Java 1.12 as an oracle.
 The writer is a library. It is not wired into the LakeSpace product path yet;
 SQL entry comes with the gateway (Lane A).
 
-## Handoff items
+## Work items
 
 | Item | State | Evidence |
 |---|---|---|
@@ -24,12 +23,12 @@ SQL entry comes with the gateway (Lane A).
 | M3-002 MERGE with defined duplicate-match and NULL semantics | Done (coordinator process) | `merge::merge` (#350): a target row matched by two source rows fails with `LAKESPACE_MERGE_CARDINALITY_VIOLATION` and commits nothing; NULL key parts never match. `merge.rs` (v2/v3 × CoW/MoR, rows equal a model after every statement, partition-moving updates). Distributed MERGE is deferred, see below |
 | M3-003 ALTER TABLE schema and partition changes, compatible time travel | Done | `alter` (#354): add, rename, widen, make optional, drop columns; add and remove partition fields. `alter.rs`: time travel reads every snapshot with its own schema, files of both specs read and rewrite, concurrent ALTERs serialize, a lost response applies once, invalid changes fail with `LAKESPACE_INVALID_ALTER`. A current read uses the table's current schema from the ALTER on, before any new commit, and a table without a snapshot reads empty (`current_reads_use_the_current_schema`); a rewrite of the current snapshot asks for the current schema with `ReadSchema::Current` |
 | M3-004 Per-table optimistic conflicts and error codes | Done | `producer` validation (#351): file-scoped deletes need a live target with no newer deletes, and every commit asserts the schema id. `conflicts.rs` (v2/v3 × CoW/MoR): `LAKESPACE_WRITE_CONFLICT` and abort, never a lost update. Commit gate: `commit_gate.rs` |
-| M3-005 Update write amplification against StarRocks primary-key tables | Done, engine side only | [Write amplification record](M3_WRITE_AMPLIFICATION.md) and `write_amplification.rs` (#358). No StarRocks baseline is run (owner, 2026-11-30), so the comparison itself stays open |
+| M3-005 Update write amplification | Done | [Write amplification record](M3_WRITE_AMPLIFICATION.md) and `write_amplification.rs` (#358) |
 | M3-006 Unsupported v3/v4 row-level deletes | Done | `row_level` (#356): a fixed capability matrix, with no runtime switch (root `AGENTS.md` forbids enable flags). It refuses v1, v3 merge-on-read over live position-delete files and unknown `write.*.mode` values with `LAKESPACE_UNSUPPORTED_ROW_LEVEL`. v4 tables fail at load (iceberg-rust reads up to v3). `row_level.rs` |
 
 ## Acceptance
 
-| Handoff acceptance / protocol case | State | Test |
+| Acceptance / protocol case | State | Test |
 |---|---|---|
 | No lost updates in concurrency tests | Pass | `conflicts.rs` (two increments of the same rows: one stands, the other gets an explicit conflict); `commit_gate.rs` (concurrent appends serialize) |
 | Schema migration and historical reads remain correct | Pass | `alter.rs`, plus the evolved read fixtures of M1 (`g2_lite.rs`, ICE-005) |
@@ -46,11 +45,8 @@ SQL entry comes with the gateway (Lane A).
   is deferred: the commit protocol, validation and capability matrix do not
   change for it. It becomes necessary when a single statement touches more
   data than one process should rewrite (W4 hardening or later).
-- **StarRocks primary-key comparison (M3-005).** Open until a baseline is
-  allowed.
-- **Key enforcement (KEY-001..004, handoff V2-M3-01).** Not built. Per the
-  handoff it stays gated until a workload needs it, and any StarRocks
-  workload that relies on enforced keys cannot cut over before it.
+- **Key enforcement (KEY-001..004, V2-M3-01).** Not built. It stays gated
+  until a workload needs it.
 
 ## Recommended default write mode (later; nothing changes now)
 

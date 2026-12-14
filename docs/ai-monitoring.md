@@ -116,8 +116,6 @@ not acquire horizontal overflow, and long activity tables stay in their own
 horizontal scroll regions. Light and dark screenshots were reviewed.
 
 Live verification is limited: the documented default LakeSpace account was rejected
-by the running local application, and a read-only StarRocks connection using the
-local CLI configuration returned OperationalError (StarRocks has since been
-removed; the history is now read from PostgreSQL). No account, credential, or
+by the running local application. The history is read from PostgreSQL. No account, credential, or
 authentication configuration was changed. The live authenticated route and live
 database totals still need verification in the user's configured session.

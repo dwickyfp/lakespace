@@ -2,8 +2,7 @@
 
 On the gateway engine sign-in stores no password in the Redis session: the
 app opens the caller's engine session by identity assertion. Such a session
-is valid there and nowhere else; a StarRocks session without its password is
-expired, as an unreadable one is.
+is valid.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from app.core import deps
 from app.core.redis import session_store
 from app.core.security import create_access_token
 from app.modules.access_control import data_tokens
-from tests.unit.single_engine import starrocks_path
 
 
 class _Engine:
@@ -24,7 +22,7 @@ class _Engine:
         self.signs_in_by_identity = by_identity
 
 
-GATEWAY, STARROCKS = True, False
+GATEWAY = True
 
 
 @pytest.fixture
@@ -71,14 +69,3 @@ async def test_a_data_token_binds_to_a_gateway_session_without_a_password(
     session = await data_tokens.resolve_session(await _session())
     assert (session.username, session.active_role) == ("alice", "analyst")
     assert session.encrypted_password == ""
-
-
-@starrocks_path
-def test_a_session_with_its_password_can_connect_on_either_engine(monkeypatch) -> None:
-    from app.core.security import session_can_connect
-
-    for engine in (GATEWAY, STARROCKS):
-        _on(monkeypatch, engine)
-        assert session_can_connect("sealed")
-    _on(monkeypatch, STARROCKS)
-    assert not session_can_connect("") and not session_can_connect(None)

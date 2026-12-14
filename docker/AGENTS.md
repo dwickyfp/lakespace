@@ -6,10 +6,11 @@ commands run from the repository root unless stated otherwise. Read
 
 ## Current development topology
 
-- `docker/docker-compose-engine.yml` owns the local stack: Redis, object
-  storage and, in its `lakespace-engine` profile, the LakeSpace engine. StarRocks
-  and Ranger were removed (owner decision, 2026-12-07). Its `app` profile adds the backend and workload services
-  declared in that file. Inspect `dev.sh`, the worker role registry and the run
+- `docker/docker-compose-engine.yml` owns the local stack: Redis, one object
+  store (`lakespace-lake`, for the app's buckets and the engine's lake) and,
+  in its `lakespace-engine` profile, the LakeSpace engine. The backend and
+  workloads run on the host (`dev.sh`); as containers they run only in the
+  production template. Inspect `dev.sh`, the worker role registry and the run
   guide for host-process ownership; do not infer scheduler or agent startup
   from a Compose profile name. Process changes also follow the
   [runtime guide](../backend/app/worker/AGENTS.md).
@@ -17,18 +18,13 @@ commands run from the repository root unless stated otherwise. Read
   Rust gateway, Polaris, the lake and the engine database
   ([docker/lakespace-engine/README.md](lakespace-engine/README.md)). The gateway
   governs every query from the LakeSpace policy store.
-- `docker/docker-compose.split.yml` is an opt-in override that replaces the
-  single backend with scalable web, query and MySQL proxy tiers behind the
-  `docker/gateway/` nginx edge (`lakespace-edge`). `LAKESPACE_PROCESS_ROLE` decides which startup
-  duties a process runs. The integrated runtime requires a published PG schema
+- `LAKESPACE_PROCESS_ROLE` decides which startup duties a web or query
+  process runs. The integrated runtime requires a published PG schema
   and epoch for each workload; it never migrates metadata at application
-  startup. The historical split manifests are not a completed production
-  deployment or proof that every caller has been cut over.
-  Assistant and agent routes use the web metadata owner and are pinned to one
-  web replica per session because their consent and cancel state is process-local; do not replace that
-  rule with round robin or with `hash ... consistent`, which does not pin
-  replicas that share one DNS name. `/api/v1/internal/` is never routed publicly.
-  `gateway/tls/` holds deployment-local certificates and is git-ignored.
+  startup. Assistant and agent routes use the web metadata owner and are
+  pinned to one web replica per session because their consent and cancel
+  state is process-local; do not replace that rule with round robin.
+  `/api/v1/internal/` is never routed publicly.
 - `dev.sh` starts separate web (8000), query (8001), MySQL proxy (4406), scheduler
   and supervised workload processes; Vite uses 5173. It checks workload
   configuration before startup, then waits for role readiness and worker
@@ -37,8 +33,7 @@ commands run from the repository root unless stated otherwise. Read
   processes reach it as `docker/lakespace-engine/README.md` describes.
 - Use the current image/build pins. The gateway image is built from
   `docker/lakespace-gateway.Dockerfile` at the delivered engine source.
-- No StarRocks bootstrap ships with LakeSpace. Runtime
-  metadata and task initialization only probe the installed PG
+- Runtime metadata and task initialization only probe the installed PG
   authority; they do not create metadata tables. Preserve engine role guards,
   authentication defaults and Stream journals that commit with analytical data.
   PG provisioning and installation belong to the separate restricted bootstrap
@@ -55,7 +50,7 @@ and [migration state](../docs/architecture/production-refactor/TRACEABILITY.md).
 The development Compose files and a successful config check are not a production
 deployment acceptance result.
 
-- The post-W5 template is [`deploy/production/compose.yaml`](../deploy/production/README.md):
+- The production template is [`deploy/production/compose.yaml`](../deploy/production/README.md):
   secrets come from Compose secret files and `__REQUIRED__` values stop
   startup. Change it, its `init-secrets.sh` and its CI checks together.
 - Deliver one Compose entrypoint with inline environment and reusable anchors
@@ -124,7 +119,7 @@ start another stack next to them.
     recreate only the changed service inside the same project:
     `docker compose -p <project> -f <files> up -d --build --no-deps <service>`.
     Its volumes and the other containers stay as they are. A profile service the
-    project lacks, such as the `app` profile, is added to that same project.
+    project lacks, such as the `lakespace-engine` profile, is added to that same project.
   - If a compose file that `docker compose ls` lists for the project no longer
     exists, ask before recreating any of its services, because recreating
     without that override changes the service configuration.

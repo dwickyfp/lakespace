@@ -16,10 +16,9 @@ from pydantic import ValidationError
 from app.core.exceptions import LakeSpaceException
 from app.modules.query.repository import QueryResult
 from app.modules.viz.contracts.queries import MAX_QUERY_OFFSET, DatasetQueryRequest
-from tests.unit.single_engine import starrocks_dataset_path
 from tests.unit.test_native_viz_datasets import (  # noqa: F401 - pytest fixtures
+    caller_session,
     inspection_request,
-    schema_result,
     setup,
     source,
 )
@@ -27,7 +26,7 @@ from tests.unit.test_native_viz_qa_dataset_query import query_setup  # noqa: F40
 
 # 47 distinct ids; id k appears (k % 3) + 1 times, so row counts tie heavily.
 IDS = range(1, 48)
-INNER = re.compile(r"FROM \(.*?\n\) AS `lakespace_dataset`", re.DOTALL)
+INNER = re.compile(r'FROM \(.*?\n\) AS "lakespace_dataset"', re.DOTALL)
 
 
 @pytest.fixture
@@ -39,13 +38,9 @@ def engine(query_setup):  # noqa: F811
     database.executemany("INSERT INTO orders VALUES (?, 1, NULL)",
                          [(k,) for k in IDS for _ in range((k % 3) + 1)])
     statements: list[str] = []
-    original = case.execute.side_effect
-
     async def execute(**kwargs):
-        if "row_sink" not in kwargs:
-            return await original(**kwargs)
         statements.append(kwargs["sql"])
-        sql, count = INNER.subn("FROM orders AS `lakespace_dataset`", kwargs["sql"])
+        sql, count = INNER.subn('FROM orders AS "lakespace_dataset"', kwargs["sql"])
         assert count == 1
         cursor = database.execute(sql)
         names = [item[0] for item in cursor.description]
@@ -74,7 +69,6 @@ def _values(result) -> list[tuple[int, int]]:
     return [(int(row[0].value), int(row[1].value)) for row in result.rows]
 
 
-@starrocks_dataset_path
 async def test_walking_pages_returns_every_row_once_in_a_stable_order(engine):
     case, request, statements = engine
     seen: list[tuple[int, int]] = []
@@ -93,12 +87,11 @@ async def test_walking_pages_returns_every_row_once_in_a_stable_order(engine):
     assert seen == _expected()
     assert len(set(seen)) == len(IDS)
     # Ties on the sort key are broken by the dimension, so the order is total.
-    assert all("ORDER BY `m0` DESC,`d0` ASC" in sql for sql in statements)
+    assert all('ORDER BY "m0" DESC,"d0" ASC' in sql for sql in statements)
     assert statements[0].endswith("LIMIT 11")
     assert statements[1].endswith("LIMIT 11 OFFSET 10")
 
 
-@starrocks_dataset_path
 async def test_reading_the_same_page_twice_gives_the_same_rows(engine):
     case, request, _ = engine
     paged = request.model_copy(update={"offset": 20})
@@ -107,7 +100,6 @@ async def test_reading_the_same_page_twice_gives_the_same_rows(engine):
     assert _values(first) == _values(second) == _expected()[20:30]
 
 
-@starrocks_dataset_path
 async def test_an_offset_past_the_last_row_is_an_empty_final_page(engine):
     case, request, _ = engine
     page = await case.service.query(case.user, case.document.dataset_id,
@@ -115,7 +107,6 @@ async def test_an_offset_past_the_last_row_is_an_empty_final_page(engine):
     assert page.rows == () and not page.truncated and page.next_offset is None
 
 
-@starrocks_dataset_path
 async def test_no_next_page_is_offered_beyond_the_offset_cap(engine):
     case, request, _ = engine
     near_cap = request.model_copy(update={"offset": MAX_QUERY_OFFSET, "limit": 10})
@@ -124,7 +115,6 @@ async def test_no_next_page_is_offered_beyond_the_offset_cap(engine):
     assert page.next_offset is None
 
 
-@starrocks_dataset_path
 async def test_more_rows_beyond_the_cap_report_truncation_without_a_next_offset(query_setup):  # noqa: F811
     case = query_setup
     # The default fixture engine returns two rows for a one-row page.
@@ -148,7 +138,6 @@ def test_unknown_paging_fields_are_still_refused():
             "revision": 1, "measures": [{"aggregation": "count"}], "cursor": "abc"})
 
 
-@starrocks_dataset_path
 @pytest.mark.parametrize("change", ["schema_version", "physical_id"])
 async def test_a_page_of_a_changed_source_is_stale_and_never_runs(
     query_setup, source, change,  # noqa: F811
@@ -162,7 +151,6 @@ async def test_a_page_of_a_changed_source_is_stale_and_never_runs(
     assert case.aggregates == []
 
 
-@starrocks_dataset_path
 async def test_a_page_whose_source_changed_while_running_is_discarded(
     query_setup, source,  # noqa: F811
 ):
@@ -177,7 +165,6 @@ async def test_a_page_whose_source_changed_while_running_is_discarded(
     assert case.aggregates[0]["username"] == "alice" and case.aggregates[0]["role"] == "ANALYST"
 
 
-@starrocks_dataset_path
 async def test_a_page_for_another_revision_never_reaches_the_engine(query_setup):  # noqa: F811
     case = query_setup
     with pytest.raises(LakeSpaceException) as error:

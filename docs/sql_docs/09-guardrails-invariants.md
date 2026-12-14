@@ -21,7 +21,7 @@ There are two entry paths (see [01 — The SQL Pipeline](01-dialect-pipeline.md)
 |---|---|
 | Creates, alters or drops the `ACCOUNTADMIN` role, or revokes from it | `security_rejection`: "ACCOUNTADMIN is a protected role" |
 | Drops the user `root` | `security_rejection`: "root is a protected user" |
-| Calls `ML_PREDICT`, `ML_PREDICT_TABLE` or `ML_FORECAST` (StarRocks-era functions) | `security_rejection` |
+| Calls `ML_PREDICT`, `ML_PREDICT_TABLE` or `ML_FORECAST` (removed functions) | `security_rejection` |
 | Does not parse | The engine's error code and message |
 | Carries a secret and is not connection DDL | `unsupported_worksheet_command` |
 | Is `USE ROLE` mixed with other statements | `security_rejection`: "Run USE ROLE on its own" |
@@ -43,9 +43,10 @@ REVOKE … FROM [IF EXISTS] ACCOUNTADMIN
 ALTER ROLE [IF EXISTS] ACCOUNTADMIN
 ALTER ROLE <src> RENAME TO ACCOUNTADMIN
 DROP USER … root
-DROP GLOBAL FUNCTION [IF EXISTS] <AI_*|ML_PREDICT> (   — with signature
-DROP GLOBAL FUNCTION [IF EXISTS] <AI_*|ML_PREDICT> ;   — without signature
 ```
+
+The `AI_*` functions are built into the gateway, not schema objects, so no
+statement can drop them and the guard has no rule for them.
 
 Egress patterns, checked on the statement with its string literals blanked and skipped when the caller allows stage export:
 
@@ -129,7 +130,7 @@ Session passwords stay encrypted in Redis; supported provider keys are encrypted
 
 ### 3.2 No storage credential in SQL, plans or results
 
-The app no longer injects storage credentials into SQL: the `FILES()` translation was removed in W5 R11. The gateway authorizes a stage first, then issues a short-lived key for that one stage and access, and keeps it in the process; plans, results and audit rows never carry it ([02 — Stage Queries](02-stage-queries.md)).
+The app never puts storage credentials into SQL. The gateway authorizes a stage first, then issues a short-lived key for that one stage and access, and keeps it in the process; plans, results and audit rows never carry it ([02 — Stage Queries](02-stage-queries.md)).
 
 ### 3.3 `@stage` is a first-class abstraction
 

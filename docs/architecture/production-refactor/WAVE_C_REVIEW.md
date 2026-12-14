@@ -44,7 +44,7 @@ to PG would move user data into the wrong store.
 rows. The build also reads prior `_NOVA_AI_SEARCH.IDX_*` projections and copies <!-- rebrand-r8: keep (review records the code of its time) -->
 or inserts derived content, metadata and vectors into a new projection. Query
 retrieves projection candidates before checking each candidate through the
-caller's source query. `StarRocksVectorBackend` only observes FE capabilities or
+caller's source query. The engine vector backend only observes engine capabilities or
 creates, drops, searches and explains these analytical projections; none of its
 seven system calls belongs in PG.
 

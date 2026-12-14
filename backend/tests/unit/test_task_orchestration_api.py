@@ -139,7 +139,7 @@ class FakeRepository:
                 "attempt": attempt,
                 "state": state,
                 "delegated": True,
-                "starrocks_query_id": None,
+                "engine_query_id": None,
                 "error_message": error_message,
                 "started_at": NOW,
                 "heartbeat_at": None,

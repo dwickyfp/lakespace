@@ -254,13 +254,12 @@ def test_tools_that_declare_measured_model_calls_use_the_native_client():
     from app.modules.agents.tools.diagnose_change import DiagnoseChangeTool
     from app.modules.agents.tools.ml_execute import MLExecuteTool
     from app.modules.agents.tools.semantic_query import SemanticQueryTool
-    from app.modules.agents.tools.semantic_search import SemanticSearchTool
     from app.modules.assistant.tools.load_skill import LoadSkillTool
     from app.modules.assistant.tools.query_execute import QueryExecuteTool
 
     declared = [
         ComputeMetricsTool, DataToChartTool, DescribeAgentTool,
-        DiagnoseChangeTool, MLExecuteTool, SemanticQueryTool, SemanticSearchTool,
+        DiagnoseChangeTool, MLExecuteTool, SemanticQueryTool,
         LoadSkillTool,
     ]
     assert all(tool.nested_requests_measured is True for tool in declared)

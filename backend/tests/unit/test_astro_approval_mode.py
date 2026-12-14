@@ -19,7 +19,6 @@ from app.modules.assistant.state import AssistantThread
 from app.modules.assistant.tool_gate import needs_tool_consent
 from app.modules.assistant.tools import ToolInvocation
 from app.modules.assistant.tools.query_execute import QueryExecuteTool
-from tests.unit.single_engine import starrocks_path
 
 
 def _thread(mode: str | None = None) -> AssistantThread:
@@ -34,21 +33,38 @@ def _classify(sql: str) -> str:
     return tool.classification_for(ToolInvocation("c1", tool.name, {"sql": sql}))
 
 
-@starrocks_path
-def test_the_panel_asks_before_read_only_queries_by_default() -> None:
+async def _classify_as_caller(sql: str) -> str:
+    """The classification consent is decided on: the engine's, as the caller."""
+    tool = QueryExecuteTool()
+    context = SimpleNamespace(
+        user={
+            "username": "alice", "session_id": "sess-1", "active_role": "analyst",
+            "assigned_roles": ["analyst"], "security_context_version": 1,
+        },
+        database="sales_db",
+    )
+    return await tool.classify(ToolInvocation("c1", tool.name, {"sql": sql}), context)
+
+
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
+async def test_the_panel_asks_before_read_only_queries_by_default() -> None:
     request = MessageRequest(content="Why is Q3 higher?")
     assert request.approval_mode == "need_approval"
     tool = QueryExecuteTool()
-    classification = _classify("SELECT SUM(amount) FROM sales_db.orders")
+    classification = await _classify_as_caller("SELECT SUM(amount) FROM sales_db.orders")
     assert classification == "read_only"
     assert needs_tool_consent(tool, classification, _thread("ask")) is True
 
 
-@starrocks_path
-def test_always_allow_read_only_runs_a_select_but_still_asks_for_writes() -> None:
+@pytest.mark.requires_gateway
+@pytest.mark.usefixtures("caller_sessions")
+async def test_always_allow_read_only_runs_a_select_but_still_asks_for_writes() -> None:
     tool = QueryExecuteTool()
     thread = _thread("allow")
-    assert needs_tool_consent(tool, _classify("SELECT 1"), thread) is False
+    classification = await _classify_as_caller("SELECT 1")
+    assert classification == "read_only"
+    assert needs_tool_consent(tool, classification, thread) is False
     assert needs_tool_consent(tool, "destructive", thread) is True
     assert needs_tool_consent(tool, "session_change", thread) is True
     assert needs_tool_consent(tool, _classify("USE ROLE FINANCE"), thread) is True

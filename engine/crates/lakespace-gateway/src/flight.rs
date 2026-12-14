@@ -319,6 +319,16 @@ impl Chosen {
     fn of(lakespace: &LakeSpaceSession, kind: Kind, control: bool) -> Self {
         let id = Uuid::now_v7();
         lakespace.set_next_query_id(id);
+        // The scans of a statement that writes (CTAS, INSERT, UPDATE, DELETE,
+        // MERGE) read through the data block cache without filling it.
+        lakespace
+            .context()
+            .state_ref()
+            .write()
+            .config_mut()
+            .set_extension(Arc::new(lakespace_iceberg::io_cache::CacheFill(
+                kind == Kind::Read,
+            )));
         Chosen {
             id,
             kind,
@@ -2056,6 +2066,35 @@ mod capability_tests {
             _: &[String],
         ) -> lakespace_sql::error::Result<u64> {
             Ok(0)
+        }
+    }
+
+    #[test]
+    fn the_scans_of_a_write_do_not_fill_the_data_cache() {
+        use lakespace_iceberg::io_cache::CacheFill;
+        let session = LakeSpaceSession::new();
+        let fills = |s: &LakeSpaceSession| {
+            s.context()
+                .state()
+                .config()
+                .get_extension::<CacheFill>()
+                .map(|f| f.0)
+        };
+        for (sql, fill) in [
+            ("select * from t", true),
+            ("create table u as select * from t", false),
+            ("insert into u select * from t", false),
+            ("update t set a = 1 where b = 2", false),
+            ("delete from t where b = 2", false),
+            (
+                "merge into u using t on u.a = t.a when matched then delete",
+                false,
+            ),
+            ("show tables", true),
+        ] {
+            let _ = super::Chosen::new(&session, sql);
+            // Set before the statement plans, so every scan task sees it.
+            assert_eq!(fills(&session), Some(fill), "{sql}");
         }
     }
 

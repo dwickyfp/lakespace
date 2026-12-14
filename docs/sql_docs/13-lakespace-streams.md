@@ -26,10 +26,8 @@ SELECT order_id, amount, "lakespace$action", "lakespace$is_update", "lakespace$r
 FROM analytics.public.orders_changes;
 ```
 
-The StarRocks-era Streams (a journal table per source written by a stream
-writer account, guarded by Ranger policies, with `SYSTEM$STREAM_HAS_DATA`,
-`SHOW STREAM STATUS` and `SHOW STREAM BACKLOG`) were removed in W5. The
-historical design is in [stream-capture-feasibility](../reports/stream-capture-feasibility.md).
+There is no `SYSTEM$STREAM_HAS_DATA`, `SHOW STREAM STATUS` or
+`SHOW STREAM BACKLOG`; use the forms below.
 
 ## Statements
 

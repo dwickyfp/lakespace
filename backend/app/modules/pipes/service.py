@@ -61,8 +61,8 @@ def _pipe(row: dict) -> dict:
 
 
 class PipeService:
-    """Pipes as the caller. On LakeSpace they are the gateway's pipes
-    (:mod:`app.modules.pipes.gateway`); on StarRocks, StarRocks pipes."""
+    """Pipes as the caller: the gateway's pipes
+    (:mod:`app.modules.pipes.gateway`)."""
 
     async def _query(self, sql: str, *, database: str | None = None, **caller) -> list[dict]:
         result = await query_service.execute(sql=sql, database=database, **caller)

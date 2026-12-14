@@ -10,7 +10,7 @@ source: backend/app/modules/assistant/service.py (_DEFAULT_SYSTEM_PROMPT), backe
 
 Astro serves exactly one domain: **the LakeSpace data and AI platform** — its UI,
 SQL, the `@stage` dialect, LakeSpace's own records, stages, users/roles/grants, ML
-models, tasks, `AI_*`/`ML_PREDICT`, and LakeStudio configuration.
+models, tasks, `AI_*`/`PREDICT`, and LakeStudio configuration.
 
 ## What to decline
 

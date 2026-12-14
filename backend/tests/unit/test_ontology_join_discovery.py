@@ -12,11 +12,11 @@ from app.modules.ontology.evidence.profiling import (
     containment,
     parse_table_profile,
     quote,
+    sketch_hash,
     sketch_sql,
     table_profile_sql,
     type_family,
 )
-from tests.unit.single_engine import starrocks_path
 
 pytestmark = pytest.mark.usefixtures("fake_metadata_db")
 
@@ -43,6 +43,26 @@ def test_identifiers_are_quoted_or_refused_never_escaped():
     assert re.search(
         r"ORDER BY h LIMIT 256$", sketch_sql(ColumnProfile("db", "t", "c", "varchar", 1, 1, 1))
     )
+
+
+def test_sketches_hash_with_a_lakespace_function():
+    # MD5 is in the LakeSpace function registry; murmur_hash3_32 never was.
+    sql = sketch_sql(ColumnProfile("db", "t", "c", "varchar", 1, 1, 1))
+    assert "SELECT DISTINCT SUBSTRING(MD5(CAST(`c` AS VARCHAR)), 1, 8) AS h" in sql
+    assert "murmur" not in sql.lower()
+    profile = table_profile_sql("db", "t", ["c"])
+    assert "MIN(LENGTH(CAST(`c` AS VARCHAR)))" in profile and "CHAR_LENGTH" not in profile
+
+
+def test_a_sketch_hash_is_the_32_bit_number_its_hex_spells():
+    import hashlib
+
+    digest = hashlib.md5(b"outlet-7").hexdigest()[:8]
+    assert sketch_hash(digest) == int.from_bytes(bytes.fromhex(digest), "big")
+    assert sketch_hash("ffffffff") == 2**32 - 1 and sketch_hash("00000000") == 0
+    # Fixed-length lowercase hex sorts as its number, so the engine's bottom-k is ours.
+    values = [hashlib.md5(str(n).encode()).hexdigest()[:8] for n in range(500)]
+    assert [sketch_hash(v) for v in sorted(values)] == sorted(sketch_hash(v) for v in values)
 
 
 def test_profiles_parse_counts_and_derive_uniqueness_and_nulls():
@@ -495,7 +515,7 @@ def test_declared_joins_come_from_the_views_many_to_one_relationships():
     assert all(len(side.split(".")) == 3 for pair in found for side in pair)
 
 
-@starrocks_path
+@pytest.mark.requires_gateway
 async def test_query_history_counts_only_the_callers_own_families(monkeypatch):
     from app.modules.ontology import access
     from app.modules.ontology.evidence.discovery import JoinRunRequest

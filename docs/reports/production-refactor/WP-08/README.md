@@ -25,8 +25,8 @@ explicit safe retry, unprepared cancellation and outbox lost acknowledgments.
 The queue can be polled without Redis notifications. These are controlled storage
 tests, not evidence that an external participant cannot commit after a crash.
 
-The fixture removed its test schema and roles after the run. Development
-StarRocks, Ranger, Superset, object storage and user data were not reset.
+The fixture removed its test schema and roles after the run. The development
+engine, Ranger, Superset, object storage and user data were not reset.
 
 Registry parent commit `130c479b` has passed its CI PG job with 132 cases and zero
 skips. Its full CI run completed with eight successful jobs, including 217 engine

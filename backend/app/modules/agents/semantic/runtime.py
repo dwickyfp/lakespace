@@ -505,7 +505,7 @@ def feedback_suggestions(events: list[SemanticFeedback]) -> list[dict[str, Any]]
 def materialized_view_suggestions(
     usage: list[dict[str, Any]], *, minimum_count: int = 10
 ) -> list[dict[str, Any]]:
-    """Aggregate workload shapes into review-only StarRocks MV candidates."""
+    """Aggregate workload shapes into review-only materialized view candidates."""
     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for event in usage:
         if not event.get("succeeded", True):

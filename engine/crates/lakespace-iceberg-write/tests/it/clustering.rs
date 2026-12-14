@@ -9,6 +9,10 @@
 //!   ascending order.
 //! - Sorting by a missing column, or by the order of a table without one,
 //!   is refused before anything is written.
+//! - Clustering keys (`lakespace.cluster-by`): a plain `OPTIMIZE` rewrites
+//!   the files that overlap on the key, sorted by it, and then nothing
+//!   until a new write overlaps them; health reports overlap and depth.
+//!   Two keys are written along a Hilbert curve.
 //!
 //! Run with `cargo test -p lakespace-iceberg-write --test it -- --ignored clustering::`
 //! after setting up `engine/catalog-stack/`.
@@ -318,4 +322,163 @@ async fn clustering_sorts_groups_locally_and_on_executors() {
         .unwrap(),
     )
     .unwrap();
+}
+
+/// The live data file paths of `t`.
+async fn paths(t: &Table) -> Vec<String> {
+    live_files(t)
+        .await
+        .unwrap()
+        .data
+        .iter()
+        .map(|e| e.file.file_path().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn clustering_keys_rewrite_only_overlapping_files() {
+    use lakespace_iceberg_write::alter::{remove_properties, set_properties};
+    use lakespace_iceberg_write::clustering::{CLUSTER_PROPERTY, RUN_PREFIX, run_of};
+    use lakespace_iceberg_write::health::{HealthOptions, collect_health};
+
+    let stack = CatalogStack::load();
+    let writer = catalog::connect(&stack.catalog_config(WRITER))
+        .await
+        .unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer.namespace_exists(&ns).await.unwrap() {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let store = IntentStore::postgres(&stack.engine_db_config())
+        .await
+        .unwrap();
+    let c = Coordinator {
+        port: Arc::new(
+            RestCommitPort::connect(&stack.catalog_config(WRITER))
+                .await
+                .unwrap(),
+        ),
+        store: store.clone(),
+        profiles: StorageProfiles::new()
+            .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
+        profile: LAKE_WRITE.into(),
+    };
+    let binpack = CompactionOptions::default();
+    let keys = |ids: &str| BTreeMap::from([(CLUSTER_PROPERTY.to_string(), ids.to_string())]);
+
+    // One key, qty (field 3): every appended file holds qty 0..99, so all
+    // four overlap.
+    let name = format!("cluster_keys_{}", uuid::Uuid::now_v7().simple());
+    let ident = fresh_table(writer.as_ref(), &name, FormatVersion::V3).await;
+    let table = format!("{WRITE_NS}.{name}");
+    for k in 0..4 {
+        append(&c, &table, k * 100..(k + 1) * 100).await;
+    }
+    // Without keys, four small files are below the binpack minimum.
+    assert!(
+        rewrite_data_files(&c, &table, &binpack)
+            .await
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    set_properties(&c, &table, &keys("3")).await.unwrap();
+    let h = collect_health(&c, &table, &HealthOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(h.cluster_by, vec!["qty".to_string()]);
+    assert_eq!(
+        (h.clustering_overlapping_files, h.clustering_max_depth),
+        (4, 4)
+    );
+    assert_eq!(h.clustering_average_depth, 4.0);
+    assert!(h.clustering_exact);
+
+    let before = rows(&c.load(&ident).await.unwrap()).await;
+    let r = rewrite_data_files(&c, &table, &binpack).await.unwrap();
+    assert_eq!(
+        (r.files_rewritten, r.cluster_by.clone()),
+        (4, vec!["qty".to_string()]),
+        "{r:?}"
+    );
+    let after = c.load(&ident).await.unwrap();
+    assert_eq!(rows(&after).await, before, "rows or lineage changed");
+    for p in paths(&after).await {
+        assert!(run_of(&p).is_some(), "{p} is not named after its run");
+    }
+    for f in files_in_order(&after).await {
+        assert!(f.windows(2).all(|w| w[0].0 <= w[1].0), "not qty ascending");
+    }
+    let h = collect_health(&c, &table, &HealthOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (h.clustering_overlapping_files, h.clustering_max_depth),
+        (0, 1)
+    );
+    let runs = store.maintenance_runs(&table).await.unwrap();
+    assert_eq!(runs[0].stats["cluster_by"], serde_json::json!(["qty"]));
+
+    // Clustered: nothing more to do.
+    let r = rewrite_data_files(&c, &table, &binpack).await.unwrap();
+    assert!(r.groups.is_empty(), "{r:?}");
+
+    // A new write overlaps the clustered rows: it and what it overlaps are
+    // rewritten, in one new run.
+    append(&c, &table, 400..500).await;
+    let r = rewrite_data_files(&c, &table, &binpack).await.unwrap();
+    assert!(r.files_rewritten >= 2, "{r:?}");
+    let after = c.load(&ident).await.unwrap();
+    let runs: std::collections::BTreeSet<String> = paths(&after)
+        .await
+        .iter()
+        .filter_map(|p| run_of(p).map(str::to_string))
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(rows(&after).await.len(), 500);
+
+    // Two keys, region and qty: written along a Hilbert curve; every file
+    // overlaps on both, so all are rewritten, and the rows stay.
+    let name = format!("cluster_hilbert_{}", uuid::Uuid::now_v7().simple());
+    let ident = fresh_table(writer.as_ref(), &name, FormatVersion::V3).await;
+    let table = format!("{WRITE_NS}.{name}");
+    for k in 0..3 {
+        append(&c, &table, k * 100..(k + 1) * 100).await;
+    }
+    set_properties(&c, &table, &keys("2,3")).await.unwrap();
+    let before = rows(&c.load(&ident).await.unwrap()).await;
+    let r = rewrite_data_files(&c, &table, &binpack).await.unwrap();
+    assert_eq!(r.files_rewritten, 3, "{r:?}");
+    assert_eq!(r.cluster_by, vec!["region".to_string(), "qty".to_string()]);
+    let after = c.load(&ident).await.unwrap();
+    assert_eq!(rows(&after).await, before, "rows or lineage changed");
+    assert!(paths(&after).await.iter().all(|p| p.contains(RUN_PREFIX)));
+    // Along the curve, rows of one region stay together in runs rather
+    // than alternating row by row as they were written.
+    let changes = |order: &[(i32, i64)], region: &dyn Fn(i64) -> i64| {
+        order
+            .windows(2)
+            .filter(|w| region(w[0].1) != region(w[1].1))
+            .count()
+    };
+    let written: Vec<(i32, i64)> = files_in_order(&after).await.concat();
+    assert!(
+        changes(&written, &|id| id % 4) < written.len() / 4,
+        "regions alternate: {}",
+        changes(&written, &|id| id % 4)
+    );
+
+    // No keys any more: health reports none, and binpack is plain again.
+    remove_properties(&c, &table, &[CLUSTER_PROPERTY.to_string()])
+        .await
+        .unwrap();
+    let h = collect_health(&c, &table, &HealthOptions::default())
+        .await
+        .unwrap();
+    assert!(h.cluster_by.is_empty());
+    let _ = ident;
 }

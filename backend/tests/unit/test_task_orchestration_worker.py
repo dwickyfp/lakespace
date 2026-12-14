@@ -24,7 +24,6 @@ import pytest
 from app.modules.task_orchestration.credentials import (
     CredentialUnavailable,
     OwnerCredentialProvider,
-    StaticCredentialProvider,
 )
 from app.modules.task_orchestration.dag import GraphState, NodeState
 from app.modules.task_orchestration.execution import (
@@ -149,7 +148,7 @@ class FakeRepository:
             "attempt": attempt,
             "state": "pending",
             "delegated": True,
-            "starrocks_query_id": None,
+            "engine_query_id": None,
             "error_message": None,
         }
         self.task_runs[rid] = row
@@ -163,7 +162,7 @@ class FakeRepository:
             return False
         row["state"] = to_state
         if query_id is not None:
-            row["starrocks_query_id"] = query_id
+            row["engine_query_id"] = query_id
         if error_message is not None:
             row["error_message"] = error_message
         return True
@@ -197,7 +196,7 @@ class FakeRepository:
         if row["state"] != "running" or row.get("lease_generation", 0) != generation:
             return False
         row["state"] = to_state
-        for key, value in [("starrocks_query_id", query_id),
+        for key, value in [("engine_query_id", query_id),
                            ("error_message", error_message), ("output", output)]:
             if value is not None:
                 row[key] = value
@@ -264,7 +263,7 @@ class RecordingExecutor(DelegateExecutor):
         when_error_for: set[str] | None = None,
         delay: float = 0.0,
     ) -> None:
-        super().__init__(StaticCredentialProvider({}))
+        super().__init__(_DenyProvider())
         self.submissions: list[tuple[TaskSpec, str]] = []
         self.fail_for = fail_for or set()
         self.when_false_for = when_false_for or set()
@@ -514,7 +513,7 @@ class TestDelegateFirst:
 
 
 def executor_none(row: dict[str, Any]) -> bool:
-    return row.get("starrocks_query_id") is None
+    return row.get("engine_query_id") is None
 
 
 class _DenyProvider(OwnerCredentialProvider):
@@ -703,7 +702,7 @@ class TestFinalizeOwnership:
         )
 
         assert repo.task_runs[row["id"]]["state"] == "abandoned"
-        assert repo.task_runs[row["id"]].get("starrocks_query_id") is None
+        assert repo.task_runs[row["id"]].get("engine_query_id") is None
         assert audit == [], "no NODE_* audit may be written for a row we lost"
 
 
@@ -730,9 +729,3 @@ class TestCredentialInvisible:
         serialized = str(job).lower()
         for bad in ("password", "secret", "token"):
             assert bad not in serialized
-
-    async def test_static_provider_never_leaks_the_password_in_its_error(self):
-        provider = StaticCredentialProvider({})
-        with pytest.raises(CredentialUnavailable) as exc:
-            await provider.password_for("nobody")
-        assert "nobody" in str(exc.value)

@@ -27,11 +27,11 @@ from app.modules.catalog import credential_broker
 from app.modules.catalog.postgres_binding import gateway_binding
 from app.modules.catalog.sources import parse_endpoint
 from app.modules.pipes.gateway import GatewayPipeError
-from app.modules.pipes.migration import _gateway
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.gateway import GatewayClient
 from app.sql_frontend.engine.lakespace import LakeSpaceEngine
 
+from .gateway_caller import gateway_as
 from .test_lakespace_dataset_inspection import catalog_config
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 from .test_metadata_bootstrap import environment  # noqa: F401
@@ -64,7 +64,7 @@ async def test_linked_postgres_read_and_credential_refusals(catalogs, tmp_path, 
     monkeypatch.setattr(settings, "LAKESPACE_TENANT", "tenant")
     table = f"{linked}.public.orders"
     actor = SecurityContext("alice", "ADMIN", session_id="linked-reader")
-    run = _gateway(actor)
+    run = gateway_as(actor)
     async with AsyncExitStack() as cleanup:
         await env.admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(source)))
         await env.admin.execute(
@@ -143,9 +143,7 @@ async def test_linked_postgres_read_and_credential_refusals(catalogs, tmp_path, 
             ],
         }
         address = cleanup.enter_context(running_gateway(config, tmp_path, tmp_path / "audit.log"))
-        engine = LakeSpaceEngine(
-            GatewayClient("grpc://" + address), KEY
-        )
+        engine = LakeSpaceEngine(GatewayClient("grpc://" + address), KEY)
         monkeypatch.setattr(selection, "_ENGINE", engine)
         await run(
             f"CREATE CONNECTION {name} TYPE = POSTGRES ENDPOINT = '{endpoint}' SECRET = "
@@ -180,7 +178,7 @@ async def test_linked_postgres_read_and_credential_refusals(catalogs, tmp_path, 
         previous = await vends()
         assert previous and all(r["status"] == "SUCCESS" for r in previous)
         with pytest.raises(GatewayPipeError):
-            await _gateway(SecurityContext("bo", "READER", session_id="missing-usage"))(select)
+            await gateway_as(SecurityContext("bo", "READER", session_id="missing-usage"))(select)
         assert await vends() == previous
         with pytest.raises(GatewayPipeError, match="read-only"):
             await run(f"DELETE FROM {table}")

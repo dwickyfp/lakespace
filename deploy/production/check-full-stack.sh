@@ -4,6 +4,8 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 here=$(cd "$(dirname "$0")" && pwd)
+# compose.yaml (single node) or compose.multi-node.yaml.
+file=${1:-compose.yaml}
 work=$(mktemp -d)
 compose() { docker compose -p "full-stack-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" -f "$work/compose.yaml" "$@"; }
 cleanup() {
@@ -36,7 +38,7 @@ sed -e 's/:__REQUIRED__/:ci/g' \
     -e 's/WORKER_IMPERSONATION_USER: __REQUIRED__/WORKER_IMPERSONATION_USER: compose_check/' \
     -e 's/WORKER_IMPERSONATION_ROLE: __REQUIRED__/WORKER_IMPERSONATION_ROLE: checker/' \
     -e 's/{"users": \[\], "roles": \[\]}/{"users":[{"name":"compose_check"}],"roles":[]}/' \
-    "$here/compose.yaml" > "$work/compose.yaml"
+    "$here/$file" > "$work/compose.yaml"
 sudo sh "$here/init-secrets.sh" "$work"
 sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
   -subj /CN=localhost -addext subjectAltName=DNS:localhost \
@@ -97,3 +99,15 @@ with client.open_session(sign_assertion(key, principal="compose_check", role="ch
     else:
         raise AssertionError("empty registry unexpectedly returned a model response")
 PY
+if [[ $file == compose.multi-node.yaml ]]; then
+  # The distributed engine came up with the stack and stays up: the
+  # scheduler and both executors run (an executor that cannot reach the
+  # scheduler or load its configuration exits), and the gateway's
+  # configuration names the scheduler.
+  sleep 30
+  running=$(compose ps --status running --format '{{.Service}}' | sort | uniq -c)
+  grep -Eq '^ *1 lakespace-worker-scheduler$' <<<"$running" || { echo "the scheduler is not running" >&2; exit 1; }
+  grep -Eq '^ *2 lakespace-executor$' <<<"$running" || { echo "two executors are not running" >&2; exit 1; }
+  compose exec -T lakespace-gateway sh -ec \
+    'grep -q "\"scheduler\": *\"lakespace-worker-scheduler:50050\"" /lakespace-engine/gateway.json'
+fi

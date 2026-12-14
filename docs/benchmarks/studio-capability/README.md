@@ -77,8 +77,8 @@ by the user with Sales Analyst's model, bindings and tools plus those MCP
 tools and the skill; the user's role is granted and verified. Its ids are kept
 in `<out>/fixtures.json`; `teardown` deletes the agent, skill and connector.
 Without the fixture, `agent: "fixture"` units are skipped. `monitor` writes
-`docker_stats.log` and holds new turns (a `PAUSE` file) while the StarRocks FE
-or BE is above 85% of its memory limit.
+`docker_stats.log` and holds new turns (a `PAUSE` file) while the gateway
+container (`lakespace-gateway`) is above 85% of its memory limit.
 
 The runner is resumable (finished units are skipped; an interrupted session
 continues in its own thread), paces turn starts (`--pause`), runs at most two

@@ -52,6 +52,9 @@ def test_credential_shape_detector_accepts_placeholders_rejects_values():
     assert contains_credential_shape("'aws.s3.access_key'='AKIAIOSFODNN7EXAMPLE'")
     assert contains_credential_shape('aws.s3.secret_key="s3cr3t-value"')
     assert contains_credential_shape("gcp.gcs.service_account_private_key='abc123'")
+    # An account setting named like a password is not a credential.
+    assert not contains_credential_shape("ALTER USER bob SET MUST_CHANGE_PASSWORD = TRUE")
+    assert contains_credential_shape("password = 'hunter2'")
 
 
 def test_provider_request_from_the_loop_carries_no_credential_shape():
@@ -194,7 +197,7 @@ def test_accountadmin_grants_are_distinct_from_protected_operations():
     assert "Adding a policy store grant to ACCOUNTADMIN" in playbook
     assert "allowed." in playbook
     assert "Do not create or suggest" in playbook
-    assert "Native StarRocks grants do not satisfy Verify Access gaps" in primer
+    assert "Only policy store grants satisfy Verify Access gaps" in primer
 
 
 def test_seed_prompt_bounds_the_assistant_to_lakespace_scope():
@@ -267,8 +270,9 @@ def test_native_ml_skill_is_packaged_and_covers_the_runtime_contract():
         "anomaly_detection",
         "clustering",
         "ml_execute",
-        "ML_PREDICT",
-        "ML_FORECAST",
+        "CREATE MODEL",
+        "TABLE(PREDICT(",
+        "TABLE(FORECAST(",
         "persist=false",
         "persist=true",
     ):

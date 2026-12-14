@@ -38,7 +38,7 @@ the affected sections are §3.1 (provider wiring) and §8 (observability) only.
 
 - SQL Q&A — the assistant can read the attached schema context and answer.
 - Dialect-aware authoring — the assistant proposes SQL that respects Nova's
-  surface (`@stage`, `AI_*`, `ML_PREDICT`; no invented StarRocks syntax).
+  surface (`@stage`, `AI_*`, `ML_PREDICT`; no invented engine syntax).
 - **One** read-only tool, `query_execute`, with per-call consent and an
   in-memory, conversation-scoped, read-only "always allow".
 - Skills — `docs/sql_docs/` retrieved as context (Stage E; blocked on NOVA-59).
@@ -52,7 +52,6 @@ can assert it):
 - [ ] Not in v1: persistent "always allow" across restarts/devices.
 - [ ] Not in v1: browser / file / clipboard tools.
 - [ ] Not in v1: `CREATE TABLE`-by-prompt, dbt, notebook.
-- [ ] Not in v1: `StarRocks/mcp-server-starrocks` as the tool path.
 - [ ] Not in v1: query timeout / cancellation in shared `QueryService`.
 - [ ] Not in v1: `react-markdown` (plain text + code blocks suffice).
 - [ ] Not in v1: LLM trace storage (E6a).
@@ -170,7 +169,7 @@ by a test in Stage C, not by convention.
 
 **Never** in a thread, event, provider request, or log:
 
-- `encrypted_password`, the decrypted StarRocks password, or a session token.
+- `encrypted_password`, the decrypted session password, or a session token.
 - `PreparedSQL.engine_sql` (the post-injection statement that carries FILES()
   credentials).
 - LLM provider API keys. `AIService.get_provider_api_key`
@@ -268,8 +267,8 @@ results = await query_service.execute_statements(
   `backend/app/modules/query/service.py` (`QueryService.execute_statements`,
   line 497 at `44252d4` — the line is a hint; the symbol is the contract). It
   must **never** import `asyncmy` or `db.user_conn`, and never open a socket.
-- It runs on the **requesting user's** connection, so StarRocks RBAC is the
-  authorization source of truth (delegate-first, the NOVA-23 D9.4 pattern).
+- It runs on the **requesting user's** connection, so the engine's authorization is the
+  source of truth (delegate-first, the NOVA-23 D9.4 pattern).
   There is no service-identity fallback.
 - It calls the in-process service, not `POST /api/v1/query/execute` over the
   network — one less auth boundary, and the same pipeline either way.
@@ -419,7 +418,7 @@ Rules:
   budget is a wrapper, not a query cancel. A hung query still holds the user's
   connection until the engine returns.
 - **No cancellation handle**; a client abort stops the stream but cannot cancel
-  the in-flight StarRocks query.
+  the in-flight engine query.
 - These are explicitly out of v1 (roadmap §5) and become their own scoped change
   to `QueryService` if a conversation tool genuinely needs them.
 

@@ -27,7 +27,6 @@ from app.modules.access_control.security_context import SecurityContext
 from app.modules.catalog.gateway_objects import GOVERNED, ObjectName
 from app.modules.catalog.governance import MetadataNotFound, governance_service
 from app.modules.catalog.metadata_schemas import AnnotationWrite, TagWrite
-from app.modules.pipes import migration as m
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.gateway import GatewayClient
 from app.sql_frontend.engine.lakespace import LakeSpaceEngine
@@ -35,6 +34,7 @@ from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import ADMIN, store  # noqa: F401
 
 from . import policy_store_seed as seed
+from .gateway_caller import admin_actor, gateway_as
 from .test_lakespace_dataset_inspection import catalog_config
 from .test_lakespace_gateway_e2e import KEY, running_gateway
 
@@ -91,7 +91,7 @@ async def test_a_table_made_with_sql_is_tagged_and_commented(
         engine = LakeSpaceEngine(GatewayClient("grpc://" + address, timeout_seconds=30), KEY)
         cleanup.callback(engine._client.close)
         monkeypatch.setattr(selection, "_ENGINE", engine)  # what current_engine() returns
-        run = m._gateway(m._actor(ADMIN.principal))
+        run = gateway_as(admin_actor(ADMIN.principal))
         await seed.own_schema(run, schema)
         await run(f"CREATE TABLE {table} (id BIGINT NOT NULL, email VARCHAR)")
         cleanup.push_async_callback(run, f"DROP TABLE {table}")

@@ -2,8 +2,7 @@
 
 LakeSpace's PostgreSQL user store checks passwords and holds role
 assignments (ADR-003 D3, ``auth/user_store.py``), and the gateway confirms
-each identity by assertion before a session is used. Nothing here connects
-to StarRocks.
+each identity by assertion before a session is used.
 """
 
 import logging
@@ -12,7 +11,7 @@ from contextlib import suppress
 from app.common import legacy_principals
 from app.common.audit import write_audit_log
 from app.common.setup_state import is_setup_complete, mark_setup_complete
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.metadata_db import (
     MetadataOutcomeUnknown,
     MetadataPermissionDenied,
@@ -186,7 +185,7 @@ class AuthService:
             raise InvalidCredentialsError(
                 "The data engine did not accept this role for this user"
             ) from None
-        except StarRocksError:
+        except EngineQueryError:
             logger.warning("Sign-in check failed: engine unavailable")
             raise SignInUnavailableError() from None
 

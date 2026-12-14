@@ -1,18 +1,13 @@
 # ADR-002: LakeSpace SQL dialect
 
 - Status: accepted. The owner accepted all nine recommendations (Q1 to Q9) on
-  2026-11-30. The dialect is a design target: no parser in the product path
-  implements it, and nothing in this ADR changes product behavior.
-- Amended by [ADR-003](ADR-003-access-protocol-platform.md) (2026-11-30): Ranger is
-  replaced by the LakeSpace policy engine. Q5 keeps its policy form (a `CASE` on
-  `CURRENT_ROLE()`), but policies are evaluated by the LakeSpace policy engine in
-  the planner, not compiled to Ranger. Wherever this ADR says "compiled to
-  Ranger", read "enforced by the LakeSpace policy engine".
-- Amended 2026-12-07 (owner decision): Ranger and StarRocks are removed. The
-  gateway governs from the PostgreSQL policy store
+  2026-11-30. The engine's SQL frontend, `engine/crates/lakespace-sql`,
+  implements the dialect.
+- Amended by [ADR-003](ADR-003-access-protocol-platform.md) (2026-11-30): the
+  LakeSpace policy engine evaluates row access and masking policies in the
+  planner. The gateway governs from the PostgreSQL policy store
   ([POLICY_STORE.md](POLICY_STORE.md)): `GRANT`, `REVOKE` and the row access
-  and masking policy statements are recorded there, and wherever this ADR
-  says "Ranger", read "the policy store and the LakeSpace policy engine".
+  and masking policy statements are recorded there.
 - Amended 2026-12-01 (M4-009): table maintenance (`ALTER TABLE ... OPTIMIZE`,
   `EXPIRE SNAPSHOTS`, `REMOVE ORPHAN FILES`, `REWRITE MANIFESTS`, `DRY RUN`)
   and `SHOW TABLE HEALTH` move from v1.x to v1. The owner lists `ALTER TABLE
@@ -34,7 +29,7 @@
 LakeSpace membangun dialek SQL sendiri untuk engine Rust (DataFusion/Ballista,
 sqlparser-rs) dengan tabel Iceberg v3. Dialek ini **terinspirasi** Snowflake
 SQL (pola statement yang rapi dan seragam), tetapi **tidak mengklaim
-kompatibel** dan tidak punya jalur migrasi dari dialek StarRocks yang lama.
+kompatibel**.
 
 Keputusan owner (2026-11-30), semuanya sesuai rekomendasi:
 
@@ -44,7 +39,7 @@ Keputusan owner (2026-11-30), semuanya sesuai rekomendasi:
 | Q2 | **Terinspirasi** Snowflake, **tanpa klaim kompatibilitas**. |
 | Q3 | **Satu ejaan** per tipe dan fungsi. Sinonim = error dengan hint ejaan yang benar. |
 | Q4 | Transaksi **ketat**: DDL di dalam transaksi = error, statement gagal meng-abort transaksi, satu tabel target. |
-| Q5 | Row access dan masking policy = `CASE` atas `CURRENT_ROLE()`, dikompilasi ke Ranger. Bentuk lain ditolak. |
+| Q5 | Row access dan masking policy = `CASE` atas `CURRENT_ROLE()`, ditegakkan oleh policy engine LakeSpace. Bentuk lain ditolak. |
 | Q6 | Tag dan tag-based masking di **fase 2**. |
 | Q7 | Schema default **`public`**. |
 | Q8 | Maintenance memakai `ALTER TABLE t OPTIMIZE` / `EXPIRE SNAPSHOTS`. |
@@ -83,12 +78,10 @@ disalin atau diterjemahkan; sumber hanya dirujuk lewat tautan.
 ## Context
 
 [ADR-001](ADR-001-engine-strategy.md) decided that LakeSpace owns its engine (Q1),
-that the engine and the SQL layer are Rust (Q12), that a Rust SQL frontend
-replaces the Python `sql_frontend` at cutover (Q13), that LakeSpace builds its own
-dialect modelled on Snowflake SQL (Q4), and that managed tables use Iceberg
-format v3 (Q14). It left the syntax and semantics to a separate proposal.
-Saved SQL in today's StarRocks dialect needs no migration path (ADR-001
-consequence 7).
+that the engine and the SQL layer are Rust (Q12), that the SQL frontend lives
+inside the engine (Q13), that LakeSpace builds its own dialect modelled on
+Snowflake SQL (Q4), and that managed tables use Iceberg format v3 (Q14). It
+left the syntax and semantics to a separate proposal.
 
 The research for that proposal found:
 
@@ -105,8 +98,8 @@ The research for that proposal found:
   0.64.0 (98 on 0.62.0, the version DataFusion 55 pins). Five parsed
   statements lose their meaning, and DataFusion 55.3 drops five clauses
   without an error ([evidence](sql-dialect-evidence/README.md)).
-- Row access and masking policies can compile to Ranger row filters and data
-  masks only if their body is restricted to a per-role decision.
+- Row access and masking policies can be stored and ranked per role only if
+  their body is restricted to a per-role decision.
 - The reference vendor's site terms protect its name and forbid derivative
   works of its site materials, so LakeSpace must not claim compatibility or reuse
   its documentation text.
@@ -120,27 +113,26 @@ The owner accepted every recommendation on 2026-11-30:
 | Q1 | Case folding of unquoted identifiers | **Fold to lowercase.** Quoted identifiers are exact and case-sensitive. | Matches NOVA-SQL-002 §2, DataFusion's default identifier normalization (no extra code) and Iceberg catalogs, which store lowercase names. Uppercase folding would need LakeSpace's own folding in the binder and still conflict with Iceberg catalogs. |
 | Q2 | Relation to the reference dialect | **Inspired by it, with no claim of compatibility.** LakeSpace deviates on purpose where the reference is inconsistent. | A compatible subset or a clone would inherit the inconsistencies listed above and carry trademark and documentation risk. LakeSpace's users get a cleaner language; no migration promise is made. |
 | Q3 | Spelling of types and functions | **One spelling for each type, function and keyword. A synonym is an error with a hint naming the canonical spelling** (`LAKESPACE_SYNONYM_NOT_ALLOWED`). | One spelling makes queries, documentation, autocomplete and AI-generated SQL consistent. The hint keeps the cost of a habit from another dialect to one edit. |
-| Q4 | Transaction rules | **Strict:** DDL inside a transaction is an error, a failed statement aborts the transaction, and a transaction writes one target table. | No implicit commit and no partial commit. Multi-table atomic commit is not in the initial engine scope (Master spec §3.3) and must not be faked. |
-| Q5 | Form of SQL policies | **Row access and masking policies are a `CASE` on `CURRENT_ROLE()`, compiled to Ranger. Any other body is rejected.** | Ranger stays the only policy store and decision point (root contract). A per-role `CASE` decomposes exactly into Ranger row-filter and data-mask items; a free-form body would need a LakeSpace policy evaluator, which ADR-001 Q7 has not approved. |
-| Q6 | Tags and tag-based masking | **Phase 2.** The syntax is reserved and rejected until then. | Needs the Ranger tag service and tag synchronization, which are new components. |
+| Q4 | Transaction rules | **Strict:** DDL inside a transaction is an error, a failed statement aborts the transaction, and a transaction writes one target table. | No implicit commit and no partial commit. Multi-table atomic commit is not in the initial engine scope and must not be faked. |
+| Q5 | Form of SQL policies | **Row access and masking policies are a `CASE` on `CURRENT_ROLE()`, enforced by the LakeSpace policy engine. Any other body is rejected.** | The policy store stays the only policy store and decision point (root contract). A per-role `CASE` decomposes exactly into per-role row filters and column masks; a free-form body would need a general policy evaluator. |
+| Q6 | Tags and tag-based masking | **Phase 2.** The syntax is reserved and rejected until then. | Needs a tag service and tag synchronization, which are new components. |
 | Q7 | Default schema | **`public`.** | `default` is a reserved SQL keyword and must be quoted in many positions. |
-| Q8 | Maintenance statements | **`ALTER TABLE t OPTIMIZE` and `ALTER TABLE t EXPIRE SNAPSHOTS`.** | Follows the one-statement-shape principle (P1) instead of adding top-level verbs. The illustrative `OPTIMIZE TABLE` in the Master spec §3.4 is replaced. |
+| Q8 | Maintenance statements | **`ALTER TABLE t OPTIMIZE` and `ALTER TABLE t EXPIRE SNAPSHOTS`.** | Follows the one-statement-shape principle (P1) instead of adding top-level verbs. |
 | Q9 | Legal review | **Required before any public material** about the dialect: its name, documentation, marketing and the degree of grammar similarity. | The research is not legal advice. |
 
 Consequences:
 
 1. The grammar in [grammar/](grammar/README.md) is the normative target for
-   the Rust SQL frontend. Where it conflicts with the draft NOVA-SQL-002 or the
-   Master spec examples, this ADR wins. NOVA-SQL-002 §3 (types) is replaced by
+   the Rust SQL frontend. Where it conflicts with the draft NOVA-SQL-002, this
+   ADR wins. NOVA-SQL-002 §3 (types) is replaced by
    §3 below for Iceberg v3, including `VARIANT` in place of the spec's `JSON`
    type.
-2. There is no backward compatibility with today's StarRocks dialect: no shim,
-   no rewrite, no compatibility report and no conversion tool. NOVA-SQL-002
-   §4 `compatibility.json` and gate LANG-006's migration corpus are dropped;
+2. There is no compatibility layer for another dialect: no shim, no rewrite,
+   no compatibility report and no conversion tool. NOVA-SQL-002 §4
+   `compatibility.json` and gate LANG-006's migration corpus are dropped;
    LANG-006 keeps only error and metadata conformance.
-3. Today's StarRocks dialect stays the only product dialect, and
-   `backend/app/sql_frontend/` stays its owner, until ADR-001's replacement is
-   approved and cut over. This ADR adds no second parser to the product path.
+3. The engine's SQL frontend is the only parser in the product path; the app
+   has no SQL grammar.
 4. Product documentation for the dialect is written independently from the
    grammar and LakeSpace's own behavior, and published only after the Q9 review.
 5. A feature is advertised (`/docs`, Studio autocomplete, the assistant's
@@ -161,7 +153,7 @@ Consequences:
 | P8 | Statement meaning never depends on a session parameter. Sessions set only role, database, schema, time zone, query tag, timeout and display formats. | The reference has parameters that change type mapping, identifier matching and determinism checks. |
 | P9 | Unquoted identifiers fold to lowercase (Q1). | The reference folds to uppercase. |
 | P10 | Everything is discoverable with SQL: `SHOW <kinds>` returns the `information_schema` view with the same snake_case columns, and nothing is truncated silently. | The reference's `SHOW` columns and identifiers use different cases, and output has a fixed row cap. |
-| P11 | One active role; governance compiles to Ranger. | No secondary roles. |
+| P11 | One active role; the policy engine enforces governance. | No secondary roles. |
 | P12 | Iceberg-native: `CREATE TABLE` creates a managed Iceberg v3 table; time travel is snapshot-based. | The reference has a separate Iceberg table kind. |
 | P13 | Errors are actionable: stable code, SQLSTATE, line and column, and a hint. | — |
 
@@ -478,7 +470,8 @@ Rejected type spellings (`LAKESPACE_SYNONYM_NOT_ALLOWED`, hint in the last colum
 
 Registry rules (they extend NOVA-SQL-002 §4):
 
-1. One name per function, no aliases. Names are `UPPER_SNAKE` in
+1. One canonical name per function, plus Snowflake-compatible spellings
+   (decision of 14 December 2026, below). Names are `UPPER_SNAKE` in
    documentation and match case-insensitively like other identifiers.
 2. Families share a prefix and argument order: `TRY_*`, `DATE_*`, `ARRAY_*`,
    `OBJECT_*`, `VARIANT_*`, `MASK_*`, `AI_*`. The subject comes first
@@ -489,8 +482,8 @@ Registry rules (they extend NOVA-SQL-002 §4):
 4. Each overload records its signature, result type, NULL behavior,
    volatility (`IMMUTABLE`, `STABLE`, `VOLATILE`), required privilege and
    whether it may be pushed down. An ambiguous overload is an error.
-5. A rejected synonym returns `LAKESPACE_SYNONYM_NOT_ALLOWED` with the canonical
-   call in the hint (`use COALESCE(a, b) instead of NVL(a, b)`).
+5. A spelling from another dialect returns `LAKESPACE_SYNONYM_NOT_ALLOWED` with
+   the canonical call in the hint (`use LOWER(s) instead of LCASE(s)`).
 6. The policy function allowlist (for policy branches) is the subset marked
    ✓ below that is deterministic and reads no context other than its
    arguments.
@@ -500,58 +493,126 @@ same rules and are listed in their own ADR.
 
 | Group | Canonical name | Policy | Rejected spellings (hint → canonical) |
 |---|---|---|---|
-| Conditional | `COALESCE` | ✓ | `NVL`, `IFNULL`, `ISNULL`, `ZEROIFNULL` (→ `COALESCE(x, 0)`) |
-| | `IFF(cond, a, b)` | ✓ | `IF`, `NVL2` |
-| | `NULLIF` | ✓ | `NULLIFZERO` (→ `NULLIF(x, 0)`) |
-| | `CASE ... END` | ✓ | `DECODE` |
+| Conditional | `COALESCE` | ✓ | `ISNULL` |
+| | `IFF(cond, a, b)` | ✓ | `IF` |
+| | `NULLIF` | ✓ | — |
+| | `CASE ... END` | ✓ | — |
 | | `GREATEST`, `LEAST` (NULL if any argument is NULL) | ✓ | — |
 | | `EQUAL_NULL(a, b)` (also `IS NOT DISTINCT FROM`) | ✓ | `<=>` |
-| String | `LENGTH` | ✓ | `LEN`, `CHAR_LENGTH`, `CHARACTER_LENGTH` |
+| String | `LENGTH` | ✓ | `CHAR_LENGTH`, `CHARACTER_LENGTH` |
 | | `UPPER`, `LOWER`, `INITCAP` | ✓ | `UCASE`, `LCASE` |
-| | `SUBSTRING(s, start [, len])` | ✓ | `SUBSTR`, `MID` |
-| | `CONCAT(a, b, ...)` and operator `\|\|` | ✓ | `CONCAT_WS` (→ `ARRAY_TO_STRING`) |
+| | `SUBSTRING(s, start [, len])` | ✓ | `MID` |
+| | `CONCAT(a, b, ...)` and operator `\|\|` | ✓ | — |
 | | `TRIM`, `LTRIM`, `RTRIM` | ✓ | `BTRIM` |
-| | `POSITION(sub IN s)` | ✓ | `CHARINDEX`, `INSTR`, `STRPOS`, `LOCATE` |
+| | `POSITION(sub IN s)` | ✓ | `INSTR`, `STRPOS`, `LOCATE` |
 | | `REPLACE`, `REVERSE`, `REPEAT`, `LPAD`, `RPAD`, `LEFT`, `RIGHT` | ✓ | `REPLICATE` |
 | | `SPLIT(s, sep)` → `ARRAY(VARCHAR)`, `SPLIT_PART(s, sep, n)` | ✓ | `STRING_SPLIT`, `STRTOK` |
-| | `STARTS_WITH`, `ENDS_WITH`, `CONTAINS` | ✓ | `STARTSWITH`, `ENDSWITH` |
-| | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `RLIKE`, `REGEXP` operator, `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
-| Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `TRUNCATE`, `CEILING`, `POW`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
+| | `STARTS_WITH`, `ENDS_WITH`, `CONTAINS` | ✓ | — |
+| | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
+| | `REGEXP_INSTR`, `REGEXP_SUBSTR_ALL` (Snowflake's arguments) | ✓ | — |
+| | `ASCII`, `UNICODE`, `CHR`, `OCTET_LENGTH`, `BIT_LENGTH`, `SPACE`, `TRANSLATE`, `RTRIMMED_LENGTH`, `INSERT(s, pos, len, t)`, `EDITDISTANCE`, `SOUNDEX`, `SOUNDEX_P123`, `STRTOK_TO_ARRAY`, `PARSE_URL` | ✓ | — |
+| Binary and hash | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `BASE64_DECODE_BINARY`, `HEX_ENCODE`, `HEX_DECODE_STRING`, `HEX_DECODE_BINARY` and the `TRY_` decode forms; `MD5_NUMBER_LOWER64`, `MD5_NUMBER_UPPER64` | ✓ | — |
+| Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `CEILING`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
 | | `RANDOM()` | — (volatile) | `RAND` |
-| | Division by zero helpers are not functions | — | `DIV0`, `DIV0NULL` (→ `IFF(d = 0, 0, n / d)` or `n / NULLIF(d, 0)`) |
-| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP` | — (stable) | `NOW`, `GETDATE`, `SYSDATE`, `SYSTIMESTAMP`, `LOCALTIMESTAMP`, `TODAY` |
+| | `ACOS`, `ACOSH`, `ASIN`, `ASINH`, `ATAN`, `ATAN2(y, x)`, `ATANH`, `COS`, `COSH`, `COT`, `SIN`, `SINH`, `TAN`, `TANH`, `CBRT`, `DEGREES`, `RADIANS`, `PI()`, `SQUARE`, `FACTORIAL`, `WIDTH_BUCKET` | ✓ | — |
+| | `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS`, `REGR_VALX`, `REGR_VALY`, `BOOLAND`, `BOOLOR`, `BOOLXOR`, `BOOLNOT` | ✓ | — |
+| Aggregate (Snowflake) | `CORR`, `COVAR_POP`, `COVAR_SAMP`, `REGR_AVGX`, `REGR_AVGY`, `REGR_COUNT`, `REGR_INTERCEPT`, `REGR_R2`, `REGR_SLOPE`, `REGR_SXX`, `REGR_SXY`, `REGR_SYY`, `MODE`, `SKEW`, `KURTOSIS`, `APPROX_TOP_K`, `ARRAY_UNIQUE_AGG`, `ARRAY_UNION_AGG`, `BITAND_AGG`, `BITOR_AGG`, `BITXOR_AGG`, `BOOLXOR_AGG` | — | — |
+| Array (Snowflake) | `ARRAY_COMPACT`, `ARRAY_CONSTRUCT_COMPACT`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_FLATTEN`, `ARRAY_GENERATE_RANGE`, `ARRAY_INSERT`, `ARRAY_MAX`, `ARRAY_MIN`, `ARRAY_POSITION`, `ARRAY_PREPEND`, `ARRAY_REMOVE`, `ARRAY_REMOVE_AT`, `ARRAY_REPEAT`, `ARRAY_REVERSE`, `ARRAYS_ZIP`, `ARRAYS_TO_OBJECT`, `ARRAY_SUM` | — | — |
+| Vector (Snowflake) | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, `VECTOR_SUM`, `VECTOR_MIN`, `VECTOR_MAX`, `VECTOR_AVG` | — | — |
+| Semi-structured (Snowflake) | `AS_ARRAY`, `AS_OBJECT`, `AS_BINARY`, `AS_BOOLEAN`, `AS_VARCHAR`, `AS_DATE`, `AS_DECIMAL`, `AS_DOUBLE`, `AS_INTEGER`, `AS_TIME`, `AS_TIMESTAMP_NTZ`, `AS_TIMESTAMP_TZ`, `CHECK_JSON`, `GET_IGNORE_CASE`, `OBJECT_PICK`, `STRIP_NULL_VALUE` | — | — |
+| Table (Snowflake) | `SPLIT_TO_TABLE(text, delimiter)`, `STRTOK_SPLIT_TO_TABLE(text [, delimiters])` | — | — |
+| Window (Snowflake) | `CONDITIONAL_CHANGE_EVENT`, `CONDITIONAL_TRUE_EVENT`, `INTERPOLATE_FFILL`, `INTERPOLATE_BFILL`, `INTERPOLATE_LINEAR`, `RATIO_TO_REPORT` | — | — |
+| Bitwise | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` (integers) | ✓ | — |
+| Data generation | `UNIFORM`, `NORMAL`, `ZIPF`, `RANDSTR` (`gen` decides the value) | ✓ | — |
+| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` | — (stable) | `NOW`, `TODAY` |
 | | `DATE_TRUNC(unit, t)` | ✓ | `TRUNC` on a date or timestamp |
-| | `DATE_ADD(unit, n, t)` | ✓ | `DATEADD`, `TIMEADD`, `TIMESTAMPADD`, `ADD_MONTHS` |
-| | `DATE_DIFF(unit, a, b)` | ✓ | `DATEDIFF`, `TIMEDIFF`, `TIMESTAMPDIFF`, `MONTHS_BETWEEN` |
-| | `DATE_PART(unit, t)` | ✓ | `EXTRACT`, `YEAR()`, `MONTH()`, `DAY()`, `HOUR()`, `DAYOFWEEK` and similar |
+| | `DATE_ADD(unit, n, t)` | ✓ | — |
+| | `DATE_DIFF(unit, a, b)` | ✓ | — |
+| | `DATE_PART(unit, t)` | ✓ | — |
+| | `MONTHNAME(t)`, `DAYNAME(t)` | ✓ | — |
+| | `NEXT_DAY(t, day)`, `PREVIOUS_DAY(t, day)` | ✓ | — |
 | | `LAST_DAY(t [, unit])` | ✓ | `EOMONTH` |
-| | `DATE_FROM_PARTS`, `TIMESTAMP_FROM_PARTS` | ✓ | `MAKE_DATE`, `DATEFROMPARTS` |
+| | `DATE_FROM_PARTS`, `TIMESTAMP_FROM_PARTS`, `TIME_FROM_PARTS` | ✓ | `MAKE_DATE`, `DATEFROMPARTS` |
 | | `CONVERT_TIMEZONE(zone, t)` | ✓ | `AT TIME ZONE`, `FROM_UTC_TIMESTAMP` |
-| Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT`, `TO_NUMBER`, `TO_DECIMAL`, `TO_NUMERIC`, `TRY_TO_NUMBER`, `TRY_TO_DECIMAL` |
-| | `TO_VARCHAR(x [, fmt])` | ✓ | `TO_CHAR`, `DATE_FORMAT`, `STRFTIME` |
-| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE`, `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ` |
+| Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT` |
+| | `TO_VARCHAR(x [, fmt])` | ✓ | `DATE_FORMAT`, `STRFTIME` |
+| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ`, `TO_TIME` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE` |
+| | `TO_BOOLEAN`, `TO_DOUBLE`, `TO_UUID`, `TO_BINARY(s [, fmt])` and `TRY_` forms; `TO_VARIANT`, `TO_ARRAY`, `TO_OBJECT` | ✓ | — |
 | Variant and nested | `PARSE_JSON`, `TRY_PARSE_JSON` → `VARIANT`; `TO_JSON` → `VARCHAR` | ✓ | `JSON_PARSE`, `JSON_FORMAT` |
 | | `GET_PATH(v, 'a.b[0]')` and path syntax | ✓ | `GET`, `JSON_EXTRACT`, `JSON_EXTRACT_PATH_TEXT`, `GET_JSON_OBJECT`, `JSON_VALUE`, `JSON_QUERY` |
-| | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `OBJECT_CONSTRUCT_KEEP_NULL`, `{...}` literal |
+| | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `{...}` literal |
 | | `STRUCT_CONSTRUCT(name => v, ...)` → `STRUCT` | ✓ | `ROW`, `NAMED_STRUCT` |
-| | `ARRAY_CONSTRUCT` → `ARRAY(T)`; `ARRAY_SIZE`, `ARRAY_CONTAINS(arr, v)`, `ARRAY_APPEND`, `ARRAY_CONCAT`, `ARRAY_SLICE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_TO_STRING` | ✓ | `[...]` literal, `ARRAY[...]`, `CARDINALITY`, `ARRAY_LENGTH`, `ARRAY_CAT`, `ARRAY_JOIN` |
+| | `ARRAY_CONSTRUCT` → `ARRAY(T)`; `ARRAY_SIZE`, `ARRAY_CONTAINS(arr, v)`, `ARRAY_APPEND`, `ARRAY_CONCAT`, `ARRAY_SLICE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_TO_STRING` | ✓ | `[...]` literal, `ARRAY[...]`, `CARDINALITY`, `ARRAY_LENGTH`, `ARRAY_JOIN` |
 | | `VECTOR_COSINE_SIMILARITY(a, b)`, `VECTOR_L2_DISTANCE(a, b)` over numeric arrays of one length → `DOUBLE` (W5 R1, AI Search ranking) | ✓ | — |
-| | `VARIANT_TYPE`, `IS_ARRAY`, `IS_OBJECT`, `IS_VARIANT_NULL` | ✓ | `TYPEOF`, `IS_NULL_VALUE` |
+| | `VARIANT_TYPE`, `IS_ARRAY`, `IS_OBJECT`, `IS_VARIANT_NULL` | ✓ | — |
 | | `FLATTEN` (table function) | — | `UNNEST`, `EXPLODE` |
 | Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF` | — | `MEAN`, `COUNTIF` |
 | | `ARRAY_AGG`, `OBJECT_AGG`, `LISTAGG(x, sep) [WITHIN GROUP (ORDER BY ...)]` | — | `ARRAYAGG`, `LIST`, `COLLECT_LIST`, `STRING_AGG`, `GROUP_CONCAT` |
-| | `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP` | — | `STDDEV`, `VARIANCE` |
+| | `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP` | — | — |
 | | `MEDIAN`, `PERCENTILE_CONT`, `PERCENTILE_DISC` | — | `PERCENTILE`, `QUANTILE` |
-| | `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE` | — | `APPROX_DISTINCT`, `NDV`, `HLL` |
-| | `ANY_VALUE`, `BOOL_AND`, `BOOL_OR`, `MIN_BY`, `MAX_BY`, `GROUPING` | — | `ARBITRARY`, `BOOLAND_AGG`, `BOOLOR_AGG`, `EVERY`, `ARG_MIN`, `ARG_MAX` |
+| | `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE` | — | `APPROX_DISTINCT`, `NDV` |
+| | `ANY_VALUE`, `BOOL_AND`, `BOOL_OR`, `MIN_BY`, `MAX_BY`, `GROUPING` | — | `ARBITRARY`, `EVERY`, `ARG_MIN`, `ARG_MAX` |
 | Window | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE` | — | — |
 | Hash and mask | `MD5`, `SHA2(x, bits)` | ✓ | `SHA256`, `SHA1` |
-| | `MASK_SHAPE`, `MASK_HASH`, `MASK_YEAR` (Ranger mask semantics) | ✓ | — |
+| | `MASK_SHAPE`, `MASK_HASH`, `MASK_YEAR` | ✓ | — |
 | Context | `CURRENT_ROLE`, `CURRENT_USER`, `CURRENT_DATABASE`, `CURRENT_SCHEMA`, `CURRENT_QUERY_ID` | `CURRENT_ROLE` only in role tests | `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES`, `USER`, `SESSION_USER`, `LAST_QUERY_ID` |
 | Generation | `UUID_RANDOM()` → `UUID` | — (volatile) | `UUID`, `UUID_STRING`, `GEN_RANDOM_UUID`, `NEWID` |
 
 Some canonical names also exist in other dialects. The table is LakeSpace's own
 choice for consistency; it is not a mapping to any vendor.
+
+**Snowflake spellings (decision of 14 December 2026).** Rule 1 accepts
+Snowflake's spellings of canonical functions so Snowflake SQL runs unchanged;
+spellings from other dialects stay refused. A spelling with the canonical
+function's arguments is renamed before parsing, so a statement's canonical
+form (`to_sql`, query history) shows the canonical name. A spelling whose
+arguments or NULL rules differ is a function of its own with Snowflake's
+meaning. Six Snowflake spellings stay refused because their Snowflake meaning
+differs from the function the hint names: `SHA1`, `STRTOK`, `GET`,
+`IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING`.
+`LAST_QUERY_ID` stays refused as well: it returns the previous statement's
+id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
+[snowflake-functions.md](grammar/snowflake-functions.md).
+
+| Spelling | Canonical form | Meaning |
+|---|---|---|
+| `NVL`, `IFNULL` | `COALESCE` | renamed |
+| `LEN` | `LENGTH` | renamed |
+| `CHAR(n)` | `CHR(n)` | renamed |
+| `GROUPING_ID(...)` | `GROUPING(...)` | renamed |
+| `AS_CHAR(v)` | `AS_VARCHAR(v)` | renamed |
+| `AS_NUMBER(v, ...)` | `AS_DECIMAL(v, ...)` | renamed |
+| `AS_REAL(v)` | `AS_DOUBLE(v)` | renamed |
+| `SUBSTR` | `SUBSTRING` | renamed |
+| `STARTSWITH`, `ENDSWITH` | `STARTS_WITH`, `ENDS_WITH` | renamed |
+| `RLIKE`, `REGEXP` (operators and `RLIKE` call) | `REGEXP_LIKE` | renamed |
+| `TRUNCATE` | `TRUNC` | renamed |
+| `POW` | `POWER` | renamed |
+| `GETDATE`, `SYSDATE`, `SYSTIMESTAMP`, `LOCALTIMESTAMP` | `CURRENT_TIMESTAMP` | renamed |
+| `LOCALTIME` | `CURRENT_TIME` | renamed |
+| `TIME(x)` where a value starts (not a type) | `TO_TIME(x)` | renamed |
+| `DATEADD`, `TIMEADD`, `TIMESTAMPADD` | `DATE_ADD` | renamed |
+| `DATEDIFF`, `TIMEDIFF`, `TIMESTAMPDIFF` | `DATE_DIFF` | renamed |
+| `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `WEEKOFYEAR`, `DAY`, `DAYOFMONTH`, `HOUR`, `MINUTE`, `SECOND`, `DAYOFWEEK`, `DAYOFWEEKISO`, `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEK`, `YEAROFWEEKISO` `(t)` | `DATE_PART(unit, t)` | renamed |
+| `EXTRACT(unit FROM t)` | `DATE_PART(unit, t)` | renamed |
+| `TO_CHAR` | `TO_VARCHAR` | renamed |
+| `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ` | `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` | renamed |
+| `ARRAY_CAT` | `ARRAY_CONCAT` | renamed |
+| `TYPEOF`, `IS_NULL_VALUE`, `IS_REAL`, `IS_CHAR`, `IS_DATE_VALUE` | `VARIANT_TYPE`, `IS_VARIANT_NULL`, `IS_DOUBLE`, `IS_VARCHAR`, `IS_DATE` | renamed |
+| `STDDEV`, `VARIANCE` | `STDDEV_SAMP`, `VAR_SAMP` | renamed |
+| `HLL` | `APPROX_COUNT_DISTINCT` | renamed |
+| `BOOLAND_AGG`, `BOOLOR_AGG` | `BOOL_AND`, `BOOL_OR` | renamed |
+| `ZEROIFNULL(x)` | `COALESCE(x, 0)` | own function |
+| `NULLIFZERO(x)` | `NULLIF(x, 0)` | own function |
+| `NVL2(e, a, b)` | `IFF(e IS NOT NULL, a, b)` | own function |
+| `DECODE(e, s1, r1, ... [, default])` | `CASE`; a `NULL` search value matches a `NULL` `e` | own function |
+| `DIV0(n, d)`, `DIV0NULL(n, d)` | `0` when `d` is `0` (`DIV0NULL`: or `NULL`), else `n / d` | own function |
+| `CHARINDEX(sub, s [, start])` | the 1-based position of `sub` from `start`, `0` when absent | own function |
+| `CONCAT_WS(sep, a, ...)` | `NULL` when any argument is `NULL`, else the values joined by `sep` | own function |
+| `ADD_MONTHS(t, n)` | `DATE_ADD(MONTH, n, t)`; a month end stays a month end | own function |
+| `MONTHS_BETWEEN(a, b)` | `DOUBLE`; whole months, or a fraction of a 31-day month | own function |
+| `TO_NUMBER`, `TO_DECIMAL`, `TO_NUMERIC`, `TRY_TO_NUMBER`, `TRY_TO_DECIMAL`, `TRY_TO_NUMERIC` `(x [, p [, s]])` | `CAST` or `TRY_CAST` to `DECIMAL(p, s)`, `(38, 0)` by default | own function |
+| `OBJECT_CONSTRUCT_KEEP_NULL` | `OBJECT_CONSTRUCT` that keeps a `NULL` value as JSON `null` | own function |
 
 ## 5. Errors
 
@@ -584,11 +645,11 @@ Message rules:
   policy matched.
 - A hint names the exact fix: the canonical spelling, the missing keyword, the
   supported alternative or the closest existing name.
-- No internal component names (DataFusion, Ballista, Ranger endpoints, file
+- No internal component names (DataFusion, Ballista, catalog endpoints, file
   paths) in user-facing messages; they go to the trace correlated by
   `query_id`.
 
-Codes. The first group comes from the Master spec §3.7; the second is added
+Codes. The first group comes from the draft engine spec; the second is added
 by this ADR.
 
 | Code | SQLSTATE | Retryable | Raised when |
@@ -853,8 +914,7 @@ of an existing key without `TRUE` as the fourth argument, is
 `LAKESPACE_CONSTRAINT_VIOLATION`. `OBJECT_KEYS` returns `ARRAY(VARCHAR)` in the
 variant's key order, and `NULL` for a variant that is not an object.
 `OBJECT_INSERT` and `OBJECT_DELETE` on such a variant are
-`LAKESPACE_TYPE_MISMATCH`. The masks follow Ranger's semantics, as the pinned
-StarRocks service definition writes them:
+`LAKESPACE_TYPE_MISMATCH`. The masks:
 
 - `MASK_SHAPE` keeps its argument's type. In the value's text, ASCII
   upper-case letters become `X`, lower-case letters `x` and digits `0`;
@@ -862,10 +922,154 @@ StarRocks service definition writes them:
   text the type cannot read is `NULL`. A number masks to zero, and a date to
   `NULL`.
 - `MASK_HASH` is the hex SHA-256 of the value's text: 64 lower-case hex
-  characters. This differs on purpose from StarRocks' Ranger `MASK_HASH`,
-  which returns the upper-case hex of that hex text (128 characters).
+  characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+Semi-structured, array and vector functions from Snowflake
+(`plan/arrays.rs`, `plan/semistructured.rs` and the element-wise aggregates
+in `plan/aggregates.rs`, batch 6 of the Snowflake function backlog).
+- The array functions take typed `ARRAY(T)` values and `VARIANT`s holding
+  arrays, as Snowflake does. A `VARIANT` array is read as an array of
+  `VARIANT` elements that compare as `=` compares variants (`1` equals
+  `1.0`), a JSON `null` element is a `NULL` element, and an array result is
+  a `VARIANT`; a `VARIANT` that is not an array is
+  `LAKESPACE_TYPE_MISMATCH`. Positions are 0-based and a negative one
+  counts from the end. Elements compare `NULL`-safe. `ARRAY_EXCEPT` and
+  `ARRAY_INTERSECTION` are multiset operations in the first array's order.
+  `ARRAY_MAX` and `ARRAY_MIN` return a `VARIANT`, as Snowflake does; among
+  `VARIANT` elements of different kinds they follow `ORDER BY`'s order
+  (booleans, numbers, text, dates and times). `ARRAY_INSERT` before the start of the array is
+  `LAKESPACE_INVALID_PROPERTY`. `ARRAY_GENERATE_RANGE` (step not 0) and
+  `ARRAY_REPEAT` make at most 10,000,000 elements, a deliberate difference
+  from Snowflake that bounds one row's memory: more is
+  `LAKESPACE_INVALID_PROPERTY` ("array_generate_range makes at most
+  10000000 elements", "array_repeat makes at most 10000000 elements"). The
+  vector functions take typed arrays only. They are registered under
+  `lakespace$` names, because DataFusion has functions of the same names with
+  other semantics.
+- `ARRAYS_ZIP` and `ARRAYS_TO_OBJECT` return `VARIANT`s, as Snowflake does;
+  a key given twice to `ARRAYS_TO_OBJECT` is `LAKESPACE_CONSTRAINT_VIOLATION`.
+- The vector functions take arrays of numbers of the same length
+  (`LAKESPACE_INVALID_PROPERTY` otherwise); `VECTOR_NORMALIZE` of a zero
+  vector is `NULL`. `ARRAY_SUM` and `VECTOR_SUM`, `_MIN`, `_MAX` and `_AVG`
+  aggregate element by element; `ARRAY_SUM` skips `NULL` elements, takes any
+  numbers (Snowflake: floats) and is computed in `DOUBLE`; arrays of
+  different lengths in a group are `LAKESPACE_INVALID_PROPERTY`.
+- `AS_<type>(v)` returns the value when the variant holds that type and
+  `NULL` otherwise. `AS_DECIMAL(v [, p [, s]])` takes whole and decimal
+  numbers, rounding to the scale; a value that does not fit is
+  `LAKESPACE_NUMERIC_OUT_OF_RANGE`. `CHECK_JSON` returns `<problem>, pos <n>`
+  with the 1-based character position, as Snowflake does; a closing bracket
+  where a value belongs is `misplaced }` (or `]`), Snowflake's documented
+  wording, and other problems keep the JSON parser's wording.
+  `GET_IGNORE_CASE` matches exactly first, then the first key in key order
+  that matches ignoring case.
+- `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` take positional arguments and
+  plan as `FLATTEN` over `SPLIT` and `STRTOK_TO_ARRAY`: columns `seq`,
+  `index` (from 1) and `value` (`VARCHAR`). `SPLIT` of an empty string is one
+  empty part, and a `NULL` delimiter gives `NULL`, as in Snowflake.
+
+Aggregate and window functions from Snowflake (`plan/aggregates.rs`
+and lowerings, batch 5 of the Snowflake function backlog). LakeSpace's own
+aggregates and window functions travel to executors by name: the plan
+codecs rebuild them.
+- `CORR`, `COVAR_*` and `REGR_*` are DataFusion's, `y` before `x`.
+  `BITAND_AGG`, `BITOR_AGG` and `BITXOR_AGG` round numbers to `BIGINT`
+  first; text is not accepted. `BOOLXOR_AGG` is true when exactly one
+  value is true (numbers: not 0), `NULL` when every value is `NULL`.
+- `MODE` returns the most frequent non-`NULL` value, the smallest of tied
+  values (Snowflake returns any one). `SKEW` and `KURTOSIS` use Snowflake's
+  sample formulas over central moments that merge without cancellation;
+  `NULL` below 3 (4) values or with no spread; both return `DOUBLE`.
+- `APPROX_TOP_K(x [, k [, counters]])` returns a `VARIANT` array of
+  `[value, count]`, most frequent first, ties by value; `k` defaults to 1,
+  `counters` to `10 * k` within 1000 to 100000. Counts are exact while the
+  distinct values fit in twice `counters`; then the rarest are dropped, so
+  the result is an estimate.
+- `ARRAY_UNIQUE_AGG(x)` returns the distinct non-`NULL` values and
+  `ARRAY_UNION_AGG(array)` each value as often as the one array holding it
+  most often; both sorted (Snowflake's order is unspecified), an empty
+  array when there is nothing.
+- `CONDITIONAL_TRUE_EVENT(c)` and `CONDITIONAL_CHANGE_EVENT(x)` need
+  `OVER (... ORDER BY ...)`: a running count of true rows, and a count from
+  0 that rises when `x` differs from the row before (a `NULL` on either side
+  is no change). `INTERPOLATE_FFILL` and `INTERPOLATE_BFILL` fill a `NULL`
+  from the previous (next) value; `INTERPOLATE_LINEAR` interpolates in its
+  single `ORDER BY` key (a number, date or timestamp) and returns `DOUBLE`.
+  None of them takes a window frame. `RATIO_TO_REPORT(x)` is `x` over the
+  partition's sum, `NULL` when the sum is 0; its `ORDER BY` is ignored.
+
+Numeric, bitwise, conditional and data generation functions from
+Snowflake (`plan/numeric.rs` and lowerings, batch 4 of the Snowflake
+function backlog):
+- `BOOLAND`, `BOOLOR`, `BOOLXOR` and `BOOLNOT` take numbers, true when they
+  round to anything but 0 (`BOOLAND(2, 0.3)` is false), with SQL's
+  three-valued logic: `BOOLAND(0, NULL)` is false, `BOOLOR(3, NULL)` true,
+  `BOOLXOR` with a `NULL` is `NULL`.
+- `GREATEST_IGNORE_NULLS` and `LEAST_IGNORE_NULLS` skip `NULL`s and are
+  `NULL` only when every argument is. `REGR_VALX(y, x)` is `x` and
+  `REGR_VALY(y, x)` is `y`, as `DOUBLE`, `NULL` when either is `NULL`.
+- The trigonometric functions, `CBRT`, `DEGREES`, `RADIANS` and `SQUARE`
+  return `DOUBLE`; a value outside a function's domain (`ACOS(2)`) gives
+  NaN. `FACTORIAL` takes an integer from 0 to 33 and returns
+  `DECIMAL(38, 0)`. `WIDTH_BUCKET(x, min, max, n)` is 0 below `min` and
+  `n + 1` at or above `max`; `n` must be positive and the bounds different.
+- The bit functions take integers, round other numbers, and return
+  `BIGINT`. Snowflake's shifts return 128-bit integers; LakeSpace's are
+  64-bit (a left shift of 64 or more is 0, a right shift keeps the sign).
+  `GETBIT` takes positions 0 to 127, a position past 63 reading the sign.
+  `BINARY` arguments and `padside` fail as not supported yet; a negative
+  shift fails.
+- `UNIFORM(min, max, gen)` (an integer when both bounds are, inclusive),
+  `NORMAL(mean, stddev, gen)`, `ZIPF(s, n, gen)` (`n` from 1 to 16777215,
+  `s` positive) and `RANDSTR(length, gen)` (0-9, a-z, A-Z) are a function
+  of `gen`: a constant gives one value on every row, `RANDOM()` a new one.
+  The value for a given `gen` is LakeSpace's own, not Snowflake's.
+
+Conversion functions from Snowflake (`plan/conversion.rs` and casts,
+batch 3 of the Snowflake function backlog):
+- `TO_BOOLEAN` reads text, numbers, booleans and variants: `true`, `t`,
+  `yes`, `y`, `on`, `1` and `false`, `f`, `no`, `n`, `off`, `0` in any case
+  (no blanks around them), and any number but 0 as true; other text and a
+  NaN or infinite float fail. `TRY_TO_BOOLEAN` takes text only and returns
+  `NULL` for other words.
+- `TO_DOUBLE` and `TO_UUID` are casts, `TRY_` forms `TRY_CAST`s. A format
+  argument of `TO_DOUBLE` fails as not supported yet, as for `TO_NUMBER`.
+  `TO_VARIANT` is the cast to `VARIANT`.
+- `TO_BINARY(s [, fmt])` decodes `HEX` (the default; there is no
+  `BINARY_INPUT_FORMAT` parameter), `BASE64` or `UTF-8`; the format is a
+  literal. `TRY_TO_BINARY` returns `NULL` for undecodable text and for an
+  unknown format.
+- `TO_ARRAY` returns an `ARRAY` as it is and wraps any other value in a
+  one-element array; on a `VARIANT` the result is a variant holding an array,
+  and a JSON `null` is `NULL`. `TO_OBJECT` takes a variant holding an object
+  (LakeSpace has no separate `OBJECT` type); a JSON `null` is `NULL`, any
+  other value fails.
+
+String, binary and regular-expression functions from Snowflake
+(`plan/strings.rs`, batch 2 of the Snowflake function backlog) follow
+Snowflake's reference and its examples, which the planner tests run:
+- `CHR(0)` is the NUL character; a negative or invalid code point fails.
+  `OCTET_LENGTH` and `BIT_LENGTH` count a string's UTF-8 bytes.
+- `TRANSLATE` removes source characters without a target and fails when the
+  target alphabet is longer. `INSERT` is `OVERLAY`, `NULL` when any
+  argument is. `EDITDISTANCE` counts characters; its bound is at least 0.
+- Base64 is the standard alphabet with `=` padding, which decoding
+  requires; `alphabet` replaces `+`, `/` and `=`; a line length inserts a
+  line feed. Hex encodes upper case unless `case` is 0. A decoded string
+  must be UTF-8. The `TRY_` forms return `NULL` for input they cannot
+  decode, but still fail on an invalid alphabet.
+- `SOUNDEX` skips everything but ASCII letters; `SOUNDEX_P123` keeps a
+  second letter coded like the first.
+- `REGEXP_INSTR` and `REGEXP_SUBSTR_ALL` take Snowflake's position,
+  occurrence, option, parameters (`c`, `i`, `m`, `e`, `s`) and group, with
+  Rust `regex` syntax (POSIX classes such as `[[:digit:]]` included).
+  Positions count characters. A group the pattern does not have gives
+  `NULL`.
+- `STRTOK_TO_ARRAY` returns `ARRAY(VARCHAR)`, as `SPLIT` does.
+- `PARSE_URL` returns a `VARIANT` object built by its own parser: the host
+  keeps any user info, the path has no leading slash, `port` is text.
 
 Date and time functions (`plan/datetime.rs`) follow these rules:
 
@@ -877,14 +1081,29 @@ Date and time functions (`plan/datetime.rs`) follow these rules:
 - `LAST_DAY` takes `YEAR`, `QUARTER`, `MONTH` (the default) or `WEEK`.
 - `TIMESTAMP_FROM_PARTS` fails on parts out of range instead of carrying
   them over, and truncates nanoseconds to the microseconds a `TIMESTAMP`
-  holds.
+  holds. `TIME_FROM_PARTS(h, m, s [, ns])` carries minutes, seconds and
+  nanoseconds into the next part, as Snowflake does
+  (`TIME_FROM_PARTS(0, 100, 0)` is `01:40:00`), and fails on a time outside
+  one day.
+- `DATE_PART` also takes units no other function takes, with Snowflake's
+  numbering: `DAYOFWEEK` (Sunday is 0), `DAYOFWEEKISO` (Monday is 1, Sunday
+  7), `DAYOFYEAR`, `WEEKISO`, `YEAROFWEEK` and `YEAROFWEEKISO` (the year of
+  the ISO week; `WEEK` is the ISO week too), and `EPOCH_SECOND`,
+  `EPOCH_MILLISECOND`, `EPOCH_MICROSECOND`, `EPOCH_NANOSECOND`: whole units
+  since 1970-01-01 00:00:00 as a `BIGINT`, rounded down.
+- `MONTHNAME` and `DAYNAME` return the three-letter English name (`Mar`,
+  `Tue`). `NEXT_DAY(t, day)` and `PREVIOUS_DAY(t, day)` return the first
+  `DATE` after, or the last before, `t` on `day`, written as its English
+  name or at least its first two letters (`'mo'`).
+- `CURRENT_TIME` is the statement's `CURRENT_TIMESTAMP` as a time of day in
+  the session time zone.
 - `CONVERT_TIMEZONE(zone, t)` returns the wall-clock `TIMESTAMP` in an IANA
   zone. It reads a `TIMESTAMPTZ` as an instant and a `TIMESTAMP` in the
   session time zone (UTC by default). A `TIMESTAMP` that the session zone
   skips or shows twice at a daylight-saving change fails with
   `LAKESPACE_INVALID_CAST`; writing the instant as a `TIMESTAMPTZ` with its offset
   resolves it (NSQL-TYPE-008).
-- With a format, `TO_DATE`, `TO_TIMESTAMP` and `TO_TIMESTAMPTZ` read strftime
+- With a format, `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` and `TO_TIME` read strftime
   fields, as `TO_VARCHAR` writes them. Without one, the call is a cast. The
   `TRY_` forms return `NULL` where the plain forms fail with
   `LAKESPACE_INVALID_CAST`, and the message never contains the text that failed.
@@ -902,8 +1121,7 @@ any argument is `NULL`, and `EQUAL_NULL(a, b)` lowers to
 the columns in scope. Until LANG-002 freezes the decimal rule table, decimal
 result scales are DataFusion 56's.
 
-Policy enforcement (`plan/policy.rs`; owner decision 2026-11-30: a LakeSpace
-policy engine replaces Ranger for the Rust engine). `LakeSpaceSession` takes a
+Policy enforcement (`plan/policy.rs`; owner decision 2026-11-30). `LakeSpaceSession` takes a
 `PolicyProvider`, which the LakeSpace policy engine implements against the LakeSpace
 policy store. For each table a query reads, the provider returns the active
 role's row filter and column masks. The planner wraps each table scan before
@@ -1017,7 +1235,7 @@ across a distributed statement.
 DataFusion's `enable_ident_normalization` stays on, which gives the lowercase
 folding of Q1 without LakeSpace code. Platform statements (DDL, stream, task,
 dynamic table, policy, grant, maintenance) never reach `SqlToRel`; they go to
-the LakeSpace command services listed in the Master spec §3.3 dispatch table.
+the LakeSpace command services.
 
 ### 6.5 Feature registry
 
@@ -1100,8 +1318,8 @@ and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
   Rejected (Q4): both hide outcomes from the user.
 - **Free-form policy bodies with a LakeSpace evaluator.** Rejected (Q5): a
   per-role `CASE` keeps every policy a set of per-role branches the policy
-  store can hold and the policy engine can rank; a free-form evaluator is
-  ADR-001 Q7.
+  store can hold and the policy engine can rank; a free-form evaluator would
+  need its own decision.
 - **Forking `sqlparser`.** Rejected: every measured gap can be handled by
   `LakeSpaceParser` interception or an upstream contribution.
 - **Relying on DataFusion to reject unsupported clauses.** Rejected: measured
@@ -1110,9 +1328,9 @@ and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
 ## Follow-up
 
 - Legal review (Q9) before any public dialect material.
-- Update the Master spec §3.4 examples and NOVA-SQL-002 §3 and §4 to point at
-  this ADR when those drafts are next revised.
-- Design records still needed: Ranger tag service and tag synchronization
+- Update NOVA-SQL-002 §3 and §4 to point at this ADR when that draft is next
+  revised.
+- Design records still needed: tag service and tag synchronization
   (Q6, phase 2), secure view semantics, the decimal arithmetic rule table
   (LANG-002), and the AI function catalog.
 - Re-run the parser corpus on the `sqlparser` version pinned by the DataFusion

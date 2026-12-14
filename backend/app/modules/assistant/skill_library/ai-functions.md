@@ -1,29 +1,29 @@
 ---
 name: ai-functions
 title: Use AI_* functions
-summary: Call LakeSpace's seven AI_* SQL UDFs correctly, including the JSON/schema arguments and configuration caveats.
+summary: Call LakeSpace's seven AI_* SQL functions correctly, including the JSON/schema arguments and configuration caveats.
 triggers: ai_complete, ai_sentiment, ai_classify, ai_summarize, ai_extract, ai_translate, ai_filter, llm, sentiment, summarize, translate, classify text
-source: docs/sql_docs/05-ai-functions.md, docs/sql_docs/11-query-catalog.md
+source: frontend/src/features/docs/content/ai-ml/09-ai-sql-functions.md
 ---
 
 # Skill: ai-functions
 
-Seven `AI_*` functions are StarRocks global UDFs wrapping the engine's
-`ai_query(VARCHAR, JSON)`. They run in the engine and are configured by a
-provider alias. If no alias is set, the UDF returns an error **string** rather
-than failing as "function not found".
+Seven `AI_*` functions run in the LakeSpace engine, which asks LakeSpace to
+answer each batch of rows. They are configured by a provider alias. If no
+alias is set, or its model or provider is turned off, the statement fails
+with that reason.
 
 ## Signatures
 
 | Function | Parameters | Returns |
 |---|---|---|
-| `AI_COMPLETE(prompt STRING)` | freeform prompt | text |
-| `AI_SENTIMENT(txt STRING)` | text | JSON sentiment |
-| `AI_CLASSIFY(txt STRING, categories STRING)` | text + candidate labels | one label |
-| `AI_SUMMARIZE(txt STRING)` | text | 2–3 sentence summary |
-| `AI_EXTRACT(txt STRING, json_schema STRING)` | text + JSON schema | JSON |
-| `AI_TRANSLATE(txt STRING, target_lang STRING)` | text + language | translation |
-| `AI_FILTER(txt STRING, criteria STRING)` | text + criteria | `"true"`/`"false"` |
+| `AI_COMPLETE(prompt VARCHAR)` | freeform prompt | text |
+| `AI_SENTIMENT(txt VARCHAR)` | text | JSON sentiment |
+| `AI_CLASSIFY(txt VARCHAR, categories VARCHAR)` | text + comma-separated labels | one label |
+| `AI_SUMMARIZE(txt VARCHAR)` | text | short summary |
+| `AI_EXTRACT(txt VARCHAR, json_schema VARCHAR)` | text + JSON schema | JSON |
+| `AI_TRANSLATE(txt VARCHAR, target_lang VARCHAR)` | text + language | translation |
+| `AI_FILTER(txt VARCHAR, criteria VARCHAR)` | text + criteria | `true`/`false` |
 
 ## Templates
 
@@ -37,20 +37,30 @@ SELECT AI_CLASSIFY(ticket_body, 'billing,tech,other') AS category FROM tickets;
 SELECT AI_EXTRACT(doc, '{"type":"object","properties":{"total":{"type":"number"}}}') FROM invoices;
 ```
 
+Use `AI_FILTER` directly in a condition:
+
+```sql
+SELECT id, body FROM tickets WHERE AI_FILTER(body, 'mentions damage') LIMIT 20;
+```
+
 Combine with a stage read:
 
 ```sql
-SELECT AI_SENTIMENT(review_text) FROM @reviews.batch.csv LIMIT 10;
+SELECT AI_SENTIMENT(review_text)
+FROM @reviews/batch/ (FORMAT => (TYPE = PARQUET)) LIMIT 10;
 ```
 
 ## Caveats
 
-- Use `endpoint`, not `endpoint_url`, in any provider JSON. The docs' sample file
-  still says `endpoint_url`; code and engine use `endpoint`.
-- Provider JSON fields valid on the engine: `model` (required), `api_key`
-  (required), `endpoint` (optional), `temperature`, `max_tokens`, `top_p`,
-  `timeout_ms`.
-- `ai_query()` availability in the running 4.1.4 image is source-verified, not
-  live-probed — pass that through as a caveat if it matters.
-- Never emit a credential; `api_key` is injected in-engine and never returned by
-  LakeSpace.
+- Each function needs an alias an administrator chose in AI Providers →
+  Functions. A missing alias, or a turned-off model or provider, fails the
+  statement with an error that names it.
+- An answer the model gives in the wrong form for `AI_FILTER` is `NULL` and does
+  not match. A `NULL` input row is not sent and its result is `NULL`.
+- Each statement has limits on rows sent, tokens spent and time per request;
+  filter rows first. Each request is audited under the caller's user and role.
+- These functions cannot be used inside `CREATE FUNCTION`; call them in the
+  query itself.
+- Model output varies; check it before relying on its structure.
+- Never emit a credential; provider keys stay in AI Providers and are never
+  returned by LakeSpace.

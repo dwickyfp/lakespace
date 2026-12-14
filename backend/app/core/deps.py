@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.common import roles
 from app.core.console_query_session import console_identity
-from app.core.exceptions import InsufficientRoleError, LakeSpaceException, SessionExpiredError
+from app.core.exceptions import InsufficientRoleError, SessionExpiredError
 from app.core.metadata_actor import bind_request_actor
 from app.core.redis import session_store
 from app.core.security import decode_token, session_password
@@ -54,8 +54,8 @@ async def get_current_user(
         if session is None:
             raise SessionExpiredError()
 
-    # On StarRocks sessions store an encrypted engine password; on the gateway
-    # engine they hold none (``session_password``). If the backend restarted
+    # A session on the gateway engine holds no engine password
+    # (``session_password``). If the backend restarted
     # with a different Fernet key, old sessions become unreadable and should be
     # treated as expired instead of surfacing 500s from downstream handlers.
     try:
@@ -122,17 +122,3 @@ async def get_user_connection(user: Annotated[dict, Depends(get_current_user)]):
     ) as session:
         yield session
     return
-
-
-async def get_starrocks_user_connection(user: Annotated[dict, Depends(get_current_user)]):
-    """The caller's own session for routes whose SQL is StarRocks syntax.
-
-    Backticked names, ``DISTRIBUTED BY``, ``SET ROLE``, StarRocks indexes,
-    Java UDFs and ``SUBMIT TASK`` have no LakeSpace form, so on the gateway
-    engine these routes answer 501 before any session opens instead of
-    sending StarRocks SQL to it.
-    """
-    raise LakeSpaceException(
-        "This operation is not available on LakeSpace; run the SQL in a worksheet",
-        status_code=501,
-    )

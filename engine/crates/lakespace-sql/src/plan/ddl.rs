@@ -15,7 +15,7 @@
 //!   `LAKESPACE_FEATURE_UNSUPPORTED`; nothing is dropped silently.
 //! - **An informational `PRIMARY KEY`** is not enforced. Its columns become
 //!   `NOT NULL` and the table's Iceberg identifier fields, so readers such
-//!   as the optimizer, semantic views and `lakespace-migrate` can see it.
+//!   as the optimizer and semantic views can see it.
 //!   A key column must exist, appear once and have a type Iceberg allows
 //!   in an identifier (no `REAL`, `DOUBLE`, `VARIANT` or nested type).
 //! - **`AS query` commits table and rows together** (NSQL-DDL-015): the
@@ -93,6 +93,9 @@ pub struct NewTable {
     /// kept as the table's Iceberg identifier fields (a set, so the order
     /// is not stored). Each is `NOT NULL`.
     pub primary_key: Vec<String>,
+    /// The clustering keys (`CLUSTER BY`), in order: kept as a table
+    /// property; writes sort by them and `OPTIMIZE` clusters by them.
+    pub cluster_by: Vec<String>,
 }
 
 /// What `CREATE TABLE ... CLONE` makes.
@@ -170,6 +173,11 @@ pub enum TableChange {
     DropNotNull(String),
     /// Object properties; the table's columns do not change.
     SetProperties(PropertyChanges),
+    /// New clustering keys (`CLUSTER BY`); the rows already written keep
+    /// their order until `OPTIMIZE`.
+    ClusterBy(Vec<String>),
+    /// No clustering keys any more (`DROP CLUSTER BY`).
+    DropClusterBy,
 }
 
 /// What a `CREATE` left besides the new object: a warning the statement
@@ -698,8 +706,10 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         return Err(unsupported("PRIMARY KEY with AS SELECT")
             .with_hint("create the table with its columns, then INSERT ... SELECT"));
     }
-    if !t.cluster_by.is_empty() {
-        return Err(unsupported("CLUSTER BY"));
+    if !t.cluster_by.is_empty() && t.as_query.is_some() {
+        return Err(unsupported("CLUSTER BY with AS SELECT").with_hint(
+            "create the table, then ALTER TABLE ... CLUSTER BY, or create it with its columns",
+        ));
     }
     let properties = table_properties(&t.properties)?;
     if t.columns.is_empty() && t.as_query.is_none() {
@@ -726,7 +736,9 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         comment: properties.comment.flatten(),
         retention_days: properties.retention_days.flatten(),
         primary_key,
+        cluster_by: cluster_keys(&t.cluster_by)?,
     };
+    clustered_columns(&definition)?;
     if let Some(query) = &t.as_query {
         // The query's columns are known once it is planned.
         if !definition.columns.is_empty() {
@@ -744,6 +756,66 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         or_replace: c.or_replace,
         definition,
     }))
+}
+
+/// The most clustering keys a table can have.
+pub const MAX_CLUSTER_KEYS: usize = 4;
+
+/// `CLUSTER BY` column names: one to [`MAX_CLUSTER_KEYS`], each once.
+pub(crate) fn cluster_keys(keys: &[sqlparser::ast::Ident]) -> Result<Vec<String>> {
+    if keys.len() > MAX_CLUSTER_KEYS {
+        return Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            format!("a table clusters by at most {MAX_CLUSTER_KEYS} columns"),
+        ));
+    }
+    let mut out: Vec<String> = vec![];
+    for k in keys {
+        let name = column_name(k);
+        if out.contains(&name) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::AmbiguousName,
+                format!("CLUSTER BY names column {name} twice"),
+            ));
+        }
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// Whether a column of type `t` can be a clustering key: a scalar with an
+/// order.
+pub(crate) fn clusterable(t: &LakeSpaceType) -> bool {
+    !matches!(
+        t,
+        LakeSpaceType::Variant
+            | LakeSpaceType::Binary
+            | LakeSpaceType::Array(_)
+            | LakeSpaceType::Map(..)
+            | LakeSpaceType::Struct(_)
+            | LakeSpaceType::Geometry
+            | LakeSpaceType::Geography
+    )
+}
+
+/// Each clustering key is a column of the table with an ordered type.
+fn clustered_columns(definition: &NewTable) -> Result<()> {
+    for k in &definition.cluster_by {
+        let Some(c) = definition.columns.iter().find(|c| &c.name == k) else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ColumnNotFound,
+                format!("the table has no column {k} to cluster by"),
+            ));
+        };
+        if !clusterable(&c.data_type) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::TypeMismatch,
+                format!("column {k} cannot be a clustering key"),
+            )
+            .with_hint("cluster by scalar columns: numbers, text, dates and timestamps"));
+        }
+    }
+    Ok(())
 }
 
 /// The informational primary key over `key`: each column exists, appears
@@ -871,6 +943,17 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
         AlterAction::Table(TableAction::PartitionBy(_)) => {
             return Err(unsupported("partition evolution through ALTER TABLE"));
         }
+        AlterAction::Table(TableAction::ClusterBy(keys)) => {
+            let keys = cluster_keys(keys)?;
+            if keys.is_empty() {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SyntaxError,
+                    "CLUSTER BY names at least one column",
+                ));
+            }
+            TableChange::ClusterBy(keys)
+        }
+        AlterAction::Table(TableAction::DropClusterBy) => TableChange::DropClusterBy,
         AlterAction::RenameTo(_) => {
             return Err(LakeSpaceError::new(
                 ErrorCode::Internal,

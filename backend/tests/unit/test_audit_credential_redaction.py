@@ -85,13 +85,6 @@ def wired(monkeypatch):
         monkeypatch.setattr(
             "app.modules.query.service.session_password", lambda value: "pw"
         )
-        # Credential injection now lives in the shared SQL pipeline, so the
-        # patch target moved with it (NOVA-28 PR 3).
-        monkeypatch.setattr(
-            "app.modules.query.sql_pipeline.get_credential_params",
-            lambda *args, **kwargs: dict(CREDENTIAL_PARAMS),
-        raising=False,
-        )
         return svc, repo, sink
 
     return make

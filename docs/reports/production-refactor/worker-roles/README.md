@@ -16,7 +16,7 @@ it does not complete the production refactor or PG cutover.
   memory and PID bounds. Prometheus discovery and acceptance checks cover every
   role; one healthy task worker cannot hide a missing ML worker.
 - The integration migration subprocess selects ingestion only. Existing
-  StarRocks control metadata, domain execution owners and queues are preserved.
+  engine-held control metadata, domain execution owners and queues are preserved.
 
 Local verification: 10,895 unit/coverage passes (zero skips), 358 agent evals,
 54 scorecard scenarios / 189 checks, mypy, Ruff on 125 changed Python files,

@@ -19,18 +19,29 @@ iceberg-catalog-rest = { workspace = true }
 iceberg-storage-opendal = { workspace = true }
 opendal = { workspace = true }
 prost = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 log = { workspace = true }
+# Storage wrappers (io_stats) register with iceberg-rust through typetag.
+bytes = "1"
+moka = { version = "0.12.16", features = ["sync"] }
+# The disk tier of the metadata cache (io_cache): metadata files, manifest
+# lists and manifests only, never Parquet.
+foyer = "=0.22.6"
+# Seals every disk entry (io_cache); the version iceberg-rust already uses.
+aes-gcm = "=0.11.1"
+typetag = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
 
 [dev-dependencies]
 # Integration tests (tests/): fixtures, canonical rows and in-process clusters.
 lakespace-testkit = { path = "../lakespace-testkit" }
+# The loopback catalog in tests/it/vended_overlap.rs.
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

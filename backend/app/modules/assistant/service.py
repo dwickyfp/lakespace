@@ -15,7 +15,7 @@ It owns three things the spec makes non-negotiable:
 * **Serialized tool calls** — one at a time per turn, so partial state cannot
   interleave.
 
-What this module does **not** do: touch StarRocks, hold credentials, or build
+What this module does **not** do: touch the engine, hold credentials, or build
 SQL. Stage C's tool owns execution and the redaction boundary.
 """
 
@@ -116,7 +116,7 @@ MAX_CALLS_PER_TOOL = 2
 MAX_PARALLEL_TOOLS = 3
 PARALLEL_SAFE_TOOLS = frozenset(
     {"semantic_query", "semantic_view_query", "query_execute", "ai_search",
-     "semantic_search", "feature_lookup", "search_knowledge", "catalog_search",
+     "feature_lookup", "search_knowledge", "catalog_search",
      "web_search"}
 )
 SQL_WRITE_MAX_CALLS = 4
@@ -4581,7 +4581,7 @@ def _effective_required_capabilities(
     for name in route.required_capabilities:
         if (
             not studio
-            and name in {"semantic_query", "semantic_search"}
+            and name == "semantic_query"
             and name not in selected_tools
             and "query_execute" in selected_tools
         ):
@@ -5845,8 +5845,8 @@ def _tool_detail(tool_name: str, outcome: Any) -> str:
     """A visible result summary, excluding skill and readback payloads."""
     if tool_name == "load_skill":
         return ""
-    if tool_name in ("semantic_query", "semantic_search"):
-        # Their summary is the bounded text the model reads back (question,
+    if tool_name == "semantic_query":
+        # Its summary is the bounded text the model reads back (question,
         # statement, rows). The rail already discloses the statement and the
         # result, so the payload would only repeat them under the step.
         return ""
@@ -6311,19 +6311,20 @@ Evidence and execution:
   requested.
 - If an action is neither something you can do nor supported LakeSpace SQL, say
   plainly that it cannot be done here. Do not invent a capability or SQL form.
-- Authoring SQL text is always allowed. Provide complete SQL, including CREATE USER with
-  '<temporary_password>' and ALTER USER ... REQUIRE PASSWORD CHANGE. Never
-  refuse drafting because a credential will be entered privately at execution.
-  Quote CREATE USER names with dots as strings. Include GRANT ROLE and SET
-  DEFAULT ROLE for the requested role. A missing password needs no clarification.
-  ACCOUNTADMIN membership is allowed for an authorized administrator.
-  Use GRANT ROLE <role> TO USER <user>, REVOKE ROLE <role> FROM USER <user>.
+- Authoring SQL text is always allowed. Account SQL never carries a password:
+  CREATE USER <name> DEFAULT_ROLE = <role> creates the account with that role
+  as its default, and its first password is set on the Users page or through
+  provision_user. Never refuse drafting because of the missing password, and
+  never ask for one. Quote names with dots in double quotes. ACCOUNTADMIN
+  membership is allowed for an authorized administrator. Use
+  GRANT ROLE <role> TO USER <user>, REVOKE ROLE <role> FROM USER <user> and
+  ALTER USER <name> SET DEFAULT_ROLE | MUST_CHANGE_PASSWORD | DISABLED = ....
   When validate_sql is supplied, check complete SQL before returning it and
   repair syntax errors. Syntax validity does not verify objects or execution.
 - Never bypass protected operations, including `DROP ROLE ACCOUNTADMIN`,
-  revoking or altering ACCOUNTADMIN, root, or built-in LakeSpace functions. Adding
+  revoking or altering ACCOUNTADMIN, or dropping the root user. Adding
   policy store grants for ACCOUNTADMIN is allowed. Keep the role the user
-  requested; do not substitute a new role. Preserve `@stage` and StarRocks syntax.
+  requested; do not substitute a new role. Preserve `@stage` and LakeSpace syntax.
 - Terminal policy, authorization, consent, and secret failures are not retried.
   Follow LakeSpace's one focused repair instruction only for a recoverable failure.
 

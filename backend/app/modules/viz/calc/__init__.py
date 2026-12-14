@@ -2,7 +2,7 @@
 
 Formulas are parsed (:mod:`.syntax`), type- and level-checked
 (:mod:`.analyzer`) against the sheet's columns and other calculated fields,
-and lowered to StarRocks SQL (:mod:`.lower`) by the worksheet compiler.
+and lowered to SQL (:mod:`.lower`) by the worksheet compiler.
 """
 
 from app.modules.viz.calc.analyzer import (

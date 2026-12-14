@@ -1,8 +1,8 @@
 """The worksheet's object tree on the LakeSpace engine.
 
 Schemas, a schema's tables and views, and a table's columns come from one
-``GetTables`` listing on the caller's own gateway session; nothing reaches
-StarRocks and a role other than the session's active role is refused.
+``GetTables`` listing on the caller's own gateway session; a role other than
+the session's active role is refused.
 """
 
 from __future__ import annotations
@@ -12,8 +12,7 @@ from contextlib import asynccontextmanager
 import pyarrow as pa
 import pytest
 
-from app.core.exceptions import InsufficientRoleError, StarRocksError
-from app.modules.objects import repository as repository_module
+from app.core.exceptions import EngineQueryError, InsufficientRoleError
 from app.modules.objects import router
 from app.modules.objects import service as service_module
 from app.sql_frontend.engine.gateway import GatewayTable
@@ -60,13 +59,8 @@ def gateway(monkeypatch):
         opened.append(user["active_role"])
         yield Caller(state["listing"], state["unreachable"])
 
-    def refuse(*_args, **_kwargs):  # pragma: no cover - must never be reached
-        raise AssertionError("StarRocks metadata on LakeSpace")
-
     monkeypatch.setattr(service_module, "on_gateway", lambda: True, raising=False)
     monkeypatch.setattr(service_module, "caller_metadata", caller_metadata)
-    monkeypatch.setattr(repository_module.ObjectRepository, "_execute_user", refuse)
-    monkeypatch.setattr(repository_module.ObjectRepository, "get_database", refuse, raising=False)
     state["opened"] = opened
     return state
 
@@ -121,7 +115,7 @@ async def test_another_role_is_refused_not_switched_to(gateway) -> None:
 
 async def test_an_unreachable_listing_is_an_error_not_an_empty_tree(gateway) -> None:
     gateway["unreachable"] = True
-    with pytest.raises(StarRocksError) as raised:
+    with pytest.raises(EngineQueryError) as raised:
         await router.get_schema_tree(USER, "sales", "public")
     assert raised.value.status_code == 503
 
@@ -159,7 +153,7 @@ async def test_object_lists_refuse_another_role_and_an_unreachable_listing(gatew
     with pytest.raises(InsufficientRoleError):
         await router.get_database(USER, "sales", role="admin")
     gateway["unreachable"] = True
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await router.list_tables(USER, "sales", schema=None)
-    with pytest.raises(StarRocksError):
+    with pytest.raises(EngineQueryError):
         await router.get_database(USER, "sales")

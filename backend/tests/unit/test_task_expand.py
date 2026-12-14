@@ -34,7 +34,6 @@ from app.modules.task_orchestration import python_task, script_task
 from app.modules.task_orchestration import router as orch_router
 from app.modules.task_orchestration.access import owns_task
 from app.modules.task_orchestration.execution import NodeExecutionError, TaskSpec
-from tests.unit.single_engine import starrocks_path
 
 PAYLOAD = "application/vnd.lakespace.payload+json"
 SCRIPT = (
@@ -98,13 +97,6 @@ class TestSplitting:
     )
     def test_other_statements_split_as_before(self, sql, count):
         assert len(split_sql_statements(sql)) == count
-
-    def test_default_schema_rewrite_leaves_dollar_bodies(self):
-        from app.modules.query.service import QueryService
-
-        normalize = QueryService._normalize_default_schema_qualification
-        assert normalize(PYTHON) == PYTHON
-        assert normalize("SELECT * FROM a.default.b") == "SELECT * FROM a.b"
 
 
 # ── EXECUTE TASK resolution and enqueue ────────────────────────────────
@@ -540,11 +532,18 @@ class FakeSandbox:
 
 
 @pytest.fixture
-async def py_env(monkeypatch):
+async def py_env(monkeypatch, tmp_path):
+    from tests.unit.test_proxy_engine_login import _certificate
+
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(session_store, "_redis", redis)
     monkeypatch.setattr(settings, "OPENSANDBOX_API_KEY", "k")
     monkeypatch.setattr(settings, "NOTEBOOK_PROXY_ADDRESS", "0.250.250.254")
+    # The proxy signs sandboxes in over TLS only: a run gets the proxy's
+    # certificate or no token. Pin it here so a local .env cannot decide.
+    cert, _key = _certificate(tmp_path)
+    monkeypatch.setattr(settings, "PROXY_TLS_CA_FILE", "")
+    monkeypatch.setattr(settings, "PROXY_TLS_CERT_FILE", cert)
     from app.modules.notebooks.runtime import worker as notebook_worker
 
     async def catalogs(session):
@@ -588,7 +587,6 @@ def _manual(env) -> TaskSpec:
 
 
 class TestPythonRunner:
-    @starrocks_path
     async def test_manual_run_prints_and_cleans_up(self, py_env):
         sandbox = py_env.sandbox
         output = await python_task.run_python_task(
@@ -616,7 +614,6 @@ class TestPythonRunner:
         assert not await py_env.redis.keys(f"{data_tokens.TASK.bind_prefix}*")
         assert not await py_env.redis.keys(f"{data_tokens.TASK.token_prefix}*")
 
-    @starrocks_path
     async def test_token_verifies_only_while_the_run_lives(self, py_env, monkeypatch):
         seen = {}
         original = python_task._run_code
@@ -650,7 +647,6 @@ class TestPythonRunner:
         with pytest.raises(data_tokens.DataTokenError):
             await data_tokens.verify_binding(seen["binding"])
 
-    @starrocks_path
     async def test_python_error_fails_with_traceback_and_output(self, py_env):
         with pytest.raises(NodeExecutionError) as caught:
             await python_task.run_python_task(
@@ -699,7 +695,6 @@ class TestPythonRunner:
             )
         assert py_env.sandbox.created == []
 
-    @starrocks_path
     async def test_failed_install(self, py_env):
         py_env.sandbox.install_result = {
             "ok": False,
@@ -717,7 +712,6 @@ class TestPythonRunner:
         assert py_env.sandbox.denied == [["pypi.org", "files.pythonhosted.org"]]
         assert py_env.sandbox.killed == ["sb-1"]
 
-    @starrocks_path
     async def test_lakespace_unreachable(self, py_env):
         py_env.sandbox.lakespace_attached = False
         with pytest.raises(NodeExecutionError, match="could not reach LakeSpace data"):
@@ -769,7 +763,6 @@ class TestPythonRunner:
         assert py_env.sandbox.files == {}
         assert not await py_env.redis.keys(f"{data_tokens.TASK.token_prefix}*")
 
-    @starrocks_path
     async def test_timeout_interrupts(self, py_env, monkeypatch):
         monkeypatch.setattr(settings, "TASK_PYTHON_TIMEOUT_SECONDS", 0)
         monkeypatch.setattr(python_task, "HEARTBEAT_SECONDS", 0.01)
@@ -780,7 +773,6 @@ class TestPythonRunner:
         assert py_env.sandbox.interrupted
         assert py_env.sandbox.killed == ["sb-1"]
 
-    @starrocks_path
     async def test_write_requests_reach_lakespace(self, py_env, monkeypatch):
         handled = []
 
@@ -799,14 +791,18 @@ class TestPythonRunner:
         assert handled == [(py_env.session_id, request)]
         assert output == "before\nafter\n"
 
-    @starrocks_path
     async def test_scheduled_run_uses_a_delegated_session(self, py_env, monkeypatch):
+        """A scheduled run has no sign-in session: the owner is proved on the
+        gateway under the task's role, and the kernel's write requests carry
+        the run's delegated session, which ends with the run."""
+        from tests.unit.test_proxy_engine_login import Engine
+
+        engine = Engine()
+        monkeypatch.setattr("app.sql_frontend.engine.current_engine", lambda: engine)
         handled = []
 
         async def handle(provider, sandbox, session_id, request_id):
-            from app.modules.query.service import delegated_connection_for
-
-            handled.append((session_id, delegated_connection_for("svc_etl")))
+            handled.append((session_id, await data_tokens.resolve_session(session_id)))
 
         monkeypatch.setattr(python_task.rpc, "handle", handle)
         executor = _Executor()
@@ -814,11 +810,14 @@ class TestPythonRunner:
         await python_task.run_python_task(
             _py_task("rpc " + "b" * 32), spec, "svc_etl", executor, provider=py_env.sandbox
         )
-        assert executor.owners == [("svc_etl", None)]
-        assert executor.conn.log[:1] == ["SET ROLE analyst"]
-        session_id, connection = handled[0]
+        session_id, session = handled[0]
         assert session_id.startswith(data_tokens.DELEGATED)
-        assert connection is executor.conn
+        assert (session.username, session.active_role, session.delegated) == (
+            "svc_etl", "analyst", True,
+        )
+        assert engine.opened == [("svc_etl", "analyst", session_id)]
+        # Nothing runs on the task worker's own engine connection.
+        assert executor.owners == [] and executor.conn.log == []
         # The delegated session ends with the run.
         assert not await py_env.redis.keys(f"{data_tokens.DELEGATED_PREFIX}*")
 
@@ -924,16 +923,18 @@ class TestWorkerDispatch:
 
 
 class TestTokensAndSandboxes:
-    @starrocks_path
     async def test_delegated_session_round_trip(self, monkeypatch):
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
         monkeypatch.setattr(session_store, "_redis", redis)
-        session_id = await data_tokens.create_delegated_session("svc", "analyst", 60)
+        session_id = await data_tokens.create_delegated_session(
+            "svc", "analyst", 60, run="task-rt-1"
+        )
         session = await data_tokens.resolve_session(session_id)
-        assert (session.username, session.active_role, session.delegated) == (
+        assert (session.username, session.active_role, session.delegated, session.run) == (
             "svc",
             "analyst",
             True,
+            "task-rt-1",
         )
         assert 0 < await redis.ttl(data_tokens.DELEGATED_PREFIX + session_id.split(":")[1]) <= 60
         await data_tokens.end_delegated_session(session_id)

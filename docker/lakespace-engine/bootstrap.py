@@ -738,6 +738,10 @@ def gateway_config(principals: dict[str, str], engine_db: str, catalog: str) -> 
         # container (spill files go to the gateway's /tmp).
         "pools": [{"name": "default", **limits(POOL)}],
         "drain_secs": count("LAKESPACE_GATEWAY_DRAIN_SECS", 30),
+        # Parquet data blocks kept in memory, outside the pool: the container
+        # must hold them too. Unset keeps the gateway's default (512 MiB).
+        **({"data_cache_bytes": count("LAKESPACE_GATEWAY_DATA_CACHE_BYTES", 0)}
+           if os.environ.get("LAKESPACE_GATEWAY_DATA_CACHE_BYTES") else {}),
         "listen": "0.0.0.0:32010",
         "tls": {"cert": str(STATE / "tls/gateway.crt"), "key": str(STATE / "tls/gateway.key")},
         "metrics_listen": "127.0.0.1:32011",

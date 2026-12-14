@@ -39,6 +39,27 @@ pub struct GatewayConfig {
     /// How long a session lives after sign-in.
     #[serde(default = "default_ttl")]
     pub session_ttl_secs: u64,
+    /// Bytes of Parquet data blocks kept in memory (default: the smaller of
+    /// 512 MiB and a tenth of the `default` pool's memory); 0 turns the data
+    /// block cache off. Taken, with the metadata caches, from the `default`
+    /// pool's memory; refused when that is more than half of it.
+    #[serde(default)]
+    pub data_cache_bytes: Option<u64>,
+    /// Bytes of disk for Parquet data blocks the memory tier evicts (default
+    /// 0: off; at least 64 MiB when on). Entries are sealed with the cache
+    /// key file's key (`LAKESPACE_CACHE_KEY_FILE`); without one, a random key
+    /// per process and the directory emptied at start.
+    #[serde(default)]
+    pub data_disk_cache_bytes: Option<u64>,
+    /// The data block disk tier's directory (default
+    /// `lakespace-iceberg-data` in the system's temporary directory). One
+    /// process uses it at a time.
+    #[serde(default)]
+    pub data_disk_cache_dir: Option<String>,
+    /// Seconds a cached file is served after it was read (default a day),
+    /// in memory and on disk.
+    #[serde(default)]
+    pub cache_max_age_secs: Option<u64>,
     /// Parquet tables, by full name.
     #[serde(default)]
     pub tables: Vec<TableConfig>,

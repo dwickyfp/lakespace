@@ -1,53 +1,42 @@
 # ADR-003: Access, protocol and platform for the LakeSpace engine
 
 - Status: **accepted.** The owner decided all five questions on 2026-11-30.
-  This ADR records target decisions for the LakeSpace (Rust) engine. Nothing in it
-  is active product behavior yet. StarRocks, its authentication and the
-  patched FE with Ranger stay the product path until the cutover (roadmap wave
-  W5). Until then, the root engineering contract (`AGENTS.md`) still governs
-  the running product.
+  On 2026-12-07 the owner decided that LakeSpace starts fresh on its engine:
+  no data, user or policy is imported, so the import items of D1, D3 and D4
+  were dropped.
 - Date: 2026-11-30.
 - Scope: how users authenticate, how authorization is decided and enforced,
-  which client protocols LakeSpace serves, what happens to existing StarRocks data,
-  and the production topology, once the Rust engine replaces StarRocks.
+  which client protocols LakeSpace serves, and the production topology.
 - Related:
-  - [ADR-001](ADR-001-engine-strategy.md): engine strategy. This ADR decides ADR-001 Q5, Q6, Q7 and Q9.
-  - [ADR-002](ADR-002-lakespace-sql-dialect.md): LakeSpace SQL dialect. This ADR changes where ADR-002's policies are enforced.
+  - [ADR-001](ADR-001-engine-strategy.md): engine strategy.
+  - [ADR-002](ADR-002-lakespace-sql-dialect.md): LakeSpace SQL dialect. This ADR decides where ADR-002's policies are enforced.
 
 ## Decisions
 
 | # | Question | Decision |
 |---|---|---|
-| D1 | Authorization (ADR-001 Q7) | **A LakeSpace policy engine in Rust plus Polaris RBAC replaces Ranger.** Snowflake-style `GRANT`/`ROLE` metadata lives in LakeSpace PostgreSQL. Row access and masking policies (ADR-002) are enforced by the LakeSpace planner. Decisions and refusals are written to LakeSpace's `audit_log`. Polaris RBAC with credential vending is the second layer on storage. **Existing Ranger policies are migrated.** Ranger stays until the StarRocks cutover (W5). |
-| D2 | Client protocol (ADR-001 Q5) | **The MySQL wire protocol stays** (the proxy on port 4406), and **Flight SQL is added.** After cutover the proxy talks to the Rust gateway instead of StarRocks. |
-| D3 | Authentication after StarRocks (ADR-001 Q6) | **LakeSpace's own user store in PostgreSQL.** OIDC is optional later. |
-| D4 | Existing data | **All existing StarRocks tables are migrated to Iceberg v3** in W5. |
-| D5 | Production topology (ADR-001 Q9) | **Single-host Compose, as today.** |
+| D1 | Authorization | **A LakeSpace policy engine in Rust plus Polaris RBAC.** Snowflake-style `GRANT`/`ROLE` metadata lives in LakeSpace PostgreSQL. Row access and masking policies (ADR-002) are enforced by the LakeSpace planner. Decisions and refusals are written to LakeSpace's `audit_log`. Polaris RBAC with credential vending is the second layer on storage. |
+| D2 | Client protocol | **The MySQL wire protocol** (the proxy on port 4406) **and Flight SQL.** The proxy talks to the gateway. |
+| D3 | Authentication | **LakeSpace's own user store in PostgreSQL.** OIDC is optional later. |
+| D4 | Table format | **Every managed table is Iceberg v3** in the Polaris catalog. |
+| D5 | Production topology | **Single-host Compose.** |
 
 ## Consequences
 
 ### D1: LakeSpace policy engine
 
-1. **Privilege model.** Roles, role hierarchy, users' role grants and object privileges are LakeSpace control metadata in PostgreSQL (`lakespace_control.lakespace_meta`). They change through the `GRANT`/`REVOKE` and role statements of the LakeSpace dialect (ADR-002 v1). Each session keeps exactly one named active role, as in today's contract. Role activation fails closed on stale or ambiguous identity.
+1. **Privilege model.** Roles, role hierarchy, users' role grants and object privileges are LakeSpace control metadata in PostgreSQL (`lakespace_control.lakespace_meta`). They change through the `GRANT`/`REVOKE` and role statements of the LakeSpace dialect (ADR-002 v1). Each session keeps exactly one named active role. Role activation fails closed on stale or ambiguous identity.
 2. **Enforcement point.** The LakeSpace planner resolves every object reference and checks privileges for the active role before execution. It applies row access policies as filters and masking policies as projections inside the plan, so no path through the engine reads unfiltered or unmasked data. Unauthorized or unbindable access fails closed.
-3. **Policy form.** The ADR-002 Q5 form stays: a `CASE` on `CURRENT_ROLE()`. Its target changes from "compiled to Ranger" to "evaluated by the LakeSpace policy engine". ADR-002 is amended to point here.
+3. **Policy form.** The ADR-002 Q5 form: a `CASE` on `CURRENT_ROLE()`, evaluated by the LakeSpace policy engine.
 4. **Second layer.** Polaris RBAC and short-lived, scope-limited storage credentials (credential vending) limit what the engine can touch on object storage. Engine processes never hold broad storage keys.
-5. **Audit.** Every governed decision writes to LakeSpace's `audit_log` with the same redaction rules as today: allow, refusal, the policy applied and the active role. Decisions are not written to Ranger audit.
-6. **Policy migration tool.** A tool reads the Ranger policies for LakeSpace's service and writes LakeSpace grants and policies. It covers:
-   - resource matching: catalog, database, table and column, including wildcards and excludes;
-   - allow and deny items with their exceptions;
-   - row filters;
-   - data masks, by mask type;
-   - user and role attributes used in conditions.
-   Every policy it cannot express exactly is **reported, never dropped or approximated**. The report names the policy, the item and the reason. A migration whose report is not empty needs an owner decision before cutover.
-7. **Equivalence.** Before cutover, the policy engine has to produce the same decisions as Ranger with the patched FE on the governed test corpus (permissions, row filters, masks, roles and attributes). Any difference blocks cutover or needs a recorded decision.
-8. **Transition.** Ranger and the patched FE keep governing the StarRocks path until W5. No production path uses both decision points for the same object (ADR-001 Q8 still applies), and no Ranger-disabled bypass is added.
+5. **Audit.** Every governed decision writes to LakeSpace's `audit_log` with redaction: allow, refusal, the policy applied and the active role.
+6. **One decision point.** No path uses a second decision point for the same object, and no bypass is added.
 
-Status: object ownership (migration 0066), roles and the role hierarchy (migration 0068), and privileges (migration 0069) are prepared in the policy store (part of D1.1); see [POLICY_STORE.md](POLICY_STORE.md). Object privileges are keyed by engine object ID, and the account, database, `ALL` and `FUTURE` scopes by name (decided 2026-12-05). The Ranger plan's apply and the engine reading the store are still to come; nothing governs the product through this store before W5.
+The policy store holds object ownership (migration 0066), roles and the role hierarchy (migration 0068), and privileges (migration 0069); see [POLICY_STORE.md](POLICY_STORE.md). Object privileges are keyed by engine object ID, and the account, database, `ALL` and `FUTURE` scopes by name (decided 2026-12-05).
 
 ### D2: Protocols
 
-1. **MySQL wire.** BI tools, JDBC and the notebook `lakespace` path keep working against port 4406. After cutover the proxy authenticates the client against the LakeSpace user store (D3), opens a gateway session as that user with one active role, and runs statements through the same LakeSpace pipeline (guard, frontend, policy, audit). The relayed-StarRocks-challenge login (`StarRocksLogin`) is retired at cutover.
+1. **MySQL wire.** BI tools, JDBC and the notebook `lakespace` path connect to port 4406. The proxy authenticates the client against the LakeSpace user store (D3), opens a gateway session as that user with one active role (`backend/app/proxy/engine_login.py`), and runs statements through the same pipeline (guard, frontend, policy, audit).
 2. **Flight SQL.** A Flight SQL endpoint serves Arrow-native clients (ADBC, Python, BI connectors). It authenticates against the same user store, exchanges credentials for a short-lived bearer token, and runs every statement through the same pipeline and policy engine as the other entry points. It is not a privileged side door.
 3. Both protocols are entry points to the same Engine Port session model: caller identity, exactly one active role, and the security context version.
 
@@ -55,23 +44,25 @@ Status: object ownership (migration 0066), roles and the role hierarchy (migrati
 
 1. **User store.** Users, credential hashes, password state (including forced change on first login) and lock state live in LakeSpace PostgreSQL, owned by the metadata migration rules (actor-bound transactions, grants and RLS). Application processes never use the owner/migrator login.
 2. **Password hashing.** Passwords are stored only as salted hashes from a memory-hard password hash: Argon2id, with parameters recorded in the row so they can be raised later. Plaintext and reversible encryption are never stored. The parameter values and library are fixed in the implementation pull request, with a test that measures their cost.
-3. **Sessions.** Sign-in keeps the existing session contract:
-   - a short-lived signed access token (today HS256 with the deployment's signing key);
+3. **Sessions.** Sign-in keeps the session contract:
+   - a short-lived signed access token (HS256 with the deployment's signing key);
    - a Redis session that holds identity, assigned roles, the active role and the security context version.
-   Once the engine trusts LakeSpace sessions instead of engine passwords, a session no longer needs the encrypted engine password that it holds today. Removing it is a cutover task and must not leave any path that still needs it.
+   A session holds no engine password: the app reaches the gateway with an identity assertion (D3.4).
 4. **App → engine identity.** The Python app calls the Rust gateway through the Engine Port with an identity assertion it creates and the gateway verifies: principal, active role, security context version and session. It never sends the user's password, and the gateway rejects stale or unsigned assertions. Service principals keep their own named identities.
 5. **OIDC.** Optional later, mapped onto the same user and role model. Not part of this delivery.
-6. **Migration of users.** StarRocks password hashes cannot be carried over. Migrated users get a forced password reset or a one-time setup flow. Role assignments and default roles are carried over. `ACCOUNTADMIN` protections are kept.
+6. `ACCOUNTADMIN` protections are kept.
 
-Status: the user store (D3.1, D3.2) and sign-in into an asserted identity are prepared in [USER_STORE.md](USER_STORE.md) (migration 0065); product sign-in moves at the W5 cutover.
+The user store is described in [USER_STORE.md](USER_STORE.md) (migration 0065).
 
-### D4: Data migration
+### D4: Table format
 
-All StarRocks tables are copied to Iceberg v3 tables managed by LakeSpace (Polaris catalog, object storage) in W5. The migration verifies row counts and content checksums per table, keeps the source until verification passes, and reports tables it cannot convert. That includes types without an exact Iceberg v3 mapping and table models whose semantics need a decision, such as aggregate keys. It never converts them silently. ADR-001 consequence 7 (no SQL migration path) is unchanged: this decision moves data, not saved SQL.
+Managed tables are Iceberg v3 tables in the Polaris catalog on object storage
+(ADR-001 Q14). ADR-001 consequence 3 applies: every path that reads or writes
+them supports v3.
 
 ### D5: Topology
 
-Production stays one single-host Compose file, as in the accepted production target. The Rust gateway, scheduler, executors, Polaris and object storage run as services in that file. High availability in roadmap wave W4 means process-level supervision and recovery on that host, not cross-host failover.
+Production is one single-host Compose file, as in the accepted production target. The Rust gateway, scheduler, executors, Polaris and object storage run as services in that file. High availability means process-level supervision and recovery on that host, not cross-host failover.
 
 ## Addendum: storage layer for M1 (2026-11-30)
 
@@ -107,33 +98,13 @@ the Polaris side.
    credential property names, a cross-table read and a write with an
    executor's credential (both denied), and the refresh margin.
 
-## Changes to existing contracts at cutover
-
-These root-contract statements change when the cutover lands (W5), and the root `AGENTS.md` and scoped guides are updated in that same change:
-
-- "StarRocks authenticates LakeSpace users": becomes the LakeSpace PostgreSQL user store (D3).
-- "Ranger and the patched StarRocks FE govern user data": becomes the LakeSpace policy engine plus Polaris RBAC (D1).
-- The state-owner table: user authentication moves to PostgreSQL, and governed analytical data to Iceberg v3 with Polaris.
-
-Until then they stand as written.
-
-## Lane C delivery order
-
-| Wave | Delivery |
-|---|---|
-| W2 | LakeSpace implementation of the Engine Port (the app calls the Rust gateway) with the identity assertion (D3.4); the first `SELECT` from Studio and Dataviz end to end |
-| W3 | LakeSpace policy engine: grants and roles in PostgreSQL, row access and masking in the planner, audit, and the Ranger→LakeSpace migration tool with its report (D1); the PostgreSQL user store and Flight SQL authentication (D2, D3) |
-| W4 | Workload pools, monitoring and HA on the single host (D5) |
-| W5 | Cutover: user migration, policy migration with an empty or decided report, table migration (D4), proxy on the gateway, StarRocks and Ranger removed |
-
 ## Addendum (2026-11-30): MySQL wire through the proxy over Flight SQL
 
 Decision (coordinator, 2026-11-30, option A): the Rust gateway does **not**
 serve MySQL wire. The proxy on port 4406 keeps the MySQL protocol and reaches
 the gateway over Flight SQL, as D2.1 and D2.2 already allow: one wire
-implementation and no new dependency. Lane C owns the proxy side; Lane A
-owns the gateway side (`engine/crates/lakespace-gateway`). Nothing here is active
-product behavior before the W5 cutover.
+implementation and no new dependency. The proxy side is in `backend/app/proxy/`;
+the gateway side is `engine/crates/lakespace-gateway`.
 
 ### Proxy Flight SQL client contract
 
@@ -142,7 +113,7 @@ product behavior before the W5 cutover.
    host port.
 2. **Identity.** Each MySQL client connection opens **one** gateway session.
    The proxy signs the client in against the LakeSpace user store (D3). It then
-   opens the gateway session with Lane C's identity assertion (D3.4):
+   opens the gateway session with the identity assertion (D3.4):
    principal, active role, security context version and session. It never
    relays the client's password. The handshake carries it as
    `authorization: LakeSpace-Assertion <jws>`; Basic sign-in through the
@@ -162,8 +133,7 @@ product behavior before the W5 cutover.
    gateway session with Flight's `CloseSession` action. An open transaction
    rolls back (NSQL-TXN-010). The isolated [MySQL client test](../../../backend/tests/integration/test_mysql_gateway_transactions.py)
    selects the native engine in its fixture and checks the rows and Iceberg
-   snapshot history after commit, rollback and physical socket loss. Production
-   proxy authentication remains on the W5 schedule. If the gateway session
+   snapshot history after commit, rollback and physical socket loss. If the gateway session
    expires, subsequent writes on the same MySQL socket fail. The client can
    authenticate again on a new connection.
 5. **Query ID.** Every result carries its query ID: `app_metadata` on the
@@ -250,8 +220,7 @@ to 1105.
 
 ### W2 gate items
 
-- **Proxy hop cost.** On the small-query set of the
-  [workload inventory](WORKLOAD_INVENTORY.md), measure latency through the
+- **Proxy hop cost.** On a small-query set, measure latency through the
   proxy over Flight SQL against direct Flight SQL to the gateway. Report p50
   and p95 with confidence intervals, so the cost of the Python hop is known
   early. Lane C runs the proxy side with the benchmark harness in
@@ -271,8 +240,8 @@ to 1105.
   stage and access); each query binds the current snapshot,
   and a snapshot whose columns differ from those at start fails the query.
   Tested against the catalog stack (Polaris on PostgreSQL, MinIO with STS)
-  in the engine's stack gates. The LakeSpace policy and user stores (W3) replace
-  the static ones; no Compose service runs it yet.
+  in the engine's stack gates. In a deployment the LakeSpace policy and user
+  stores replace the static ones.
 - **Fixed roles**: a gateway session opened for an identity assertion
   ([IDENTITY_ASSERTION.md](IDENTITY_ASSERTION.md)) fixes its role. `USE ROLE`
   on it is `LAKESPACE_PERMISSION_DENIED`, even for a granted role, because the

@@ -34,7 +34,6 @@ from app.modules.notebooks.runtime.provider import (
 )
 from app.modules.notebooks.runtime.service import NotebookRuntimeError, NotebookRuntimeService
 from app.modules.notebooks.runtime.worker import NotebookRuntimeWorker
-from tests.unit.single_engine import starrocks_path
 
 PAYLOAD = "application/vnd.lakespace.payload+json"
 
@@ -174,7 +173,9 @@ CH = state.channel("nb-1", "alice")
 
 
 @pytest.fixture
-async def env(monkeypatch):
+async def env(monkeypatch, tmp_path):
+    from tests.unit.test_proxy_engine_login import _certificate
+
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(session_store, "_redis", redis)
     store = Store()
@@ -261,6 +262,11 @@ async def env(monkeypatch):
     monkeypatch.setattr(settings, "OPENSANDBOX_API_KEY", "test-key")
     monkeypatch.setattr(settings, "NOTEBOOK_PROXY_ADDRESS", "0.250.250.254")
     monkeypatch.setattr(settings, "NOTEBOOK_INTERRUPT_GRACE_SECONDS", 1)
+    # The proxy signs sandboxes in over TLS only: a runtime gets the proxy's
+    # certificate or no data token. Pin it here so a local .env cannot decide.
+    cert, _key = _certificate(tmp_path)
+    monkeypatch.setattr(settings, "PROXY_TLS_CA_FILE", "")
+    monkeypatch.setattr(settings, "PROXY_TLS_CERT_FILE", cert)
 
     session_id = await session_store.create(
         "alice", encrypt_password("pw"), ["analyst", "finance"],
@@ -297,7 +303,6 @@ async def started(env) -> state.RuntimeState:
     return runtime
 
 
-@starrocks_path
 async def test_start_is_idempotent_and_reaches_ready_with_lakespace_attached(env):
     first = await env["service"].start(env["user"], "nb-1")
     second = await env["service"].start(env["user"], "nb-1")
@@ -517,7 +522,6 @@ async def test_cells_queued_before_a_restart_do_not_run_after_it(env):
     assert env["store"].executions[0]["status"] == "cancelled"
 
 
-@starrocks_path
 async def test_stop_kills_the_sandbox_and_revokes_lakespace_access(env):
     runtime = await started(env)
     assert await env["redis"].keys("lakespace:nb:token:*")
@@ -531,7 +535,6 @@ async def test_stop_kills_the_sandbox_and_revokes_lakespace_access(env):
     assert status["runtime"]["status"] == "STOPPED"
 
 
-@starrocks_path
 async def test_a_role_switch_rotates_the_runtime_credential(env):
     await started(env)
     await session_store.set_active_role(env["user"]["session_id"], "finance")

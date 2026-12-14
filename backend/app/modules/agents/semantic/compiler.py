@@ -1,4 +1,4 @@
-"""Compile validated :class:`SemanticPlan` objects into StarRocks SQL."""
+"""Compile validated :class:`SemanticPlan` objects into SQL."""
 
 from __future__ import annotations
 

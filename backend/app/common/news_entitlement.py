@@ -1,8 +1,8 @@
 """Per-user News entitlement stored in the preference metadata (PostgreSQL).
 
 News is a managerial surface, so an administrator switches it on per user. The
-flag uses the reserved ``lakespace.`` key namespace next to the other account flags
-in :mod:`app.common.user_flags`; no user-facing preference writer can set it.
+flag uses the reserved ``lakespace.`` preference key namespace; no user-facing
+preference writer can set it.
 
 The entitlement is an additional product gate layered *after* data
 authorization. It never grants access to a Semantic View or to a story: those

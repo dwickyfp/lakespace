@@ -92,7 +92,7 @@ def private_directory(path: Path) -> Path:
 
 
 def encode_source_value(source_type: str, value: Any) -> Any:
-    """Encode a StarRocks driver value without loss; refuse unknown shapes."""
+    """Encode a source driver value without loss; refuse unknown shapes."""
     if value is None:
         return None
     if source_type == "datetime":
@@ -186,7 +186,7 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def canonical_json_text(text: str) -> str:
-    """JSON text in the form both StarRocks text and PostgreSQL jsonb reduce to.
+    """JSON text in the form both the source's JSON text and PostgreSQL jsonb reduce to.
 
     Object keys are sorted, whitespace removed and numbers printed exactly in
     positional notation (jsonb keeps numeric scale but not exponent spelling).

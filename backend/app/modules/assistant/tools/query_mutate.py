@@ -8,7 +8,7 @@ from typing import Any
 
 from app.common.audit import write_audit_log
 from app.common.sql_guard import redact_sql_credentials, split_sql_statements
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.assistant.schemas import ToolClassification
 from app.modules.assistant.tools import ToolInvocation, ToolOutcome
@@ -26,11 +26,10 @@ def validated_write_sql(arguments: dict[str, Any]) -> str:
     if redact_sql_credentials(sql) != sql:
         raise ValueError("Credentials belong in protected input, never in SQL tool arguments.")
     for statement in statements:
-        if re.match(r"(?:CREATE\s+USER|ALTER\s+USER|SET\s+PASSWORD)\b", statement, re.I):
-            from app.modules.query.dialect.force_password_change import is_force_password_change
-
-            if not is_force_password_change(statement):
-                raise ValueError("Use provision_user for account creation with protected input.")
+        # ALTER USER ... SET changes settings only; an account and its password
+        # come from provision_user, whose form collects the password privately.
+        if re.match(r"(?:CREATE\s+(?:OR\s+REPLACE\s+)?USER|SET\s+PASSWORD)\b", statement, re.I):
+            raise ValueError("Use provision_user for account creation with protected input.")
         if not re.match(
             r"(?:CREATE|ALTER|DROP|TRUNCATE|INSERT|UPDATE|DELETE|GRANT|REVOKE|COPY|"
             r"REFRESH|CANCEL|PAUSE|RESUME|SUBMIT|SET|SHOW|SELECT|WITH|EXPLAIN|DESC|DESCRIBE|ANALYZE)\b",
@@ -178,10 +177,11 @@ async def _read_back(
                 database=context.database, schema=context.schema_name, max_rows=200,
             )
             visible, columns = not result.error, (result.row_count or 0)
-        except StarRocksError as exc:
-            # The engine answered: the object is not there for this role. With
-            # no engine code the connection failed, so nothing is known.
-            visible, columns = (False if exc.engine_code is not None else None), 0
+        except EngineQueryError as exc:
+            # The engine answered with its own error: the object is not there
+            # for this role. Without one the gateway did not answer, so nothing
+            # is known.
+            visible, columns = (False if exc.engine_error is not None else None), 0
         except Exception:  # noqa: BLE001 - an unreadable object is reported as unknown
             visible, columns = None, 0
         checked.append({

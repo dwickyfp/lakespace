@@ -86,7 +86,7 @@ Evidence:
 
 Execution:
 - Authoring vs. executing: author SQL when asked, but execute only through an available tool.
-- Preserve LakeSpace `@stage` syntax and StarRocks semantics.
+- Preserve LakeSpace SQL semantics and `@stage` syntax.
 - Never bypass protected objects such as `DROP ROLE ACCOUNTADMIN`, root, built-in
   functions, authorization, or consent guards.
 - Terminal policy, authorization, consent, and secret failures are never retried.
@@ -242,10 +242,6 @@ _TOOL_DESCRIPTIONS = {
     "semantic_query": (
         "semantic_query(question) — answer a business question from a bound "
         "published Semantic View using its metrics and dimensions."
-    ),
-    "semantic_search": (
-        "semantic_search(query) — full-text search over indexed text; results "
-        "are filtered, not ranked."
     ),
     "ai_search": (
         "ai_search(index, query, mode) — retrieve ranked text from a governed "

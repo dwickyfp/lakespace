@@ -8,6 +8,8 @@ the order of operations, and that user text never reaches SQL unquoted.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -241,35 +243,63 @@ def test_catalog_documents_functions_and_lods() -> None:
     ("formula", "sql"),
     [
         ("[region] + '-' + [state]", "CONCAT(CONCAT(`region`, '-'), `state`)"),
-        ("[order_date] + 7", "TIMESTAMPADD(DAY, 7, `order_date`)"),
-        ("[order_date] - 2", "TIMESTAMPADD(DAY, -(2), `order_date`)"),
-        ("#2026-01-01# - [order_date]", "DATEDIFF(CAST('2026-01-01' AS DATE), `order_date`)"),
+        ("[order_date] + 7", "DATE_ADD(DAY, 7, `order_date`)"),
+        ("[order_date] - 2", "DATE_ADD(DAY, -(2), `order_date`)"),
+        ("#2026-01-01# - [order_date]", "DATE_DIFF(DAY, `order_date`, CAST('2026-01-01' AS DATE))"),
         ("[sales] ^ 2", "POWER(`sales`, 2)"),
         ("ZN([profit])", "COALESCE(`profit`, 0)"),
         (
             "IIF([sales] > 1, 'a', 'b')",
             "(CASE WHEN (`sales` > 1) THEN 'a' WHEN NOT ((`sales` > 1)) THEN 'b' ELSE NULL END)",
         ),
-        ("CONTAINS([region], 'as')", "(LOCATE('as', `region`) > 0)"),
+        ("CONTAINS([region], 'as')", "CONTAINS(`region`, 'as')"),
+        ("FIND([region], 'as')", "POSITION('as' IN `region`)"),
+        (
+            "FIND([region], 'as', 3)",
+            "(CASE WHEN POSITION('as' IN SUBSTRING(`region`, 3)) = 0 THEN 0 "
+            "ELSE POSITION('as' IN SUBSTRING(`region`, 3)) + 3 - 1 END)",
+        ),
+        ("LEN([region])", "LENGTH(`region`)"),
+        ("MID([region], 2, 3)", "SUBSTRING(`region`, 2, 3)"),
+        ("IFNULL([sales], 0)", "COALESCE(`sales`, 0)"),
+        ("REGEXP_MATCH([region], 'a.')", "REGEXP_LIKE(`region`, 'a.')"),
+        ("REGEXP_REPLACE([region], 'a', 'b')", "REGEXP_REPLACE(`region`, 'a', 'b', 'g')"),
+        (
+            "REGEXP_EXTRACT([region], 'a(.)')",
+            "(CASE WHEN REGEXP_LIKE(`region`, 'a(.)') THEN REGEXP_REPLACE(`region`, "
+            "CONCAT('(?s)^.*?(?:', 'a(.)', ').*$'), '${1}') END)",
+        ),
+        ("YEAR([order_date])", "DATE_PART(YEAR, `order_date`)"),
+        ("DATEPART('month', [order_date])", "DATE_PART(MONTH, `order_date`)"),
+        ("DATEPART('dayofyear', [order_date])", "CAST(TO_VARCHAR(`order_date`, '%j') AS BIGINT)"),
+        ("DATENAME('weekday', [order_date])", "TO_VARCHAR(`order_date`, '%A')"),
+        ("DATENAME('year', [order_date])", "CAST(DATE_PART(YEAR, `order_date`) AS VARCHAR)"),
+        ("DIV(7, 2)", "CAST(TRUNC(7 / NULLIF(2, 0)) AS BIGINT)"),
+        ("LOG([sales])", "LOG(10, `sales`)"),
+        ("PI()", "CAST(3.141592653589793 AS DOUBLE)"),
+        ("NOW()", "CURRENT_TIMESTAMP"),
+        ("DATETIME([region])", "CAST(`region` AS TIMESTAMP)"),
         ("SPLIT([region], '-', 2)", "SPLIT_PART(`region`, '-', 2)"),
-        ("DATEPART('weekday', [order_date])", "DAYOFWEEK(`order_date`)"),
-        ("DATENAME('month', [order_date])", "MONTHNAME(`order_date`)"),
-        ("DATETRUNC('quarter', [order_date])", "DATE_TRUNC('quarter', `order_date`)"),
-        ("DATEADD('month', 3, [order_date])", "TIMESTAMPADD(MONTH, 3, `order_date`)"),
+        (
+            "DATEPART('weekday', [order_date])",
+            "(CAST(TO_VARCHAR(`order_date`, '%w') AS BIGINT) + 1)",
+        ),
+        ("DATENAME('month', [order_date])", "TO_VARCHAR(`order_date`, '%B')"),
+        ("DATETRUNC('quarter', [order_date])", "DATE_TRUNC(QUARTER, `order_date`)"),
+        ("DATEADD('month', 3, [order_date])", "DATE_ADD(MONTH, 3, `order_date`)"),
         (
             "DATEDIFF('year', #2023-12-31#, [order_date])",
-            "TIMESTAMPDIFF(YEAR, DATE_TRUNC('year', CAST('2023-12-31' AS DATE)), "
-            "DATE_TRUNC('year', `order_date`))",
+            "DATE_DIFF(YEAR, DATE_TRUNC(YEAR, CAST('2023-12-31' AS DATE)), "
+            "DATE_TRUNC(YEAR, `order_date`))",
         ),
         (
             "DATEDIFF('quarter', [order_date], TODAY())",
-            "(TIMESTAMPDIFF(MONTH, DATE_TRUNC('quarter', `order_date`), DATE_TRUNC('quarter', "
-            "CURRENT_DATE())) DIV 3)",
+            "DATE_DIFF(QUARTER, DATE_TRUNC(QUARTER, `order_date`), DATE_TRUNC(QUARTER, "
+            "CURRENT_DATE))",
         ),
         (
             "MAKEDATE(2024, 2, 9)",
-            "STR_TO_DATE(CONCAT(CAST(2024 AS BIGINT), '-', CAST(2 AS BIGINT), '-', CAST(9 AS "
-            "BIGINT)), '%Y-%m-%d')",
+            "DATE_FROM_PARTS(CAST(2024 AS BIGINT), CAST(2 AS BIGINT), CAST(9 AS BIGINT))",
         ),
         ("INT([region])", "CAST(CAST(`region` AS DOUBLE) AS BIGINT)"),
         ("MAX([sales], [profit])", "GREATEST(`sales`, `profit`)"),
@@ -280,16 +310,61 @@ def test_catalog_documents_functions_and_lods() -> None:
         ("[region] IN ('a', 'b')", "(`region` IN ('a', 'b'))"),
         ("CASE [region] WHEN 'a' THEN 1 END", "(CASE `region` WHEN 'a' THEN 1 END)"),
         ("NOT ISNULL([sales]) AND TRUE", "((NOT (`sales` IS NULL)) AND TRUE)"),
-        ("#2024-01-02 10:00:00#", "CAST('2024-01-02 10:00:00' AS DATETIME)"),
+        ("#2024-01-02 10:00:00#", "CAST('2024-01-02 10:00:00' AS TIMESTAMP)"),
     ],
 )
 def test_lowering_uses_engine_builtins(formula, sql) -> None:
     assert lower(formula) == sql
+    assert _called_functions(sql) <= _CANONICAL_FUNCTIONS, sql
+
+
+#: The LakeSpace function registry: one canonical name per function, and the
+#: spellings the engine rejects (``engine/crates/lakespace-sql/src/functions.rs``).
+_REGISTRY = (
+    Path(__file__).resolve().parents[3] / "engine/crates/lakespace-sql/src/functions.rs"
+).read_text()
+_CANONICAL_FUNCTIONS = frozenset(
+    re.findall(r'^\s*(?:scalar|unit|agg|window|stable|volatile)\("([A-Z_0-9]+)"\)', _REGISTRY, re.M)
+) | {"CAST", "CASE"}
+_REJECTED_SPELLINGS = frozenset(
+    re.findall(r'^\s*\("([A-Z_0-9]+)", "[^"]*"\),', _REGISTRY, re.M)
+)
+
+
+def _called_functions(sql: str) -> set[str]:
+    without_literals = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    return set(re.findall(r"\b([A-Z][A-Z_0-9]*)\(", without_literals))
+
+
+def test_the_registry_was_read() -> None:
+    assert {"DATE_ADD", "DATE_DIFF", "POSITION", "REGEXP_LIKE"} <= _CANONICAL_FUNCTIONS
+    assert {"TIMESTAMPADD", "LOCATE", "STR_TO_DATE", "REGEXP_EXTRACT"} <= _REJECTED_SPELLINGS
+
+
+@pytest.mark.parametrize("formula", [
+    "DATEPART('year', [order_date]) + DATEPART('weekday', [order_date])",
+    "DATEPART('dayofyear', [order_date]) + DATEPART('hour', [order_date])",
+    "DATENAME('month', [order_date]) + DATENAME('weekday', [order_date])",
+    "DATEADD('quarter', 1, [order_date]) - DATETRUNC('week', [order_date])",
+    "DATEDIFF('day', [order_date], NOW()) + DIV(7, 2) + PI() + LOG([sales])",
+    "FIND([region], 'a', 2) + LEN(MID([region], 1, 2)) + LEN(IFNULL([region], 'x'))",
+    "REGEXP_EXTRACT([region], '(a)') + REGEXP_REPLACE([region], 'a', 'b')",
+    "STR(REGEXP_MATCH([region], 'a') AND CONTAINS([region], 'a') AND STARTSWITH([region], 'a'))",
+    "MAKEDATE(2024, 1, 1) + 1",
+    "STR(YEAR([order_date]) + QUARTER([order_date]) + MONTH([order_date]) + WEEK([order_date]) "
+    "+ DAY([order_date]))",
+])
+def test_lowered_sql_names_only_canonical_functions(formula) -> None:
+    called = _called_functions(lower(formula))
+    assert not called & _REJECTED_SPELLINGS, called & _REJECTED_SPELLINGS
+    assert called <= _CANONICAL_FUNCTIONS, called - _CANONICAL_FUNCTIONS
 
 
 def test_text_literals_cannot_escape_their_quotes() -> None:
-    # A trailing backslash would escape the closing quote if left alone.
-    assert lower("[region] = 'a\\'") == "(`region` = 'a\\\\')"
+    # A backslash is an ordinary character in LakeSpace SQL, so it is sent as it
+    # is and cannot escape the closing quote; only the quote is doubled.
+    assert lower("[region] = 'a\\'") == "(`region` = 'a\\')"
+    assert lower("[region] = 'a\\b'") == "(`region` = 'a\\b')"
     assert lower("[region] = 'it''s'") == "(`region` = 'it''s')"
 
 
@@ -352,9 +427,11 @@ def test_a_plain_view_with_calculations_stays_one_select() -> None:
     compiled = compile_worksheet(spec, known_columns=list(COLUMNS), column_types=COLUMNS)
     assert compiled.sql == (
         "SELECT (CASE WHEN (`sales` >= 100) THEN 'Big' ELSE 'Small' END) AS `Tier`, "
-        "YEAR(`order_date`) AS `year(order_date)`, (SUM(`profit`) / SUM(`sales`)) AS `Margin` "
+        "DATE_PART(YEAR, `order_date`) AS `year(order_date)`, "
+        "(SUM(`profit`) / SUM(`sales`)) AS `Margin` "
         "FROM (SELECT * FROM sales) AS lakespace_source "
-        "GROUP BY (CASE WHEN (`sales` >= 100) THEN 'Big' ELSE 'Small' END), YEAR(`order_date`)"
+        "GROUP BY (CASE WHEN (`sales` >= 100) THEN 'Big' ELSE 'Small' END), "
+        "DATE_PART(YEAR, `order_date`)"
     )
     resolved = compiled.spec
     assert resolved is not None
@@ -370,7 +447,7 @@ def test_continuous_dates_truncate_and_pills_can_use_any_aggregation() -> None:
         rows=[pill("sales", "median"), pill("customer", "distinct_count"), pill("profit", "stdev")],
     )
     sql = compile_sql(spec)
-    assert "DATE_TRUNC('month', `order_date`) AS `month_trunc(order_date)`" in sql
+    assert "DATE_TRUNC(MONTH, `order_date`) AS `month_trunc(order_date)`" in sql
     assert "PERCENTILE_CONT(CAST(`sales` AS DOUBLE), 0.5) AS `median(sales)`" in sql
     assert "COUNT(DISTINCT `customer`) AS `distinct_count(customer)`" in sql
     assert "STDDEV_SAMP(`profit`) AS `stdev(profit)`" in sql
@@ -398,7 +475,7 @@ def test_fixed_runs_after_context_and_before_dimension_filters() -> None:
     joined = sql.index(
         "lakespace_rows_0 AS (SELECT lakespace_context.*, lakespace_lod_0.`__lakespace_v` AS "
         "`__lakespace_lod_0` FROM "
-        "lakespace_context LEFT JOIN lakespace_lod_0 ON `region` <=> "
+        "lakespace_context LEFT JOIN lakespace_lod_0 ON `region` IS NOT DISTINCT FROM "
         "lakespace_lod_0.`__lakespace_k0`)"
     )
     dimension = sql.index(
@@ -429,7 +506,7 @@ def test_include_and_exclude_follow_the_view_dimensions() -> None:
     )
     sql = compile_sql(spec)
     include = (
-        "lakespace_lod_0 AS (SELECT `region` AS `__lakespace_k0`, YEAR(`order_date`) AS "
+        "lakespace_lod_0 AS (SELECT `region` AS `__lakespace_k0`, DATE_PART(YEAR, `order_date`) AS "
         "`__lakespace_k1`, "
         "`customer` AS `__lakespace_k2`, SUM(`sales`) AS `__lakespace_v` FROM lakespace_filtered"
     )
@@ -442,7 +519,8 @@ def test_include_and_exclude_follow_the_view_dimensions() -> None:
     assert exclude in sql
     # Pure LOD aggregates count each LOD group once, not once per row.
     assert (
-        "SELECT DISTINCT `region` AS `__lakespace_g0`, YEAR(`order_date`) AS `__lakespace_g1`, "
+        "SELECT DISTINCT `region` AS `__lakespace_g0`, "
+        "DATE_PART(YEAR, `order_date`) AS `__lakespace_g1`, "
         "`customer` "
         "AS `__lakespace_g2`" in sql
     )

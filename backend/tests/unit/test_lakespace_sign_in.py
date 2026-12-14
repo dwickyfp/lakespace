@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.metadata_db import MetadataUnavailable
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.auth import service as service_module
@@ -221,7 +221,7 @@ async def test_a_user_store_outage_is_not_a_wrong_password(gateway, sessions, si
     ("failure", "expected"),
     [
         (EngineIdentityRefused(), InvalidCredentialsError),
-        (StarRocksError("SQL error: gateway unreachable"), SignInUnavailableError),
+        (EngineQueryError("SQL error: gateway unreachable"), SignInUnavailableError),
     ],
 )
 async def test_a_gateway_refusal_or_outage_removes_the_new_session(

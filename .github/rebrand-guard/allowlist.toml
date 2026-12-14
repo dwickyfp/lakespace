@@ -137,17 +137,17 @@ pattern = '(?i)\b(in|re)novat\w*|\binovasi\w*|unevalua\w*|\bgeneva\b|\bnovalidat
 reason = "Ordinary words that contain the letters nova/neva."
 removed_in = "never"
 
-
-
-
-[[paths]]
-glob = "docs/architecture/native-engine/C1_EXIT_REPORT.md"
-reason = "The C1 exit report records the metric at the time of acceptance."
+[[tokens]]
+pattern = '\bPartitionEvaluator(?:Args)?\b'
+reason = "DataFusion's window-function trait and its arguments; the letters n-Eva span two words of an upstream identifier."
 removed_in = "never"
+
+
+
 
 [[tokens]]
 pattern = '`NOVA-BEGIN/END`'
-reason = "The gap analysis describes the removed StarRocks grammar and its drift markers as it was."
+reason = "A dated grammar-pin record names the drift markers of the removed app grammar."
 removed_in = "never"
 
 [[tokens]]

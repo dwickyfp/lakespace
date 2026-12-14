@@ -5,7 +5,7 @@ Endpoints under /api/v1/ai:
   POST   /aliases                   → create alias
   PUT    /aliases/{id}              → update alias
   DELETE /aliases/{id}              → delete alias
-  POST   /aliases/register-udfs     → re-register all UDFs in StarRocks
+  POST   /aliases/register-udfs     → reconcile the AI functions' registrations
   GET    /aliases/udf-status        → check which UDFs are registered
   GET    /aliases/usage             → calls per AI function over recent days
 """
@@ -156,9 +156,8 @@ async def get_function_usage(
 async def get_udf_status(
     user: dict = require_user,
 ):
-    """Which AI functions the engine can answer now: on StarRocks, the
-    registered UDFs; on LakeSpace, the functions whose alias, model and
-    provider are turned on."""
+    """Which AI functions the engine can answer now: the functions whose
+    alias, model and provider are turned on."""
     statuses = await llm_function_service.get_udf_status(actor=session_actor(user))
     items = [UDFStatusItem(**s) for s in statuses]
     registered = sum(1 for i in items if i.registered)

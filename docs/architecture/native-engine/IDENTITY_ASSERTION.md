@@ -3,14 +3,13 @@
 Status: contract agreed with Lane A (2026-11-30) for
 [ADR-003](ADR-003-access-protocol-platform.md)
 D3.4, roadmap wave W2. Lane C owns the signer (Python app and MySQL proxy) and
-Lane A the verifier (`engine/crates/lakespace-gateway`). Nothing here is active
-product behavior: StarRocks is the only engine in the product path until the
-W5 cutover. This page defines what one side signs and the other side checks,
-so both can be built and tested against the same rules.
+Lane A the verifier (`engine/crates/lakespace-gateway`). Active since the W5
+cutover: every app and proxy session on the LakeSpace gateway opens with this
+assertion. This page defines what one side signs and the other side checks.
 
 ## Why an assertion
 
-After cutover the engine no longer authenticates users with engine passwords
+The engine does not authenticate users with engine passwords
 (D3.3). The app has already signed the user in against the LakeSpace user store and
 holds a LakeSpace session: principal, assigned roles, exactly one active role and a
 security context version. The gateway needs that identity for each session it
@@ -219,8 +218,7 @@ reason for each step is in brackets.
    `LAKESPACE_PERMISSION_DENIED` ("a task's stream trigger check may only run
    SHOW STREAMS"). Its audit records name the owner and the task like any
    task session. `check` with another value, or on Autopilot work, is
-   [`bad_claims`]. The StarRocks engine refuses such a session, because it
-   cannot confine one.
+   [`bad_claims`].
 
 Every failure returns `Unauthenticated` with the same message, "invalid
 identity assertion". The reason (for example `expired`, `replayed`,
@@ -265,9 +263,8 @@ gateway session is bound to the `scv` it was opened with:
   most 64 characters). The gateway's `assertion_keys` holds the public key in
   the same encoding. `configured_assertion_key()` in `assertion.py` loads them
   and fails closed, naming the setting but never its value, when either is
-  missing or malformed. Only the LakeSpace engine reads them, so they are not
-  required while StarRocks is the engine; the deployment template gains them
-  with the gateway service at the W5 cutover.
+  missing or malformed. The deployment template sets them for the gateway
+  service and the app processes.
 - One way to make a pair, on the operator's machine, with OpenSSL 1.1.1 or
   later (the LibreSSL that ships with macOS has no Ed25519):
 
@@ -284,7 +281,7 @@ gateway session is bound to the `scv` it was opened with:
 | MySQL proxy (port 4406) | `user` | The signed-in client and its active role | One per client connection; closed when the connection closes |
 | API, Studio, Dataviz | `user` | The request's LakeSpace session | Per request, or pooled by `(sub, role, scv, sid)` |
 | Notebook data tokens | `user` | The token's principal and role, through the proxy | As for the proxy |
-| Task worker impersonation | `service` | `sub` `task_worker` with its own role, `purpose` `task_worker_impersonation`, and `act` naming the task's owner, the owner's role and the task (decided 2026-12-05, option B: StarRocks' `EXECUTE AS` with `IMPERSONATE`) | One per task operation |
+| Task worker impersonation | `service` | `sub` `task_worker` with its own role, `purpose` `task_worker_impersonation`, and `act` naming the task's owner, the owner's role and the task (decided 2026-12-05, option B: the owner's `IMPERSONATE` grant) | One per task operation |
 | Stream writer | `service` | The stream writer account; `purpose` `stream_writer` | One per capture |
 | Syntax analysis | `service` | `sub` `svc_syntax` with the role `syntax_analysis`, which holds no privilege; `purpose` `syntax_analysis`. The gateway answers only analysis that reads no catalog and no data, and refuses and audits anything else (W5 R11, [STATEMENT_ANALYSIS.md](STATEMENT_ANALYSIS.md#the-syntax-analysis-service)) | One per batch of expressions or query-history statements not yet cached |
 | Monitoring | `service` | `sub` `svc_monitoring` with the role `monitoring`, which holds no privilege; `purpose` `monitoring`. The gateway answers only its `Metrics` action and `CloseSession`, and refuses and audits anything else (`monitoring_only`). The operational health sampler reads the gateway's error ratio and p95 latency through it | One per minute sample |
@@ -304,8 +301,7 @@ assertion and opens the gateway session, and `LakeSpaceSession` runs statements
 only as the asserted role and refuses any other role, since a role switch
 needs a new assertion. `LakeSpaceEngine` in the same module implements the port.
 `open_lakespace_session` folds the role name to lowercase before it signs, so
-the Ranger role `ANALYST` is asserted as `analyst`, the name the migration
-gives it (decided 2026-12-01; no quoting, no case-preserving names).
+the role `ANALYST` is asserted as `analyst` (decided 2026-12-01; no quoting, no case-preserving names).
 Its `connect_as_caller` signs for the caller's security context, passed as
 `identity` or taken from the actor bound to the request, and fails closed
 when there is none or it names another principal; LakeSpace never receives the
@@ -322,19 +318,17 @@ gateway verifies the principal, role and impersonation grant and records the
 job ID in `autopilot_job`. An expired session requires a fresh enrollment
 check. Unbound jobs and requests for another role are refused. A Python task
 run's delegated data token does not use it: on LakeSpace the proxy opens that
-run as its owner through the run's signed grant, and `delegation.py`, the
-StarRocks path, refuses there. Pipes do not need it: on
-LakeSpace the gateway's task runner loads a pipe as its owner. The scheduled task worker
+run as its owner through the run's signed grant
+(`backend/app/modules/task_orchestration/delegation.py`). Pipes do not need it:
+the gateway's task runner loads a pipe as its owner. The scheduled task worker
 (`task:<task id>`), the scheduled internal task handlers (the run's role and
 `task:<task id>`), Studio agent automations (the automation's role and
-`automation:<automation id>`) and the stream writer use it. On StarRocks the same call
-logs in with the service account, activates and confirms its role, and
-impersonates the owner with `EXECUTE AS`. `adopt_authenticated` is refused
-until the W5 cutover. No product setting
-selects `LakeSpaceEngine`: the W2 end-to-end test
-(`backend/tests/integration/test_lakespace_gateway_e2e.py`) sets it inside the
-test and runs Studio's and Dataviz's query path against the `lakespace-gateway`
-binary.
+`automation:<automation id>`) and the stream writer use it.
+`adopt_authenticated` is refused: the MySQL proxy reaches the gateway over
+Flight SQL. `current_engine()` (`backend/app/sql_frontend/engine/selection.py`)
+always returns `LakeSpaceEngine`; the end-to-end test
+(`backend/tests/integration/test_lakespace_gateway_e2e.py`) runs Studio's and
+Dataviz's query path against the `lakespace-gateway` binary.
 A password sign-in against the LakeSpace user store reaches the same signer:
 `open_user_session` (`backend/app/modules/auth/user_store.py`) checks the
 signed-in user, the active role folded and among their stored roles, and no

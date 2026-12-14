@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from pydantic import SecretStr
 
-from app.core.exceptions import StarRocksError
+from app.core.exceptions import EngineQueryError
 from app.core.metadata_scope import acting_as
 from app.core.security import encrypt_password
 from app.modules.access_control.security_context import SecurityContext
@@ -412,6 +412,108 @@ async def test_dataviz_holds_a_session_without_a_stored_password(lakespace, audi
     assert result.error is None and result.rows == [["ana"], ["bo"]]
 
 
+#: Dataviz calculations and the values their lowered SQL must give on the
+#: gateway, over alice's eng rows of ``emp`` (``ana``, ``bo``).
+_LOWERED_CALCULATIONS = [
+    ("DATEPART('weekday', #2024-01-14#)", [1, 1]),
+    ("DATEPART('dayofyear', #2024-02-01#)", [32, 32]),
+    ("YEAR(#2024-01-15#) + DATEPART('hour', #2024-01-15 10:11:12#)", [2034, 2034]),
+    ("DATENAME('month', #2024-01-15#) + ' ' + DATENAME('weekday', #2024-01-15#)",
+     ["January Monday", "January Monday"]),
+    ("DATENAME('year', #2024-01-15#)", ["2024", "2024"]),
+    ("STR(DATEADD('quarter', 1, #2024-05-15#))", ["2024-08-15", "2024-08-15"]),
+    ("STR(DATETRUNC('month', #2024-05-15#) = #2024-05-01#)", ["true", "true"]),
+    ("DATEDIFF('year', #2023-12-31#, #2024-01-01#)", [1, 1]),
+    ("DATEDIFF('quarter', #2024-01-15#, #2024-12-15#)", [3, 3]),
+    ("STR(#2024-01-30# + 3)", ["2024-02-02", "2024-02-02"]),
+    ("#2024-03-01# - #2024-01-01#", [60, 60]),
+    ("STR(MAKEDATE(2024, 2, 29))", ["2024-02-29", "2024-02-29"]),
+    ("FIND([name], 'n')", [2, 0]),
+    ("FIND('banana', 'a', 3)", [4, 4]),
+    ("CONTAINS([name], 'n')", [True, False]),
+    ("REGEXP_MATCH([name], 'n')", [True, False]),
+    ("REGEXP_EXTRACT('xx abc-123', '([a-z]+)-')", ["abc", "abc"]),
+    ("REGEXP_EXTRACT([name], '(q)')", [None, None]),
+    ("REGEXP_REPLACE([name], 'a', 'X')", ["XnX", "bo"]),
+    ("LEN(MID([name], 2, 2)) + LEN(IFNULL([dept], 'x'))", [5, 4]),
+    ("DIV(-7, 2)", [-3, -3]),
+    ("LOG(100) + ROUND(PI(), 2)", [5.14, 5.14]),
+    ("LEN('a\\b')", [3, 3]),
+    ("[name] + '\\'", ["ana\\", "bo\\"]),
+    ("DATEDIFF('day', TODAY(), TODAY()) + DATEDIFF('day', NOW(), NOW())", [0, 0]),
+]
+
+
+async def test_dataviz_calculations_lower_to_sql_the_gateway_runs(lakespace, audited) -> None:
+    """Every calculation function lowers to LakeSpace SQL that runs on the gateway."""
+    from app.modules.viz.calc import analyze_calculations
+    from app.modules.viz.calc.lower import Lowerer, infer_types
+
+    columns = {"dept": "string", "name": "string", "salary": "number"}
+    user = _studio_user()
+    for formula, expected in _LOWERED_CALCULATIONS:
+        node = analyze_calculations(columns, {"f": formula})["f"].expanded
+        lowered = Lowerer(
+            types=infer_types(node, columns), column=lambda name: f'"{name}"'
+        ).sql(node)
+        result = await _run(
+            user, f"SELECT {lowered} AS v FROM lakespace.public.emp ORDER BY name"
+        )
+        assert result.error is None, (formula, lowered, result.error)
+        values = [row[0] for row in result.rows]
+        if expected and isinstance(expected[0], float):
+            values = [round(float(value), 2) for value in values]
+        elif expected and isinstance(expected[0], int) and not isinstance(expected[0], bool):
+            values = [int(value) for value in values]
+        assert values == expected, (formula, lowered)
+
+
+async def test_a_compiled_dataviz_worksheet_runs_on_the_gateway(lakespace, audited) -> None:
+    """A level-of-detail join and literal filters compile to SQL the gateway runs."""
+    from app.modules.viz.compiler import compile_worksheet
+    from app.modules.viz.spec import WorksheetSpec
+
+    spec = WorksheetSpec.model_validate({
+        "source": {"kind": "sql", "sql": "SELECT * FROM lakespace.public.emp"},
+        "marks": {"type": "bar"},
+        "columns": [{"field": "dept", "aggregation": None, "discrete": True}],
+        "rows": [{"field": "People", "aggregation": "max", "discrete": False}],
+        "calculations": [{"name": "People", "formula": "{FIXED [dept] : COUNTD([name])}"}],
+        "filters": [{"kind": "categorical", "field": "name", "values": ["ana", "bo", "a\\b"]}],
+    })
+    columns = {"dept": "string", "name": "string", "salary": "number"}
+    compiled = compile_worksheet(spec, known_columns=list(columns), column_types=columns)
+    assert "IS NOT DISTINCT FROM" in compiled.sql and "'a\\b'" in compiled.sql
+    result = await _run(_studio_user(), compiled.sql)
+    assert result.error is None, (compiled.sql, result.error)
+    assert [list(row) for row in result.rows] == [["eng", 2]]
+
+
+async def test_join_discovery_profiles_and_sketches_run_on_the_gateway(lakespace, audited) -> None:
+    """The ontology's profile and sketch SQL use LakeSpace functions only."""
+    import hashlib
+
+    from app.modules.ontology.evidence.profiling import (
+        ColumnProfile,
+        sketch_hash,
+        sketch_sql,
+        table_profile_sql,
+    )
+
+    user = _studio_user()
+    profile = await _run(user, table_profile_sql("public", "emp", ["name"]),
+                         database="lakespace")
+    assert profile.error is None, profile.error
+    assert [int(v) for v in profile.rows[0]] == [2, 2, 2, 2, 3]
+    sketch = await _run(
+        user, sketch_sql(ColumnProfile("public", "emp", "name", "varchar", 2, 2, 2)),
+        database="lakespace",
+    )
+    assert sketch.error is None, sketch.error
+    expected = sorted(int(hashlib.md5(v.encode()).hexdigest()[:8], 16) for v in ("ana", "bo"))
+    assert [sketch_hash(row[0]) for row in sketch.rows] == expected
+
+
 async def test_a_role_without_a_grant_is_refused_and_audited(lakespace, audited) -> None:
     # The gateway's bound analysis refuses before anything runs (W5 R11), with
     # the wording of a missing table so the refusal does not reveal the table
@@ -438,7 +540,7 @@ async def test_a_role_the_principal_lacks_never_opens_a_session(
 ) -> None:
     # alice's session claims a role she is not granted: the gateway refuses
     # the assertion itself, before any statement.
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         await _run(_studio_user("alice", "reader"), "SELECT name FROM lakespace.public.emp")
     assert lakespace.opened == [("alice", "reader", 3)]
     logged = gateway_audit.read_text()
@@ -567,49 +669,6 @@ async def test_a_worksheet_session_statement_is_refused_before_anything_runs(
     assert [success for _, _, success in audited] == [False]
 
 
-async def test_worksheet_state_left_from_starrocks_does_not_break_a_lakespace_run(
-    lakespace, audited, monkeypatch
-) -> None:
-    """Redis sessions outlive a restart that switches the engine. A worksheet
-    that remembers StarRocks settings runs on LakeSpace: the held session keeps
-    its fixed role (no ``SET ROLE``), and the remembered settings and
-    variables, which a LakeSpace script never applies, are cleared with a
-    notice instead of failing the run."""
-    from app.modules.query import worksheet_session
-    from app.modules.query.worksheet_session import WorksheetState
-
-    user = _studio_user()
-    remembered = WorksheetState("alice", "analyst", 3)
-    remembered.settings["query_timeout"] = "query_timeout = 60"
-    remembered.variables["v1"] = "1"
-
-    class Store:
-        def __init__(self) -> None:
-            self.states = {(user["session_id"], "worksheet-1"): worksheet_session._encode(
-                remembered
-            )}
-
-        async def get_worksheet_state(self, session_id, file_id):
-            return self.states.get((session_id, file_id))
-
-        async def set_worksheet_state(self, session_id, file_id, value):
-            self.states[(session_id, file_id)] = value
-            return True
-
-        async def clear_worksheet_state(self, session_id, file_id):
-            self.states.pop((session_id, file_id), None)
-
-    store = Store()
-    monkeypatch.setattr(worksheet_session, "_store", lambda: store)
-
-    results = await _run_script(user, "SELECT name FROM lakespace.public.emp ORDER BY name")
-    assert [result.error for result in results] == [None]
-    assert results[0].rows == [["ana"], ["bo"]]
-    notices = " ".join(results[0].warnings)
-    assert "query_timeout" in notices and "@v1" in notices
-    assert store.states == {}  # nothing LakeSpace refused is kept for the next run
-
-
 async def test_the_explorer_lists_what_the_role_may_read_from_the_gateway(lakespace) -> None:
     from app.modules.explorer.service import explorer_service
 
@@ -699,8 +758,7 @@ async def test_the_workspace_picker_lists_the_callers_databases_and_schemas(lake
 
 
 async def test_a_request_session_is_the_callers_own_gateway_session(lakespace) -> None:
-    from app.core.deps import get_starrocks_user_connection, get_user_connection
-    from app.core.exceptions import LakeSpaceException
+    from app.core.deps import get_user_connection
 
     alice = {**_studio_user(), "encrypted_password": ""}  # nothing to decrypt
     async for session in get_user_connection(alice):
@@ -708,23 +766,18 @@ async def test_a_request_session_is_the_callers_own_gateway_session(lakespace) -
             await cursor.execute("SELECT name, salary FROM lakespace.public.emp ORDER BY name")
             assert await cursor.fetchall() == [("ana", None), ("bo", None)]
     bob = _studio_user("bob", "reader")
-    with pytest.raises(StarRocksError) as refused:
+    with pytest.raises(EngineQueryError) as refused:
         async for session in get_user_connection(bob):
             async with session.cursor() as cursor:
                 await cursor.execute("SELECT name FROM lakespace.public.emp")
     assert "LAKESPACE_PERMISSION_DENIED" in str(refused.value)
     assert lakespace.opened == [("alice", "analyst", 3), ("bob", "reader", 3)]
-    # Routes whose SQL is StarRocks syntax refuse before a session opens.
-    with pytest.raises(LakeSpaceException) as unsupported:
-        await get_starrocks_user_connection(alice)
-    assert unsupported.value.status_code == 501
 
 
 async def test_the_worksheet_database_list_comes_from_the_callers_gateway_session(
     lakespace,
 ) -> None:
-    from app.core.exceptions import InsufficientRoleError, LakeSpaceException
-    from app.modules.objects.repository import object_repo
+    from app.core.exceptions import InsufficientRoleError
     from app.modules.objects.service import object_service
 
     alice = _studio_user()
@@ -741,12 +794,7 @@ async def test_the_worksheet_database_list_comes_from_the_callers_gateway_sessio
         await object_service.browse_tree(
             username="alice", encrypted_password="", role="reader", user=alice
         )
-    # StarRocks metadata statements are refused before any session opens.
-    with pytest.raises(LakeSpaceException) as refused:
-        await object_repo.get_table_detail(
-            "public", "emp", username="alice", encrypted_password=""
-        )
-    assert refused.value.status_code == 501
+    # Another role is refused before any session opens.
     assert len(lakespace.opened) == 2
 
 
@@ -760,7 +808,7 @@ async def test_monitoring_reads_the_gateway_as_the_caller(lakespace, audited) ->
 
     # Running statements come from SHOW QUERIES on the caller's own session.
     # This gateway keeps no query records, so it answers that itself.
-    with pytest.raises(StarRocksError, match="keeps no query records"):
+    with pytest.raises(EngineQueryError, match="keeps no query records"):
         await monitoring_service.get_active_queries(actor=alice)
     assert lakespace.opened[-1] == ("alice", "analyst", 3)
     # A malformed query ID is refused before any session opens.
@@ -899,11 +947,11 @@ async def test_ml_reads_the_callers_rows_on_the_gateway(lakespace) -> None:
 
 
 async def test_an_ml_read_without_a_grant_is_refused_on_the_gateway(lakespace) -> None:
-    with pytest.raises(StarRocksError) as refused:
+    with pytest.raises(EngineQueryError) as refused:
         await _ml_rows("SELECT name FROM lakespace.public.emp", _ml_caller("bob", "reader"))
     assert "LAKESPACE_PERMISSION_DENIED" in str(refused.value)
     # A role the principal lacks is refused at sign-in, before any statement.
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         await _ml_rows("SELECT name FROM lakespace.public.emp", _ml_caller("alice", "reader"))
     assert lakespace.opened == [("bob", "reader", 3), ("alice", "reader", 3)]
 
@@ -926,7 +974,7 @@ async def test_the_task_worker_without_impersonate_never_acts_as_the_owner(
 ) -> None:
     from app.sql_frontend.engine.port import ActingAs
 
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with lakespace.connect_as_service_principal(
             "task_worker", "", purpose="task_worker_impersonation", role="reader",
             acting_as=ActingAs("alice", "analyst", "task:7"),
@@ -945,7 +993,7 @@ async def test_a_feature_view_build_reaches_the_owner_check_and_is_audited(
     # The gateway accepts the scheduled build's work reference and checks
     # IMPERSONATE on the owner, which no role holds here; it names the view.
     view = "0f8e7d6c-5b4a-3928-1706-f5e4d3c2b1a0"
-    with pytest.raises(StarRocksError, match="refused the caller's identity"):
+    with pytest.raises(EngineQueryError, match="refused the caller's identity"):
         async with lakespace.connect_as_service_principal(
             "task_worker", "", purpose="task_worker_impersonation", role="reader",
             acting_as=ActingAs("alice", "analyst", f"feature_view:{view}"),
@@ -1251,7 +1299,7 @@ async def test_an_ai_function_turned_off_is_refused_with_the_reason(
 
     ai_app["refusal"] = engine_api.PROVIDER_OFF
     # The gateway repeats the app's own reason; the SQL caller sees why.
-    with pytest.raises(StarRocksError, match="provider is turned off"):
+    with pytest.raises(EngineQueryError, match="provider is turned off"):
         await _run(_studio_user(), "SELECT AI_SENTIMENT(name) AS s FROM lakespace.public.emp")
     assert ai_app["prompts"] == []
     [event] = ai_app["audits"]
@@ -1285,10 +1333,10 @@ async def test_a_pipe_create_is_decided_by_the_gateway_as_the_caller(lakespace) 
     )
     with pytest.raises(GatewayPipeError) as refused:
         await router.create_pipe(body, _studio_user())
-    assert "StarRocks pipe properties" not in str(refused.value)
+    assert "not LakeSpace pipe properties" not in str(refused.value)
     assert lakespace.opened == [("alice", "analyst", 3)]
     # A StarRocks property is refused by the app before any session opens.
-    with pytest.raises(GatewayPipeError, match="StarRocks pipe properties"):
+    with pytest.raises(GatewayPipeError, match="not LakeSpace pipe properties"):
         await router.create_pipe(body.model_copy(update={"poll_interval": 30}), _studio_user())
     assert lakespace.opened == [("alice", "analyst", 3)]
 
@@ -1403,3 +1451,36 @@ async def test_routine_load_is_refused_as_retired_on_lakespace(lakespace, audite
     )
     assert len(results) == 1 and results[0].error == RETIRED
     assert set(lakespace.opened) == {("alice", "analyst", 3)}
+
+
+async def test_worksheet_user_statements_reach_the_user_store(
+    lakespace, audited, monkeypatch
+) -> None:
+    """``CREATE USER`` and ``ALTER USER ... SET`` in a worksheet are applied by the
+    app's user store, not sent to the engine (which refuses them as not served)."""
+    from app.modules.auth import user_ddl
+    from app.modules.query.worksheet import run_worksheet
+
+    applied: list = []
+
+    async def store(statement, actor):
+        applied.append((statement.action, statement.name, statement.properties, actor.principal))
+        return f"User {statement.name} {statement.action}"
+
+    monkeypatch.setattr(user_ddl, "apply_user_statement", store)
+    identity = SecurityContext.from_session(_studio_user())
+    results = await run_worksheet(
+        "CREATE USER bob DEFAULT_ROLE = analyst; "
+        "ALTER USER bob SET MUST_CHANGE_PASSWORD = TRUE",
+        identity, database=None, schema=None, max_rows=10, confirm=True,
+        allow_stage_export=False,
+    )
+    assert isinstance(results, list)
+    assert [r.result.error for r in results] == [None, None]
+    assert [r.result.rows for r in results] == [[["User bob create"]], [["User bob set"]]]
+    assert applied == [
+        ("create", "bob", {"DEFAULT_ROLE": "analyst"}, "alice"),
+        ("set", "bob", {"MUST_CHANGE_PASSWORD": True}, "alice"),
+    ]
+    # The boolean setting is echoed as written, not refused as a credential.
+    assert results[1].result.original_sql.endswith("MUST_CHANGE_PASSWORD = TRUE")

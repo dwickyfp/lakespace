@@ -4,10 +4,9 @@
 
 > **Implementation status.** The LakeSpace engine has six parameters
 > ([DDL grammar](architecture/native-engine/grammar/ddl.md), section 8).
-> StarRocks session and global variables (`query_timeout`, `exec_mem_limit`,
-> `pipeline_dop`, `enable_spill`, `enable_query_queue`, … and the statements
-> `SHOW [GLOBAL] VARIABLES`, `SET [SESSION|GLOBAL] x = v`) were removed with
-> StarRocks at the W5 cutover. LakeSpace has no `SET x = v` statement.
+> There are no session or global variables and no `SHOW [GLOBAL] VARIABLES`.
+> LakeSpace has no `SET x = v` statement; the parser answers it with a hint
+> to use `ALTER SESSION SET`.
 
 ---
 

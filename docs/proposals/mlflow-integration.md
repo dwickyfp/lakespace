@@ -24,7 +24,7 @@ by reading the code rather than the documentation.
 | Lineage run → model → endpoint | no | yes | **MLflow** |
 | Coupled to the engine that runs `ML_PREDICT` | yes, direct | no — needs a bridge | **Nova** |
 | Zero new dependencies | yes | JVM + its own DB + artifact store | **Nova** |
-| RBAC | StarRocks | MLflow's own | **Nova** (MLflow = second identity) |
+| RBAC | the engine | MLflow's own | **Nova** (MLflow = second identity) |
 
 Nova loses four of nine functional rows and wins only the rows it already owns.
 Building the missing four — serving, signatures, lineage, full tracking — is a
@@ -42,7 +42,7 @@ sklearn algorithms, and `model_type` accepts only `classification|regression`
 
 These are reproduced verbatim from the Team Lead decision and are not advisory.
 
-- MLflow is **control plane only**; StarRocks stays the compute plane.
+- MLflow is **control plane only**; the engine stays the compute plane.
   `CREATE ML_MODEL` / `ML_PREDICT` / `AI_*` keep executing in the engine.
 - Model version/alias resolve to an **MLflow model URI**; `CONFIG_*` in
   `NOVA_SYSTEM` holds only a pointer. **One owner per fact** — MLflow owns
@@ -75,7 +75,7 @@ These are reproduced verbatim from the Team Lead decision and are not advisory.
         └───────────────┬──────────────────────────────────────┘
                         │ artifacts            │ model URI resolved at
                         ▼                      ▼ execution time
-        ┌── S3 / MinIO (same bucket as stages) ──┐   ┌── StarRocks ──┐
+        ┌── S3 / MinIO (same bucket as stages) ──┐   ┌── Engine ─────┐
         │  mlflow artifact root                   │   │ compute plane │
         └─────────────────────────────────────────┘   │ ML_PREDICT    │
                                                       │ AI_COMPLETE   │
@@ -86,9 +86,9 @@ These are reproduced verbatim from the Team Lead decision and are not advisory.
 
 Tracking server, model registry, model serving. Runs as its own process with its
 own datastore, outside the FastAPI request path. It is never invoked from inside
-a StarRocks query.
+an engine query.
 
-### Compute plane — StarRocks
+### Compute plane — the engine
 
 `CREATE ML_MODEL`, `ML_PREDICT`, and the `AI_*` functions execute where they
 execute today. Inference does not move into Python.
@@ -101,7 +101,7 @@ credential, an artifact, or a version number. Version and alias live in MLflow,
 and only in MLflow.
 
 At execution time Nova resolves the pointer to the MLflow model URI, and
-StarRocks runs the prediction. Because the resolution happens at execution time,
+the engine runs the prediction. Because the resolution happens at execution time,
 promoting an alias in MLflow changes what `ML_PREDICT` returns without any
 Nova-side write. That property is asserted by an acceptance test (§5, criterion 2).
 
@@ -123,7 +123,7 @@ Nova-side write. That property is asserted by an acceptance test (§5, criterion
 - The MLflow backend-store connection string and artifact-store credentials are
   supplied to the sidecar through secret references. They never pass through
   `NOVA_SYSTEM`, never appear in an API response, and never reach a log.
-- MLflow's RBAC is a **second identity** alongside StarRocks. v1 does not unify
+- MLflow's RBAC is a **second identity** alongside the engine's. v1 does not unify
   them. The Nova UI reaches MLflow through the Nova backend; the MLflow UI is
   not exposed to end users. This is an accepted limitation and it is named here
   so it is not discovered later as a surprise.
@@ -150,7 +150,7 @@ Nova-side write. That property is asserted by an acceptance test (§5, criterion
 6. Killing the MLflow sidecar leaves Nova's core SQL path **fully functional**.
    Only ML-registry endpoints degrade, with an explicit error. FastAPI must not
    block on MLflow being up.
-7. Two Nova users with different StarRocks roles see StarRocks-enforced
+7. Two Nova users with different engine roles see engine-enforced
    behaviour on `ML_PREDICT` unchanged from today. Delegate-first RBAC is not
    weakened by the MLflow adoption.
 8. `ruff` + `mypy` + unit tests pass; an L3 test covers criteria 1–2 against a
@@ -191,7 +191,7 @@ Stages 1 and 2 run in parallel. Stage 3 needs both. Stage 4 needs stage 2 only.
 
 | Out of scope | Why | Revisit when |
 |---|---|---|
-| Unifying MLflow RBAC with StarRocks RBAC | A cross-system identity model is a security project, not an integration project. | An approved identity/federation design exists. |
+| Unifying MLflow RBAC with engine RBAC | A cross-system identity model is a security project, not an integration project. | An approved identity/federation design exists. |
 | MLflow UI exposed to end users | v1 routes all access through the Nova backend. | The unification above lands. |
 | Distributed / GPU training inside Nova | MLflow covers tracking and serving; training compute is a separate concern with no current requirement. | A training-scale requirement is stated. |
 | Migrating existing Nova-native models into MLflow | v1 stops writing new version/alias rows; it does not rewrite history. | A migration is requested. |

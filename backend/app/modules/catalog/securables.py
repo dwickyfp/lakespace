@@ -60,7 +60,7 @@ def relation_id(catalog: str, database: str, name: str) -> str:
 
 
 def column_id(catalog: str, database: str, relation: str, column: str) -> str:
-    # StarRocks column names are case-insensitive; one column has one id.
+    # Column names are case-insensitive; one column has one id.
     return row_id(catalog, database, relation, "column", column.casefold())
 
 

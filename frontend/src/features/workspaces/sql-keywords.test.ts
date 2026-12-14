@@ -13,10 +13,10 @@ describe("SQL keywords", () => {
     ]);
   });
 
-  // D8: the engine is the LakeSpace engine; StarRocks-only statements are not offered.
+  // D8: the engine is the LakeSpace engine; statements of the retired engine are not offered.
   it("offers only statements the LakeSpace engine parses", () => {
-    for (const starrocks of ["SHOW CATALOGS", "SHOW BACKENDS", "SHOW FRONTENDS", "SHOW PROCESSLIST", "LOAD LABEL", "ADMIN SET", "BITMAP_UNION", "CREATE MATERIALIZED VIEW"])
-      expect(SQL_KEYWORDS).not.toContain(starrocks);
+    for (const retired of ["SHOW CATALOGS", "SHOW BACKENDS", "SHOW FRONTENDS", "SHOW PROCESSLIST", "LOAD LABEL", "ADMIN SET", "BITMAP_UNION", "CREATE MATERIALIZED VIEW"])
+      expect(SQL_KEYWORDS).not.toContain(retired);
     expect(SQL_KEYWORDS).toEqual(expect.arrayContaining(["SHOW TABLES", "SHOW DYNAMIC TABLES", "CREATE DYNAMIC TABLE", "USE ROLE", "ORDER BY"]));
     expect(keywordCompletions("show c").map((item) => item.label)).toEqual(["SHOW CONNECTIONS", "SHOW COLUMNS"]);
   });

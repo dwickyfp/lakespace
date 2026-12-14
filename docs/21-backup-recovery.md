@@ -5,11 +5,10 @@
 
 > **Implementation status.** LakeSpace tables are Iceberg v3 tables, and every
 > change is a new snapshot kept for the table's `RETENTION`. Recovery uses
-> that history. StarRocks backups (`CREATE REPOSITORY`, `BACKUP SNAPSHOT`,
-> `RESTORE SNAPSHOT`, `SHOW BACKUP`, `SHOW REPOSITORIES`) and its recycle bin
-> (`RECOVER TABLE|DATABASE`) were removed with StarRocks at the W5 cutover;
-> the gateway answers them with `backup is not a LakeSpace statement` (or the
-> same message for the statement's first word). There are no backup jobs or
+> that history. There is no `BACKUP SNAPSHOT`, `RESTORE SNAPSHOT`,
+> `CREATE REPOSITORY` or `RECOVER TABLE|DATABASE`; the gateway answers them
+> with `backup is not a LakeSpace statement` (or the same message for the
+> statement's first word). There are no backup jobs or
 > repositories to manage.
 
 ---
@@ -112,13 +111,3 @@ lakespace-dr fetch      --from s3://BUCKET[/PREFIX] --checkpoint-id ID --out DIR
 `LAKESPACE_DR_COPY_ACCESS_KEY_ID` and `LAKESPACE_DR_COPY_SECRET_ACCESS_KEY`.
 Each command prints JSON and exits 0 when the result is `VERIFIED`, 2 when it
 is not (`UNRESOLVED`, `BROKEN`, `SAFE_HOLD`) and 1 on a refusal or error.
-
----
-
-## Backup API (legacy)
-
-`/api/v1/backup` (`backend/app/modules/backup/`) still exists and still builds
-the StarRocks statements (`BACKUP SNAPSHOT`, `RESTORE SNAPSHOT`,
-`CREATE REPOSITORY`, `SHOW BACKUP`, `SHOW REPOSITORIES`, `RECOVER`), which the
-gateway refuses; `GET /api/v1/backup/recycle-bin` answers `501`. The Console
-has no Backup Manager or backup scheduler. Use the SQL above instead.

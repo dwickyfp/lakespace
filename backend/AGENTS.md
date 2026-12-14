@@ -13,9 +13,11 @@ commands run from `backend/` unless marked otherwise.
   `backend/pyproject.toml`, and `backend/uv.lock`. The local Python pin is 3.11.
   Use `uv sync --locked`; do not copy dependency lists into instructions.
 - Use typed Python interfaces, Pydantic API schemas, and established dataclasses.
-  StarRocks access retains async `asyncmy` lifetimes through
-  `backend/app/core/database.py`. Approved PG metadata access uses async psycopg3
-  through the sole `backend/app/core/metadata_db.py` owner. Domain repositories
+  User data goes through the engine port in `backend/app/sql_frontend/engine/`
+  (Flight SQL to the gateway, one session per caller identity and role).
+  `asyncmy` is used only by the StarRocks external-catalog source
+  (`modules/catalog/sources/starrocks.py`). PG metadata access uses async
+  psycopg3 through the sole `backend/app/core/metadata_db.py` owner. Domain repositories
   use explicit actor-bound transactions; do not add synchronous metadata I/O,
   another pool owner, or a SQL dialect-rewrite proxy.
 - System connections may serve control-plane/bootstrap/health operations.
@@ -68,7 +70,7 @@ Read these guides even when the edited file is outside their directory:
 | PG schema, metadata transactions, grants/RLS, import, epoch/cutover | [Metadata](metadata_migrations/AGENTS.md) |
 | Process lifecycle, HTTP/worker split, scheduler/proxy startup, scaling | [Runtime](app/worker/AGENTS.md), [Docker](../docker/AGENTS.md) |
 | Query service, proxy, ML SQL preparation, grammar, dialect helpers, SQL tests | [SQL frontend](app/sql_frontend/AGENTS.md) |
-| Auth, role gates, Ranger integration, stage authorization, user-data adapters | [Access control](app/modules/access_control/AGENTS.md) |
+| Auth, role gates, the policy store, stage authorization, user-data adapters | [Access control](app/modules/access_control/AGENTS.md) |
 | Assistant loop, providers, tool registry, consent, evals | [Assistant](app/modules/assistant/AGENTS.md) |
 | Studio agents, Missions, automations, resources, semantic agent tools | [Agents](app/modules/agents/AGENTS.md) |
 | Workspace files, versions, shares, object publication | [Workspaces](app/modules/workspaces/AGENTS.md) |
