@@ -2,8 +2,8 @@
  "generated_by": "backend/scripts/generate_route_manifest.py",
  "sample_parameter": "00000000-0000-4000-8000-000000000000",
  "counts": {
-  "routes": 751,
-  "public": 736,
+  "routes": 752,
+  "public": 737,
   "private": 15
  },
  "routes": [
@@ -485,6 +485,7 @@
  {"method": "GET", "path": "/api/v1/objects/databases/{database}/tables/{table}/columns", "module": "app.modules.objects.router", "visibility": "public", "upstream": "web"},
  {"method": "GET", "path": "/api/v1/objects/databases/{database}/views", "module": "app.modules.objects.router", "visibility": "public", "upstream": "web"},
  {"method": "POST", "path": "/api/v1/ontology/bootstrap", "module": "app.modules.ontology.router", "visibility": "public", "upstream": "web"},
+ {"method": "POST", "path": "/api/v1/ontology/bootstrap/preview", "module": "app.modules.ontology.router", "visibility": "public", "upstream": "web"},
  {"method": "GET", "path": "/api/v1/ontology/concepts", "module": "app.modules.ontology.router", "visibility": "public", "upstream": "web"},
  {"method": "GET", "path": "/api/v1/ontology/concepts/{concept_id}", "module": "app.modules.ontology.router", "visibility": "public", "upstream": "web"},
  {"method": "GET", "path": "/api/v1/ontology/concepts/{concept_id}/data", "module": "app.modules.ontology.router", "visibility": "public", "upstream": "web"},

@@ -11,7 +11,7 @@ from app.core.deps import get_current_user
 from app.core.metadata_scope import declare_actor
 from app.modules.intelligence.contracts import Contract
 from app.modules.ontology import access
-from app.modules.ontology.bootstrap import BootstrapRequest, bootstrap
+from app.modules.ontology.bootstrap import BootstrapPreview, BootstrapRequest, bootstrap, diff
 from app.modules.ontology.contracts import (
     LEGACY_ONTOLOGY,
     ONTOLOGY_ID,
@@ -445,6 +445,12 @@ async def meaning_checks(user: CurrentUser):
 async def propose_derived(body: PromotionRequest, user: CurrentUser):
     """One proposal per domain for what LakeSpace derived but no steward approved yet."""
     return await propose_from_derived(body, user, stewardship_service)
+
+
+@router.post("/bootstrap/preview")
+async def bootstrap_preview(body: BootstrapPreview, user: CurrentUser):
+    """What bootstrapping would propose: create, exists or collision per metric."""
+    return await diff(body.view_ids, body.domain_id, user, stewardship_service)
 
 
 @router.post("/bootstrap", status_code=201)
