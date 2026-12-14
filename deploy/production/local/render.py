@@ -20,14 +20,15 @@ import re
 import sys
 from pathlib import Path
 
-#: The gateway on a laptop: 1 GiB query memory, 768 MiB spill in a 2 GiB
-#: /tmp and a 256 MiB data block cache, inside a 3 GiB container (memory +
-#: /tmp + 1 GiB headroom would be 4 GiB on a server; the tmpfs only takes
-#: what is written, so 3 GiB is the ceiling the VM can actually give).
+#: The gateway on a laptop: 1.25 GiB query memory (a 128 MiB data block
+#: cache and about 400 MiB of metadata caches come out of it), 768 MiB spill
+#: in a 2 GiB /tmp, inside a 3 GiB container (memory + /tmp + 1 GiB headroom
+#: would be 4.25 GiB on a server; the tmpfs only takes what is written, so
+#: 3 GiB is the ceiling the VM can actually give).
 GATEWAY = {
-    "LAKESPACE_GATEWAY_POOL_MEMORY_BYTES": "1073741824",
+    "LAKESPACE_GATEWAY_POOL_MEMORY_BYTES": "1342177280",  # 1.25 GiB
     "LAKESPACE_GATEWAY_POOL_SPILL_BYTES": "805306368",  # 768 MiB
-    "LAKESPACE_GATEWAY_DATA_CACHE_BYTES": "268435456",  # 256 MiB
+    "LAKESPACE_GATEWAY_DATA_CACHE_BYTES": "134217728",  # 128 MiB
     "LAKESPACE_GATEWAY_POOL_MAX_CONCURRENT": "4",
 }
 

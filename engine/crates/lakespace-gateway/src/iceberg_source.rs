@@ -2538,8 +2538,11 @@ impl TableDdl for IcebergDdl {
         let (writer, ident) = self.writer(table)?;
         let writer = &*writer;
         let current = record(writer, table, &ident).await?;
-        let location = match writer.catalog.load_table(&ident).await {
-            Ok(t) => t.metadata_location().map(str::to_owned),
+        let (location, table_location) = match writer.catalog.load_table(&ident).await {
+            Ok(t) => (
+                t.metadata_location().map(str::to_owned),
+                t.metadata().location().to_owned(),
+            ),
             Err(_) => return Err(unavailable("load the table")),
         };
         // The record keeps the last metadata file, for UNDROP, before the
@@ -2565,7 +2568,11 @@ impl TableDdl for IcebergDdl {
             }
         };
         match writer.catalog.drop_table(&ident).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Nothing of a dropped table stays in this process's caches.
+                lakespace_iceberg::io_cache::evict_location(&table_location);
+                Ok(())
+            }
             Err(e)
                 if matches!(
                     e.kind(),

@@ -3471,6 +3471,7 @@ dependencies = [
 name = "lakespace-iceberg"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "ballista-core",
  "bytes",

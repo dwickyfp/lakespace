@@ -54,13 +54,19 @@ pub enum Counter {
     /// fetched from the store.
     DataCacheHits,
     DataCacheMisses,
+    /// Cache entries read back from disk that failed their seal check (another
+    /// key, or altered): a miss, never an error.
+    CacheIntegrityMisses,
+    /// Files dropped from every cache tier: by DROP TABLE, snapshot expiry,
+    /// a file delete, or to make room in the cache's index.
+    CacheEvictedFiles,
     /// Delete-free ranges read with DataFusion's Parquet reader
     /// ([`crate::parquet_read`]); every other range goes through iceberg-rust's.
     PlainRanges,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 16] = [
+    pub const ALL: [Counter; 18] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -76,6 +82,8 @@ impl Counter {
         Counter::FooterCacheHits,
         Counter::DataCacheHits,
         Counter::DataCacheMisses,
+        Counter::CacheIntegrityMisses,
+        Counter::CacheEvictedFiles,
         Counter::PlainRanges,
     ];
 
@@ -97,6 +105,8 @@ impl Counter {
             Counter::FooterCacheHits => "footer_cache_hits",
             Counter::DataCacheHits => "data_cache_hits",
             Counter::DataCacheMisses => "data_cache_misses",
+            Counter::CacheIntegrityMisses => "cache_integrity_misses",
+            Counter::CacheEvictedFiles => "cache_evicted_files",
             Counter::PlainRanges => "plain_ranges",
         }
     }
@@ -328,15 +338,22 @@ impl Storage for CountedStorage {
         self.inner.writer(path).await
     }
 
+    // A deleted file leaves every cache tier, even if the delete fails.
     async fn delete(&self, path: &str) -> iceberg::Result<()> {
+        crate::io_cache::evict_file(path);
         self.inner.delete(path).await
     }
 
     async fn delete_prefix(&self, path: &str) -> iceberg::Result<()> {
+        crate::io_cache::evict_location(path);
         self.inner.delete_prefix(path).await
     }
 
     async fn delete_stream(&self, paths: BoxStream<'static, String>) -> iceberg::Result<()> {
+        use futures::StreamExt;
+        let paths = paths
+            .inspect(|path| crate::io_cache::evict_file(path))
+            .boxed();
         self.inner.delete_stream(paths).await
     }
 
@@ -390,8 +407,10 @@ impl FileRead for CountedRead {
         if !footer
             && let Some((key, size)) = &self.blocks
             && let Some(read) =
-                crate::io_cache::read_blocks(key, *size, range.clone(), |r| self.inner.read(r))
-                    .await
+                crate::io_cache::read_blocks(key, &self.path, *size, range.clone(), |r| {
+                    self.inner.read(r)
+                })
+                .await
         {
             let (bytes, blocks) = read?;
             add(Counter::DataCacheHits, blocks.hits);

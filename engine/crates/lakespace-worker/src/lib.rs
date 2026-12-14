@@ -58,10 +58,16 @@ pub struct WorkerConfig {
     /// container's limit).
     #[serde(default)]
     pub memory_pool_bytes: Option<u64>,
-    /// Executor: bytes of Parquet data blocks kept in memory (default
-    /// 512 MiB); 0 turns the data block cache off.
+    /// Executor: bytes of Parquet data blocks kept in memory (default: the
+    /// smaller of 512 MiB and a tenth of `memory_pool_bytes`, or 512 MiB);
+    /// 0 turns the data block cache off. With `memory_pool_bytes`, the caches
+    /// are taken from it.
     #[serde(default)]
     pub data_cache_bytes: Option<u64>,
+    /// Executor: seconds a cached file is served after it was read (default
+    /// a day).
+    #[serde(default)]
+    pub cache_max_age_secs: Option<u64>,
     /// Executor: appends one line per scan partition it runs (its id, the
     /// table and files, no data or credentials), for acceptance checks.
     #[serde(default)]
@@ -243,9 +249,21 @@ pub async fn run_scheduler(config: WorkerConfig) -> Result<(), String> {
 pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
     use ballista_executor::executor_process::{ExecutorProcessConfig, start_executor_process};
 
-    if let Some(bytes) = config.data_cache_bytes {
-        lakespace_iceberg::io_cache::configure_data_cache(bytes)?;
-    }
+    // The caches' memory comes out of the executor's pool when it is set.
+    let caches = lakespace_iceberg::io_cache::CacheBudget::for_memory(
+        config.data_cache_bytes,
+        config.memory_pool_bytes,
+    );
+    let memory_pool_bytes = match config.memory_pool_bytes {
+        Some(pool) => Some(caches.reserve_from(pool, "the executor's memory pool")?),
+        None => None,
+    };
+    lakespace_iceberg::io_cache::configure(
+        caches,
+        config
+            .cache_max_age_secs
+            .unwrap_or(lakespace_iceberg::io_cache::MAX_AGE_SECS),
+    )?;
     let scheduler = config
         .scheduler
         .as_deref()
@@ -283,7 +301,7 @@ pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
         scheduler_port,
         vcores: config.vcores.unwrap_or(defaults.vcores),
         work_dir: config.work_dir.clone(),
-        memory_pool_size: config.memory_pool_bytes,
+        memory_pool_size: memory_pool_bytes,
         override_config_producer: Some(producer),
         override_logical_codec: Some(base.ballista_logical_extension_codec()),
         override_physical_codec: Some(base.ballista_physical_extension_codec()),

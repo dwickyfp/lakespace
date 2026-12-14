@@ -893,9 +893,9 @@ services:
       LAKESPACE_GATEWAY_POOL_MEMORY_BYTES: "3221225472"  # 3 GiB
       LAKESPACE_GATEWAY_POOL_SPILL_BYTES: "3221225472"   # 3 GiB, within the 4 GiB /tmp
       LAKESPACE_GATEWAY_POOL_STATEMENT_TIMEOUT_MS: "0"
-      # Parquet data blocks the gateway keeps in memory, outside the pool:
-      # memory plus spill plus this plus 1 GiB must fit its mem_limit
-      # (check-compose.py). 0 turns the data cache off.
+      # Parquet data blocks the gateway keeps in memory, taken with the
+      # metadata caches from the pool's memory above (the gateway refuses to
+      # start when the caches would take more than half). 0 turns it off.
       LAKESPACE_GATEWAY_DATA_CACHE_BYTES: "536870912"  # 512 MiB
       # Seconds running statements get to finish on stop; below the gateway's
       # stop_grace_period.
@@ -948,14 +948,17 @@ services:
     entrypoint: ["sh", "/lakespace/secret-env.sh", "/usr/local/bin/lakespace-gateway"]
     command: ["--config", "/lakespace-engine/gateway.json"]
     environment:
-      LAKESPACE_SECRET_FILES: stage_vendor_secret_key gateway_internal_token metadata_tls_ca
-    secrets: [stage_vendor_secret_key, gateway_internal_token, metadata_tls_ca]
+      LAKESPACE_SECRET_FILES: stage_vendor_secret_key gateway_internal_token metadata_tls_ca gateway_cache_key
+      # Seals the metadata disk cache (AES-256-GCM), so it outlives a restart.
+      LAKESPACE_CACHE_KEY_FILE: /run/secrets/gateway_cache_key
+    secrets: [stage_vendor_secret_key, gateway_internal_token, metadata_tls_ca, gateway_cache_key]
     volumes:
       - *config
       - engine_state:/lakespace-engine:ro
       - engine_tls:/lakespace-engine/tls:ro
-      # The Iceberg metadata disk cache (1 GiB at most): kept across upgrades,
-      # safe to delete while the gateway is stopped.
+      # The Iceberg metadata disk cache (1 GiB at most), every entry sealed
+      # with gateway_cache_key: kept across upgrades, safe to delete while the
+      # gateway is stopped.
       - gateway_metadata_cache:/var/cache/lakespace-metadata
     depends_on:
       lakespace-engine-bootstrap: { condition: service_completed_successfully }
@@ -1155,6 +1158,7 @@ secrets:
   web_internal_token: { file: ./secrets/web_internal_token }
   gateway_internal_token: { file: ./secrets/gateway_internal_token }
   stage_vendor_secret_key: { file: ./secrets/stage_vendor_secret_key }
+  gateway_cache_key: { file: ./secrets/gateway_cache_key }
   edge_tls_cert: { file: ./secrets/edge_tls_cert }
   edge_tls_key: { file: ./secrets/edge_tls_key }
 

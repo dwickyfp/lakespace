@@ -103,17 +103,30 @@ to the same executor (inferred: current assignment not checked).
 
 ## 4. Risks (owner decisions marked)
 
-- **Owner decision: data at rest.** foyer does not encrypt; a disk tier holds
-  lake data in plain text and needs an encrypted volume and a 0700 directory.
-- **Owner decision: deleted data stays cached** until evicted. Mitigations:
-  `remove` hooks in LakeSpace's snapshot expiry and orphan removal, a maximum
-  entry age; only the age limit helps for external expiry.
-- **Owner decision: a path overwritten with the same size** by an external
-  writer serves old bytes. Mitigations: an admin command to clear the cache,
-  a per-table switch. No content hash exists in Iceberg manifests.
-- **Owner decision: memory outside DataFusion's pool.** The caches already
-  total about 768 MiB; a 1 GiB data cache needs an explicit budget taken from
-  the pool, or the gateway can run out of memory under load.
+Decided on 14 December 2026 (the owner chose encryption; the three others
+were decided for the owner on the owner's request). What is built is in
+BASELINE.
+
+- **Data at rest: encrypted in the application.** Every disk entry
+  AES-256-GCM, a unique nonce, the cache key as associated data; a failed
+  check is a counted miss. A configured key (a secret file) lets the tier
+  survive a restart; without one, a random key per process and an emptied
+  directory. Applies to the metadata disk tier already built (its manifest
+  statistics are table data) and to any later disk tier. Directory 0700,
+  non-root. Built.
+- **Deleted data: bounded.** A maximum age per entry (default 24 h), and
+  DROP TABLE, snapshot expiry and orphan removal drop every entry under the
+  table's location, memory and disk, through an index by location. Built.
+- **Same path, same size: guarded without a request per read.** Iceberg data
+  files are write-once with unique names (an assumption). The chosen guard,
+  the ETag of the read that fills a file's blocks, is not built: the
+  reader does not expose it without an extra request. Open.
+- **Memory: taken from the query pool at start.** The pool gets its memory
+  minus the caches; the gateway refuses to start when the caches would take
+  more than half. The data cache defaults to the smaller of 512 MiB and a
+  tenth of the pool. Built.
+- **Writes do not fill.** The scans of CTAS, INSERT, UPDATE, DELETE and
+  MERGE are served blocks but add none. Built.
 - Credential leakage across tables: handled by the covers check; tested with
   a table re-created at a new and at the same location.
 - Disk wear: `WriteOnEviction`, throttle and population rules.

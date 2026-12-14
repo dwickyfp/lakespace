@@ -240,36 +240,82 @@ restarts. Built (`io_cache`, foyer 0.22.6, `RUSTSEC-2024-0436` ignored in
 Built (`io_cache::read_blocks`, read through `CountedRead` in `io_stats.rs`;
 design: [DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)):
 
-- Parquet data ranges are read in aligned 1 MiB blocks, kept in memory, up
-  to 512 MiB by default (`data_cache_bytes` in the gateway's and a worker's
-  configuration; 0 turns it off). Missing blocks next to each other are
-  fetched in one request. Footer probes keep their own cache.
+- Parquet data ranges are read in aligned 1 MiB blocks, kept in memory, by
+  default the smaller of 512 MiB and a tenth of the queries' memory
+  (`data_cache_bytes` in the gateway's and a worker's configuration; 0 turns
+  it off). Missing blocks next to each other are fetched in one request.
+  Footer probes keep their own cache.
 - Key: store endpoint and region, path, the file's size from its manifest,
   and the block number. No credential is in the key; the same covers check
   as the metadata disk tier decides which storage may be served a block.
 - Only files a scan noted with their manifest size are served or filled.
   Reads the writers make themselves (OPTIMIZE and DML file rewrites,
-  position deletes) and delete files read the store directly. A scan that
-  feeds a write (a CTAS source, the scan of an UPDATE or DELETE) still
-  fills the cache: the design's "no fill for writes" is only partly met. A
-  path read again with another size misses.
+  position deletes) and delete files read the store directly. The scans of
+  a statement that writes (CTAS, INSERT, UPDATE, DELETE, MERGE) are served
+  blocks but add none: the gateway marks each statement on its session, and
+  while such a scan reads a file no block of it is added (tested: the
+  gateway's mark per statement kind, and the no-fill rule on the cache). A
+  scan run on a Ballista executor does not carry the mark and fills; writes
+  are not distributed. A path read again with another size drops its blocks.
 - A store that returns fewer bytes than the manifest records fails the
   read.
 - Counters: `data_cache_hits` and `data_cache_misses`
   (`lakespace_gateway_scan_io_total`), in blocks.
-- The memory sits outside DataFusion's pool. In Compose the bootstrap
-  passes `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`, and `check-compose.py`
-  requires pool memory, spill, the data cache and 1 GiB to fit the
-  gateway's `mem_limit`. Executors keep the 512 MiB default; their 4 GiB
-  limit holds it.
+- The memory is taken from the queries' memory (owner decision, 14 Dec
+  2026): the data cache and the three metadata caches (each the smaller of
+  its size and an eighth of the `default` pool, full size from 2 GiB) come
+  out of the `default` pool at start, and the gateway refuses to start when
+  they would take more than half of it. An executor with
+  `memory_pool_bytes` takes them from that; without it, Ballista's own
+  default applies and the caches are on top. `check-compose.py` repeats the
+  half rule.
+- Deleted data (owner decision): every entry, memory and disk, is served at
+  most `cache_max_age_secs` (default a day) after it was cached. DROP TABLE,
+  snapshot expiry and every delete through a storage profile (the orphan
+  sweep, a write's cleanup) drop the files under the location from every
+  tier at once, through an index by path. A row deleted from a table can
+  therefore stay in this process's caches until one of those evictions or
+  the age limit, never longer. Other processes (executors, a second
+  gateway) are bounded by the age limit only. Disk entries from before a
+  restart join the index when first read; the rest go by age.
+- Overwritten files (owner decision): Iceberg data files are written once
+  under unique names; that is an assumption the cache relies on. The guard
+  the owner chose, comparing the object's ETag from the read that fills a
+  block, is not built: iceberg-rust's `FileRead` returns only bytes, so the
+  ETag is not available without an extra request, which the decision
+  excludes. A path rewritten with another size drops its blocks; a path
+  rewritten with the same size by an external writer is served old bytes
+  until eviction or the age limit.
 - The TPC-H harness turns it off for every track except
   `iceberg_data_cache`, the Iceberg track again through a second gateway
-  with 512 MiB, so the other tracks compare with earlier runs. Result: not
-  measured yet (the next CI run).
+  with 512 MiB, so the other tracks compare with earlier runs. The harness's
+  gateways use the built-in 2 GiB `default` pool, so since the caches are
+  taken from it the queries get 1.5 GiB on the other tracks (the metadata
+  caches, which were outside the pool before) and 1 GiB on this one.
+  Result: not measured yet (the next CI run).
 - Tested in unit tests: block assembly over runs, a single block, the file's
-  end, another size, a short store read, and the covers and noted-file
-  rules. Not yet tested: a stack test reading through the cache, and
-  memory under concurrent load.
+  end, another size, a short store read, the covers and noted-file rules,
+  the write no-fill rule, eviction of a location from every tier (a sibling
+  sharing a name prefix stays), and the memory budget. Not yet tested: a
+  stack test reading through the cache, and memory under concurrent load.
+
+#### The metadata disk tier, sealed (owner decision, 14 Dec 2026)
+
+Every disk entry is encrypted in the gateway, not only by the volume: AES-256-GCM
+(`aes-gcm` 0.11.1, already in the tree through iceberg-rust), a random
+96-bit nonce per write, and the cache key (store, path) as associated data,
+so an entry cannot be moved to another key. The time it was written is
+sealed with it; an entry older than the maximum age is a miss and is
+removed. An entry that fails its check (another key, altered, cut short) is
+a miss, counted as `cache_integrity_misses`, never an error to the query.
+The key comes from the file named by `LAKESPACE_CACHE_KEY_FILE`
+(64 hexadecimal digits; the Compose secret `gateway_cache_key`, made by
+`init-secrets.sh`); it is never logged. Without it, a random key is made at
+start and the directory's entries are removed, so the tier lasts only as
+long as the process; a key file that cannot be read turns the tier off. The
+directory stays mode 0700, owned by the gateway's user. Tested: a sealed
+entry is not in the clear, opens only under its key, cache key and age;
+entries survive a restart with the key and are gone without it.
 
 Result, CI run 49197152840 (commit 4137d91df), 22 of 22 match. Every
 footer probe of a warm pass now comes from the cache (1 711 hits, no

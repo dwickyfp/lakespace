@@ -59,9 +59,6 @@ async fn run() -> Result<(), String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|_| "the configuration file cannot be read".to_owned())?;
     let config = GatewayConfig::parse(&text)?;
-    if let Some(bytes) = config.data_cache_bytes {
-        lakespace_iceberg::io_cache::configure_data_cache(bytes)?;
-    }
     // DR-007: no engine database with migrations this build does not know.
     for db in config.coordinator.iter().map(|c| c.db.as_str()).chain(
         config
@@ -72,7 +69,23 @@ async fn run() -> Result<(), String> {
         lakespace_gateway::schema_version::check(db, "lakespace_engine").await?;
     }
     let built = build(&config, &text).await?;
-    let pools = Arc::new(lakespace_gateway::pools::Pools::from_config(&config)?);
+    // The caches' memory comes out of the default pool's.
+    let query_memory = lakespace_gateway::pools::Pools::default_memory(&config);
+    let caches = lakespace_iceberg::io_cache::CacheBudget::for_memory(
+        config.data_cache_bytes,
+        Some(query_memory),
+    );
+    caches.reserve_from(query_memory, "the default pool")?;
+    lakespace_iceberg::io_cache::configure(
+        caches,
+        config
+            .cache_max_age_secs
+            .unwrap_or(lakespace_iceberg::io_cache::MAX_AGE_SECS),
+    )?;
+    let pools = Arc::new(lakespace_gateway::pools::Pools::from_config(
+        &config,
+        caches.total(),
+    )?);
     let sessions = Sessions::with_pools(Duration::from_secs(config.session_ttl_secs), pools);
     let sessions = Arc::new(match &config.distributed {
         Some(d) => sessions.with_cluster(d),

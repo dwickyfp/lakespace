@@ -119,11 +119,21 @@ in one JSON file, kept outside Git with the deployment's other files:
   (every value `?`; absent when the audit does not show the statement). A
   record never holds a password, a token, an assertion, a statement's text as
   written or a value it reads or writes.
-- `data_cache_bytes` is the memory for 1 MiB Parquet data blocks (default
-  512 MiB; 0 turns the cache off). It sits outside the pools' memory, so the
-  container must hold both. Only blocks of files a scan planned, at the size
-  their manifest records, under the location the reading credential covers,
-  are served.
+- `data_cache_bytes` is the memory for 1 MiB Parquet data blocks (default:
+  the smaller of 512 MiB and a tenth of the `default` pool's memory; 0 turns
+  it off). It and the metadata caches (each the smaller of its size and an
+  eighth of that memory) are taken from the `default` pool's memory; the
+  gateway refuses to start when they would take more than half of it. Only
+  blocks of files a query's scan planned, at the size their manifest
+  records, under the location the reading credential covers, are served; a
+  statement that writes reads through without adding blocks.
+- `cache_max_age_secs` (default a day) is the longest any cached file is
+  served, in memory and on disk. DROP TABLE, snapshot expiry and every file
+  delete drop the files under the table's location from every cache at
+  once. The metadata disk tier (`LAKESPACE_METADATA_CACHE_DIR`) seals each
+  entry with AES-256-GCM under the key in `LAKESPACE_CACHE_KEY_FILE`
+  (64 hexadecimal digits); without it, a random key per process and an
+  emptied directory at start.
 - `metrics_listen` serves Prometheus metrics at `GET /metrics` (text format
   0.0.4): `lakespace_gateway_statements_total{role,outcome}`,
   `lakespace_gateway_statement_errors_total{role,code}`, the latency histogram
@@ -143,6 +153,8 @@ in one JSON file, kept outside Git with the deployment's other files:
   `footer_cache_hits` for reads the scan cache answered,
   `metadata_disk_cache_hits` for metadata read from the disk tier,
   `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
+  `cache_integrity_misses` for disk entries that failed their seal check,
+  `cache_evicted_files` for files dropped from every cache,
   and `plain_ranges`
   for delete-free ranges read with DataFusion's Parquet reader). Labels are roles, error codes,
   methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback

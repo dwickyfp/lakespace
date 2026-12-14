@@ -102,9 +102,18 @@ The gateway keeps a disk copy of Iceberg table metadata (metadata files,
 manifest lists and manifests, never table data) in the
 `gateway_metadata_cache` volume, at most 1 GiB, so a restarted gateway
 does not read it again from the object store. An upgrade creates the volume
-empty. It holds manifest statistics (column minimums and maximums), is
-readable only by the gateway user, and can be deleted while the gateway is
-stopped; it is not part of a backup.
+empty. It holds manifest statistics (column minimums and maximums), so every
+entry is encrypted with AES-256-GCM under the `gateway_cache_key` secret;
+the directory is readable only by the gateway user. An entry is served for
+at most a day, and a dropped table's entries go at once. It can be deleted
+while the gateway is stopped; it is not part of a backup. Without the key,
+the gateway makes a random one at start and empties the directory, so the
+cache lasts only as long as the process.
+
+The gateway's memory caches (metadata, footers and up to 512 MiB of table
+data blocks, `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`) are taken from the
+`default` pool's memory: its queries get that much less. The gateway refuses
+to start when the caches would take more than half of it.
 
 A deployment created before `LAKESPACE_METADATA_DATABASE` existed has its
 metadata in `nova_control`. Set that name on the setting's line in the new <!-- rebrand-r7: keep, rebrand-r8d: keep -->
@@ -275,6 +284,7 @@ in the deployment's off-host backup: a lost key cannot be recovered.
 | `polaris_owner_password`, `polaris_app_password`, `polaris_root_secret`, `polaris_token_key`, `polaris_s3_secret_key` | 10020 | Polaris's schema owner, server login, realm root, token signing key and storage user |
 | `lake_root_password` | 10001 | The object store's root login |
 | `stage_vendor_secret_key` | 10010 | The gateway's stage vendor (W5 R17): a storage user limited to the lake's `_stages/` folder |
+| `gateway_cache_key` | 10010 | Seals every entry of the gateway's metadata disk cache (AES-256-GCM). Replacing it makes the cached entries unreadable; they are then read again from the store |
 | `edge_tls_cert`, `edge_tls_key` | 101 | **Owner supplies.** The public HTTPS certificate chain and key for `PROXY_PUBLIC_HOST` |
 
 `init-secrets.sh` writes `__REQUIRED__` into the three files the owner
@@ -445,9 +455,9 @@ The `Production Compose` job runs on every change under `deploy/`:
   - No credential is written in the environment, and every secret a service
     loads is mounted in it.
   - Only OpenSandbox gets the Docker socket.
-  - The gateway's limits are whole numbers, its query memory, spill and data block cache fit
-    its `mem_limit` and `/tmp`, and its drain ends within its stop grace
-    period.
+  - The gateway's limits are whole numbers, its query memory and spill fit
+    its `mem_limit` and `/tmp`, its caches take at most half its query
+    memory, and its drain ends within its stop grace period.
   - The frontend serves only the built app. It joins only the `front`
     network and gets no secret, volume, config or setting other than
     `LAKESPACE_STUDIO_MAPCN_ENABLED`. The edge sends `/` to the frontend and

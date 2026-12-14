@@ -229,10 +229,18 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         let direct: Vec<ScanWork> = direct.into_iter().cloned().collect();
         let mut tasks = Vec::with_capacity(applied.len());
         // The data block cache serves a file only at the size its manifest
-        // records (io_cache).
+        // records (io_cache). A scan feeding a write is served blocks but
+        // adds none while it runs.
         for work in part.work.iter() {
             crate::io_cache::note_data_file(&work.data_file_path, work.file_size_in_bytes);
         }
+        let fills = context
+            .session_config()
+            .get_extension::<crate::io_cache::CacheFill>()
+            .is_none_or(|fill| fill.0);
+        let writing = (!fills).then(|| {
+            crate::io_cache::reading_for_write(part.work.iter().map(|w| w.data_file_path.as_str()))
+        });
         for work in &direct {
             profiles.check_location(&table.storage_profile, &work.data_file_path)?;
         }
@@ -313,7 +321,11 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                 Ok::<_, DataFusionError>(plain.chain(applied))
             }
         };
-        let batches = Box::pin(stream::once(opened).try_flatten());
+        // The write's mark lasts as long as the scan's stream.
+        let batches = Box::pin(stream::once(opened).try_flatten().map(move |batch| {
+            let _ = &writing;
+            batch
+        }));
 
         let schema = self.schema.clone();
         let rows = Arc::new(AtomicU64::new(0));
