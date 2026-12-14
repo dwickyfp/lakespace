@@ -127,7 +127,35 @@ fn provision(canonical: &str) -> Provision {
         | "TIME_FROM_PARTS"
         | "TO_TIME"
         | "TRY_TO_TIME"
-        | "CURRENT_TIME" => Lowered,
+        | "CURRENT_TIME"
+        | "ASCII"
+        | "UNICODE"
+        | "CHR"
+        | "BIT_LENGTH"
+        | "OCTET_LENGTH"
+        | "SPACE"
+        | "TRANSLATE"
+        | "RTRIMMED_LENGTH"
+        | "INSERT"
+        | "BASE64_ENCODE"
+        | "BASE64_DECODE_STRING"
+        | "BASE64_DECODE_BINARY"
+        | "TRY_BASE64_DECODE_STRING"
+        | "TRY_BASE64_DECODE_BINARY"
+        | "HEX_ENCODE"
+        | "HEX_DECODE_STRING"
+        | "HEX_DECODE_BINARY"
+        | "TRY_HEX_DECODE_STRING"
+        | "TRY_HEX_DECODE_BINARY"
+        | "MD5_NUMBER_LOWER64"
+        | "MD5_NUMBER_UPPER64"
+        | "EDITDISTANCE"
+        | "SOUNDEX"
+        | "SOUNDEX_P123"
+        | "PARSE_URL"
+        | "STRTOK_TO_ARRAY"
+        | "REGEXP_INSTR"
+        | "REGEXP_SUBSTR_ALL" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -265,6 +293,26 @@ fn case_when(condition: Expr, result: Expr, otherwise: Option<Expr>) -> Expr {
         conditions: vec![CaseWhen { condition, result }],
         else_result: otherwise.map(Box::new),
     }
+}
+
+/// The internal `strings` function for a canonical name.
+fn strings_fn(canonical: &str) -> Result<&'static str, LakeSpaceError> {
+    super::strings::Op::of(canonical)
+        .map(super::strings::Op::name)
+        .ok_or_else(|| {
+            err(
+                ErrorCode::Internal,
+                format!("no internal function for {canonical}"),
+            )
+        })
+}
+
+/// `args` with the defaults of the optional arguments after the first
+/// `required` appended where the call left them out.
+fn with_defaults(mut args: Vec<Expr>, defaults: &[Expr], required: usize) -> Vec<Expr> {
+    let given = args.len() - required;
+    args.extend(defaults[given..].iter().cloned());
+    args
 }
 
 /// A date unit argument as DataFusion's unit string.
@@ -1075,6 +1123,113 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
         }
         // The statement's CURRENT_TIMESTAMP as a time of day in the session
         // zone, so every row and worker sees one value (NSQL-FN-005).
+        // Snowflake string, binary and regular-expression functions
+        // (batch 2): DataFusion's where it has Snowflake's meaning, else the
+        // `strings` module with every optional argument filled in.
+        "ASCII" | "UNICODE" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            call("ascii", a)
+        }
+        "SPACE" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            call("repeat", vec![string(" "), a.remove(0)])
+        }
+        // Trailing blanks only, as RTRIM without characters.
+        "RTRIMMED_LENGTH" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            call("length", vec![call("rtrim", a)])
+        }
+        // INSERT(base, pos, len, insert): DataFusion's OVERLAY, NULL when any
+        // argument is.
+        "INSERT" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[4])?;
+            let (base, pos, len, insert) = (a.remove(0), a.remove(0), a.remove(0), a.remove(0));
+            call("overlay", vec![base, insert, pos, len])
+        }
+        // A negative bound counts as 0 (GREATEST and LEAST are NULL-strict).
+        "EDITDISTANCE" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2, 3])?;
+            let bound = if a.len() == 3 { a.pop() } else { None };
+            let distance = call("levenshtein", a);
+            match bound {
+                None => distance,
+                Some(max) => call(
+                    "least",
+                    vec![distance, call("greatest", vec![max, number("0")])],
+                ),
+            }
+        }
+        "MD5_NUMBER_LOWER64" | "MD5_NUMBER_UPPER64" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            let digest = call("digest", vec![a.remove(0), string("md5")]);
+            call(strings_fn(canonical)?, vec![digest])
+        }
+        "PARSE_URL" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1, 2])?;
+            let a = with_defaults(a, &[number("0")], 1);
+            call("parse_json", vec![call(strings_fn(canonical)?, a)])
+        }
+        "CHR"
+        | "BIT_LENGTH"
+        | "OCTET_LENGTH"
+        | "SOUNDEX"
+        | "SOUNDEX_P123"
+        | "HEX_DECODE_STRING"
+        | "HEX_DECODE_BINARY"
+        | "TRY_HEX_DECODE_STRING"
+        | "TRY_HEX_DECODE_BINARY"
+        | "TRANSLATE" => {
+            let a = positional(f, canonical)?;
+            arity(
+                &a,
+                canonical,
+                &[if canonical == "TRANSLATE" { 3 } else { 1 }],
+            )?;
+            call(strings_fn(canonical)?, a)
+        }
+        "BASE64_ENCODE"
+        | "BASE64_DECODE_STRING"
+        | "BASE64_DECODE_BINARY"
+        | "TRY_BASE64_DECODE_STRING"
+        | "TRY_BASE64_DECODE_BINARY"
+        | "HEX_ENCODE"
+        | "STRTOK_TO_ARRAY"
+        | "REGEXP_INSTR"
+        | "REGEXP_SUBSTR_ALL" => {
+            let a = positional(f, canonical)?;
+            // The defaults of the optional arguments, and the arguments
+            // always required.
+            let (defaults, required) = match canonical {
+                "BASE64_ENCODE" => (vec![number("0"), string("")], 1),
+                "HEX_ENCODE" => (vec![number("1")], 1),
+                "STRTOK_TO_ARRAY" => (vec![string(" ")], 1),
+                "REGEXP_INSTR" => (
+                    vec![
+                        number("1"),
+                        number("1"),
+                        number("0"),
+                        string("c"),
+                        number("0"),
+                    ],
+                    2,
+                ),
+                "REGEXP_SUBSTR_ALL" => {
+                    (vec![number("1"), number("1"), string("c"), number("0")], 2)
+                }
+                _ => (vec![string("")], 1),
+            };
+            let allowed: Vec<usize> = (required..=required + defaults.len()).collect();
+            arity(&a, canonical, &allowed)?;
+            let a = with_defaults(a, &defaults, required);
+            call(strings_fn(canonical)?, a)
+        }
         "CURRENT_TIME" => {
             let a = positional(f, canonical)?;
             arity(&a, canonical, &[0])?;

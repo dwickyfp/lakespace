@@ -9,13 +9,13 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 131 | Same name and behaviour in LakeSpace. |
+| exists | 159 | Same name and behaviour in LakeSpace. |
 | differs | 15 | Same name, different arguments or results. The note says how. |
-| spelling | 71 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 159 | Not in LakeSpace yet. The batch column says when it is planned. |
-| design | 103 | Needs a design decision before it can be built. |
+| spelling | 72 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
+| missing | 128 | Not in LakeSpace yet. The batch column says when it is planned. |
+| design | 104 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
-| out of scope | 38 | Snowflake account, organization or product concepts that LakeSpace does not have. |
+| out of scope | 39 | Snowflake account, organization or product concepts that LakeSpace does not have. |
 
 LakeSpace column: blank means the same name as the Snowflake function, `—` means none. Batch column: blank when the row needs no more work, `S` = the spelling change, `1`–`6` = function batches. Batches: 1 date and time, 2 string, regex, hash and encoding, 3 conversion, 4 numeric, bitwise, conditional and data generation, 5 aggregate and window, 6 semi-structured, array and vector.
 
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -82,14 +82,14 @@ Implementation order: after the current performance work, on the same branch. Th
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| ASCII | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
-| BASE64_DECODE_BINARY | missing |  | 2 | DataFusion encode/decode base64; TRY_ forms return NULL |
-| BASE64_DECODE_STRING | missing |  | 2 | DataFusion encode/decode base64; TRY_ forms return NULL |
-| BASE64_ENCODE | missing |  | 2 | DataFusion encode/decode base64; TRY_ forms return NULL |
-| BIT_LENGTH | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
-| CHAR | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| ASCII | exists |  |  | code point of the first character; 0 for an empty string |
+| BASE64_DECODE_BINARY | exists |  |  | padding required; line breaks skipped |
+| BASE64_DECODE_STRING | exists |  |  | padding required; line breaks skipped; the text must be UTF-8 |
+| BASE64_ENCODE | exists |  |  | padded; max_line_length and alphabet as in Snowflake |
+| BIT_LENGTH | exists |  |  | UTF-8 bytes of a string, or a binary value's, times 8 |
+| CHAR | spelling | CHR |  | CHR(n) |
 | CHARINDEX | spelling | POSITION |  | CHARINDEX(sub, s [, start]) |
-| CHR | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| CHR | exists |  |  | 0 is the NUL character; an invalid code point fails |
 | COLLATE | design | — |  | collation is not in ADR-002; needs a design |
 | COLLATION | design | — |  | collation is not in ADR-002; needs a design |
 | COMPRESS | design | — |  | which codecs (SNAPPY, ZLIB, ZSTD, BZ2) to support |
@@ -98,17 +98,17 @@ Implementation order: after the current performance work, on the same branch. Th
 | CONTAINS | exists |  |  |  |
 | DECOMPRESS_BINARY | design | — |  | which codecs (SNAPPY, ZLIB, ZSTD, BZ2) to support |
 | DECOMPRESS_STRING | design | — |  | which codecs (SNAPPY, ZLIB, ZSTD, BZ2) to support |
-| EDITDISTANCE | missing |  | 2 | EDITDISTANCE via DataFusion levenshtein; the others as LakeSpace UDFs |
+| EDITDISTANCE | exists |  |  | levenshtein over characters; a negative bound counts as 0 |
 | ENDSWITH | spelling | ENDS_WITH |  |  |
 | FORMAT_STRING_TEMPLATE | design | — |  | template syntax and escaping need a design |
-| HEX_DECODE_BINARY | missing |  | 2 | DataFusion encode/decode hex; Snowflake HEX_ENCODE is upper case |
-| HEX_DECODE_STRING | missing |  | 2 | DataFusion encode/decode hex; Snowflake HEX_ENCODE is upper case |
-| HEX_ENCODE | missing |  | 2 | DataFusion encode/decode hex; Snowflake HEX_ENCODE is upper case |
+| HEX_DECODE_BINARY | exists |  |  | either case |
+| HEX_DECODE_STRING | exists |  |  | either case; the text must be UTF-8 |
+| HEX_ENCODE | exists |  |  | upper case unless case is 0 |
 | ILIKE | exists |  |  | syntax |
 | ILIKE ANY | exists |  |  | syntax; ANY/ALL forms need a test |
 | INITCAP | exists |  |  |  |
-| INSERT | missing |  | 2 | overlay semantics; lowered to concat of substrings |
-| JAROWINKLER_SIMILARITY | missing |  | 2 | EDITDISTANCE via DataFusion levenshtein; the others as LakeSpace UDFs |
+| INSERT | exists |  |  | OVERLAY; NULL when any argument is NULL |
+| JAROWINKLER_SIMILARITY | design | — |  | Snowflake's documented results fit no standard Jaro-Winkler (window, transpositions, prefix length, rounding); needs a Snowflake instance to check against |
 | LEFT | exists |  |  |  |
 | LEN | spelling | LENGTH |  |  |
 | LENGTH | exists |  |  |  |
@@ -121,12 +121,12 @@ Implementation order: after the current performance work, on the same branch. Th
 | MD5 | exists |  |  |  |
 | MD5_BINARY | design | — |  | the _HEX forms are spellings of MD5/SHA2 (rejected under ADR-002 §4 rule 1); _BINARY forms return BINARY and are new |
 | MD5_HEX | design | — |  | the _HEX forms are spellings of MD5/SHA2 (rejected under ADR-002 §4 rule 1); _BINARY forms return BINARY and are new |
-| MD5_NUMBER | missing |  | 2 | 128-bit and 64-bit integers from the MD5 digest (MD5_NUMBER is obsolete in Snowflake) |
-| MD5_NUMBER_LOWER64 | missing |  | 2 | 128-bit and 64-bit integers from the MD5 digest (MD5_NUMBER is obsolete in Snowflake) |
-| MD5_NUMBER_UPPER64 | missing |  | 2 | 128-bit and 64-bit integers from the MD5 digest (MD5_NUMBER is obsolete in Snowflake) |
-| OCTET_LENGTH | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| MD5_NUMBER | out of scope | — |  | obsolete in Snowflake; a signed 128-bit value does not fit DECIMAL(38, 0); use MD5_NUMBER_LOWER64 and MD5_NUMBER_UPPER64 |
+| MD5_NUMBER_LOWER64 | exists |  |  | DECIMAL(20, 0) |
+| MD5_NUMBER_UPPER64 | exists |  |  | DECIMAL(20, 0) |
+| OCTET_LENGTH | exists |  |  | UTF-8 bytes of a string, or a binary value's |
 | PARSE_IP | design | — |  | needs an IP address type or a VARIANT result shape |
-| PARSE_URL | missing |  | 2 | returns an OBJECT (VARIANT) |
+| PARSE_URL | exists |  |  | VARIANT object; LakeSpace's own parser, matching Snowflake's examples |
 | POSITION | exists |  |  |  |
 | REPEAT | exists |  |  |  |
 | REPLACE | exists |  |  |  |
@@ -134,7 +134,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | RIGHT | exists |  |  |  |
 | RPAD | exists |  |  |  |
 | RTRIM | exists |  |  |  |
-| RTRIMMED_LENGTH | missing |  | 2 | LENGTH(RTRIM(s)) |
+| RTRIMMED_LENGTH | exists |  |  | LENGTH(RTRIM(s)): trailing blanks |
 | SEARCH | design | — |  | full-text search semantics and its index (search optimization) are not designed |
 | SEARCH_IP | design | — |  | full-text search semantics and its index (search optimization) are not designed |
 | SHA1 | refused | — |  | Snowflake SHA1 is SHA-1; the current hint points to SHA2(x, 256), a different hash |
@@ -143,25 +143,25 @@ Implementation order: after the current performance work, on the same branch. Th
 | SHA2 | exists |  |  |  |
 | SHA2_BINARY | design | — |  | the _HEX forms are spellings of MD5/SHA2 (rejected under ADR-002 §4 rule 1); _BINARY forms return BINARY and are new |
 | SHA2_HEX | design | — |  | the _HEX forms are spellings of MD5/SHA2 (rejected under ADR-002 §4 rule 1); _BINARY forms return BINARY and are new |
-| SOUNDEX | missing |  | 2 | EDITDISTANCE via DataFusion levenshtein; the others as LakeSpace UDFs |
-| SOUNDEX_P123 | missing |  | 2 | EDITDISTANCE via DataFusion levenshtein; the others as LakeSpace UDFs |
-| SPACE | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| SOUNDEX | exists |  |  | American Soundex; only ASCII letters count |
+| SOUNDEX_P123 | exists |  |  | keeps a second letter coded like the first |
+| SPACE | exists |  |  | REPEAT(' ', n) |
 | SPLIT | differs |  |  | returns ARRAY(VARCHAR); Snowflake returns an ARRAY of VARIANT |
 | SPLIT_PART | exists |  |  |  |
-| SPLIT_TO_TABLE | missing |  | 2 | table functions; planned in FROM like FLATTEN |
+| SPLIT_TO_TABLE | missing |  | 6 | table function; built with FLATTEN's lateral planning in batch 6 |
 | STARTSWITH | spelling | STARTS_WITH |  |  |
 | STRTOK | refused | — |  | splits on any of a set of delimiter characters; SPLIT_PART splits on a whole string |
-| STRTOK_SPLIT_TO_TABLE | missing |  | 2 | table functions; planned in FROM like FLATTEN |
-| STRTOK_TO_ARRAY | missing |  | 2 | split on any of the delimiter characters, empty tokens dropped |
+| STRTOK_SPLIT_TO_TABLE | missing |  | 6 | table function; built with FLATTEN's lateral planning in batch 6 |
+| STRTOK_TO_ARRAY | exists |  |  | returns ARRAY(VARCHAR), as SPLIT does |
 | SUBSTR | spelling | SUBSTRING |  |  |
 | SUBSTRING | exists |  |  |  |
-| TRANSLATE | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| TRANSLATE | exists |  |  | a target longer than the source fails, as in Snowflake |
 | TRIM | exists |  |  |  |
-| TRY_BASE64_DECODE_BINARY | missing |  | 2 | DataFusion encode/decode base64; TRY_ forms return NULL |
-| TRY_BASE64_DECODE_STRING | missing |  | 2 | DataFusion encode/decode base64; TRY_ forms return NULL |
-| TRY_HEX_DECODE_BINARY | missing |  | 2 | DataFusion encode/decode hex; Snowflake HEX_ENCODE is upper case |
-| TRY_HEX_DECODE_STRING | missing |  | 2 | DataFusion encode/decode hex; Snowflake HEX_ENCODE is upper case |
-| UNICODE | missing |  | 2 | DataFusion has ascii, chr, octet_length, bit_length, translate; SPACE is repeat(' ', n) |
+| TRY_BASE64_DECODE_BINARY | exists |  |  | NULL for undecodable input; an invalid alphabet still fails |
+| TRY_BASE64_DECODE_STRING | exists |  |  | NULL for undecodable input; an invalid alphabet still fails |
+| TRY_HEX_DECODE_BINARY | exists |  |  | NULL for undecodable input |
+| TRY_HEX_DECODE_STRING | exists |  |  | NULL for undecodable input |
+| UNICODE | exists |  |  | code point of the first character; 0 for an empty string |
 | UPPER | exists |  |  |  |
 | UUID_STRING | refused | — |  | UUID_STRING() is UUID_RANDOM, but UUID_STRING(uuid, name) builds a v5 UUID; accept the 0-argument form only or keep refused |
 
@@ -171,11 +171,11 @@ Implementation order: after the current performance work, on the same branch. Th
 | --- | --- | --- | --- | --- |
 | REGEXP | spelling | REGEXP_LIKE |  | operator form of REGEXP_LIKE |
 | REGEXP_COUNT | exists |  |  |  |
-| REGEXP_INSTR | missing |  | 2 | DataFusion regexp_instr |
+| REGEXP_INSTR | exists |  |  | Snowflake's arguments; Rust regex syntax |
 | REGEXP_LIKE | differs |  |  | matches anywhere in the string; Snowflake matches the whole string |
 | REGEXP_REPLACE | exists |  |  |  |
 | REGEXP_SUBSTR | exists |  |  |  |
-| REGEXP_SUBSTR_ALL | missing |  | 2 | array of every match |
+| REGEXP_SUBSTR_ALL | exists |  |  | Snowflake's arguments; Rust regex syntax; ARRAY(VARCHAR) |
 | RLIKE | spelling | REGEXP_LIKE |  |  |
 
 ## Conversion (41)

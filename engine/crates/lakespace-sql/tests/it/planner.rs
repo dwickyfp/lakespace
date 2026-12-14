@@ -1876,3 +1876,200 @@ fn snowflake_date_parts_and_times() {
         ["10:00:00|11:00:00"]
     );
 }
+
+/// Snowflake string, binary and regular-expression functions (batch 2 of
+/// the Snowflake function backlog). Expected values are the examples of
+/// Snowflake's own function reference (December 2026).
+#[test]
+fn snowflake_string_functions() {
+    assert_eq!(
+        rows(
+            "select ascii('!') a, ascii('bcd') b, ascii('') c, ascii(null) is null d, \
+             unicode('❄') e, unicode('') f, chr(8364) g, char(83) h, length(chr(0)) i"
+        ),
+        ["33|98|0|true|10052|0|€|S|1"]
+    );
+    assert_eq!(fails("select chr(-1)"), ErrorCode::InvalidProperty);
+    assert_eq!(
+        fails("select chr(999999999999)"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        rows(
+            "select bit_length('abc') a, bit_length('Δ') b, octet_length('abc') c, \
+             octet_length('Β') d, octet_length(hex_decode_binary('A1B2')) e, \
+             bit_length(hex_decode_binary('A1B2')) f, '[' || space(3) || ']' g, \
+             rtrimmed_length(' ABCD ') h"
+        ),
+        ["24|16|3|2|2|16|[   ]|5"]
+    );
+    assert_eq!(
+        rows("select translate('peña', 'ñ', 'n') a, translate('❄a❄bX❄dYZ❄', 'XYZ❄', 'cef') b"),
+        ["pena|abcdef"]
+    );
+    assert_eq!(
+        fails("select translate('abc', 'a', 'xy')"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        rows(
+            "select insert('abc', 1, 2, 'Z') a, insert('abcdef', 3, 2, 'zzz') b, \
+             insert('abc', 2, 1, '') c, insert('abc', 4, 0, 'Z') d, \
+             insert(null, 1, 2, 'Z') is null e, insert('abc', null, 2, 'Z') is null f, \
+             insert('abc', 1, null, 'Z') is null g, insert('abc', 1, 2, null) is null h"
+        ),
+        ["Zc|abzzzef|ac|abcZ|true|true|true|true"]
+    );
+    assert_eq!(
+        rows(
+            "select base64_encode('Snowflake') a, base64_decode_string('U25vd2ZsYWtl') b, \
+             base64_encode('HELLO') c, base64_decode_string(base64_encode('HELLO')) d, \
+             base64_encode(hex_decode_binary('48454C50')) e, \
+             hex_encode(base64_decode_binary('SEVMUA==')) f, \
+             try_base64_decode_string('127') is null g, \
+             try_base64_decode_binary(base64_encode('HELP')) = hex_decode_binary('48454C50') h"
+        ),
+        ["U25vd2ZsYWtl|Snowflake|SEVMTE8=|HELLO|SEVMUA==|48454C50|true|true"]
+    );
+    assert_eq!(
+        rows(
+            "select base64_encode('Snowflake ❄❄❄ Snowman ☃☃☃', 32, '$') = \
+             'U25vd2ZsYWtlIOKdhOKdhOKdhCBTbm93' || chr(10) || 'bWFuIOKYg$KYg$KYgw==' a, \
+             base64_decode_string(base64_encode('Snowflake ❄❄❄ Snowman ☃☃☃', 32, '$'), '$') b"
+        ),
+        ["true|Snowflake ❄❄❄ Snowman ☃☃☃"]
+    );
+    assert_eq!(
+        fails("select base64_decode_string('127')"),
+        ErrorCode::InvalidCast
+    );
+    assert_eq!(
+        rows(
+            "select hex_encode('Snowflake') a, hex_encode('Snowflake', 0) b, \
+             hex_decode_string('536E6F77666C616B65') c, hex_decode_string('536e6f77666c616b65') d, \
+             try_hex_decode_string('127') is null e, try_hex_decode_string(hex_encode('AaBb')) f, \
+             hex_encode(hex_decode_binary(hex_encode('ABab'))) g"
+        ),
+        ["536E6F77666C616B65|536e6f77666c616b65|Snowflake|Snowflake|true|AaBb|41426162"]
+    );
+    assert_eq!(
+        fails("select hex_encode('a', 2)"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        fails("select hex_decode_string('127')"),
+        ErrorCode::InvalidCast
+    );
+    assert_eq!(
+        rows(
+            "select md5_number_lower64('Snowflake') a, md5_number_upper64('Snowflake') b, \
+             md5('Snowflake') c"
+        ),
+        ["9203306159527282910|17145559544104499780|edf1439075a83a447fb8b630ddc9c8de"]
+    );
+    assert_eq!(
+        rows(
+            "select editdistance('Gute nacht', 'Ich weis nicht') a, \
+             editdistance('Ich weiß nicht', 'Ich weiss nicht') b, \
+             editdistance('Snowflake', 'Oracle') c, editdistance('Snowflake', 'Oracle', 3) d, \
+             editdistance('Snowflake', 'Oracle', -1) e, editdistance('święta', 'swieta') f, \
+             editdistance('', '') g, editdistance('a', null) is null h, \
+             editdistance('future', 'past', 2) < 2 i"
+        ),
+        ["8|2|7|3|0|2|0|true|false"]
+    );
+    assert_eq!(
+        rows(
+            "select soundex('Marks') a, soundex('Marx') b, soundex('I love rock and roll music.') c, \
+             soundex('Pfister') d, soundex_p123('Pfister') e, soundex('LLoyd') f, \
+             soundex_p123('Lloyd') g, soundex('Marsha') = soundex('Marcia') h"
+        ),
+        ["M620|M620|I416|P236|P123|L300|L430|true"]
+    );
+    assert_eq!(
+        rows(
+            "select strtok_to_array('a.b.c', '.') a, strtok_to_array('user@snowflake.com', '.@') b, \
+             strtok_to_array('a  b') c, array_size(strtok_to_array('', ' ')) d, \
+             strtok_to_array(null) is null e"
+        ),
+        ["[a, b, c]|[user, snowflake, com]|[a, b]|0|true"]
+    );
+    let s = "'nevermore1, nevermore2, nevermore3.'";
+    assert_eq!(
+        rows(&format!(
+            "select regexp_instr({s}, 'nevermore[0-9]') a, regexp_instr({s}, 'nevermore[0-9]', 5) b, \
+             regexp_instr({s}, 'nevermore[0-9]', 1, 3) c, regexp_instr({s}, 'nevermore[0-9]', 1, 3, 1) d, \
+             regexp_instr({s}, 'nevermore', 1, 4) e"
+        )),
+        ["1|13|25|35|0"]
+    );
+    let t = "'It was the best of times, it was the worst of times.'";
+    let w = "'the[^[:word:]]+([[:word:]]+)'";
+    assert_eq!(
+        rows(&format!(
+            "select regexp_instr({t}, {w}) a, regexp_instr({t}, {w}, 1, 2) b, \
+             regexp_instr({t}, {w}, 1, 2, 0, 'e') c, regexp_instr({t}, {w}, 1, 2, 0, '', 1) d, \
+             regexp_instr({t}, {w}, 1, 1, 0, 'e') e, \
+             regexp_instr({t}, '[[:alpha:]]{{2,}}st', 15, 1) f"
+        )),
+        ["8|34|38|38|12|38"]
+    );
+    assert_eq!(
+        rows(
+            "select regexp_instr('PACK MY BOX WITH FIVE DOZEN LIQUOR JUGS', \
+             '[^[:space:]]*o[^[:space:]]*', 3, 3, 1, 'i') a, \
+             regexp_instr('How are you doing today?', '[[:word:]]*o[[:word:]]*', 3, 3, 1) b"
+        ),
+        ["35|24"]
+    );
+    let a = "'a1_a2a3_a4A5a6'";
+    assert_eq!(
+        rows(&format!(
+            "select regexp_substr_all({a}, 'a[[:digit:]]') a, \
+             regexp_substr_all({a}, 'a[[:digit:]]', 2) b, \
+             regexp_substr_all({a}, 'a[[:digit:]]', 1, 3) c, \
+             regexp_substr_all({a}, 'a[[:digit:]]', 1, 1, 'i') d, \
+             regexp_substr_all({a}, '(a)([[:digit:]])', 1, 1, 'ie') e, \
+             array_size(regexp_substr_all({a}, 'b')) f, \
+             regexp_substr_all({a}, '(a)', 1, 1, 'e', 2) is null g"
+        )),
+        [
+            "[a1, a2, a3, a4, a6]|[a2, a3, a4, a6]|[a3, a4, a6]|[a1, a2, a3, a4, A5, a6]\
+             |[a, a, a, a, A, a]|0|true"
+        ]
+    );
+    let m = "'A MAN A PLAN A CANAL'";
+    let g = "'A[^[:word:]]+([[:word:]])([[:word:]])([[:word:]])'";
+    assert_eq!(
+        rows(&format!(
+            "select regexp_substr_all({m}, 'A[^[:word:]]+([[:word:]]+)', 1, 2, 'e', 1) a, \
+             regexp_substr_all({m}, {g}, 1, 1, 'e', 2) b, regexp_instr({m}, {g}, 1, 1, 0, 'e', 3) c"
+        )),
+        ["[PLAN, CANAL]|[A, L, A]|5"]
+    );
+    assert_eq!(
+        fails("select regexp_instr('a', 'a', 0)"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        fails("select regexp_substr_all('a', 'a', 1, 1, 'x')"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        rows(
+            "select to_json(parse_url('http://USER:PASS@EXAMPLE.INT:4345/HELLO.PHP?USER=1')) a, \
+             parse_url('https://www.snowflake.com/'):host::varchar b, \
+             to_json(parse_url('example.int/hello.php?user=12#nofragment', 1)) c, \
+             parse_url(null) is null d"
+        ),
+        [
+            "{\"fragment\":null,\"host\":\"USER:PASS@EXAMPLE.INT\",\"parameters\":{\"USER\":\"1\"},\
+             \"path\":\"HELLO.PHP\",\"port\":\"4345\",\"query\":\"USER=1\",\"scheme\":\"http\"}\
+             |www.snowflake.com|{\"error\":\"scheme not specified\"}|true"
+        ]
+    );
+    assert_eq!(
+        fails("select parse_url('example.int/hello.php')"),
+        ErrorCode::InvalidCast
+    );
+}

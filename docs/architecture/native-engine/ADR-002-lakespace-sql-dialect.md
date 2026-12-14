@@ -509,6 +509,9 @@ same rules and are listed in their own ADR.
 | | `SPLIT(s, sep)` → `ARRAY(VARCHAR)`, `SPLIT_PART(s, sep, n)` | ✓ | `STRING_SPLIT`, `STRTOK` |
 | | `STARTS_WITH`, `ENDS_WITH`, `CONTAINS` | ✓ | — |
 | | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
+| | `REGEXP_INSTR`, `REGEXP_SUBSTR_ALL` (Snowflake's arguments) | ✓ | — |
+| | `ASCII`, `UNICODE`, `CHR`, `OCTET_LENGTH`, `BIT_LENGTH`, `SPACE`, `TRANSLATE`, `RTRIMMED_LENGTH`, `INSERT(s, pos, len, t)`, `EDITDISTANCE`, `SOUNDEX`, `SOUNDEX_P123`, `STRTOK_TO_ARRAY`, `PARSE_URL` | ✓ | — |
+| Binary and hash | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `BASE64_DECODE_BINARY`, `HEX_ENCODE`, `HEX_DECODE_STRING`, `HEX_DECODE_BINARY` and the `TRY_` decode forms; `MD5_NUMBER_LOWER64`, `MD5_NUMBER_UPPER64` | ✓ | — |
 | Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `CEILING`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
 | | `RANDOM()` | — (volatile) | `RAND` |
 | Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` | — (stable) | `NOW`, `TODAY` |
@@ -564,6 +567,7 @@ id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
 |---|---|---|
 | `NVL`, `IFNULL` | `COALESCE` | renamed |
 | `LEN` | `LENGTH` | renamed |
+| `CHAR(n)` | `CHR(n)` | renamed |
 | `SUBSTR` | `SUBSTRING` | renamed |
 | `STARTSWITH`, `ENDSWITH` | `STARTS_WITH`, `ENDS_WITH` | renamed |
 | `RLIKE`, `REGEXP` (operators and `RLIKE` call) | `REGEXP_LIKE` | renamed |
@@ -906,6 +910,30 @@ variant's key order, and `NULL` for a variant that is not an object.
   characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+String, binary and regular-expression functions from Snowflake
+(`plan/strings.rs`, batch 2 of the Snowflake function backlog) follow
+Snowflake's reference and its examples, which the planner tests run:
+- `CHR(0)` is the NUL character; a negative or invalid code point fails.
+  `OCTET_LENGTH` and `BIT_LENGTH` count a string's UTF-8 bytes.
+- `TRANSLATE` removes source characters without a target and fails when the
+  target alphabet is longer. `INSERT` is `OVERLAY`, `NULL` when any
+  argument is. `EDITDISTANCE` counts characters; its bound is at least 0.
+- Base64 is the standard alphabet with `=` padding, which decoding
+  requires; `alphabet` replaces `+`, `/` and `=`; a line length inserts a
+  line feed. Hex encodes upper case unless `case` is 0. A decoded string
+  must be UTF-8. The `TRY_` forms return `NULL` for input they cannot
+  decode, but still fail on an invalid alphabet.
+- `SOUNDEX` skips everything but ASCII letters; `SOUNDEX_P123` keeps a
+  second letter coded like the first.
+- `REGEXP_INSTR` and `REGEXP_SUBSTR_ALL` take Snowflake's position,
+  occurrence, option, parameters (`c`, `i`, `m`, `e`, `s`) and group, with
+  Rust `regex` syntax (POSIX classes such as `[[:digit:]]` included).
+  Positions count characters. A group the pattern does not have gives
+  `NULL`.
+- `STRTOK_TO_ARRAY` returns `ARRAY(VARCHAR)`, as `SPLIT` does.
+- `PARSE_URL` returns a `VARIANT` object built by its own parser: the host
+  keeps any user info, the path has no leading slash, `port` is text.
 
 Date and time functions (`plan/datetime.rs`) follow these rules:
 

@@ -68,6 +68,7 @@ pub mod sql_functions;
 mod stage_reads;
 pub mod stages;
 pub mod streams;
+mod strings;
 pub mod tasks;
 pub mod transactions;
 pub mod travel;
@@ -247,6 +248,7 @@ impl LakeSpaceSession {
         for f in variant::udfs()
             .into_iter()
             .chain(datetime::udfs())
+            .chain(strings::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())
         {

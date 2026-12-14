@@ -277,7 +277,9 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 
 | Kind | Functions |
 | --- | --- |
-| Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `REGEXP_LIKE` |
+| Text | `UPPER`, `LOWER`, `INITCAP`, `CONCAT(a, b)` and `a \|\| b`, `LENGTH`, `SUBSTRING(s, start, length)`, `REPLACE`, `TRIM`, `SPLIT_PART`, `TRANSLATE`, `INSERT(s, pos, len, t)`, `EDITDISTANCE`, `SOUNDEX`, `STRTOK_TO_ARRAY`, `PARSE_URL` |
+| Patterns | `REGEXP_LIKE`, `REGEXP_SUBSTR`, `REGEXP_SUBSTR_ALL`, `REGEXP_INSTR`, `REGEXP_COUNT` |
+| Encoding | `BASE64_ENCODE`, `BASE64_DECODE_STRING`, `HEX_ENCODE`, `HEX_DECODE_STRING` and their `TRY_` forms, `MD5`, `MD5_NUMBER_LOWER64` |
 | Missing values | `COALESCE(a, b)`, `NULLIF(a, b)`, `IFF(condition, a, b)` |
 | Numbers | `ROUND(310.256, 2)` gives `310.26`, `ABS`, `FLOOR`, `CEIL`, `MOD`, `CAST('42' AS INT)`, `TRY_CAST` |
 | Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
@@ -298,6 +300,32 @@ SELECT order_id,
   DIV0(order_id, 0) AS safe_ratio
 FROM orders
 ORDER BY order_id;
+```
+
+Snowflake's text, pattern and encoding functions take Snowflake's
+arguments:
+
+```sql
+SELECT name,
+  SOUNDEX(name) AS sounds_like,
+  EDITDISTANCE(name, 'Anna') AS edits_from_anna,
+  HEX_ENCODE(name) AS name_hex,
+  BASE64_ENCODE(name) AS name_base64,
+  INSERT(city, 1, 0, 'Kota ') AS city_label,
+  REGEXP_SUBSTR_ALL(city, '[aeiou]') AS vowels,
+  REGEXP_INSTR(city, 'a', 1, 2) AS second_a
+FROM customers
+ORDER BY customer_id;
+```
+
+`PARSE_URL` reads a web address into a JSON object, and `STRTOK_TO_ARRAY`
+splits text on any of the given characters:
+
+```sql
+SELECT
+  PARSE_URL('https://shop.example.com/orders/101?status=new'):host::VARCHAR AS host,
+  PARSE_URL('https://shop.example.com/orders/101?status=new'):parameters:status::VARCHAR AS status,
+  STRTOK_TO_ARRAY('Jakarta, Bandung;Surabaya', ',; ') AS cities;
 ```
 
 A name from another database is refused, and the message names the one to

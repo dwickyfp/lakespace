@@ -421,6 +421,9 @@ mod tests {
             "MONTHNAME",
             "NEXT_DAY",
             "TIME_FROM_PARTS",
+            "SOUNDEX",
+            "HEX_ENCODE",
+            "REGEXP_INSTR",
         ] {
             assert!(dataset_function(name), "{name}");
         }
