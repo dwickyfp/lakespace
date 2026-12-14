@@ -577,6 +577,23 @@ The ontology release used is chosen in this order:
 3. **Continued Missions.** A continued Mission keeps the release of its latest
    business anchor. Mission resume re-checks every anchored release.
 
+This order applies to legacy agents. An agent with an explicit context pins
+one release per ontology and exact Semantic View versions instead, and never
+reads `current`; see the next section.
+
+## Ontologies and explicit agent context
+
+A deployment can hold several ontologies, each with its own domains,
+releases, `current` alias and steward roles (`config_ontology_registry`,
+migration 0143). Records written before ontologies existed belong to
+`ont_legacy`, which keeps the deployment-wide `current` alias. An agent with
+an explicit context (`config_agents.agent_context`, migration 0144) answers
+only from the releases and view versions its builder pinned; one scope per
+run carries them to every ontology read. Contracts, terminal codes, the
+legacy parts left as they are, rollout and rollback risks, and the measured
+evidence are in
+[ADR-001: multi-ontology agent context](architecture/agent-context/ADR-001-multi-ontology-agent-context.md).
+
 ## Tools
 
 - `ontology_resolve` returns the approved concepts a text names, or the choices
