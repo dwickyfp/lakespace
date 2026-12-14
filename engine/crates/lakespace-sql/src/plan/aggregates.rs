@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, AsArray, Int64Array, UInt32Array};
+use arrow::array::{Array, ArrayRef, AsArray, Int64Array, ListArray, UInt32Array};
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, FieldRef, Float64Type};
 use datafusion::common::{Result as DfResult, ScalarValue};
@@ -716,7 +716,11 @@ impl PartitionEvaluator for Evaluator {
 
 /// A LakeSpace aggregate by name, for the plan codecs.
 pub(crate) fn udaf(name: &str) -> Option<Arc<AggregateUDF>> {
-    udafs().into_iter().find(|f| f.name() == name).map(Arc::new)
+    udafs()
+        .into_iter()
+        .chain(element_wise())
+        .find(|f| f.name() == name)
+        .map(Arc::new)
 }
 
 /// A LakeSpace window function by name, for the plan codecs.
@@ -743,5 +747,249 @@ mod tests {
         for (x, y) in one.iter().zip(two) {
             assert!((x - y).abs() < 1e-9, "{x} {y}");
         }
+    }
+}
+
+/// The element-wise aggregates over arrays: `ARRAY_SUM` and `VECTOR_SUM`,
+/// `VECTOR_MIN`, `VECTOR_MAX` and `VECTOR_AVG`. `ARRAY_SUM` is registered as
+/// `lakespace$array_sum`: DataFusion's `array_sum` is a scalar function.
+pub(crate) fn element_wise() -> Vec<AggregateUDF> {
+    [Each::Sum, Each::VectorSum, Each::Min, Each::Max, Each::Avg]
+        .into_iter()
+        .map(|each| {
+            AggregateUDF::new_from_impl(ElementWise {
+                each,
+                signature: Signature::any(1, Volatility::Immutable),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Each {
+    Sum,
+    VectorSum,
+    Min,
+    Max,
+    Avg,
+}
+
+impl Each {
+    fn name(self) -> &'static str {
+        match self {
+            Each::Sum => "lakespace$array_sum",
+            Each::VectorSum => "vector_sum",
+            Each::Min => "vector_min",
+            Each::Max => "vector_max",
+            Each::Avg => "vector_avg",
+        }
+    }
+
+    fn shown(self) -> &'static str {
+        match self {
+            Each::Sum => "array_sum",
+            other => other.name(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ElementWise {
+    each: Each,
+    signature: Signature,
+}
+
+impl ElementWise {
+    /// The result's element type: `DOUBLE` for an average or a decimal
+    /// input, the input's element type otherwise.
+    fn item(&self, input: &DataType) -> DfResult<DataType> {
+        let name = self.each.shown();
+        let elem = match input {
+            DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
+                f.data_type().clone()
+            }
+            DataType::Null => DataType::Float64,
+            _ => {
+                return Err(fail(
+                    ErrorCode::TypeMismatch,
+                    format!("{name} takes an ARRAY of numbers"),
+                ));
+            }
+        };
+        if !(elem.is_numeric() || elem.is_null()) {
+            return Err(fail(
+                ErrorCode::TypeMismatch,
+                format!("{name} takes an ARRAY of numbers"),
+            ));
+        }
+        Ok(
+            if self.each == Each::Avg || !(elem.is_integer() || elem.is_floating()) {
+                DataType::Float64
+            } else {
+                elem
+            },
+        )
+    }
+}
+
+impl AggregateUDFImpl for ElementWise {
+    fn name(&self) -> &str {
+        self.each.name()
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(list_of(&self.item(&arg_types[0])?))
+    }
+
+    fn state_fields(&self, args: StateFieldsArgs) -> DfResult<Vec<FieldRef>> {
+        let field =
+            |n: &str, t: DataType| Arc::new(Field::new(format!("{}[{n}]", args.name), t, true));
+        Ok(vec![
+            field("values", list_of(&DataType::Float64)),
+            field("counts", list_of(&DataType::UInt64)),
+        ])
+    }
+
+    fn accumulator(&self, args: AccumulatorArgs) -> DfResult<Box<dyn Accumulator>> {
+        Ok(Box::new(Positions {
+            each: self.each,
+            item: self.item(args.expr_fields[0].data_type())?,
+            values: None,
+            counts: vec![],
+        }))
+    }
+}
+
+/// Per position: the running sum, minimum or maximum, and how many values.
+#[derive(Debug)]
+struct Positions {
+    each: Each,
+    item: DataType,
+    values: Option<Vec<Option<f64>>>,
+    counts: Vec<u64>,
+}
+
+impl Positions {
+    fn add(&mut self, xs: &[Option<f64>], ns: &[u64]) -> DfResult<()> {
+        let values = match &mut self.values {
+            Some(v) => v,
+            None => {
+                self.values = Some(vec![None; xs.len()]);
+                self.counts = vec![0; xs.len()];
+                self.values.as_mut().expect("just set")
+            }
+        };
+        if values.len() != xs.len() {
+            return Err(fail(
+                ErrorCode::InvalidProperty,
+                format!("{} takes arrays of the same length", self.each.shown()),
+            ));
+        }
+        for (i, x) in xs.iter().enumerate() {
+            let Some(x) = x else { continue };
+            values[i] = Some(match (values[i], self.each) {
+                (None, _) => *x,
+                (Some(v), Each::Min) => v.min(*x),
+                (Some(v), Each::Max) => v.max(*x),
+                (Some(v), _) => v + x,
+            });
+            self.counts[i] += ns[i];
+        }
+        Ok(())
+    }
+}
+
+impl Accumulator for Positions {
+    fn update_batch(&mut self, values: &[ArrayRef]) -> DfResult<()> {
+        let lists = cast(&values[0], &list_of(&DataType::Float64))?;
+        for list in lists.as_list::<i32>().iter().flatten() {
+            let xs: Vec<Option<f64>> = list.as_primitive::<Float64Type>().iter().collect();
+            let ones: Vec<u64> = xs.iter().map(|x| u64::from(x.is_some())).collect();
+            self.add(&xs, &ones)?;
+        }
+        Ok(())
+    }
+
+    fn merge_batch(&mut self, states: &[ArrayRef]) -> DfResult<()> {
+        let (values, counts) = (states[0].as_list::<i32>(), states[1].as_list::<i32>());
+        for r in 0..values.len() {
+            if values.is_null(r) {
+                continue;
+            }
+            let xs: Vec<Option<f64>> = values
+                .value(r)
+                .as_primitive::<Float64Type>()
+                .iter()
+                .collect();
+            let ns: Vec<u64> = counts
+                .value(r)
+                .as_primitive::<arrow::datatypes::UInt64Type>()
+                .iter()
+                .map(|n| n.unwrap_or(0))
+                .collect();
+            self.add(&xs, &ns)?;
+        }
+        Ok(())
+    }
+
+    fn state(&mut self) -> DfResult<Vec<ScalarValue>> {
+        let Some(values) = &self.values else {
+            return Ok(vec![
+                ScalarValue::try_from(list_of(&DataType::Float64))?,
+                ScalarValue::try_from(list_of(&DataType::UInt64))?,
+            ]);
+        };
+        let xs: Vec<ScalarValue> = values.iter().map(|x| ScalarValue::Float64(*x)).collect();
+        let ns: Vec<ScalarValue> = self
+            .counts
+            .iter()
+            .map(|n| ScalarValue::UInt64(Some(*n)))
+            .collect();
+        Ok(vec![
+            ScalarValue::List(ScalarValue::new_list_nullable(&xs, &DataType::Float64)),
+            ScalarValue::List(ScalarValue::new_list_nullable(&ns, &DataType::UInt64)),
+        ])
+    }
+
+    fn evaluate(&mut self) -> DfResult<ScalarValue> {
+        let Some(values) = &self.values else {
+            return ScalarValue::try_from(list_of(&self.item));
+        };
+        let xs: Vec<Option<f64>> = values
+            .iter()
+            .zip(&self.counts)
+            .map(|(x, n)| match self.each {
+                Each::Avg => x.map(|s| s / *n as f64),
+                _ => *x,
+            })
+            .collect();
+        let floats: ArrayRef = Arc::new(arrow::array::Float64Array::from(xs));
+        let typed = cast(&floats, &self.item)?;
+        if typed.null_count() != floats.null_count() {
+            return Err(fail(
+                ErrorCode::NumericOutOfRange,
+                format!(
+                    "{} has a result that does not fit {}",
+                    self.each.shown(),
+                    self.item
+                ),
+            ));
+        }
+        Ok(ScalarValue::List(Arc::new(ListArray::new(
+            Arc::new(Field::new("item", self.item.clone(), true)),
+            arrow::buffer::OffsetBuffer::from_lengths([typed.len()]),
+            typed,
+            None,
+        ))))
+    }
+
+    fn size(&self) -> usize {
+        std::mem::size_of_val(self)
+            + self.values.as_ref().map_or(0, |v| v.len() * 16)
+            + self.counts.len() * 8
     }
 }

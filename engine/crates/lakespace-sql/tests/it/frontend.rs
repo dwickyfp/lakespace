@@ -442,7 +442,8 @@ fn nsql_qry_013_tablesample() {
     );
 }
 
-/// NSQL-QRY-015: table functions take named arguments.
+/// NSQL-QRY-015: table functions take named arguments; `SPLIT_TO_TABLE` and
+/// `STRTOK_SPLIT_TO_TABLE` take positional ones, as Snowflake's do.
 #[test]
 fn nsql_qry_015_positional_table_function_arguments() {
     rejects_with_hint(
@@ -457,6 +458,14 @@ fn nsql_qry_015_positional_table_function_arguments() {
     );
     ok("select * from table(flatten(input => t.v))");
     ok("select f.value from t, lateral flatten(input => t.v, outer => true) f");
+    // SPLIT_TO_TABLE and STRTOK_SPLIT_TO_TABLE take positional arguments.
+    ok("select s.value from t, lateral split_to_table(t.a, ',') s");
+    ok("select * from table(strtok_split_to_table('a b'))");
+    rejects_with_hint(
+        "select * from table(split_to_table(input => 'a', delimiter => ','))",
+        ErrorCode::SyntaxError,
+        "SPLIT_TO_TABLE(text, delimiter)",
+    );
 }
 
 /// NSQL-QRY-017 (frontend): the PIVOT and UNPIVOT forms of query.md §2.4

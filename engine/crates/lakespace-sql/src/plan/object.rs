@@ -275,7 +275,7 @@ fn not_an_object(name: &str) -> datafusion::error::DataFusionError {
 
 /// Copies an object, leaving out `skip` and applying `extra` (a new key and
 /// value) at the end.
-fn rebuild(
+pub(super) fn rebuild(
     out: &mut VariantArrayBuilder,
     source: &Variant,
     skip: &dyn Fn(&str) -> bool,

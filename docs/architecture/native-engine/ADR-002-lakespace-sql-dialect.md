@@ -517,6 +517,10 @@ same rules and are listed in their own ADR.
 | | `ACOS`, `ACOSH`, `ASIN`, `ASINH`, `ATAN`, `ATAN2(y, x)`, `ATANH`, `COS`, `COSH`, `COT`, `SIN`, `SINH`, `TAN`, `TANH`, `CBRT`, `DEGREES`, `RADIANS`, `PI()`, `SQUARE`, `FACTORIAL`, `WIDTH_BUCKET` | ✓ | — |
 | | `GREATEST_IGNORE_NULLS`, `LEAST_IGNORE_NULLS`, `REGR_VALX`, `REGR_VALY`, `BOOLAND`, `BOOLOR`, `BOOLXOR`, `BOOLNOT` | ✓ | — |
 | Aggregate (Snowflake) | `CORR`, `COVAR_POP`, `COVAR_SAMP`, `REGR_AVGX`, `REGR_AVGY`, `REGR_COUNT`, `REGR_INTERCEPT`, `REGR_R2`, `REGR_SLOPE`, `REGR_SXX`, `REGR_SXY`, `REGR_SYY`, `MODE`, `SKEW`, `KURTOSIS`, `APPROX_TOP_K`, `ARRAY_UNIQUE_AGG`, `ARRAY_UNION_AGG`, `BITAND_AGG`, `BITOR_AGG`, `BITXOR_AGG`, `BOOLXOR_AGG` | — | — |
+| Array (Snowflake) | `ARRAY_COMPACT`, `ARRAY_CONSTRUCT_COMPACT`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_FLATTEN`, `ARRAY_GENERATE_RANGE`, `ARRAY_INSERT`, `ARRAY_MAX`, `ARRAY_MIN`, `ARRAY_POSITION`, `ARRAY_PREPEND`, `ARRAY_REMOVE`, `ARRAY_REMOVE_AT`, `ARRAY_REPEAT`, `ARRAY_REVERSE`, `ARRAYS_ZIP`, `ARRAYS_TO_OBJECT`, `ARRAY_SUM` | — | — |
+| Vector (Snowflake) | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, `VECTOR_SUM`, `VECTOR_MIN`, `VECTOR_MAX`, `VECTOR_AVG` | — | — |
+| Semi-structured (Snowflake) | `AS_ARRAY`, `AS_OBJECT`, `AS_BINARY`, `AS_BOOLEAN`, `AS_VARCHAR`, `AS_DATE`, `AS_DECIMAL`, `AS_DOUBLE`, `AS_INTEGER`, `AS_TIME`, `AS_TIMESTAMP_NTZ`, `AS_TIMESTAMP_TZ`, `CHECK_JSON`, `GET_IGNORE_CASE`, `OBJECT_PICK`, `STRIP_NULL_VALUE` | — | — |
+| Table (Snowflake) | `SPLIT_TO_TABLE(text, delimiter)`, `STRTOK_SPLIT_TO_TABLE(text [, delimiters])` | — | — |
 | Window (Snowflake) | `CONDITIONAL_CHANGE_EVENT`, `CONDITIONAL_TRUE_EVENT`, `INTERPOLATE_FFILL`, `INTERPOLATE_BFILL`, `INTERPOLATE_LINEAR`, `RATIO_TO_REPORT` | — | — |
 | Bitwise | `BITAND`, `BITOR`, `BITXOR`, `BITNOT`, `BITSHIFTLEFT`, `BITSHIFTRIGHT`, `GETBIT` (integers) | ✓ | — |
 | Data generation | `UNIFORM`, `NORMAL`, `ZIPF`, `RANDSTR` (`gen` decides the value) | ✓ | — |
@@ -576,6 +580,9 @@ id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
 | `LEN` | `LENGTH` | renamed |
 | `CHAR(n)` | `CHR(n)` | renamed |
 | `GROUPING_ID(...)` | `GROUPING(...)` | renamed |
+| `AS_CHAR(v)` | `AS_VARCHAR(v)` | renamed |
+| `AS_NUMBER(v, ...)` | `AS_DECIMAL(v, ...)` | renamed |
+| `AS_REAL(v)` | `AS_DOUBLE(v)` | renamed |
 | `SUBSTR` | `SUBSTRING` | renamed |
 | `STARTSWITH`, `ENDSWITH` | `STARTS_WITH`, `ENDS_WITH` | renamed |
 | `RLIKE`, `REGEXP` (operators and `RLIKE` call) | `REGEXP_LIKE` | renamed |
@@ -918,6 +925,39 @@ variant's key order, and `NULL` for a variant that is not an object.
   characters.
 - `MASK_YEAR` keeps only the year: the first instant of that year, in the
   argument's type.
+
+Semi-structured, array and vector functions from Snowflake
+(`plan/arrays.rs`, `plan/semistructured.rs` and the element-wise aggregates
+in `plan/aggregates.rs`, batch 6 of the Snowflake function backlog).
+- The array functions take typed `ARRAY(T)` values; a `VARIANT` array is
+  cast first (`v::ARRAY(T)`). Positions are 0-based and a negative one
+  counts from the end. Elements compare `NULL`-safe. `ARRAY_EXCEPT` and
+  `ARRAY_INTERSECTION` are multiset operations in the first array's order.
+  `ARRAY_MAX` and `ARRAY_MIN` return the element type (Snowflake: `VARIANT`).
+  `ARRAY_INSERT` before the start of the array is
+  `LAKESPACE_INVALID_PROPERTY`. `ARRAY_GENERATE_RANGE` (step not 0) and
+  `ARRAY_REPEAT` make at most 10,000,000 elements. They are registered under
+  `lakespace$` names, because DataFusion has functions of the same names with
+  other semantics.
+- `ARRAYS_ZIP` and `ARRAYS_TO_OBJECT` return `VARIANT`s, as Snowflake does;
+  a key given twice to `ARRAYS_TO_OBJECT` is `LAKESPACE_CONSTRAINT_VIOLATION`.
+- The vector functions take arrays of numbers of the same length
+  (`LAKESPACE_INVALID_PROPERTY` otherwise); `VECTOR_NORMALIZE` of a zero
+  vector is `NULL`. `ARRAY_SUM` and `VECTOR_SUM`, `_MIN`, `_MAX` and `_AVG`
+  aggregate element by element; `ARRAY_SUM` skips `NULL` elements, takes any
+  numbers (Snowflake: floats) and is computed in `DOUBLE`; arrays of
+  different lengths in a group are `LAKESPACE_INVALID_PROPERTY`.
+- `AS_<type>(v)` returns the value when the variant holds that type and
+  `NULL` otherwise. `AS_DECIMAL(v [, p [, s]])` takes whole and decimal
+  numbers, rounding to the scale; a value that does not fit is
+  `LAKESPACE_NUMERIC_OUT_OF_RANGE`. `CHECK_JSON` returns the JSON parser's
+  message, which gives a position (Snowflake's own messages differ).
+  `GET_IGNORE_CASE` matches exactly first, then the first key in key order
+  that matches ignoring case.
+- `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` take positional arguments and
+  plan as `FLATTEN` over `SPLIT` and `STRTOK_TO_ARRAY`: columns `seq`,
+  `index` (from 1) and `value` (`VARCHAR`). `SPLIT` of an empty string is one
+  empty part, and a `NULL` delimiter gives `NULL`, as in Snowflake.
 
 Aggregate and window functions from Snowflake (`plan/aggregates.rs`
 and lowerings, batch 5 of the Snowflake function backlog). LakeSpace's own

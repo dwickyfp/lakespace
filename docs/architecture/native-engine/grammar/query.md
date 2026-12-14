@@ -197,6 +197,13 @@ output columns are `seq BIGINT`, `key VARCHAR`, `path VARCHAR`,
 empty or NULL input produces one row of NULLs. It is used as
 `, LATERAL FLATTEN(...)` or `TABLE(FLATTEN(...))`.
 
+`SPLIT_TO_TABLE(text, delimiter)` and `STRTOK_SPLIT_TO_TABLE(text [,
+delimiters])` are used the same way, with positional arguments. They are
+`FLATTEN` over `SPLIT` and `STRTOK_TO_ARRAY`, with the columns `seq BIGINT`,
+`index BIGINT` (from 1) and `value VARCHAR`. A `NULL` text gives no rows; an
+empty text gives one empty row from `SPLIT_TO_TABLE` and none from
+`STRTOK_SPLIT_TO_TABLE`.
+
 ### 2.4 Pivot and unpivot `[v1]`
 
 ```ebnf

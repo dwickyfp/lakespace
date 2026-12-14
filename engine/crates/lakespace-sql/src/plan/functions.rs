@@ -53,6 +53,9 @@ enum Provision {
 
 fn provision(canonical: &str) -> Provision {
     use Provision::*;
+    if let Some(internal) = super::arrays::internal_name(canonical) {
+        return Renamed(internal);
+    }
     match canonical {
         "COALESCE" | "NULLIF" | "GREATEST" | "LEAST" | "LENGTH" | "UPPER" | "LOWER" | "INITCAP"
         | "CONCAT" | "LTRIM" | "RTRIM" | "REPLACE" | "REVERSE" | "REPEAT" | "LPAD" | "RPAD"
@@ -71,9 +74,9 @@ fn provision(canonical: &str) -> Provision {
         | "REGR_INTERCEPT" | "REGR_R2" | "REGR_SLOPE" | "REGR_SXX" | "REGR_SXY" | "REGR_SYY" => {
             Same
         }
-        "SPLIT" => Renamed("string_to_array"),
         "ARRAY_CONSTRUCT" => Renamed("make_array"),
         "ARRAY_SIZE" => Renamed("cardinality"),
+        "ARRAY_SUM" => Renamed("lakespace$array_sum"),
         "ARRAY_CONTAINS" => Renamed("array_has"),
         "DATE_FROM_PARTS" => Renamed("make_date"),
         "APPROX_COUNT_DISTINCT" => Renamed("approx_distinct"),
@@ -186,7 +189,9 @@ fn provision(canonical: &str) -> Provision {
         | "INTERPOLATE_BFILL"
         | "INTERPOLATE_FFILL"
         | "INTERPOLATE_LINEAR"
-        | "RATIO_TO_REPORT" => Lowered,
+        | "RATIO_TO_REPORT"
+        | "ARRAY_CONSTRUCT_COMPACT"
+        | "SPLIT" => Lowered,
         "PARSE_JSON"
         | "TRY_PARSE_JSON"
         | "TO_JSON"
@@ -239,9 +244,29 @@ fn provision(canonical: &str) -> Provision {
         | "KURTOSIS"
         | "APPROX_TOP_K"
         | "ARRAY_UNIQUE_AGG"
-        | "ARRAY_UNION_AGG" => LakeSpace,
+        | "ARRAY_UNION_AGG"
+        | "AS_ARRAY"
+        | "AS_OBJECT"
+        | "AS_BINARY"
+        | "AS_BOOLEAN"
+        | "AS_VARCHAR"
+        | "AS_DATE"
+        | "AS_DECIMAL"
+        | "AS_DOUBLE"
+        | "AS_INTEGER"
+        | "AS_TIME"
+        | "AS_TIMESTAMP_NTZ"
+        | "AS_TIMESTAMP_TZ"
+        | "CHECK_JSON"
+        | "GET_IGNORE_CASE"
+        | "OBJECT_PICK"
+        | "STRIP_NULL_VALUE"
+        | "VECTOR_SUM"
+        | "VECTOR_MIN"
+        | "VECTOR_MAX"
+        | "VECTOR_AVG" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
-        "FLATTEN" => Table,
+        "FLATTEN" | "SPLIT_TO_TABLE" | "STRTOK_SPLIT_TO_TABLE" => Table,
         _ => Pending,
     }
 }
@@ -1406,6 +1431,33 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
                 op: BinaryOperator::Multiply,
                 right: Box::new(x),
             })
+        }
+        // Snowflake's SPLIT: an empty string is one empty part, and a NULL
+        // delimiter gives NULL (DataFusion's string_to_array returns no
+        // parts and splits into characters).
+        "SPLIT" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let (text, delimiter) = (a.remove(0), a.remove(0));
+            let empty = Expr::BinaryOp {
+                left: Box::new(text.clone()),
+                op: BinaryOperator::Eq,
+                right: Box::new(string("")),
+            };
+            case_when(
+                Expr::IsNull(Box::new(delimiter.clone())),
+                Expr::value(Value::Null),
+                Some(case_when(
+                    empty,
+                    call("make_array", vec![string("")]),
+                    Some(call("string_to_array", vec![text, delimiter])),
+                )),
+            )
+        }
+        // The array of the arguments that are not NULL.
+        "ARRAY_CONSTRUCT_COMPACT" => {
+            let a = positional(f, canonical)?;
+            call("lakespace$array_compact", vec![call("make_array", a)])
         }
         // The bit aggregates take integers, rounding other numbers.
         "BITAND_AGG" | "BITOR_AGG" | "BITXOR_AGG" => {

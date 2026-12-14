@@ -9,10 +9,10 @@ This file tracks every Snowflake built-in SQL function that is in scope for Lake
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| exists | 217 | Same name and behaviour in LakeSpace. |
-| differs | 36 | Same name, different arguments or results. The note says how. |
-| spelling | 73 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
-| missing | 48 | Not in LakeSpace yet. The batch column says when it is planned. |
+| exists | 256 | Same name and behaviour in LakeSpace. |
+| differs | 42 | Same name, different arguments or results. The note says how. |
+| spelling | 76 | A Snowflake spelling of a LakeSpace function. Accepted under the spelling decision below. The LakeSpace column is the canonical function it maps to. |
+| missing | 0 | Not in LakeSpace yet. The batch column says when it is planned. |
 | design | 104 | Needs a design decision before it can be built. |
 | refused | 7 | A Snowflake spelling that stays refused because its Snowflake meaning differs from the LakeSpace function its hint points to. |
 | out of scope | 39 | Snowflake account, organization or product concepts that LakeSpace does not have. |
@@ -23,7 +23,7 @@ LakeSpace column: blank means the same name as the Snowflake function, `—` mea
 
 ADR-002 §4 rule 1 becomes "one canonical name plus Snowflake-compatible spellings". Snowflake spellings such as `YEAR(t)`, `DATEADD`, `NVL` and `TO_CHAR` are accepted and lowered to the canonical function. Spellings from other dialects, such as `DATE_FORMAT`, `STRFTIME`, `MID`, `LCASE`, `NOW` and `TODAY`, stay refused with `LAKESPACE_SYNONYM_NOT_ALLOWED`. Six Snowflake spellings stay refused for now (seven with `LAST_QUERY_ID`), because their Snowflake meaning differs from the function the hint points to: `SHA1`, `STRTOK`, `GET`, `IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING` with arguments. A spelling with different arguments or NULL rules (for example `DECODE`, `MONTHS_BETWEEN`, `DIV0NULL`) gets its own lowering with Snowflake semantics, not a plain rename.
 
-Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion), batch 4 (numeric, bitwise, conditional and data generation) and batch 5 (aggregate and window) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
+Implementation order: after the current performance work, on the same branch. The spelling change (batch `S`) landed on 14 December 2026, except `JSON_EXTRACT_PATH_TEXT`; batch 1 (date and time) landed the same day, and batch 2 (string, regular expression, hash and encoding) after it: `JAROWINKLER_SIMILARITY` went to design, `MD5_NUMBER` out of scope, and the two table functions `SPLIT_TO_TABLE` and `STRTOK_SPLIT_TO_TABLE` to batch 6 with FLATTEN. Batch 3 (conversion), batch 4 (numeric, bitwise, conditional and data generation), batch 5 (aggregate and window) and batch 6 (semi-structured, array and vector) followed. `LAST_QUERY_ID` stays refused: it returns the previous statement's id, not the current one.
 
 ## How to update this file
 
@@ -146,12 +146,12 @@ Implementation order: after the current performance work, on the same branch. Th
 | SOUNDEX | exists |  |  | American Soundex; only ASCII letters count |
 | SOUNDEX_P123 | exists |  |  | keeps a second letter coded like the first |
 | SPACE | exists |  |  | REPEAT(' ', n) |
-| SPLIT | differs |  |  | returns ARRAY(VARCHAR); Snowflake returns an ARRAY of VARIANT |
+| SPLIT | differs |  |  | returns ARRAY(VARCHAR); Snowflake returns an ARRAY of VARIANT; an empty string is one empty part, as in Snowflake |
 | SPLIT_PART | exists |  |  |  |
-| SPLIT_TO_TABLE | missing |  | 6 | table function; built with FLATTEN's lateral planning in batch 6 |
+| SPLIT_TO_TABLE | exists |  |  | planned as FLATTEN; INDEX from 1 |
 | STARTSWITH | spelling | STARTS_WITH |  |  |
 | STRTOK | refused | — |  | splits on any of a set of delimiter characters; SPLIT_PART splits on a whole string |
-| STRTOK_SPLIT_TO_TABLE | missing |  | 6 | table function; built with FLATTEN's lateral planning in batch 6 |
+| STRTOK_SPLIT_TO_TABLE | exists |  |  | planned as FLATTEN; INDEX from 1 |
 | STRTOK_TO_ARRAY | exists |  |  | returns ARRAY(VARCHAR), as SPLIT does |
 | SUBSTR | spelling | SUBSTRING |  |  |
 | SUBSTRING | exists |  |  |  |
@@ -334,7 +334,7 @@ Implementation order: after the current performance work, on the same branch. Th
 | APPROX_TOP_K_COMBINE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | APPROX_TOP_K_ESTIMATE | design | — |  | sketch state functions: the stored state format must be stable across releases and is a design decision |
 | ARRAY_AGG | exists |  |  |  |
-| ARRAY_SUM | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
+| ARRAY_SUM | differs |  |  | any numbers (Snowflake: floats), computed in DOUBLE |
 | ARRAY_UNION_AGG | exists |  |  | multiset union, sorted; typed ARRAY input |
 | ARRAY_UNIQUE_AGG | exists |  |  | distinct non-NULL values, sorted |
 | AVG | exists |  |  |  |
@@ -431,55 +431,55 @@ Implementation order: after the current performance work, on the same branch. Th
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| ARRAYS_OVERLAP | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAYS_TO_OBJECT | missing |  | 6 |  |
-| ARRAYS_ZIP | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
+| ARRAYS_OVERLAP | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAYS_TO_OBJECT | exists |  |  | VARIANT result |
+| ARRAYS_ZIP | exists |  |  | VARIANT result |
 | ARRAY_APPEND | exists |  |  |  |
 | ARRAY_CAT | spelling | ARRAY_CONCAT |  |  |
-| ARRAY_COMPACT | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
+| ARRAY_COMPACT | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_CONSTRUCT | differs |  |  | returns a typed ARRAY(T); Snowflake returns an ARRAY of VARIANT |
-| ARRAY_CONSTRUCT_COMPACT | missing |  | 6 |  |
+| ARRAY_CONSTRUCT_COMPACT | exists |  |  | typed ARRAY of the arguments' common type |
 | ARRAY_CONSTRUCT_STRUCTURED | design | — |  | structured ARRAY/OBJECT types vs VARIANT; LakeSpace has ARRAY(T) and STRUCT |
 | ARRAY_CONTAINS | differs |  |  | argument order is reversed: LakeSpace ARRAY_CONTAINS(array, value), Snowflake ARRAY_CONTAINS(value, array) |
 | ARRAY_DISTINCT | exists |  |  |  |
-| ARRAY_EXCEPT | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_FLATTEN | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_GENERATE_RANGE | missing |  | 6 |  |
-| ARRAY_INSERT | missing |  | 6 |  |
-| ARRAY_INTERSECTION | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_MAX | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_MIN | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_POSITION | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_PREPEND | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_REMOVE | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_REMOVE_AT | missing |  | 6 |  |
-| ARRAY_REPEAT | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
-| ARRAY_REVERSE | missing |  | 6 | DataFusion array functions; positions are 0-based in Snowflake, 1-based in DataFusion |
+| ARRAY_EXCEPT | exists |  |  | multiset, NULL-safe, in the first array's order |
+| ARRAY_FLATTEN | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_GENERATE_RANGE | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_INSERT | differs |  |  | a negative position before the start is an error |
+| ARRAY_INTERSECTION | exists |  |  | multiset, NULL-safe, in the first array's order |
+| ARRAY_MAX | differs |  |  | returns the element type, not VARIANT |
+| ARRAY_MIN | differs |  |  | returns the element type, not VARIANT |
+| ARRAY_POSITION | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_PREPEND | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_REMOVE | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_REMOVE_AT | exists |  |  | typed ARRAY; 0-based positions |
+| ARRAY_REPEAT | differs |  |  | returns ARRAY(T), not an ARRAY of VARIANT; at most 10,000,000 elements |
+| ARRAY_REVERSE | exists |  |  | typed ARRAY; 0-based positions |
 | ARRAY_SIZE | exists |  |  |  |
 | ARRAY_SLICE | differs |  |  | mapped to DataFusion array_slice (1-based, end included); Snowflake is 0-based, end excluded; needs a test |
 | ARRAY_SORT | differs |  |  | Snowflake takes BOOLEAN sort_ascending, nulls_first; DataFusion takes text; needs a test |
 | ARRAY_TO_STRING | exists |  |  |  |
-| AS_ARRAY | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_BINARY | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_BOOLEAN | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_CHAR | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_DATE | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_DECIMAL | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_DOUBLE | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_INTEGER | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_NUMBER | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_OBJECT | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_REAL | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_TIME | missing |  | 6 | the VARIANT value if it is a TIME, else NULL |
+| AS_ARRAY | exists |  |  |  |
+| AS_BINARY | exists |  |  |  |
+| AS_BOOLEAN | exists |  |  |  |
+| AS_CHAR | spelling | AS_VARCHAR |  |  |
+| AS_DATE | exists |  |  |  |
+| AS_DECIMAL | exists |  |  |  |
+| AS_DOUBLE | exists |  |  |  |
+| AS_INTEGER | exists |  |  |  |
+| AS_NUMBER | spelling | AS_DECIMAL |  |  |
+| AS_OBJECT | exists |  |  |  |
+| AS_REAL | spelling | AS_DOUBLE |  |  |
+| AS_TIME | exists |  |  |  |
 | AS_TIMESTAMP_LTZ | out of scope | — |  | LakeSpace has no TIMESTAMP_LTZ type |
-| AS_TIMESTAMP_NTZ | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_TIMESTAMP_TZ | missing |  | 6 | VARIANT value of that type, else NULL |
-| AS_VARCHAR | missing |  | 6 | VARIANT value of that type, else NULL |
-| CHECK_JSON | missing |  | 6 |  |
+| AS_TIMESTAMP_NTZ | exists |  |  |  |
+| AS_TIMESTAMP_TZ | exists |  |  |  |
+| AS_VARCHAR | exists |  |  |  |
+| CHECK_JSON | differs |  |  | the parser's message differs from Snowflake's |
 | CHECK_XML | design | — |  | XML values are not in the LakeSpace type system |
 | FILTER | design | — |  | lambdas and semantic-view metrics: LakeSpace SQL has no lambda syntax (validator rejects it) |
 | GET | refused | — |  | takes a key or index, not a path like GET_PATH |
-| GET_IGNORE_CASE | missing |  | 6 |  |
+| GET_IGNORE_CASE | exists |  |  | VARIANT objects; of several case-insensitive matches, the first in key order |
 | GET_PATH | exists |  |  |  |
 | IS_ARRAY | exists |  |  |  |
 | IS_BINARY | exists |  |  |  |
@@ -513,12 +513,12 @@ Implementation order: after the current performance work, on the same branch. Th
 | OBJECT_DELETE | exists |  |  |  |
 | OBJECT_INSERT | exists |  |  |  |
 | OBJECT_KEYS | exists |  |  |  |
-| OBJECT_PICK | missing |  | 6 |  |
+| OBJECT_PICK | exists |  |  |  |
 | PARSE_JSON | exists |  |  |  |
 | PARSE_XML | design | — |  | XML values are not in the LakeSpace type system |
 | PROMPT | out of scope | — |  | Cortex prompt object |
 | REDUCE | design | — |  | lambdas and semantic-view metrics: LakeSpace SQL has no lambda syntax (validator rejects it) |
-| STRIP_NULL_VALUE | missing |  | 6 |  |
+| STRIP_NULL_VALUE | exists |  |  |  |
 | TRANSFORM | design | — |  | lambdas and semantic-view metrics: LakeSpace SQL has no lambda syntax (validator rejects it) |
 | TRY_PARSE_JSON | exists |  |  |  |
 | TYPEOF | spelling | VARIANT_TYPE |  |  |
@@ -528,16 +528,16 @@ Implementation order: after the current performance work, on the same branch. Th
 
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
-| VECTOR_AVG | missing |  | 6 | element-wise aggregates |
+| VECTOR_AVG | exists |  |  | on ARRAYs of numbers |
 | VECTOR_COSINE_SIMILARITY | exists |  |  |  |
-| VECTOR_INNER_PRODUCT | missing |  | 6 | DataFusion inner_product / array_normalize; L1 via array arithmetic |
-| VECTOR_L1_DISTANCE | missing |  | 6 | DataFusion inner_product / array_normalize; L1 via array arithmetic |
+| VECTOR_INNER_PRODUCT | exists |  |  | on ARRAYs of numbers |
+| VECTOR_L1_DISTANCE | exists |  |  | on ARRAYs of numbers |
 | VECTOR_L2_DISTANCE | exists |  |  |  |
-| VECTOR_MAX | missing |  | 6 | element-wise aggregates |
-| VECTOR_MIN | missing |  | 6 | element-wise aggregates |
-| VECTOR_NORMALIZE | missing |  | 6 | DataFusion inner_product / array_normalize; L1 via array arithmetic |
-| VECTOR_SUM | missing |  | 6 | element-wise aggregates |
-| VECTOR_TRUNCATE | missing |  | 6 | DataFusion inner_product / array_normalize; L1 via array arithmetic |
+| VECTOR_MAX | exists |  |  | on ARRAYs of numbers |
+| VECTOR_MIN | exists |  |  | on ARRAYs of numbers |
+| VECTOR_NORMALIZE | exists |  |  | on ARRAYs of numbers; a zero vector gives NULL |
+| VECTOR_SUM | exists |  |  | on ARRAYs of numbers |
+| VECTOR_TRUNCATE | exists |  |  | on ARRAYs of numbers |
 
 ## Data generation (9)
 

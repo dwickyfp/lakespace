@@ -248,7 +248,33 @@ true           true         true
   example `a:qty::DOUBLE < b:qty::DOUBLE`.
 - `IS_BOOLEAN`, `IS_INTEGER`, `IS_DECIMAL`, `IS_DOUBLE`, `IS_VARCHAR`,
   `IS_DATE`, `IS_TIME`, `IS_TIMESTAMP_NTZ`, `IS_TIMESTAMP_TZ` and
-  `IS_BINARY` tell what kind of value a `VARIANT` holds.
+  `IS_BINARY` tell what kind of value a `VARIANT` holds. `AS_INTEGER`,
+  `AS_VARCHAR` and the other `AS_` functions read the value only when it is
+  of that kind, and return `NULL` otherwise.
+
+Array positions count from 0, as in Snowflake. `SPLIT_TO_TABLE` turns text
+into one row per part, numbered from 1:
+
+```sql
+SELECT ARRAY_POSITION('b', ARRAY_CONSTRUCT('a', 'b', 'c')) AS position_of_b,
+  ARRAY_EXCEPT(ARRAY_CONSTRUCT(1, 2, 2, 3), ARRAY_CONSTRUCT(2)) AS one_two_less,
+  ARRAY_GENERATE_RANGE(0, 10, 3) AS steps,
+  AS_INTEGER(PARSE_JSON('{"qty": 4}'):qty) AS qty;
+
+SELECT index, value
+FROM TABLE(SPLIT_TO_TABLE('north,south,east', ','))
+ORDER BY index;
+```
+
+```text
+position_of_b  one_two_less  steps         qty
+1              [1, 2, 3]     [0, 3, 6, 9]  4
+
+index  value
+1      north
+2      south
+3      east
+```
 
 ## Dates and times
 
@@ -302,7 +328,9 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Dates | `DATE_TRUNC(unit, d)`, `DATE_PART(unit, d)`, `DATE_ADD(unit, n, d)`, `DATE_DIFF(unit, a, b)`, `LAST_DAY(d)`, `MONTHNAME(d)`, `DAYNAME(d)`, `NEXT_DAY(d, 'mo')`, `PREVIOUS_DAY(d, 'su')`, `TO_VARCHAR(d)`, `TO_DATE(text)` |
 | Times | `CURRENT_TIME`, `TO_TIME(text)`, `TIME_FROM_PARTS(h, m, s)`, `DATE_PART(HOUR, t)` |
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `MODE`, `LISTAGG`, `ARRAY_AGG`, `ARRAY_UNIQUE_AGG`, `APPROX_TOP_K`, `CORR`, `COVAR_SAMP`, `REGR_SLOPE` and the other `REGR_` functions, `SKEW`, `KURTOSIS` |
-| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
+| JSON | `v:field`, `GET_PATH(v, 'a.b')`, `GET_IGNORE_CASE(v, 'Name')`, `PARSE_JSON(text)`, `CHECK_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `OBJECT_PICK(v, 'a', 'b')`, `STRIP_NULL_VALUE(v)`, `IS_INTEGER(v)` and the other `IS_` checks, `AS_INTEGER(v)` and the other `AS_` reads, `FLATTEN` |
+| Arrays | `ARRAY_CONSTRUCT(1, 2)`, `ARRAY_SIZE`, `ARRAY_CONTAINS`, `ARRAY_POSITION`, `ARRAY_INSERT`, `ARRAY_REMOVE`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_GENERATE_RANGE`, `ARRAY_FLATTEN`, `ARRAYS_ZIP`, `ARRAY_MAX`, `ARRAY_MIN` and others; positions count from 0 |
+| Vectors | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_L2_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, and the aggregates `VECTOR_SUM`, `VECTOR_AVG`, `VECTOR_MIN`, `VECTOR_MAX`, on arrays of numbers |
 
 Snowflake's names for these functions work too, so Snowflake SQL runs as
 written: `NVL` and `IFNULL`, `DATEADD`, `DATEDIFF`, `YEAR(d)` and

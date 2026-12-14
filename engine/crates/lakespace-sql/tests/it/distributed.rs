@@ -188,7 +188,7 @@ where
 
 /// The Snowflake function statements at the end of [`PARITY`], which must
 /// return rows.
-const SNOWFLAKE_FUNCTIONS: usize = 3;
+const SNOWFLAKE_FUNCTIONS: usize = 5;
 
 /// Statements whose outcome must not depend on where the plan runs. Each
 /// result is ordered so the rows compare.
@@ -224,7 +224,7 @@ const PARITY: &[&str] = &[
     "select lpad(id, 3) from sales",
     "select frobnicate(id) from sales",
     // The last SNOWFLAKE_FUNCTIONS statements: Snowflake functions of
-    // batches 2 to 5, with LakeSpace's own UDFs, UDAFs and window functions,
+    // batches 2 to 6, with LakeSpace's own UDFs, UDAFs and window functions,
     // on executors.
     "select region, soundex(region), hex_encode(region), to_boolean(id % 2), \
      width_bucket(id, 0, 12, 4), bitxor(id, 5), uniform(1, 9, id) from sales order by id",
@@ -236,6 +236,15 @@ const PARITY: &[&str] = &[
      interpolate_ffill(amount) over (partition by region order by id), \
      interpolate_linear(amount) over (partition by region order by id), \
      mode(region) over (partition by id % 2) from sales order by id",
+    "select id, array_reverse(array_generate_range(0, id % 4)), \
+     array_position(region, split('east,west,north', ',')), \
+     to_json(arrays_zip(array_construct(id), split(region, 'e'))), \
+     as_integer(parse_json(doc):qty), to_json(object_pick(parse_json(doc), 'qty')), \
+     check_json(doc) from sales order by id",
+    "select region, array_sum(array_construct(amount * 1.0, id * 1.0)), \
+     vector_avg(array_construct(id, id * 2)), s.index, s.value from sales, \
+     lateral split_to_table(sales.region, 'r') s group by region, s.index, s.value \
+     order by region, s.index",
 ];
 
 /// NSQL-VAL-009: the validator and planner accept and reject the same

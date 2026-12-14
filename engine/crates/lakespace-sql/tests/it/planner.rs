@@ -2596,3 +2596,316 @@ fn snowflake_aggregate_and_window_functions() {
         ["true"]
     );
 }
+
+/// Snowflake's semi-structured, array and vector functions (batch 6 of the
+/// Snowflake function backlog), with the examples of Snowflake's function
+/// reference on typed arrays.
+#[test]
+fn snowflake_array_and_semistructured_functions() {
+    let arr = |sql: &str| rows(&format!("select {sql}"));
+    assert_eq!(
+        arr("array_compact(array_construct(10, null, 30)), \
+             array_construct_compact(null, 3, 4, null, 5), array_size(array_construct_compact())"),
+        ["[10, 30]|[3, 4, 5]|0"]
+    );
+    // Multiset EXCEPT and INTERSECTION, NULL-safe.
+    assert_eq!(
+        arr(
+            "array_except(array_construct('A', 'B'), array_construct('B', 'C')), array_except(array_construct('A', 'B', 'B', 'B', 'C'), array_construct('B')), \
+             array_except(array_construct('A', 'B'), array_construct('A', 'B')), array_except(array_construct('A', null, null), array_construct('B', null)), \
+             array_except(array_construct('A', null, null), array_construct(null, 'B', null)), \
+             array_except(array_construct('A', 'B'), cast(null as array(varchar))) is null"
+        ),
+        ["[A]|[A, B, B, C]|[]|[A, NULL]|[A]|true"]
+    );
+    assert_eq!(
+        arr(
+            "array_intersection(array_construct('A', 'B'), array_construct('B', 'C')), \
+             array_intersection(array_construct('A', 'B', 'B', 'B', 'C'), array_construct('B', 'B')), \
+             array_intersection(array_construct(1, 2), array_construct(3, 4)), array_intersection(array_construct(1, 2, 3, 4), array_construct(3, 4, 5)), \
+             array_intersection(array_construct(null, 102, null), array_construct(null, null, 103))"
+        ),
+        ["[B]|[B, B]|[]|[3, 4]|[NULL, NULL]"]
+    );
+    assert_eq!(
+        arr(
+            "arrays_overlap(array_construct('hello', 'aloha'), array_construct('hello', 'hi', 'hey')), \
+             arrays_overlap(array_construct('hello', 'aloha'), array_construct('hola', 'bonjour', 'ciao')), \
+             arrays_overlap(array_construct(1, 2, null), array_construct(3, null, 5))"
+        ),
+        ["true|false|true"]
+    );
+    assert_eq!(
+        arr(
+            "array_flatten(array_construct(array_construct(1, 2, 3), array_construct(4), array_construct(5, 6))), \
+             array_flatten(array_construct(array_construct(array_construct(1, 2), array_construct(3)), array_construct(array_construct(4), array_construct(5)))), \
+             array_flatten(array_construct(array_construct(1, 2, 3), null, array_construct(5, 6))) is null, \
+             array_flatten(array_construct(array_construct(1, 2, 3), array_construct(null), array_construct(5, 6)))"
+        ),
+        ["[1, 2, 3, 4, 5, 6]|[[1, 2], [3], [4], [5]]|true|[1, 2, 3, NULL, 5, 6]"]
+    );
+    assert_eq!(
+        fails("select array_flatten(array_construct(1, 2))"),
+        ErrorCode::TypeMismatch
+    );
+    assert_eq!(
+        arr(
+            "array_generate_range(2, 5), array_generate_range(5, 25, 10), \
+             array_generate_range(-5, -25, -10), array_generate_range(0, -16, -5), \
+             array_generate_range(2, 2, 4), array_generate_range(8, 2, 2), \
+             array_generate_range(2, 8, -2), array_generate_range(1, null) is null"
+        ),
+        ["[2, 3, 4]|[5, 15]|[-5, -15]|[0, -5, -10, -15]|[]|[]|[]|true"]
+    );
+    assert_eq!(
+        fails("select array_generate_range(1, 5, 0)"),
+        ErrorCode::InvalidProperty
+    );
+    // Positions are 0-based; a negative one counts from the end.
+    assert_eq!(
+        arr(
+            "array_insert(array_construct('0', '1', '2', '3'), 2, 'hello'), \
+             array_insert(array_construct('0', '1', '2', '3'), 5, 'hello'), \
+             array_insert(array_construct('0', '1', '2', '3'), -1, 'hello'), \
+             array_prepend(array_construct(0, 1, 2, 3), 9)"
+        ),
+        ["[0, 1, hello, 2, 3]|[0, 1, 2, 3, NULL, hello]|[0, 1, 2, hello, 3]|[9, 0, 1, 2, 3]"]
+    );
+    assert_eq!(
+        arr(
+            "array_position('hello', array_construct('hello', 'hi')), array_position('hi', array_construct('hello', 'hi')), \
+             array_position('hello', array_construct('hola', 'bonjour')), \
+             array_position(cast(null as varchar), array_construct('a', null))"
+        ),
+        ["0|1|NULL|1"]
+    );
+    assert_eq!(
+        arr(
+            "array_remove(array_construct(1, 5, 5.00, 5, null), 5), array_remove(array_construct(5, 5), 5), \
+             array_remove(array_construct('a', 'b', 'a', 'c', 'd', 'a'), 'a'), \
+             array_remove(array_construct(1, 2), cast(null as int)) is null"
+        ),
+        ["[1.00, NULL]|[]|[b, c, d]|true"]
+    );
+    assert_eq!(
+        arr(
+            "array_remove_at(array_construct(2, 5, 7), 0), array_remove_at(array_construct(2, 5, 7), -1), \
+             array_remove_at(array_construct(2, 5, 7), 10)"
+        ),
+        ["[5, 7]|[2, 5]|[2, 5, 7]"]
+    );
+    assert_eq!(
+        arr(
+            "array_repeat(42, 3), array_repeat('hello', 2), array_repeat(array_construct(1, 2), 2), \
+             array_repeat('x', 0), array_repeat('hi', null) is null, array_reverse(array_construct(1, 2, 3, 4))"
+        ),
+        ["[42, 42, 42]|[hello, hello]|[[1, 2], [1, 2]]|[]|true|[4, 3, 2, 1]"]
+    );
+    assert_eq!(
+        arr(
+            "array_max(array_construct(20, 0, null, 10, null)), array_min(array_construct(20, 0, null, 10, null)), \
+             array_max(cast(array_construct() as array(int))), array_max(cast(array_construct(null, null) as array(int)))"
+        ),
+        ["20|0|NULL|NULL"]
+    );
+    // ARRAYS_ZIP and ARRAYS_TO_OBJECT return VARIANTs.
+    assert_eq!(
+        arr("to_json(arrays_zip(array_construct(1, 2, 3))), \
+             to_json(arrays_zip(array_construct(1, 2, 3), array_construct('one'), array_construct('I', 'II'))), \
+             arrays_zip(array_construct(1, 2, 3), cast(null as array(int))) is null, \
+             to_json(arrays_zip(cast(array_construct() as array(int)), cast(array_construct() as array(int)))), \
+             to_json(arrays_zip(array_construct(1, null, 3), array_construct(null, 20, null)))"),
+        [
+            r#"[{"$1":1},{"$1":2},{"$1":3}]|[{"$1":1,"$2":"one","$3":"I"},{"$1":2,"$2":null,"$3":"II"},{"$1":3,"$2":null,"$3":null}]|true|[{}]|[{"$1":1,"$2":null},{"$1":null,"$2":20},{"$1":3,"$2":null}]"#
+        ]
+    );
+    assert_eq!(
+        arr(
+            "to_json(arrays_to_object(array_construct('key1', 'key2', 'key3'), array_construct(1, 2, 3))), \
+             to_json(arrays_to_object(array_construct('key1', null, 'key3'), array_construct(1, 2, 3))), \
+             to_json(arrays_to_object(array_construct('key1', 'key2', 'key3'), array_construct(1, null, 3)))"
+        ),
+        [r#"{"key1":1,"key2":2,"key3":3}|{"key1":1,"key3":3}|{"key1":1,"key2":null,"key3":3}"#]
+    );
+    assert_eq!(
+        fails("select arrays_to_object(array_construct('a', 'b'), array_construct(1))"),
+        ErrorCode::InvalidProperty
+    );
+    // Vectors: the documented inner products and L1 distances.
+    let vectors = "with v(a, b) as (values (cast(array_construct(1.1, 2.2, 3) as array(double)), \
+                   cast(array_construct(1, 1, 1) as array(double))), (cast(array_construct(1, 2.2, 3) as array(double)), \
+                   cast(array_construct(4, 6, 8) as array(double))))";
+    assert_eq!(
+        rows(&format!(
+            "{vectors} select round(vector_inner_product(a, b), 6), \
+             round(vector_l1_distance(a, b), 6) from v order by 1"
+        )),
+        ["6.3|3.3", "41.2|11.8"]
+    );
+    assert_eq!(
+        arr(
+            "vector_normalize(array_construct(1, 2, 3))[1], vector_truncate(array_construct(1, 2, 3), 2)"
+        ),
+        ["0.2672612419124244|[1, 2]"]
+    );
+    assert_eq!(
+        fails("select vector_l1_distance(array_construct(1, 2), array_construct(1, 2, 3))"),
+        ErrorCode::InvalidProperty
+    );
+    // The element-wise aggregates.
+    assert_eq!(
+        sorted(
+            "with s(store_id, sales) as (values (1, cast(array_construct(12.5, 8.00, 4.25) as array(double))), \
+             (1, cast(array_construct(10.00, 6.50, 5.75) as array(double))), (2, cast(array_construct(7, 3, 2) as array(double))), \
+             (2, null)) select store_id, array_sum(sales) from s group by store_id"
+        ),
+        ["1|[22.5, 14.5, 10.0]", "2|[7.0, 3.0, 2.0]"]
+    );
+    assert_eq!(
+        rows(
+            "select array_sum(a) from (values (cast(array_construct(12.5, null, 4.25) as array(double))), \
+             (cast(array_construct(10.00, 6.50, null) as array(double)))) as t(a)"
+        ),
+        ["[22.5, 6.5, 4.25]"]
+    );
+    assert_eq!(
+        fails(
+            "select array_sum(a) from (values (cast(array_construct(1, 2) as array(double))), \
+             (cast(array_construct(1, 2, 3) as array(double)))) as t(a)"
+        ),
+        ErrorCode::InvalidProperty
+    );
+    let embeddings = "with d(category, e) as (values ('A', cast(array_construct(1.5, 8.0, 3.2) as array(double))), \
+                      ('A', cast(array_construct(4.1, 2.5, 6.7) as array(double))), \
+                      ('B', cast(array_construct(2, 1, 4) as array(double))), ('B', cast(array_construct(3, 2, 1) as array(double))))";
+    assert_eq!(
+        sorted(&format!(
+            "{embeddings} select category, vector_min(e), vector_max(e), vector_sum(e), \
+             vector_avg(e) from d group by category"
+        )),
+        [
+            "A|[1.5, 2.5, 3.2]|[4.1, 8.0, 6.7]|[5.6, 10.5, 9.9]|[2.8, 5.25, 4.95]",
+            "B|[2.0, 1.0, 1.0]|[3.0, 2.0, 4.0]|[5.0, 3.0, 5.0]|[2.5, 1.5, 2.5]"
+        ]
+    );
+    assert_eq!(
+        rows(
+            "select vector_avg(e) from (values (array_construct(1, 3)), (array_construct(2, 4))) as t(e)"
+        ),
+        ["[1.5, 3.5]"]
+    );
+    // AS_<type>: the value when the variant holds that type, else NULL.
+    assert_eq!(
+        arr("as_integer(to_variant(15)), as_integer(to_variant('15')), \
+             as_varchar(to_variant('My VARCHAR value')), as_char(to_variant(1)), \
+             as_decimal(to_variant(cast(2.34 as decimal(6, 3))), 6, 3), \
+             as_number(to_variant(cast(2.34 as decimal(6, 3)))), \
+             as_double(to_variant(cast(1.23 as double))), as_real(to_variant(1)), \
+             as_date(to_variant(to_date('2024-10-10'))), \
+             as_date(to_variant(to_timestamp('2024-10-10 12:34:56'))), \
+             as_boolean(parse_json('true')), to_json(as_array(parse_json('[1, 2]'))), \
+             as_array(parse_json('{}')), to_json(as_object(parse_json('{\"a\": 1}')))"),
+        [
+            r#"15|NULL|My VARCHAR value|NULL|2.340|2|1.23|NULL|2024-10-10|NULL|true|[1,2]|NULL|{"a":1}"#
+        ]
+    );
+    assert_eq!(
+        fails("select as_decimal(to_variant(123.45), 3, 2)"),
+        ErrorCode::NumericOutOfRange
+    );
+    assert_eq!(
+        arr(
+            "as_timestamp_ntz(to_variant(to_timestamp('2024-10-10 12:34:56'))), \
+             as_timestamp_tz(to_variant(to_timestamp('2024-10-10 12:34:56')))"
+        ),
+        ["2024-10-10T12:34:56|NULL"]
+    );
+    // CHECK_JSON, GET_IGNORE_CASE, OBJECT_PICK and STRIP_NULL_VALUE.
+    assert_eq!(
+        arr("check_json('{\"ValidKey1\": \"ValidValue1\"}'), \
+             check_json('{\"Malformed -- Missing value\": }') is not null, \
+             check_json(cast(null as varchar)), check_json(to_variant('[1')) is not null"),
+        ["NULL|true|NULL|true"]
+    );
+    assert_eq!(
+        arr(
+            "to_json(get_ignore_case(parse_json('{\"aa\":1, \"aA\":2, \"Aa\":3, \"AA\":4}'), 'aA')), \
+             to_json(get_ignore_case(parse_json('{\"aa\":1, \"aA\":2, \"Aa\":3}'), 'AA')), \
+             get_ignore_case(parse_json('{\"aa\":1}'), 'b') is null, \
+             get_ignore_case(parse_json('[1]'), 'a') is null"
+        ),
+        ["2|3|true|true"]
+    );
+    assert_eq!(
+        fails("select get_ignore_case(parse_json('{}'), '')"),
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        arr(
+            "to_json(object_pick(object_construct('a', 1, 'b', 2, 'c', 3), 'a', 'b')), \
+             to_json(object_pick(object_construct('a', 1, 'b', 2, 'c', 3), array_construct('a', 'b', 'z')))"
+        ),
+        [r#"{"a":1,"b":2}|{"a":1,"b":2}"#]
+    );
+    assert_eq!(
+        rows(
+            "select strip_null_value(src:c) is null, to_json(strip_null_value(src:c)) from \
+             (values (parse_json('{\"a\":\"1\",\"b\":\"2\",\"c\":null}')), \
+             (parse_json('{\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}'))) as t(src) order by 1"
+        ),
+        ["false|\"3\"", "true|NULL"]
+    );
+    // SPLIT as Snowflake's: an empty string is one empty part.
+    assert_eq!(
+        arr(
+            "array_size(split('', ',')), split('a,,b', ','), split('a,b', cast(null as varchar)) is null, \
+             split(cast(null as varchar), ',') is null"
+        ),
+        ["1|[a, , b]|true|true"]
+    );
+    // SPLIT_TO_TABLE and STRTOK_SPLIT_TO_TABLE: INDEX counts from 1.
+    let split = "with splittable(v) as (values ('a.b.c'), ('d'), (''))";
+    assert_eq!(
+        rows(&format!(
+            "{split} select splittable.v, s.index, s.value from splittable, \
+             lateral split_to_table(splittable.v, '.') s order by splittable.v desc, s.index"
+        )),
+        ["d|1|d", "a.b.c|1|a", "a.b.c|2|b", "a.b.c|3|c", "|1|"]
+    );
+    assert_eq!(
+        rows("select value from table(split_to_table('a.b', '.')) order by index"),
+        ["a", "b"]
+    );
+    let strtok = "with t(v) as (values ('a b'), ('cde'), ('f|g'), (''))";
+    assert_eq!(
+        rows(&format!(
+            "{strtok} select t.v, s.index, s.value from t, lateral strtok_split_to_table(t.v) s \
+             order by t.v, s.index"
+        )),
+        ["a b|1|a", "a b|2|b", "cde|1|cde", "f|g|1|f|g"]
+    );
+    assert_eq!(
+        rows(&format!(
+            "{strtok} select s.value from t, lateral strtok_split_to_table(t.v, ' |') s \
+             order by t.v, s.index"
+        )),
+        ["a", "b", "cde", "f", "g"]
+    );
+    // The SQL guide's example.
+    assert_eq!(
+        arr("array_position('b', array_construct('a', 'b', 'c')), \
+             array_except(array_construct(1, 2, 2, 3), array_construct(2)), \
+             array_generate_range(0, 10, 3), as_integer(parse_json('{\"qty\": 4}'):qty)"),
+        ["1|[1, 2, 3]|[0, 3, 6, 9]|4"]
+    );
+    assert_eq!(
+        rows(
+            "select index, value from table(split_to_table('north,south,east', ',')) order by index"
+        ),
+        ["1|north", "2|south", "3|east"]
+    );
+    assert_eq!(
+        fails("select * from table(split_to_table(input => 'a'))"),
+        ErrorCode::SyntaxError
+    );
+}

@@ -17,6 +17,7 @@
 
 mod aggregates;
 pub mod ai_functions;
+mod arrays;
 mod asof;
 mod clones;
 pub mod cluster;
@@ -67,6 +68,7 @@ pub mod schedule;
 pub mod schemas;
 mod semantic_verification;
 mod semantics;
+mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
 pub mod stages;
@@ -254,12 +256,17 @@ impl LakeSpaceSession {
             .chain(strings::udfs())
             .chain(conversion::udfs())
             .chain(numeric::udfs())
+            .chain(arrays::udfs())
+            .chain(semistructured::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())
         {
             ctx.register_udf(f);
         }
-        for f in aggregates::udafs() {
+        for f in aggregates::udafs()
+            .into_iter()
+            .chain(aggregates::element_wise())
+        {
             ctx.register_udaf(f);
         }
         for f in aggregates::udwfs() {

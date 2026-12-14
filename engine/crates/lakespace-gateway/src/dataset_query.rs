@@ -431,6 +431,8 @@ mod tests {
             "BITAND",
             "MODE",
             "CORR",
+            "ARRAY_POSITION",
+            "AS_INTEGER",
         ] {
             assert!(dataset_function(name), "{name}");
         }
