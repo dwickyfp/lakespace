@@ -56,6 +56,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, Generate, Key, KeyInit, Nonce, Payload};
 use bytes::Bytes;
+use datafusion::arrow::array::ArrayRef;
 use datafusion::parquet::file::metadata::ParquetMetaData;
 use iceberg::io::StorageConfig;
 use moka::sync::Cache;
@@ -101,7 +102,10 @@ pub const COVERS_PROP: &str = "lakespace.covers";
 /// The memory each cache may take. It is taken from the queries' memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheBudget {
+    /// Parquet data blocks, compressed as stored.
     pub data: u64,
+    /// Decoded column chunks ([`with_decoded`](Self::with_decoded)).
+    pub decoded: u64,
     pub metadata: u64,
     pub footers: u64,
     pub decoded_footers: u64,
@@ -120,11 +124,22 @@ impl CacheBudget {
         let share = |full: u64, part: u64| query_memory.map_or(full, |m| full.min(m / part));
         CacheBudget {
             data: data_cache_bytes.unwrap_or_else(|| share(DATA_CACHE_BYTES, 10)),
+            decoded: 0,
             metadata: share(METADATA_CACHE_BYTES, 8),
             footers: share(FOOTER_CACHE_BYTES, 8),
             decoded_footers: share(FOOTER_CACHE_BYTES, 8),
             data_disk_memory: 0,
         }
+    }
+
+    /// Moves `decoded_bytes` of the data cache's memory (default: three
+    /// quarters of it) to the decoded column cache; the rest keeps data
+    /// blocks. The total does not change. 0 keeps every byte for blocks.
+    pub fn with_decoded(mut self, decoded_bytes: Option<u64>) -> Self {
+        let decoded = decoded_bytes.unwrap_or(self.data / 4 * 3).min(self.data);
+        self.data -= decoded;
+        self.decoded = decoded;
+        self
     }
 
     /// The budget with a data block disk tier of `disk_bytes` (0: none).
@@ -134,7 +149,12 @@ impl CacheBudget {
     }
 
     pub fn total(&self) -> u64 {
-        self.data + self.metadata + self.footers + self.decoded_footers + self.data_disk_memory
+        self.data
+            + self.decoded
+            + self.metadata
+            + self.footers
+            + self.decoded_footers
+            + self.data_disk_memory
     }
 
     /// The queries' memory once the caches are taken out of `query_memory`.
@@ -146,7 +166,7 @@ impl CacheBudget {
                 "the caches ({} MiB, {} MiB of them the data cache) need more than half of \
                  {what} ({} MiB): lower data_cache_bytes or give {what} more memory",
                 total >> 20,
-                self.data >> 20,
+                (self.data + self.decoded) >> 20,
                 query_memory >> 20
             ));
         }
@@ -164,7 +184,7 @@ static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
 fn settings() -> &'static Settings {
     SETTINGS.get_or_init(|| Settings {
-        budget: CacheBudget::for_memory(None, None),
+        budget: CacheBudget::for_memory(None, None).with_decoded(None),
         max_age: Duration::from_secs(MAX_AGE_SECS),
     })
 }
@@ -426,7 +446,71 @@ fn prune(index: &mut BTreeMap<String, Held>) {
     }
 }
 
+/// A decoded column chunk: the block key prefix of its file ([`Covers::key`]),
+/// the file's size, the row group and the column's index in the file.
+pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32);
+
+fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
+    static DECODED: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
+    DECODED
+        .get_or_init(|| {
+            let limit = settings().budget.decoded;
+            (limit > 0).then(|| {
+                Cache::builder()
+                    .name("lakespace-parquet-decoded")
+                    .max_capacity(limit)
+                    .time_to_live(settings().max_age)
+                    .weigher(|k: &DecodedKey, v: &ArrayRef| {
+                        weight(k.0.len(), v.get_array_memory_size())
+                    })
+                    .support_invalidation_closures()
+                    .build()
+            })
+        })
+        .as_ref()
+}
+
+/// Whether the decoded column cache is on.
+pub fn decoded_cache_on() -> bool {
+    decoded().is_some()
+}
+
+/// The decoded cache's key prefix and the file's size for `path`, under the
+/// same rules as the block cache ([`data_file`]): the cache is on, a scan
+/// noted the file with its manifest size, and `covers` allows it.
+pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> {
+    decoded()?;
+    let size = {
+        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        index.get(path)?.size?
+    };
+    Some((Arc::from(covers.key(path)?), size))
+}
+
+pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
+    decoded()?.get(key)
+}
+
+/// Keeps a decoded column chunk of `path`, unless the file's noted size has
+/// changed or a scan feeding a write reads it now.
+pub(crate) fn decoded_put(path: &str, key: DecodedKey, array: ArrayRef) {
+    let Some(cache) = decoded() else {
+        return;
+    };
+    with_held(path, |held| {
+        if held.size == Some(key.1) && held.writers == 0 {
+            push_bounded(&mut held.stores, key.0.clone(), |k| drop_blocks(k, key.1));
+            cache.insert(key, array);
+        }
+    });
+}
+
 fn drop_blocks(key: &Arc<str>, size: u64) {
+    if let Some(decoded) = decoded() {
+        let key = key.clone();
+        // Only fails when the cache was built without invalidation closures.
+        let _ = decoded.invalidate_entries_if(move |k, _| k.0 == key && k.1 == size);
+    }
     let disk = DATA_DISK.get().and_then(Option::as_ref);
     if let Some(data) = data() {
         for n in 0..size.div_ceil(DATA_BLOCK_BYTES) {
@@ -918,10 +1002,10 @@ pub fn data_cache_bytes() -> u64 {
 }
 
 /// Notes the manifest size of a data file a scan is about to read. The
-/// block cache serves only files a scan noted, at that size: a path read
-/// again with another size drops the blocks it had.
+/// block and decoded caches serve only files a scan noted, at that size: a
+/// path read again with another size drops what they had of it.
 pub fn note_data_file(path: &str, size: u64) {
-    if size == 0 || data().is_none() {
+    if size == 0 || (data().is_none() && decoded().is_none()) {
         return;
     }
     with_held(path, |held| {
@@ -1303,6 +1387,66 @@ mod tests {
         let other = "s3://lake/wh/sales/customers/data/a.parquet";
         note_data_file(other, 42);
         assert!(data_file(&covers, other).is_none(), "another table");
+    }
+
+    /// The decoded cache keeps a column chunk only for a file a scan noted,
+    /// at that size, under what the storage covers, and not while a scan
+    /// feeding a write reads it; a new size or an evicted location drops it.
+    #[test]
+    fn decoded_chunks_follow_the_block_cache_rules() {
+        use datafusion::arrow::array::Int64Array;
+        let lines = covers(&table("s3://lake/wh/sales/lines")).unwrap();
+        let file = "s3://lake/wh/sales/lines/data/a.parquet";
+        let chunk: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
+        assert!(decoded_cache_on(), "on by default");
+        assert!(decoded_file(&lines, file).is_none(), "not noted by a scan");
+        note_data_file(file, 100);
+        let (k, size) = decoded_file(&lines, file).unwrap();
+        let key = (k.clone(), size, 0, 2);
+        decoded_put(file, key.clone(), chunk.clone());
+        decoded().unwrap().run_pending_tasks();
+        assert_eq!(decoded_get(&key).unwrap().len(), 3);
+        assert!(
+            decoded_file(&covers(&table("s3://lake/wh/sales/other")).unwrap(), file).is_none(),
+            "another table's credential"
+        );
+
+        // A scan feeding a write adds nothing.
+        let writing = reading_for_write([file]);
+        let other = (k.clone(), size, 1, 2);
+        decoded_put(file, other.clone(), chunk.clone());
+        assert!(decoded_get(&other).is_none());
+        drop(writing);
+
+        // Another size drops what was kept, and a key at the old size is not
+        // kept again.
+        note_data_file(file, 101);
+        decoded().unwrap().run_pending_tasks();
+        assert!(decoded_get(&key).is_none());
+        decoded_put(file, key.clone(), chunk.clone());
+        assert!(decoded_get(&key).is_none());
+
+        // Evicting the table's location drops its chunks.
+        let (k, size) = decoded_file(&lines, file).unwrap();
+        let key = (k, size, 0, 0);
+        decoded_put(file, key.clone(), chunk);
+        assert!(decoded_get(&key).is_some());
+        evict_location("s3://lake/wh/sales/lines");
+        decoded().unwrap().run_pending_tasks();
+        assert!(decoded_get(&key).is_none());
+        assert!(decoded_file(&lines, file).is_none());
+    }
+
+    #[test]
+    fn the_decoded_cache_takes_its_share_of_the_data_cache() {
+        let b = CacheBudget::for_memory(Some(512 << 20), None);
+        let d = b.with_decoded(None);
+        assert_eq!((d.data, d.decoded), (128 << 20, 384 << 20));
+        assert_eq!(d.total(), b.total());
+        let off = b.with_decoded(Some(0));
+        assert_eq!((off.data, off.decoded), (512 << 20, 0));
+        let all = b.with_decoded(Some(1 << 40));
+        assert_eq!((all.data, all.decoded), (0, 512 << 20));
     }
 
     #[tokio::test]

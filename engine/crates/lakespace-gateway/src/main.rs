@@ -76,6 +76,7 @@ async fn run() -> Result<(), String> {
         config.data_cache_bytes,
         Some(query_memory),
     )
+    .with_decoded(config.decoded_cache_bytes)
     .with_data_disk(data_disk);
     caches.reserve_from(query_memory, "the default pool")?;
     lakespace_iceberg::io_cache::configure_data_disk(
