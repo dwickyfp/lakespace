@@ -1409,17 +1409,22 @@ def stage_lines(track: dict[str, Any]) -> list[str]:
     def ms(reads: dict[str, int], key: str) -> str:
         return "—" if key not in reads else str(round(reads[key] / 1000, 1))
 
+    def mib(n: int | None) -> str:
+        return "—" if n is None else str(round(n / 1048576, 1))
+
     lines = ["", "Time per stage, last warm attempt, ms (measured on the gateway): prepare "
              "covers admission, parsing, authorization, catalog loads and planning, and the "
              "catalog column is its catalog share; handoff waits for the client to ask for "
              "the rows; execute includes first batch; transfer is encoding, sending and "
              "the client reading; other is the client's time not covered by those (network "
              "and client work). Row groups: planned / skipped by statistics, bloom filters "
-             "or a limit / skipped by dynamic filters; rows skipped by the page index / "
-             "removed by the reader's row filter (delete-free ranges only).", "",
+             "or a limit / skipped by dynamic filters; pages and rows skipped by the page "
+             "index; rows decoded / removed by the reader's row filter / returned by the "
+             "reader; data MiB as uncompressed bytes (delete-free ranges only).", "",
              "| Query | Client | Prepare | Catalog | Handoff | First batch | Execute | "
-             "Transfer | Other | Row groups | Rows skipped |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|"]
+             "Transfer | Other | Row groups | Pages / rows skipped | Rows decoded / "
+             "filtered / out | Data MiB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|"]
     totals: dict[str, float] = {}
     for query, entry in track["queries"].items():
         reads = entry.get("io_warm") or {}
@@ -1440,13 +1445,16 @@ def stage_lines(track: dict[str, Any]) -> list[str]:
             + f" | {other} | {reads.get('row_groups_planned', '—')} / "
             f"{reads.get('row_groups_pruned', '—')} / "
             f"{reads.get('row_groups_pruned_dynamic', '—')} | "
-            f"{reads.get('page_rows_pruned', '—')} / {reads.get('filter_rows_pruned', '—')} |")
+            f"{reads.get('pages_pruned', '—')} / {reads.get('page_rows_pruned', '—')} | "
+            f"{reads.get('rows_decoded', '—')} / {reads.get('filter_rows_pruned', '—')} / "
+            f"{reads.get('rows_out', '—')} | "
+            f"{mib(reads.get('decompressed_bytes'))} |")
     if not totals:
         return []
     if totals:
         lines.append("| Total | " + " | ".join(
             str(round(totals[k], 1))
-            for k in ("client", "prepare", "catalog", *STAGES[1:])) + " | | | |")
+            for k in ("client", "prepare", "catalog", *STAGES[1:])) + " | | | | | |")
     return lines
 
 

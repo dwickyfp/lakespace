@@ -171,7 +171,9 @@ in one JSON file, kept outside Git with the deployment's other files:
   reader, `catalog_micros` for time spent waiting on catalog table loads,
   `row_groups_planned`, and for the delete-free ranges `row_groups_pruned`
   (statistics, bloom filters, a limit), `row_groups_pruned_dynamic`,
-  `page_rows_pruned` and `filter_rows_pruned`), and where statements that
+  `page_rows_pruned`, `filter_rows_pruned`, `pages_pruned`, `rows_decoded`,
+  `rows_out` and `decompressed_bytes`, fetched data counted at its column
+  chunk's uncompressed ratio), and where statements that
   return rows spent their time,
   `lakespace_gateway_statement_stage_micros_total{stage}` (`statements`
   counts them; `prepare`, `handoff`, `first_batch`, `execute` and

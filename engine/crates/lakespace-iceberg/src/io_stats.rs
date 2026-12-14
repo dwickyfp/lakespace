@@ -82,10 +82,20 @@ pub enum Counter {
     /// Rows the page index skipped, and rows the reader's row filter removed.
     PageRowsPruned,
     FilterRowsPruned,
+    /// Pages the page index skipped in the delete-free ranges.
+    PagesPruned,
+    /// Rows the delete-free ranges decoded (before the reader's row filter)
+    /// and the rows they returned.
+    RowsDecoded,
+    RowsOut,
+    /// Parquet data bytes the delete-free ranges fetched, as uncompressed
+    /// bytes: each fetched range scaled by its column chunk's uncompressed to
+    /// compressed ratio (an estimate per range, exact per whole chunk).
+    DecompressedBytes,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 27] = [
+    pub const ALL: [Counter; 31] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -113,6 +123,10 @@ impl Counter {
         Counter::RowGroupsPrunedDynamic,
         Counter::PageRowsPruned,
         Counter::FilterRowsPruned,
+        Counter::PagesPruned,
+        Counter::RowsDecoded,
+        Counter::RowsOut,
+        Counter::DecompressedBytes,
     ];
 
     /// The label the gateway exposes it under.
@@ -145,6 +159,10 @@ impl Counter {
             Counter::RowGroupsPrunedDynamic => "row_groups_pruned_dynamic",
             Counter::PageRowsPruned => "page_rows_pruned",
             Counter::FilterRowsPruned => "filter_rows_pruned",
+            Counter::PagesPruned => "pages_pruned",
+            Counter::RowsDecoded => "rows_decoded",
+            Counter::RowsOut => "rows_out",
+            Counter::DecompressedBytes => "decompressed_bytes",
         }
     }
 }

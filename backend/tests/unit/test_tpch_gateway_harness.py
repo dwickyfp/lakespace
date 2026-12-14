@@ -453,12 +453,14 @@ def test_stage_times_show_per_query_beside_the_client_time() -> None:
     reads = {"stage_statements": 1, "stage_prepare": 12_000, "catalog_micros": 9_500,
              "stage_handoff": 1_000, "stage_first_batch": 30_000, "stage_execute": 80_000,
              "stage_transfer": 2_000, "row_groups_planned": 49, "row_groups_pruned": 40,
-             "row_groups_pruned_dynamic": 3, "page_rows_pruned": 100, "filter_rows_pruned": 7}
+             "row_groups_pruned_dynamic": 3, "page_rows_pruned": 100, "filter_rows_pruned": 7,
+             "pages_pruned": 2, "rows_decoded": 57, "rows_out": 50,
+             "decompressed_bytes": 3 * 1048576}
     track = {"queries": {"Q1": {"io_warm": reads, "io_warm_ms": 100.0},
                          "Q2": {"io_warm": {"catalog_loads": 1}}}}
     lines = tpch.stage_lines(track)
-    assert "| Q1 | 100.0 | 12.0 | 9.5 | 1.0 | 30.0 | 80.0 | 2.0 | 5.0 | 49 / 40 / 3 | 100 / 7 |" \
-        in lines
+    assert ("| Q1 | 100.0 | 12.0 | 9.5 | 1.0 | 30.0 | 80.0 | 2.0 | 5.0 | 49 / 40 / 3 | "
+            "2 / 100 | 57 / 7 / 50 | 3.0 |") in lines
     assert not any(line.startswith("| Q2 ") for line in lines)
     assert lines[-1].startswith("| Total | 100.0 | 12.0 | 9.5 | 1.0 | 30.0 | 80.0 | 2.0 |")
     # A gateway without stage counters adds nothing.

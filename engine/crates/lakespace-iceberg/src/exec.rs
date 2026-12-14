@@ -345,6 +345,8 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             "row_groups_pruned_dynamic",
             "page_index_rows_pruned",
             "row_filter_rows_pruned",
+            "page_index_pages_pruned",
+            "rows_decoded",
         ]
         .map(|name| MetricBuilder::new(&self.metrics).counter(name, partition));
         let counted = {
@@ -413,6 +415,8 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                     pruned.row_groups_dynamic,
                     pruned.page_rows,
                     pruned.filter_rows,
+                    pruned.pages,
+                    pruned.rows_decoded(),
                 ]) {
                     metric.add(n as usize);
                 }

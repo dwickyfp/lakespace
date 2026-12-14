@@ -328,6 +328,11 @@ async fn plain_ranges_go_to_the_datafusion_reader() {
         "the reader reported nothing skipped"
     );
     assert!(io_stats::get(Counter::RowGroupsPlanned) > planned_before);
+    // Every row returned was decoded, and fetched data is counted as its
+    // uncompressed size.
+    assert!(io_stats::get(Counter::RowsDecoded) >= io_stats::get(Counter::RowsOut));
+    assert!(io_stats::get(Counter::RowsOut) > 0);
+    assert!(io_stats::get(Counter::DecompressedBytes) > 0);
     assert_eq!(
         count_rows(
             &m,
