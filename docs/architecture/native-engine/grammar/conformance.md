@@ -175,6 +175,7 @@ The VARIANT writer also has an independent Iceberg Java readback test.
 | NSQL-FN-005 | v1 | `CURRENT_TIMESTAMP` is one value for the whole statement on every worker |
 | NSQL-FN-006 | v1 | Volatile functions disable result reuse |
 | NSQL-FN-007 | v1 | An ambiguous overload is rejected, not resolved by a hidden cast |
+| NSQL-FN-008 | v1 | Snowflake spellings of ADR-002 §4 are accepted with Snowflake's arguments and NULL rules; other dialects' spellings stay refused |
 
 ## DML (LANG-002, LANG-005)
 

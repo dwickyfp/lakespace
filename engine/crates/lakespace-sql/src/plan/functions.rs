@@ -103,13 +103,51 @@ fn provision(canonical: &str) -> Provision {
         | "MASK_YEAR"
         | "PERCENTILE_DISC"
         | "OBJECT_AGG"
-        | "VECTOR_COSINE_SIMILARITY" => Lowered,
-        "PARSE_JSON" | "TRY_PARSE_JSON" | "TO_JSON" | "VARIANT_TYPE" | "IS_ARRAY" | "IS_OBJECT"
-        | "IS_VARIANT_NULL" | "IS_BOOLEAN" | "IS_INTEGER" | "IS_DECIMAL" | "IS_DOUBLE"
-        | "IS_VARCHAR" | "IS_DATE" | "IS_TIME" | "IS_TIMESTAMP_NTZ" | "IS_TIMESTAMP_TZ"
-        | "IS_BINARY" | "CURRENT_ROLE" | "CURRENT_USER" | "CURRENT_DATABASE" | "CURRENT_SCHEMA"
-        | "UUID_RANDOM" | "OBJECT_CONSTRUCT" | "OBJECT_KEYS" | "OBJECT_INSERT"
-        | "OBJECT_DELETE" | "CURRENT_QUERY_ID" => LakeSpace,
+        | "VECTOR_COSINE_SIMILARITY"
+        | "ZEROIFNULL"
+        | "NULLIFZERO"
+        | "NVL2"
+        | "DECODE"
+        | "DIV0"
+        | "DIV0NULL"
+        | "CHARINDEX"
+        | "CONCAT_WS"
+        | "ADD_MONTHS"
+        | "MONTHS_BETWEEN"
+        | "TO_NUMBER"
+        | "TO_DECIMAL"
+        | "TO_NUMERIC"
+        | "TRY_TO_NUMBER"
+        | "TRY_TO_DECIMAL"
+        | "TRY_TO_NUMERIC" => Lowered,
+        "PARSE_JSON"
+        | "TRY_PARSE_JSON"
+        | "TO_JSON"
+        | "VARIANT_TYPE"
+        | "IS_ARRAY"
+        | "IS_OBJECT"
+        | "IS_VARIANT_NULL"
+        | "IS_BOOLEAN"
+        | "IS_INTEGER"
+        | "IS_DECIMAL"
+        | "IS_DOUBLE"
+        | "IS_VARCHAR"
+        | "IS_DATE"
+        | "IS_TIME"
+        | "IS_TIMESTAMP_NTZ"
+        | "IS_TIMESTAMP_TZ"
+        | "IS_BINARY"
+        | "CURRENT_ROLE"
+        | "CURRENT_USER"
+        | "CURRENT_DATABASE"
+        | "CURRENT_SCHEMA"
+        | "UUID_RANDOM"
+        | "OBJECT_CONSTRUCT"
+        | "OBJECT_KEYS"
+        | "OBJECT_INSERT"
+        | "OBJECT_DELETE"
+        | "CURRENT_QUERY_ID"
+        | "OBJECT_CONSTRUCT_KEEP_NULL" => LakeSpace,
         "CAST" | "TRY_CAST" | "SUBSTRING" | "TRIM" | "POSITION" => Syntax,
         "FLATTEN" => Table,
         _ => Pending,
@@ -201,6 +239,10 @@ fn call(fname: &str, args: Vec<Expr>) -> Expr {
     };
     set_args(&mut f, args);
     Expr::Function(f)
+}
+
+fn number(n: &str) -> Expr {
+    Expr::value(Value::Number(n.to_owned(), false))
 }
 
 fn nested(e: Expr) -> Expr {
@@ -792,6 +834,206 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
                     data_type: sqlparser::ast::DataType::Varchar(None),
                     format: None,
                 }
+            }
+        }
+        "ZEROIFNULL" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            call("coalesce", vec![a[0].clone(), number("0")])
+        }
+        "NULLIFZERO" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[1])?;
+            call("nullif", vec![a[0].clone(), number("0")])
+        }
+        // NVL2(e, a, b): a when e is not NULL, else b.
+        "NVL2" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[3])?;
+            let (e, then, otherwise) = (a.remove(0), a.remove(0), a.remove(0));
+            case_when(Expr::IsNotNull(Box::new(e)), then, Some(otherwise))
+        }
+        // DECODE(e, s1, r1, ... [, default]): a NULL search value matches a
+        // NULL `e`, unlike CASE.
+        "DECODE" => {
+            let mut a = positional(f, canonical)?;
+            if a.len() < 3 {
+                return Err(err(
+                    ErrorCode::SyntaxError,
+                    "decode takes an expression and at least one search and result pair",
+                ));
+            }
+            let subject = a.remove(0);
+            let otherwise = (a.len() % 2 == 1).then(|| a.pop()).flatten();
+            let mut conditions = Vec::new();
+            while !a.is_empty() {
+                let (search, result) = (a.remove(0), a.remove(0));
+                conditions.push(CaseWhen {
+                    condition: Expr::IsNotDistinctFrom(
+                        Box::new(nested(subject.clone())),
+                        Box::new(nested(search)),
+                    ),
+                    result,
+                });
+            }
+            Expr::Case {
+                case_token: AttachedToken::empty(),
+                end_token: AttachedToken::empty(),
+                operand: None,
+                conditions,
+                else_result: otherwise.map(Box::new),
+            }
+        }
+        // DIV0(n, d): 0 when d is 0. DIV0NULL also when d is NULL.
+        "DIV0" | "DIV0NULL" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let (n, d) = (a.remove(0), a.remove(0));
+            let mut zero = Expr::BinaryOp {
+                left: Box::new(nested(d.clone())),
+                op: BinaryOperator::Eq,
+                right: Box::new(number("0")),
+            };
+            if canonical == "DIV0NULL" {
+                zero = Expr::BinaryOp {
+                    left: Box::new(zero),
+                    op: BinaryOperator::Or,
+                    right: Box::new(Expr::IsNull(Box::new(nested(d.clone())))),
+                };
+            }
+            let quotient = nested(Expr::BinaryOp {
+                left: Box::new(nested(n)),
+                op: BinaryOperator::Divide,
+                right: Box::new(nested(d)),
+            });
+            case_when(zero, number("0"), Some(quotient))
+        }
+        // CHARINDEX(sub, s [, start]): the 1-based position of sub in s from
+        // start, 0 when absent.
+        "CHARINDEX" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2, 3])?;
+            let (sub, s) = (a.remove(0), a.remove(0));
+            match a.pop() {
+                None => call("strpos", vec![s, sub]),
+                Some(start) => {
+                    let start = call("greatest", vec![start, number("1")]);
+                    let found = call("strpos", vec![call("substr", vec![s, start.clone()]), sub]);
+                    let shifted = nested(Expr::BinaryOp {
+                        left: Box::new(Expr::BinaryOp {
+                            left: Box::new(found.clone()),
+                            op: BinaryOperator::Plus,
+                            right: Box::new(start),
+                        }),
+                        op: BinaryOperator::Minus,
+                        right: Box::new(number("1")),
+                    });
+                    case_when(
+                        Expr::BinaryOp {
+                            left: Box::new(found),
+                            op: BinaryOperator::Eq,
+                            right: Box::new(number("0")),
+                        },
+                        number("0"),
+                        Some(shifted),
+                    )
+                }
+            }
+        }
+        // CONCAT_WS(sep, a, ...): NULL when any argument is NULL.
+        "CONCAT_WS" => {
+            let a = positional(f, canonical)?;
+            if a.len() < 2 {
+                return Err(err(
+                    ErrorCode::SyntaxError,
+                    "concat_ws takes a separator and at least one value",
+                ));
+            }
+            let any_null = a
+                .iter()
+                .map(|x| Expr::IsNull(Box::new(nested(x.clone()))))
+                .reduce(|l, r| Expr::BinaryOp {
+                    left: Box::new(l),
+                    op: BinaryOperator::Or,
+                    right: Box::new(r),
+                })
+                .unwrap_or(Expr::value(Value::Boolean(false)));
+            let text: Vec<Expr> = a
+                .into_iter()
+                .map(|x| Expr::Cast {
+                    kind: sqlparser::ast::CastKind::Cast,
+                    expr: Box::new(x),
+                    data_type: sqlparser::ast::DataType::Varchar(None),
+                    format: None,
+                })
+                .collect();
+            case_when(
+                any_null,
+                Expr::value(Value::Null),
+                Some(call("concat_ws", text)),
+            )
+        }
+        "ADD_MONTHS" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            let (t, n) = (a.remove(0), a.remove(0));
+            call(datetime::ADD_MONTHS, vec![n, t])
+        }
+        "MONTHS_BETWEEN" => {
+            let a = positional(f, canonical)?;
+            arity(&a, canonical, &[2])?;
+            call(datetime::MONTHS_BETWEEN, a)
+        }
+        // TO_NUMBER(x [, p [, s]]): a cast to DECIMAL(p, s), (38, 0) by default.
+        "TO_NUMBER" | "TO_DECIMAL" | "TO_NUMERIC" | "TRY_TO_NUMBER" | "TRY_TO_DECIMAL"
+        | "TRY_TO_NUMERIC" => {
+            let mut a = positional(f, canonical)?;
+            arity(&a, canonical, &[1, 2, 3])?;
+            let lower = canonical.to_lowercase();
+            let literal = |e: &Expr| -> Result<u64, LakeSpaceError> {
+                match e {
+                    Expr::Value(v) => match &v.value {
+                        Value::Number(n, _) => n.parse::<u64>().ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    let format = matches!(e, Expr::Value(v)
+                        if matches!(v.value, Value::SingleQuotedString(_)));
+                    if format {
+                        err(
+                            ErrorCode::FeatureUnsupported,
+                            format!("{lower} with a format is not supported yet"),
+                        )
+                        .with_hint(format!("write {lower}(x, precision, scale)"))
+                    } else {
+                        err(
+                            ErrorCode::SyntaxError,
+                            format!("{lower} takes integer literals for precision and scale"),
+                        )
+                    }
+                })
+            };
+            let precision = a.get(1).map(&literal).transpose()?.unwrap_or(38);
+            let scale = a.get(2).map(&literal).transpose()?.unwrap_or(0);
+            if !(1..=38).contains(&precision) || scale > precision {
+                return Err(err(
+                    ErrorCode::InvalidProperty,
+                    format!("{lower} takes a precision from 1 to 38 and a scale up to it"),
+                ));
+            }
+            Expr::Cast {
+                kind: if canonical.starts_with("TRY_") {
+                    sqlparser::ast::CastKind::TryCast
+                } else {
+                    sqlparser::ast::CastKind::Cast
+                },
+                expr: Box::new(a.remove(0)),
+                data_type: sqlparser::ast::DataType::Decimal(
+                    sqlparser::ast::ExactNumberInfo::PrecisionAndScale(precision, scale as i64),
+                ),
+                format: None,
             }
         }
         other => {

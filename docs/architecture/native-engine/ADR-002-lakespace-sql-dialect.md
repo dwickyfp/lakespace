@@ -470,7 +470,8 @@ Rejected type spellings (`LAKESPACE_SYNONYM_NOT_ALLOWED`, hint in the last colum
 
 Registry rules (they extend NOVA-SQL-002 §4):
 
-1. One name per function, no aliases. Names are `UPPER_SNAKE` in
+1. One canonical name per function, plus Snowflake-compatible spellings
+   (decision of 14 December 2026, below). Names are `UPPER_SNAKE` in
    documentation and match case-insensitively like other identifiers.
 2. Families share a prefix and argument order: `TRY_*`, `DATE_*`, `ARRAY_*`,
    `OBJECT_*`, `VARIANT_*`, `MASK_*`, `AI_*`. The subject comes first
@@ -481,8 +482,8 @@ Registry rules (they extend NOVA-SQL-002 §4):
 4. Each overload records its signature, result type, NULL behavior,
    volatility (`IMMUTABLE`, `STABLE`, `VOLATILE`), required privilege and
    whether it may be pushed down. An ambiguous overload is an error.
-5. A rejected synonym returns `LAKESPACE_SYNONYM_NOT_ALLOWED` with the canonical
-   call in the hint (`use COALESCE(a, b) instead of NVL(a, b)`).
+5. A spelling from another dialect returns `LAKESPACE_SYNONYM_NOT_ALLOWED` with
+   the canonical call in the hint (`use LOWER(s) instead of LCASE(s)`).
 6. The policy function allowlist (for policy branches) is the subset marked
    ✓ below that is deterministic and reads no context other than its
    arguments.
@@ -492,50 +493,49 @@ same rules and are listed in their own ADR.
 
 | Group | Canonical name | Policy | Rejected spellings (hint → canonical) |
 |---|---|---|---|
-| Conditional | `COALESCE` | ✓ | `NVL`, `IFNULL`, `ISNULL`, `ZEROIFNULL` (→ `COALESCE(x, 0)`) |
-| | `IFF(cond, a, b)` | ✓ | `IF`, `NVL2` |
-| | `NULLIF` | ✓ | `NULLIFZERO` (→ `NULLIF(x, 0)`) |
-| | `CASE ... END` | ✓ | `DECODE` |
+| Conditional | `COALESCE` | ✓ | `ISNULL` |
+| | `IFF(cond, a, b)` | ✓ | `IF` |
+| | `NULLIF` | ✓ | — |
+| | `CASE ... END` | ✓ | — |
 | | `GREATEST`, `LEAST` (NULL if any argument is NULL) | ✓ | — |
 | | `EQUAL_NULL(a, b)` (also `IS NOT DISTINCT FROM`) | ✓ | `<=>` |
-| String | `LENGTH` | ✓ | `LEN`, `CHAR_LENGTH`, `CHARACTER_LENGTH` |
+| String | `LENGTH` | ✓ | `CHAR_LENGTH`, `CHARACTER_LENGTH` |
 | | `UPPER`, `LOWER`, `INITCAP` | ✓ | `UCASE`, `LCASE` |
-| | `SUBSTRING(s, start [, len])` | ✓ | `SUBSTR`, `MID` |
-| | `CONCAT(a, b, ...)` and operator `\|\|` | ✓ | `CONCAT_WS` (→ `ARRAY_TO_STRING`) |
+| | `SUBSTRING(s, start [, len])` | ✓ | `MID` |
+| | `CONCAT(a, b, ...)` and operator `\|\|` | ✓ | — |
 | | `TRIM`, `LTRIM`, `RTRIM` | ✓ | `BTRIM` |
-| | `POSITION(sub IN s)` | ✓ | `CHARINDEX`, `INSTR`, `STRPOS`, `LOCATE` |
+| | `POSITION(sub IN s)` | ✓ | `INSTR`, `STRPOS`, `LOCATE` |
 | | `REPLACE`, `REVERSE`, `REPEAT`, `LPAD`, `RPAD`, `LEFT`, `RIGHT` | ✓ | `REPLICATE` |
 | | `SPLIT(s, sep)` → `ARRAY(VARCHAR)`, `SPLIT_PART(s, sep, n)` | ✓ | `STRING_SPLIT`, `STRTOK` |
-| | `STARTS_WITH`, `ENDS_WITH`, `CONTAINS` | ✓ | `STARTSWITH`, `ENDSWITH` |
-| | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `RLIKE`, `REGEXP` operator, `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
-| Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `TRUNCATE`, `CEILING`, `POW`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
+| | `STARTS_WITH`, `ENDS_WITH`, `CONTAINS` | ✓ | — |
+| | `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_COUNT` | ✓ | `REGEXP_EXTRACT`, `REGEXP_MATCHES` |
+| Numeric | `ABS`, `SIGN`, `ROUND`, `TRUNC`, `CEIL`, `FLOOR`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG(base, x)` | ✓ | `CEILING`, `LOG10`, `LOG2` (→ `LOG(10, x)`) |
 | | `RANDOM()` | — (volatile) | `RAND` |
-| | Division by zero helpers are not functions | — | `DIV0`, `DIV0NULL` (→ `IFF(d = 0, 0, n / d)` or `n / NULLIF(d, 0)`) |
-| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP` | — (stable) | `NOW`, `GETDATE`, `SYSDATE`, `SYSTIMESTAMP`, `LOCALTIMESTAMP`, `TODAY` |
+| Date and time | `CURRENT_DATE`, `CURRENT_TIMESTAMP` | — (stable) | `NOW`, `TODAY` |
 | | `DATE_TRUNC(unit, t)` | ✓ | `TRUNC` on a date or timestamp |
-| | `DATE_ADD(unit, n, t)` | ✓ | `DATEADD`, `TIMEADD`, `TIMESTAMPADD`, `ADD_MONTHS` |
-| | `DATE_DIFF(unit, a, b)` | ✓ | `DATEDIFF`, `TIMEDIFF`, `TIMESTAMPDIFF`, `MONTHS_BETWEEN` |
-| | `DATE_PART(unit, t)` | ✓ | `EXTRACT`, `YEAR()`, `MONTH()`, `DAY()`, `HOUR()`, `DAYOFWEEK` and similar |
+| | `DATE_ADD(unit, n, t)` | ✓ | — |
+| | `DATE_DIFF(unit, a, b)` | ✓ | — |
+| | `DATE_PART(unit, t)` | ✓ | `DAYOFWEEK`, `DAYOFYEAR` (until their units land) |
 | | `LAST_DAY(t [, unit])` | ✓ | `EOMONTH` |
 | | `DATE_FROM_PARTS`, `TIMESTAMP_FROM_PARTS` | ✓ | `MAKE_DATE`, `DATEFROMPARTS` |
 | | `CONVERT_TIMEZONE(zone, t)` | ✓ | `AT TIME ZONE`, `FROM_UTC_TIMESTAMP` |
-| Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT`, `TO_NUMBER`, `TO_DECIMAL`, `TO_NUMERIC`, `TRY_TO_NUMBER`, `TRY_TO_DECIMAL` |
-| | `TO_VARCHAR(x [, fmt])` | ✓ | `TO_CHAR`, `DATE_FORMAT`, `STRFTIME` |
-| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE`, `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ` |
+| Conversion | `CAST`, `TRY_CAST`, operator `::` | ✓ | `CONVERT` |
+| | `TO_VARCHAR(x [, fmt])` | ✓ | `DATE_FORMAT`, `STRFTIME` |
+| | `TO_DATE`, `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` (`s, fmt`) and `TRY_` forms | ✓ | `STR_TO_DATE`, `PARSE_DATE` |
 | Variant and nested | `PARSE_JSON`, `TRY_PARSE_JSON` → `VARIANT`; `TO_JSON` → `VARCHAR` | ✓ | `JSON_PARSE`, `JSON_FORMAT` |
 | | `GET_PATH(v, 'a.b[0]')` and path syntax | ✓ | `GET`, `JSON_EXTRACT`, `JSON_EXTRACT_PATH_TEXT`, `GET_JSON_OBJECT`, `JSON_VALUE`, `JSON_QUERY` |
-| | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `OBJECT_CONSTRUCT_KEEP_NULL`, `{...}` literal |
+| | `OBJECT_CONSTRUCT` → `VARIANT`; `OBJECT_KEYS`, `OBJECT_INSERT`, `OBJECT_DELETE` | ✓ | `{...}` literal |
 | | `STRUCT_CONSTRUCT(name => v, ...)` → `STRUCT` | ✓ | `ROW`, `NAMED_STRUCT` |
-| | `ARRAY_CONSTRUCT` → `ARRAY(T)`; `ARRAY_SIZE`, `ARRAY_CONTAINS(arr, v)`, `ARRAY_APPEND`, `ARRAY_CONCAT`, `ARRAY_SLICE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_TO_STRING` | ✓ | `[...]` literal, `ARRAY[...]`, `CARDINALITY`, `ARRAY_LENGTH`, `ARRAY_CAT`, `ARRAY_JOIN` |
+| | `ARRAY_CONSTRUCT` → `ARRAY(T)`; `ARRAY_SIZE`, `ARRAY_CONTAINS(arr, v)`, `ARRAY_APPEND`, `ARRAY_CONCAT`, `ARRAY_SLICE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_TO_STRING` | ✓ | `[...]` literal, `ARRAY[...]`, `CARDINALITY`, `ARRAY_LENGTH`, `ARRAY_JOIN` |
 | | `VECTOR_COSINE_SIMILARITY(a, b)`, `VECTOR_L2_DISTANCE(a, b)` over numeric arrays of one length → `DOUBLE` (W5 R1, AI Search ranking) | ✓ | — |
-| | `VARIANT_TYPE`, `IS_ARRAY`, `IS_OBJECT`, `IS_VARIANT_NULL` | ✓ | `TYPEOF`, `IS_NULL_VALUE` |
+| | `VARIANT_TYPE`, `IS_ARRAY`, `IS_OBJECT`, `IS_VARIANT_NULL` | ✓ | — |
 | | `FLATTEN` (table function) | — | `UNNEST`, `EXPLODE` |
 | Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF` | — | `MEAN`, `COUNTIF` |
 | | `ARRAY_AGG`, `OBJECT_AGG`, `LISTAGG(x, sep) [WITHIN GROUP (ORDER BY ...)]` | — | `ARRAYAGG`, `LIST`, `COLLECT_LIST`, `STRING_AGG`, `GROUP_CONCAT` |
-| | `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP` | — | `STDDEV`, `VARIANCE` |
+| | `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP` | — | — |
 | | `MEDIAN`, `PERCENTILE_CONT`, `PERCENTILE_DISC` | — | `PERCENTILE`, `QUANTILE` |
-| | `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE` | — | `APPROX_DISTINCT`, `NDV`, `HLL` |
-| | `ANY_VALUE`, `BOOL_AND`, `BOOL_OR`, `MIN_BY`, `MAX_BY`, `GROUPING` | — | `ARBITRARY`, `BOOLAND_AGG`, `BOOLOR_AGG`, `EVERY`, `ARG_MIN`, `ARG_MAX` |
+| | `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE` | — | `APPROX_DISTINCT`, `NDV` |
+| | `ANY_VALUE`, `BOOL_AND`, `BOOL_OR`, `MIN_BY`, `MAX_BY`, `GROUPING` | — | `ARBITRARY`, `EVERY`, `ARG_MIN`, `ARG_MAX` |
 | Window | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE` | — | — |
 | Hash and mask | `MD5`, `SHA2(x, bits)` | ✓ | `SHA256`, `SHA1` |
 | | `MASK_SHAPE`, `MASK_HASH`, `MASK_YEAR` | ✓ | — |
@@ -544,6 +544,52 @@ same rules and are listed in their own ADR.
 
 Some canonical names also exist in other dialects. The table is LakeSpace's own
 choice for consistency; it is not a mapping to any vendor.
+
+**Snowflake spellings (decision of 14 December 2026).** Rule 1 accepts
+Snowflake's spellings of canonical functions so Snowflake SQL runs unchanged;
+spellings from other dialects stay refused. A spelling with the canonical
+function's arguments is renamed before parsing, so a statement's canonical
+form (`to_sql`, query history) shows the canonical name. A spelling whose
+arguments or NULL rules differ is a function of its own with Snowflake's
+meaning. Six Snowflake spellings stay refused because their Snowflake meaning
+differs from the function the hint names: `SHA1`, `STRTOK`, `GET`,
+`IS_ROLE_IN_SESSION`, `CURRENT_SECONDARY_ROLES` and `UUID_STRING`.
+`LAST_QUERY_ID` stays refused as well: it returns the previous statement's
+id, which `CURRENT_QUERY_ID` is not. The function-by-function status lives in
+[snowflake-functions.md](grammar/snowflake-functions.md).
+
+| Spelling | Canonical form | Meaning |
+|---|---|---|
+| `NVL`, `IFNULL` | `COALESCE` | renamed |
+| `LEN` | `LENGTH` | renamed |
+| `SUBSTR` | `SUBSTRING` | renamed |
+| `STARTSWITH`, `ENDSWITH` | `STARTS_WITH`, `ENDS_WITH` | renamed |
+| `RLIKE`, `REGEXP` (operators and `RLIKE` call) | `REGEXP_LIKE` | renamed |
+| `TRUNCATE` | `TRUNC` | renamed |
+| `POW` | `POWER` | renamed |
+| `GETDATE`, `SYSDATE`, `SYSTIMESTAMP`, `LOCALTIMESTAMP` | `CURRENT_TIMESTAMP` | renamed |
+| `DATEADD`, `TIMEADD`, `TIMESTAMPADD` | `DATE_ADD` | renamed |
+| `DATEDIFF`, `TIMEDIFF`, `TIMESTAMPDIFF` | `DATE_DIFF` | renamed |
+| `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `WEEKOFYEAR`, `DAY`, `DAYOFMONTH`, `HOUR`, `MINUTE`, `SECOND` `(t)` | `DATE_PART(unit, t)` | renamed |
+| `EXTRACT(unit FROM t)` | `DATE_PART(unit, t)` | renamed |
+| `TO_CHAR` | `TO_VARCHAR` | renamed |
+| `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ` | `TO_TIMESTAMP`, `TO_TIMESTAMPTZ` | renamed |
+| `ARRAY_CAT` | `ARRAY_CONCAT` | renamed |
+| `TYPEOF`, `IS_NULL_VALUE`, `IS_REAL`, `IS_CHAR`, `IS_DATE_VALUE` | `VARIANT_TYPE`, `IS_VARIANT_NULL`, `IS_DOUBLE`, `IS_VARCHAR`, `IS_DATE` | renamed |
+| `STDDEV`, `VARIANCE` | `STDDEV_SAMP`, `VAR_SAMP` | renamed |
+| `HLL` | `APPROX_COUNT_DISTINCT` | renamed |
+| `BOOLAND_AGG`, `BOOLOR_AGG` | `BOOL_AND`, `BOOL_OR` | renamed |
+| `ZEROIFNULL(x)` | `COALESCE(x, 0)` | own function |
+| `NULLIFZERO(x)` | `NULLIF(x, 0)` | own function |
+| `NVL2(e, a, b)` | `IFF(e IS NOT NULL, a, b)` | own function |
+| `DECODE(e, s1, r1, ... [, default])` | `CASE`; a `NULL` search value matches a `NULL` `e` | own function |
+| `DIV0(n, d)`, `DIV0NULL(n, d)` | `0` when `d` is `0` (`DIV0NULL`: or `NULL`), else `n / d` | own function |
+| `CHARINDEX(sub, s [, start])` | the 1-based position of `sub` from `start`, `0` when absent | own function |
+| `CONCAT_WS(sep, a, ...)` | `NULL` when any argument is `NULL`, else the values joined by `sep` | own function |
+| `ADD_MONTHS(t, n)` | `DATE_ADD(MONTH, n, t)`; a month end stays a month end | own function |
+| `MONTHS_BETWEEN(a, b)` | `DOUBLE`; whole months, or a fraction of a 31-day month | own function |
+| `TO_NUMBER`, `TO_DECIMAL`, `TO_NUMERIC`, `TRY_TO_NUMBER`, `TRY_TO_DECIMAL`, `TRY_TO_NUMERIC` `(x [, p [, s]])` | `CAST` or `TRY_CAST` to `DECIMAL(p, s)`, `(38, 0)` by default | own function |
+| `OBJECT_CONSTRUCT_KEEP_NULL` | `OBJECT_CONSTRUCT` that keeps a `NULL` value as JSON `null` | own function |
 
 ## 5. Errors
 

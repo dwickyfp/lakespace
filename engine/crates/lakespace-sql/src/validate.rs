@@ -1640,9 +1640,16 @@ impl Validator<'_> {
                     None => Ok(()),
                 }
             }
-            Expr::RLike { regexp, .. } => {
-                let written = if *regexp { "regexp" } else { "rlike" };
-                Err(synonym(span, written, "REGEXP_LIKE(s, pattern)"))
+            // Snowflake's operator spellings of REGEXP_LIKE; the planner
+            // lowers them to it.
+            Expr::RLike {
+                negated: _,
+                expr,
+                regexp: _,
+                pattern,
+            } => {
+                self.expr(expr)?;
+                self.expr(pattern)
             }
             Expr::AnyOp {
                 left,

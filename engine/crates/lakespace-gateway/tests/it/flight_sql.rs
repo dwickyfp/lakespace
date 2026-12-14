@@ -2041,8 +2041,9 @@ fn dataset_binding_keeps_values_out_of_the_sql_and_refuses_non_reads() {
             ("SELECT v FROM t WHERE v = :unknown", vec![], false),
             ("SELECT * FROM @stage/file", vec![], false),
             ("SELECT v FROM absent_table", vec![], false),
-            // Rejected spellings and session context are refused.
-            ("SELECT IFNULL(v, 0) AS z FROM t", vec![], false),
+            // Other dialects' spellings and session context are refused.
+            ("SELECT ISNULL(v, 0) AS z FROM t", vec![], false),
+            ("SELECT GETDATE() AS d FROM t", vec![], false),
             ("SELECT CURRENT_DATE AS d FROM t", vec![], false),
         ] {
             let request = serde_json::json!({"format":"lakespace-dataset-query/1","sql":sql,
@@ -2073,8 +2074,8 @@ fn dataset_binding_keeps_values_out_of_the_sql_and_refuses_non_reads() {
     });
 }
 
-/// A dataset written with the functions Dataviz calculations lower to is
-/// described on the caller's session.
+/// A dataset written with the functions Dataviz calculations lower to, and
+/// with Snowflake spellings, is described on the caller's session.
 #[test]
 fn dataset_binding_accepts_canonical_functions() {
     with_gateway(|channel| async move {
@@ -2086,7 +2087,9 @@ fn dataset_binding_accepts_canonical_functions() {
             DATE_DIFF(DAY, CAST('2026-01-01' AS DATE), CAST('2026-02-01' AS DATE)) AS days, \
             DATE_TRUNC(MONTH, CAST('2026-03-14' AS DATE)) AS month_start, \
             TRUNC(v / 2) AS half, LOG(10, v) AS lg, REGEXP_LIKE(TO_VARCHAR(v), '^[12]$') AS small, \
-            ROW_NUMBER() OVER (ORDER BY v) AS r, SUM(v) OVER () AS total \
+            ROW_NUMBER() OVER (ORDER BY v) AS r, SUM(v) OVER () AS total, \
+            IFNULL(v, 0) AS sf_z, YEAR(CAST('2026-01-30' AS DATE)) AS sf_y, \
+            DECODE(v, 1, 'one', 'other') AS sf_d \
             FROM t WHERE v >= :low";
         let request = serde_json::json!({"format":"lakespace-dataset-query/1","sql":sql,
             "parameters":[{"name":"low","kind":"integer"}]});
@@ -2119,7 +2122,10 @@ fn dataset_binding_accepts_canonical_functions() {
                 "lg",
                 "small",
                 "r",
-                "total"
+                "total",
+                "sf_z",
+                "sf_y",
+                "sf_d"
             ]
         );
         assert_eq!(output["slots"], serde_json::json!([["low", 0]]));

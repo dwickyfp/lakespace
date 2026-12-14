@@ -81,6 +81,25 @@ pub(crate) fn lower_expressions(
                     return ControlFlow::Break(err);
                 }
             }
+            // `a REGEXP p` and `a RLIKE p` (Snowflake spellings).
+            Expr::RLike {
+                negated,
+                expr,
+                regexp: _,
+                pattern,
+            } => {
+                let take =
+                    |b: &mut Box<Expr>| std::mem::replace(b.as_mut(), Expr::value(Value::Null));
+                let like = call("regexp_like", vec![take(expr), take(pattern)]);
+                *e = if *negated {
+                    Expr::UnaryOp {
+                        op: sqlparser::ast::UnaryOperator::Not,
+                        expr: Box::new(Expr::Nested(Box::new(like))),
+                    }
+                } else {
+                    like
+                };
+            }
             Expr::JsonAccess { value, path } => {
                 let mut args = vec![std::mem::replace(value.as_mut(), Expr::value(Value::Null))];
                 for step in std::mem::take(&mut path.path) {

@@ -7,8 +7,9 @@ description: The statements LakeSpace SQL has, where each is explained, how erro
 
 LakeSpace has its own SQL. It reads like the SQL of other databases, with
 one rule throughout: **each statement, type and function has one spelling**.
-A spelling from another database is refused, and the message names the one to
-use. This page lists the statements by area and where each is explained.
+Functions also accept their Snowflake names, such as `NVL`, `DATEADD` and
+`YEAR(d)`. A spelling from another database is refused, and the message names
+the one to use. This page lists the statements by area and where each is explained.
 
 Every statement runs with your account and active role, and goes through the
 same checks in the worksheet, in MySQL clients, in notebooks and in
@@ -142,7 +143,7 @@ LakeSpace statement instead:
 | `INSERT INTO FILES(...)`, `SELECT ... INTO OUTFILE`, `EXPORT TABLE` | | `COPY INTO @<stage>/<folder>/`. |
 | `SELECT ... FROM FILES(...)` | | `SELECT ... FROM @<stage>/<path> (FORMAT => (...))`. |
 | `FILE_FORMAT = (...)` | `file_format is not a LakeSpace property` | `FORMAT = (...)`. |
-| `NOW()`, `NVL`, `GROUP_CONCAT`, `DATE_FORMAT` and other function names | `now is not LakeSpace SQL` | The function the hint names; see [Common functions](/docs/sql/querying-data#common-functions). |
+| `NOW()`, `GROUP_CONCAT`, `DATE_FORMAT` and other function names from other databases | `now is not LakeSpace SQL` | The function the hint names; see [Common functions](/docs/sql/querying-data#common-functions). |
 | `DATETIME`, `JSON`, `STRING` and other type names | `datetime is not a LakeSpace type` | The type the message names; see [Column types](/docs/sql/databases-and-tables#column-types). |
 
 Some statements are refused for everyone, whatever their role:

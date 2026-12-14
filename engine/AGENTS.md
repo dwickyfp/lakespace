@@ -25,9 +25,12 @@ The backend reaches the gateway only through
 `backend/app/sql_frontend/engine/` (Flight SQL, signed identity assertions);
 it never opens the engine database, Polaris or the lake for user data.
 
-- `lakespace-sql` implements ADR-002 only. No other dialect's compatibility, no
-  synonyms (`LAKESPACE_SYNONYM_NOT_ALLOWED` with a hint), lowercase folding, and an
-  unsupported clause is an error before planning, never ignored.
+- `lakespace-sql` implements ADR-002 only: canonical names plus the Snowflake
+  spellings ADR-002 §4 lists (`src/functions.rs`). No other dialect's
+  compatibility or synonyms (`LAKESPACE_SYNONYM_NOT_ALLOWED` with a hint),
+  lowercase folding, and an unsupported clause is an error before planning,
+  never ignored. Track Snowflake functions in
+  `docs/architecture/native-engine/grammar/snowflake-functions.md`.
 - Engine database migrations live in `crates/lakespace-gateway/migrations/`;
   an applied migration is never edited. A new one is numbered next; the
   engine bootstrap (`docker/lakespace-engine/bootstrap.py`, and

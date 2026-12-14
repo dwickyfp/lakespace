@@ -1270,21 +1270,89 @@ fn nsql_fn_002_rejected_function_spellings() {
             checked += 1;
         }
     }
-    assert!(checked >= 100, "only {checked} spellings checked");
+    // Snowflake spellings are accepted (NSQL-FN-008); the rest stay refused.
+    assert!(checked >= 70, "only {checked} spellings checked");
     // Forms that are not function calls.
     for (sql, hint) in [
         ("select a <=> b from t", "EQUAL_NULL"),
-        ("select a regexp 'x' from t", "REGEXP_LIKE"),
         ("select a at time zone 'UTC' from t", "CONVERT_TIMEZONE"),
-        ("select extract(year from a) from t", "DATE_PART"),
+        ("select extract('year' from a) from t", "DATE_PART"),
         ("select convert(a, int) from t", "CAST"),
         ("select [1, 2]", "ARRAY_CONSTRUCT"),
         ("select array[1, 2]", "ARRAY_CONSTRUCT"),
-        ("select substr(a, 1) from t", "SUBSTRING"),
         ("select * from unnest(a)", "FLATTEN"),
     ] {
         rejects_with_hint(sql, ErrorCode::SynonymNotAllowed, hint);
     }
+}
+
+/// NSQL-FN-008: every Snowflake spelling in ADR-002 §4 is accepted, and a
+/// renamed one reads as its canonical form (Snowflake semantics:
+/// `planner::snowflake_spellings_have_snowflake_semantics`).
+#[test]
+fn nsql_fn_008_snowflake_spellings() {
+    let adr = support::read_doc("ADR-002-lakespace-sql-dialect.md");
+    let start = adr
+        .find("| Spelling | Canonical form | Meaning |")
+        .expect("ADR-002 §4 spellings table");
+    let end = start + adr[start..].find("\n\n").unwrap_or(adr.len() - start);
+    let mut listed = 0;
+    for line in adr[start..end].lines().skip(2) {
+        let first = line.split('|').nth(1).unwrap_or_default();
+        for name in first.split('`').skip(1).step_by(2) {
+            let name = name.split(['(', ' ']).next().unwrap_or_default();
+            if name.is_empty() || name == "REGEXP" {
+                continue;
+            }
+            let known = lakespace_sql::functions::spelling(name).is_some()
+                || lakespace_sql::functions::date_part_spelling(name).is_some()
+                || lakespace_sql::functions::lookup(name).is_some()
+                || name == "EXTRACT";
+            assert!(known, "{name} is listed but not accepted");
+            assert!(
+                lakespace_sql::functions::synonym(name).is_none(),
+                "{name} is listed as accepted and rejected"
+            );
+            listed += 1;
+        }
+    }
+    assert!(listed >= 50, "only {listed} spellings listed");
+    for (s, _) in lakespace_sql::functions::SPELLINGS {
+        assert!(
+            adr[start..end].contains(&format!("`{s}`")),
+            "{s} is not in the table"
+        );
+    }
+    // Renamed spellings read as the canonical call.
+    for (sql, canonical) in [
+        ("select nvl(a, b) from t", "COALESCE(a, b)"),
+        ("select dateadd(day, 1, d) from t", "DATE_ADD(day, 1, d)"),
+        (
+            "select year(d), dayofmonth(d) from t",
+            "DATE_PART(YEAR, d), DATE_PART(DAY, d)",
+        ),
+        ("select extract(month from d) from t", "DATE_PART(month, d)"),
+        (
+            "select localtimestamp, getdate() from t",
+            "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP()",
+        ),
+        ("select substr(a, 2, 3) from t", "SUBSTRING(a, 2, 3)"),
+        (
+            "select a from t where a rlike 'x' or rlike(a, 'y')",
+            "REGEXP_LIKE(a, 'y')",
+        ),
+    ] {
+        let parsed = lakespace_sql::parser::LakeSpaceParser::new()
+            .parse_one(sql)
+            .unwrap();
+        let text = parsed.to_sql();
+        assert!(text.contains(canonical), "{sql}\n  {text}");
+    }
+    ok("select a regexp 'x', a not rlike 'y' from t");
+    // An object named like a spelling keeps its name.
+    ok("create table nvl (year INT, len VARCHAR)");
+    ok("insert into len (year) values (1)");
+    ok("select year from t");
 }
 
 /// NSQL-FN-003: date units are keywords.

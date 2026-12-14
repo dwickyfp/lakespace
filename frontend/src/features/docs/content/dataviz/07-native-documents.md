@@ -43,7 +43,8 @@ stage access and unsupported connected sources.
 
 Expressions use LakeSpace SQL functions, such as `DATE_PART`, `DATE_TRUNC`,
 `IFF`, `COALESCE`, `TO_VARCHAR`, aggregates and window functions like
-`ROW_NUMBER`. A dataset refuses functions whose result depends on when or by
+`ROW_NUMBER`, and their Snowflake names such as `YEAR(d)`, `NVL` and
+`DATEADD`. A dataset refuses functions whose result depends on when or by
 whom it runs, such as `CURRENT_DATE`, `CURRENT_USER` or `RANDOM`, and table
 functions such as `FLATTEN`. For a date window, declare a date parameter
 instead.

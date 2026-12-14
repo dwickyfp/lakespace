@@ -269,11 +269,24 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `LISTAGG`, `ARRAY_AGG` |
 | JSON | `v:field`, `GET_PATH(v, 'a.b')`, `PARSE_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `IS_INTEGER(v)` and the other `IS_` checks, `FLATTEN` |
 
-Each function has one name. A name LakeSpace does not use is refused, and
-the message names the one to use: `NOW()` is `CURRENT_TIMESTAMP`, `NVL` and
-`IFNULL` are `COALESCE`, `GROUP_CONCAT` is `LISTAGG`, `DATEDIFF` is
-`DATE_DIFF`, `DATE_FORMAT` is `TO_VARCHAR`, `YEAR(d)` is
-`DATE_PART(YEAR, d)` and `SUBSTR` is `SUBSTRING`.
+Snowflake's names for these functions work too, so Snowflake SQL runs as
+written: `NVL` and `IFNULL`, `DATEADD`, `DATEDIFF`, `YEAR(d)` and
+`EXTRACT(MONTH FROM d)`, `TO_CHAR`, `SUBSTR`, `DECODE`, `DIV0`,
+`ADD_MONTHS`, `MONTHS_BETWEEN` and others behave as they do in Snowflake:
+
+```sql
+SELECT order_id,
+  YEAR(order_date) AS order_year,
+  DATEADD(DAY, 30, order_date) AS due_date,
+  DECODE(MONTH(order_date), 1, 'January', 'Other') AS month_label,
+  DIV0(order_id, 0) AS safe_ratio
+FROM orders
+ORDER BY order_id;
+```
+
+A name from another database is refused, and the message names the one to
+use: `NOW()` is `CURRENT_TIMESTAMP`, `GROUP_CONCAT` is `LISTAGG` and
+`DATE_FORMAT` is `TO_VARCHAR`.
 
 ## See how a query runs
 

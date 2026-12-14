@@ -5,6 +5,14 @@
 //! - `DATE_ADD(unit, n, t)`: calendar arithmetic. Adding months clamps to the
 //!   end of the month (`2024-01-31` plus one month is `2024-02-29`). A
 //!   sub-day unit on a `DATE` gives a `TIMESTAMP`.
+//! - `ADD_MONTHS(t, n)` (a Snowflake spelling): `DATE_ADD(MONTH, n, t)`,
+//!   except that the last day of a month stays the last day
+//!   (`2024-02-29` plus one month is `2024-03-31`).
+//! - `MONTHS_BETWEEN(a, b)` (a Snowflake spelling): the months from `b` to
+//!   `a` as a `DOUBLE`. Equal days of the month, or two last days of a
+//!   month, give a whole number; otherwise the day difference adds a
+//!   fraction of a 31-day month. The time of day is not counted, and the
+//!   result is rounded to six decimals.
 //! - `DATE_DIFF(unit, a, b)`: the number of unit boundaries crossed from `a`
 //!   to `b`, as a `BIGINT`. Weeks start on Monday.
 //! - `LAST_DAY(t [, unit])`: the last day of the year, quarter, month
@@ -58,6 +66,8 @@ use super::semantics::{lakespace, rewrite_plan};
 pub(crate) const DATE_ADD: &str = "lakespace$date_add";
 pub(crate) const DATE_DIFF: &str = "lakespace$date_diff";
 pub(crate) const LAST_DAY: &str = "lakespace$last_day";
+pub(crate) const ADD_MONTHS: &str = "lakespace$add_months";
+pub(crate) const MONTHS_BETWEEN: &str = "lakespace$months_between";
 pub(crate) const TIMESTAMP_FROM_PARTS: &str = "lakespace$timestamp_from_parts";
 pub(crate) const CONVERT_TIMEZONE: &str = "lakespace$convert_timezone";
 /// `MASK_YEAR(t)`: Ranger's show-year mask; the first instant of `t`'s year,
@@ -92,6 +102,8 @@ pub(crate) fn udfs() -> Vec<ScalarUDF> {
         ScalarUDF::new_from_impl(DateAdd::default()),
         ScalarUDF::new_from_impl(DateDiff::default()),
         ScalarUDF::new_from_impl(LastDay::default()),
+        ScalarUDF::new_from_impl(AddMonths::default()),
+        ScalarUDF::new_from_impl(MonthsBetween::default()),
         ScalarUDF::new_from_impl(FromParts::default()),
         ScalarUDF::new_from_impl(ConvertTimezone::default()),
         ScalarUDF::new_from_impl(MaskYear::default()),
@@ -413,6 +425,148 @@ impl ScalarUDFImpl for DateDiff {
                 _ => Ok(None),
             })
             .collect::<DfResult<_>>()?;
+        Ok(ColumnarValue::Array(Arc::new(out)))
+    }
+}
+
+fn is_month_end(d: NaiveDate) -> bool {
+    d.succ_opt().is_some_and(|n| n.month() != d.month())
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct AddMonths {
+    signature: Signature,
+}
+
+impl Default for AddMonths {
+    fn default() -> Self {
+        AddMonths {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for AddMonths {
+    fn name(&self) -> &str {
+        ADD_MONTHS
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(match &arg_types[1] {
+            DataType::Date64 => DataType::Date32,
+            other => other.clone(),
+        })
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        let (n, t) = (&args.arg_fields[0], &args.arg_fields[1]);
+        if !is_integer(n.data_type()) || !is_temporal(t.data_type()) {
+            return Err(mismatch(ADD_MONTHS, "a date or timestamp and an integer"));
+        }
+        let out = match t.data_type() {
+            DataType::Date64 => DataType::Date32,
+            other => other.clone(),
+        };
+        Ok(Arc::new(Field::new("add_months", out, true)))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let target = args.return_field.data_type().clone();
+        let a = arrays(&args)?;
+        let n = cast(&a[0], &DataType::Int64)?;
+        let months: IntervalMonthDayNanoArray = n
+            .as_primitive::<Int64Type>()
+            .iter()
+            .map(|v| {
+                v.map(|v| interval("month", v).ok_or_else(|| out_of_range(ADD_MONTHS)))
+                    .transpose()
+            })
+            .collect::<DfResult<_>>()?;
+        let t = cast(&a[1], &target)?;
+        let moved = add(&t, &months).map_err(|_| out_of_range(ADD_MONTHS))?;
+        // A month end stays a month end: move on to the new month's last day.
+        let extra: IntervalMonthDayNanoArray = naive(&a[1])?
+            .into_iter()
+            .zip(naive(&moved)?)
+            .map(|(from, to)| match (from, to) {
+                (Some(from), Some(to)) if is_month_end(from.date()) => {
+                    let end =
+                        last_day("month", to.date()).ok_or_else(|| out_of_range(ADD_MONTHS))?;
+                    let days = i32::try_from((end - to.date()).num_days())
+                        .map_err(|_| out_of_range(ADD_MONTHS))?;
+                    Ok(Some(IntervalMonthDayNano::new(0, days, 0)))
+                }
+                (Some(_), Some(_)) => Ok(Some(IntervalMonthDayNano::new(0, 0, 0))),
+                _ => Ok(None),
+            })
+            .collect::<DfResult<_>>()?;
+        let out = add(&moved, &extra).map_err(|_| out_of_range(ADD_MONTHS))?;
+        Ok(ColumnarValue::Array(out))
+    }
+}
+
+/// Snowflake's `MONTHS_BETWEEN(a, b)`, rounded to six decimals.
+fn months_between(a: NaiveDate, b: NaiveDate) -> f64 {
+    let whole = (i64::from(a.year()) * 12 + i64::from(a.month0()))
+        - (i64::from(b.year()) * 12 + i64::from(b.month0()));
+    let whole = whole as f64;
+    if a.day() == b.day() || (is_month_end(a) && is_month_end(b)) {
+        return whole;
+    }
+    let fraction = (f64::from(a.day()) - f64::from(b.day())) / 31.0;
+    ((whole + fraction) * 1e6).round() / 1e6
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct MonthsBetween {
+    signature: Signature,
+}
+
+impl Default for MonthsBetween {
+    fn default() -> Self {
+        MonthsBetween {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for MonthsBetween {
+    fn name(&self) -> &str {
+        MONTHS_BETWEEN
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+        Ok(DataType::Float64)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> DfResult<FieldRef> {
+        if !is_temporal(args.arg_fields[0].data_type())
+            || !is_temporal(args.arg_fields[1].data_type())
+        {
+            return Err(mismatch(MONTHS_BETWEEN, "two dates or timestamps"));
+        }
+        Ok(Arc::new(Field::new(
+            "months_between",
+            DataType::Float64,
+            true,
+        )))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+        let a = arrays(&args)?;
+        let out: arrow::array::Float64Array = naive(&a[0])?
+            .into_iter()
+            .zip(naive(&a[1])?)
+            .map(|(x, y)| Some(months_between(x?.date(), y?.date())))
+            .collect();
         Ok(ColumnarValue::Array(Arc::new(out)))
     }
 }
@@ -1223,6 +1377,17 @@ mod tests {
             boundaries("week", at("2024-12-29 12:00:00"), at("2024-12-30 00:00:00")),
             Some(1)
         );
+    }
+
+    #[test]
+    fn snowflake_month_arithmetic() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        assert_eq!(months_between(d(2019, 3, 1), d(2019, 2, 15)), 0.548387);
+        assert_eq!(months_between(d(2019, 3, 15), d(2019, 2, 15)), 1.0);
+        assert_eq!(months_between(d(2019, 2, 28), d(2019, 1, 31)), 1.0);
+        assert_eq!(months_between(d(2019, 2, 15), d(2019, 3, 1)), -0.548387);
+        assert!(is_month_end(d(2024, 2, 29)));
+        assert!(!is_month_end(d(2024, 2, 28)));
     }
 
     #[test]

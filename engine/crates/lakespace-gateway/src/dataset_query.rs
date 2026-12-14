@@ -386,14 +386,15 @@ mod tests {
     #[test]
     fn datasets_refuse_other_names() {
         for name in [
-            // Rejected spellings of canonical functions.
+            // Other dialects' spellings of canonical functions. Snowflake
+            // spellings (IFNULL, DATEDIFF, YEAR) are renamed by the parser
+            // and never reach this check under their own name.
             "IFNULL",
             "DATEDIFF",
             "CHAR_LENGTH",
             "SUBSTR",
             "TRUNCATE",
             "LOG10",
-            "CONCAT_WS",
             // Names that are not LakeSpace functions.
             "STR_TO_DATE",
             "MONTHNAME",
@@ -409,6 +410,10 @@ mod tests {
             "db.schema.abs",
         ] {
             assert!(!dataset_function(name), "{name}");
+        }
+        // Snowflake functions of their own are canonical functions.
+        for name in ["CONCAT_WS", "DECODE", "DIV0", "ADD_MONTHS", "TO_NUMBER"] {
+            assert!(dataset_function(name), "{name}");
         }
     }
 }

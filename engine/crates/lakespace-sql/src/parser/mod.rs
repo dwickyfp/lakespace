@@ -199,7 +199,7 @@ impl LakeSpaceParser {
             .tokenize_with_location()
             .map_err(|e| tokenizer_error(&self.dialect, sql, &e))?;
         lexical_checks(sql, &tokens)?;
-        let tokens = normalize_names(tokens);
+        let tokens = rewrite_spellings(normalize_names(tokens));
         let (tokens, type_refs) = rewrite_complex_types(&self.dialect, tokens)?;
         let tokens = rewrite_offset_durations(tokens);
         let (tokens, stage_reads) = rewrite_stage_reads(&self.dialect, tokens)?;
@@ -300,7 +300,7 @@ impl LakeSpaceParser {
             )
         });
         lexical_checks(sql, &tokens)?;
-        let tokens = normalize_names(tokens);
+        let tokens = rewrite_spellings(normalize_names(tokens));
         let (tokens, type_refs) = rewrite_complex_types(&self.dialect, tokens)?;
         let mut parser = Parser::new(&self.dialect).with_tokens_with_locations(tokens);
         let at = parser.peek_token();
@@ -514,6 +514,123 @@ fn matching_paren(tokens: &[TokenWithSpan], open: usize) -> Option<usize> {
 /// Replaces `AS|:: ARRAY(...)|STRUCT(...)|MAP(...)` with type references.
 /// `OFFSET => [-]n UNIT` becomes `OFFSET => lakespace$duration$<seconds>`, one
 /// word spanning the duration, which time-travel lowering reads.
+/// Words after which a name is an object being named, not a function call:
+/// `CREATE TABLE nvl (...)` and `INSERT INTO len (...)` keep their names.
+const NAMING_WORDS: &[&str] = &[
+    "TABLE",
+    "VIEW",
+    "INTO",
+    "FUNCTION",
+    "PROCEDURE",
+    "EXISTS",
+    "REFERENCES",
+    "TASK",
+    "STREAM",
+    "STAGE",
+    "SEQUENCE",
+    "SCHEMA",
+    "DATABASE",
+    "AS",
+];
+
+fn prev_non_ws(tokens: &[TokenWithSpan], before: usize) -> Option<usize> {
+    (0..before).rev().find(|&i| !is_ws(&tokens[i]))
+}
+
+/// Snowflake spellings of canonical functions (ADR-002 §4 rule 1), renamed
+/// before parsing so every statement, policy body and stored definition
+/// reads only canonical names:
+///
+/// - a spelling with the canonical function's arguments is renamed
+///   (`DATEADD(` to `DATE_ADD(`, [`crate::functions::SPELLINGS`]);
+/// - a one-argument date part function becomes `DATE_PART`: `YEAR(t)` is
+///   `DATE_PART(YEAR, t)` ([`crate::functions::DATE_PART_SPELLINGS`]);
+/// - `EXTRACT(unit FROM t)` is `DATE_PART(unit, t)`.
+///
+/// Only an unquoted, unqualified word followed by `(` is a call
+/// (`LOCALTIMESTAMP` also stands alone); a word that names an object
+/// ([`NAMING_WORDS`]) is left as written.
+fn rewrite_spellings(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
+    let word_at = |t: &TokenWithSpan, value: &str| TokenWithSpan {
+        token: Token::make_word(value, None),
+        span: t.span,
+    };
+    let mut i = 0;
+    while i < tokens.len() {
+        let Token::Word(w) = &tokens[i].token else {
+            i += 1;
+            continue;
+        };
+        if w.quote_style.is_some() {
+            i += 1;
+            continue;
+        }
+        let written = w.value.clone();
+        let naming = prev_non_ws(&tokens, i).is_some_and(|p| {
+            tokens[p].token == Token::Period || NAMING_WORDS.iter().any(|n| is_word(&tokens[p], n))
+        });
+        let open = next_non_ws(&tokens, i + 1).filter(|&o| tokens[o].token == Token::LParen);
+        if naming {
+            i += 1;
+            continue;
+        }
+        // `a RLIKE ('x')` is the operator, not a call.
+        let operator = written.eq_ignore_ascii_case("RLIKE")
+            && prev_non_ws(&tokens, i).is_some_and(|p| match &tokens[p].token {
+                Token::Word(w) => {
+                    w.keyword == sqlparser::keywords::Keyword::NoKeyword || w.quote_style.is_some()
+                }
+                Token::RParen | Token::Number(..) | Token::SingleQuotedString(_) => true,
+                _ => false,
+            });
+        if let Some(canonical) = crate::functions::spelling(&written)
+            && !operator
+            && (open.is_some() || written.eq_ignore_ascii_case("LOCALTIMESTAMP"))
+        {
+            tokens[i] = word_at(&tokens[i], canonical);
+            i += 1;
+            continue;
+        }
+        let Some(open) = open else {
+            i += 1;
+            continue;
+        };
+        let first = next_non_ws(&tokens, open + 1);
+        if let Some(unit) = crate::functions::date_part_spelling(&written)
+            && first.is_some_and(|f| tokens[f].token != Token::RParen)
+        {
+            let at = tokens[i].clone();
+            tokens[i] = word_at(&at, "DATE_PART");
+            tokens.splice(
+                open + 1..open + 1,
+                [
+                    word_at(&at, unit),
+                    TokenWithSpan {
+                        token: Token::Comma,
+                        span: at.span,
+                    },
+                ],
+            );
+            i = open + 3;
+            continue;
+        }
+        if written.eq_ignore_ascii_case("EXTRACT")
+            && let Some(unit) = first
+            && matches!(&tokens[unit].token, Token::Word(u) if u.quote_style.is_none())
+            && let Some(from) = next_non_ws(&tokens, unit + 1)
+            && is_word(&tokens[from], "FROM")
+        {
+            tokens[i] = word_at(&tokens[i], "DATE_PART");
+            tokens[from] = TokenWithSpan {
+                token: Token::Comma,
+                span: tokens[from].span,
+            };
+        }
+        i += 1;
+    }
+    tokens
+}
+
 fn rewrite_offset_durations(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
     let mut i = 0;
     while i < tokens.len() {

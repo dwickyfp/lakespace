@@ -1697,8 +1697,98 @@ fn variant_kind_predicates() {
         ["true|true|false"]
     );
     assert_eq!(fails("select is_integer(1)"), ErrorCode::TypeMismatch);
+    // Snowflake's spellings read as the canonical predicates.
     assert_eq!(
-        fails("select is_real(parse_json('1'))"),
-        ErrorCode::SynonymNotAllowed
+        rows(
+            "select is_real(parse_json('1.5')), is_char(parse_json('\"a\"')), \
+             is_null_value(parse_json('null')), typeof(parse_json('1'))"
+        ),
+        rows(
+            "select is_double(parse_json('1.5')), is_varchar(parse_json('\"a\"')), \
+             is_variant_null(parse_json('null')), variant_type(parse_json('1'))"
+        )
+    );
+}
+
+/// NSQL-FN-008 (semantics): Snowflake spellings (ADR-002 §4) keep
+/// Snowflake's arguments and NULL rules.
+#[test]
+fn snowflake_spellings_have_snowflake_semantics() {
+    assert_eq!(
+        rows(
+            "select zeroifnull(null::int), nullifzero(0) is null, nvl2(null, 'a', 'b'), \
+             nvl2(1, 'a', 'b'), nvl(null, 3), ifnull(4, 5)"
+        ),
+        ["0|true|b|a|3|4"]
+    );
+    // DECODE matches NULL to NULL; without a default an unmatched value is NULL.
+    assert_eq!(
+        rows(
+            "select decode(null::int, 1, 'one', null, 'none', 'other'), \
+             decode(2, 1, 'one', 2, 'two'), decode(3, 1, 'one'), decode(3, 1, 'one', 'x')"
+        ),
+        ["none|two|NULL|x"]
+    );
+    assert_eq!(
+        rows(
+            "select div0(4, 0), div0(4, 2), div0(4, null::int) is null, \
+             div0null(4, null::int), div0null(4, 0)"
+        ),
+        // The quotient is LakeSpace's decimal division, as in Snowflake.
+        ["0.0000|2.0000|true|0.0000|0.0000"]
+    );
+    assert_eq!(
+        rows(
+            "select charindex('an', 'banana'), charindex('an', 'banana', 3), \
+             charindex('x', 'banana'), charindex('an', 'banana', 6)"
+        ),
+        ["2|4|0|0"]
+    );
+    assert_eq!(
+        rows("select concat_ws('-', 'a', 'b', 1), concat_ws('-', 'a', null) is null"),
+        ["a-b-1|true"]
+    );
+    assert_eq!(
+        rows(
+            "select add_months(date '2024-02-29', 1), add_months(date '2024-01-31', 1), \
+             add_months(date '2024-01-15', -2), add_months(timestamp '2024-04-30 10:00:00', 1)"
+        ),
+        ["2024-03-31|2024-02-29|2023-11-15|2024-05-31T10:00:00"]
+    );
+    assert_eq!(
+        rows(
+            "select months_between(date '2019-03-01', date '2019-02-15')::varchar, \
+             months_between(date '2019-02-28', date '2019-01-31')::varchar, \
+             months_between(timestamp '2019-03-15 23:00:00', date '2019-02-15')::varchar"
+        ),
+        ["0.548387|1.0|1.0"]
+    );
+    assert_eq!(
+        rows(
+            "select to_number('12.7')::varchar, to_decimal('12.345', 10, 2)::varchar, \
+             try_to_number('x') is null, to_numeric(3.5, 5, 1)::varchar"
+        ),
+        ["13|12.35|true|3.5"]
+    );
+    assert_eq!(fails("select to_number('x')"), ErrorCode::InvalidCast);
+    assert_eq!(
+        fails("select to_number('1,000', '9,999')"),
+        ErrorCode::FeatureUnsupported
+    );
+    assert_eq!(
+        rows(
+            "select to_json(object_construct_keep_null('a', 1, 'b', null)), \
+             to_json(object_construct('a', 1, 'b', null))"
+        ),
+        ["{\"a\":1,\"b\":null}|{\"a\":1}"]
+    );
+    assert_eq!(
+        rows(
+            "select 'abc' regexp 'b', 'abc' rlike 'x', 'abc' not regexp 'x', \
+             year(date '2024-03-05'), extract(month from date '2024-03-05'), \
+             dateadd(day, 1, date '2024-03-05'), datediff(day, date '2024-03-05', date '2024-03-08'), \
+             len('abc'), substr('abcdef', 2, 3), pow(2, 3)::int, truncate(2.7)::int"
+        ),
+        ["true|false|true|2024|3|2024-03-06|3|3|bcd|8|2"]
     );
 }

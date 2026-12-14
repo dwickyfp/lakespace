@@ -309,6 +309,13 @@ A credential refresh therefore starts empty cache entries for that table.
 |---|---:|---:|---:|---:|
 | Phase 2 49199900478 | 6.47 s | 248.5 ms | 0.66 | 2.37 |
 | Phase 3 49202369077 | 5.80 s | 219.2 ms | 0.61 | 2.34 |
+| Phase 3 cache-scope fix 49207855445 | 8.38 s | — | 0.67 | 2.54 |
+
+The fix run (commit 68a7d7ba4) passed every gate, the vended-credential one
+included. Its runner was slower for every track (StarRocks on the same
+Iceberg 12.44 s against 9.55 s); the caches still served the warm passes
+(3 545 footer hits, no metadata or manifest read), so the ratios' movement is
+read as runner noise, not as a cost of the scoped keys.
 
 ## Runs
 

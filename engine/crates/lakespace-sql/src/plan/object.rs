@@ -2,7 +2,9 @@
 //! `OBJECT_KEYS`, `OBJECT_INSERT` and `OBJECT_DELETE`.
 //!
 //! - A pair whose key or value is SQL `NULL` is left out of the object; a
-//!   JSON `null` value is kept.
+//!   JSON `null` value is kept. `OBJECT_CONSTRUCT_KEEP_NULL` (a Snowflake
+//!   spelling) keeps a SQL `NULL` value as JSON `null`; a `NULL` key is
+//!   still left out.
 //! - A key given twice is `LAKESPACE_CONSTRAINT_VIOLATION`, as is inserting a key
 //!   that exists unless the fourth argument of `OBJECT_INSERT` is `TRUE`.
 //! - `OBJECT_KEYS` of a variant that is not an object is `NULL`;
@@ -37,6 +39,7 @@ pub(crate) const OBJECT_FROM_PAIRS: &str = "lakespace$object_from_pairs";
 pub(crate) fn udfs() -> Vec<ScalarUDF> {
     [
         Op::Construct,
+        Op::ConstructKeepNull,
         Op::Keys,
         Op::Insert,
         Op::Delete,
@@ -50,6 +53,7 @@ pub(crate) fn udfs() -> Vec<ScalarUDF> {
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 enum Op {
     Construct,
+    ConstructKeepNull,
     Keys,
     Insert,
     Delete,
@@ -86,7 +90,7 @@ fn is_string(t: &DataType) -> bool {
 /// `VARIANT` (see `LakeSpaceVariantCasts`), for a call with `args` arguments.
 pub(crate) fn variant_values(name: &str, args: usize) -> Option<Vec<usize>> {
     match name {
-        "object_construct" => Some((1..args).step_by(2).collect()),
+        "object_construct" | "object_construct_keep_null" => Some((1..args).step_by(2).collect()),
         "object_insert" if args >= 3 => Some(vec![2]),
         _ => None,
     }
@@ -116,6 +120,7 @@ impl ScalarUDFImpl for ObjectFn {
     fn name(&self) -> &str {
         match self.op {
             Op::Construct => "object_construct",
+            Op::ConstructKeepNull => "object_construct_keep_null",
             Op::Keys => "object_keys",
             Op::Insert => "object_insert",
             Op::Delete => "object_delete",
@@ -149,7 +154,7 @@ impl ScalarUDFImpl for ObjectFn {
         };
         let variant_first = !f.is_empty() && is_variant(&f[0]);
         match self.op {
-            Op::Construct => shape(
+            Op::Construct | Op::ConstructKeepNull => shape(
                 f.len().is_multiple_of(2) && f.iter().step_by(2).all(|k| is_string(k.data_type())),
                 "pairs of a VARCHAR key and a value",
             )?,
@@ -194,7 +199,8 @@ impl ScalarUDFImpl for ObjectFn {
             .collect::<DfResult<_>>()?;
         let fields = &args.arg_fields;
         let out: ArrayRef = match self.op {
-            Op::Construct => construct(fields, &arrays, rows)?,
+            Op::Construct => construct(fields, &arrays, rows, false)?,
+            Op::ConstructKeepNull => construct(fields, &arrays, rows, true)?,
             Op::Keys => keys(&arrays[0])?,
             Op::Insert => insert(fields, &arrays, rows)?,
             Op::Delete => delete(&arrays, rows)?,
@@ -204,7 +210,12 @@ impl ScalarUDFImpl for ObjectFn {
     }
 }
 
-fn construct(fields: &[FieldRef], arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
+fn construct(
+    fields: &[FieldRef],
+    arrays: &[ArrayRef],
+    rows: usize,
+    keep_null: bool,
+) -> DfResult<ArrayRef> {
     let mut pairs = Vec::new();
     for i in (0..arrays.len()).step_by(2) {
         pairs.push((
@@ -217,7 +228,7 @@ fn construct(fields: &[FieldRef], arrays: &[ArrayRef], rows: usize) -> DfResult<
         let mut seen = HashSet::new();
         let mut obj = out.try_new_object()?;
         for (k, v) in &pairs {
-            if k.is_null(r) || v.is_null(r) {
+            if k.is_null(r) || (v.is_null(r) && !keep_null) {
                 continue;
             }
             let key = k.value(r);
@@ -227,7 +238,11 @@ fn construct(fields: &[FieldRef], arrays: &[ArrayRef], rows: usize) -> DfResult<
                     "object_construct has the same key twice",
                 ));
             }
-            obj.insert(key, v.value(r));
+            if v.is_null(r) {
+                obj.insert(key, Variant::Null);
+            } else {
+                obj.insert(key, v.value(r));
+            }
         }
         obj.finish();
     }
