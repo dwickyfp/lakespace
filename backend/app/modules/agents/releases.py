@@ -40,6 +40,7 @@ RUNTIME_FIELDS = frozenset(
         "budget_tokens",
         "budget_profile",
         "harness_policy",
+        "agent_context",
     }
 )
 
@@ -263,8 +264,13 @@ async def _capture_manifest(agent: dict, version_id: str, user: dict) -> dict:
         provider_id=agent.get("model_provider_id"), model=agent.get("model_name")
     )
     models = [await model_contract(config.provider_id, config.model)]
-    semantics = []
-    for view_id in agent.get("semantic_view_ids") or []:
+    from app.modules.agents.context import freeze_agent_context
+
+    # An explicit agent freezes the releases and view versions its builder
+    # chose; it never takes the deployment's current release or active views.
+    frozen = await freeze_agent_context(agent, user)
+    semantics = list(frozen["semantic_views"]) if frozen else []
+    for view_id in [] if frozen else agent.get("semantic_view_ids") or []:
         view = await semantic_view_service.get_active_for_agent(
             view_id, user, agent_id=agent["agent_id"]
         )
@@ -277,7 +283,8 @@ async def _capture_manifest(agent: dict, version_id: str, user: dict) -> dict:
         {
             "configuration": configuration(agent),
             "semantic_views": semantics,
-            "ontology_release": await ontology_release_pin(),
+            "ontology_release": None if frozen else await ontology_release_pin(),
+            **({"agent_context": frozen} if frozen else {}),
             "skills": [
                 vars(registry.skill_definitions[name])
                 for name in sorted(registry.skill_definitions)
@@ -356,7 +363,13 @@ async def load_runtime_manifest(agent: dict) -> dict | None:
     if not manifest or manifest["fingerprint"] != fingerprint(manifest["dependencies"]):
         raise HTTPException(409, "Pinned release manifest is unavailable or corrupt")
     dependencies = manifest["dependencies"]
-    await authorize_ontology_pin(dependencies)
+    if dependencies.get("agent_context"):
+        from app.modules.agents.context import verify_frozen_releases
+
+        # Every pin, not only one; an explicit manifest has no legacy pin.
+        await verify_frozen_releases(dependencies["agent_context"])
+    else:
+        await authorize_ontology_pin(dependencies)
     # Older manifests pinned the retired System One routing models after the
     # agent's own model. Those models no longer run, so they cannot drift.
     routing = dependencies.get("routing") or {}

@@ -636,6 +636,22 @@ class SemanticViewService:
                 "status": row["status"], "version": version, "definition": row["definition"],
                 "fingerprint": expected_fingerprint, "database_name": view["database_name"]}
 
+    async def pin_version_for_agent(
+        self, view_id: str, version: int, user: dict, *, agent_id: str | None = None,
+    ) -> dict:
+        """One version an agent builder pins, authorized as the caller.
+
+        Its stored fingerprint becomes the pin; every later read checks the
+        definition against it with :meth:`get_version_for_agent`. 404 when the
+        caller may not use the view, 409 when the version is not usable.
+        """
+        row = await self._version(view_id, version, user)
+        if not row:
+            raise HTTPException(404, "Pinned Semantic View is unavailable or unauthorized")
+        return await self.get_version_for_agent(
+            view_id, version, str(row["fingerprint"]), user, agent_id=agent_id,
+        )
+
     async def list_active_for_agent(
         self, user: dict, *, agent_id: str | None = None
     ) -> builtins.list[dict]:

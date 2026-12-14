@@ -54,7 +54,7 @@ QUALITY_TABLES = {
 _AGENT_JSON = (
     "sample_questions", "default_tools", "default_skills", "discoverable_skills",
     "compiled_instructions", "semantic_model_ids", "semantic_view_ids", "resource_bindings",
-    "harness_policy",
+    "harness_policy", "agent_context",
 )
 _AGENT_FIELDS = (
     "database_name", "schema_name", "name", "description", "avatar", "color",

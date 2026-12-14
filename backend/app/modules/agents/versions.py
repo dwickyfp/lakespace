@@ -40,9 +40,16 @@ def configuration(agent: dict) -> dict:
     # be edited again. The API still refuses the old value on write.
     if fields.get("policy") == RETIRED_POLICY:
         fields["policy"] = "auto_read_only"
-    return AgentCreateRequest.model_validate(fields).model_dump(
+    dumped = AgentCreateRequest.model_validate(fields).model_dump(
         exclude={"semantic_model_id", "semantic_model_ids"}
     )
+    # A legacy agent's configuration stays exactly as it was before agent
+    # contexts existed, so saved versions and their fingerprints still match.
+    if dumped.get("agent_context") is None or (
+        dumped["agent_context"].get("context_mode") != "EXPLICIT"
+    ):
+        dumped.pop("agent_context", None)
+    return dumped
 
 
 def fingerprint(agent: dict) -> str:

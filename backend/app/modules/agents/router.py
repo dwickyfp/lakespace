@@ -43,6 +43,7 @@ from app.core.metadata_db import MetadataPermissionDenied
 from app.core.metadata_scope import metadata_transaction
 from app.modules.agents.access import has_verified_access
 from app.modules.agents.automations import AutomationCreate, AutomationUpdate
+from app.modules.agents.context import normalize_agent_context
 from app.modules.agents.dataviz_assistant import (
     dataviz_assistant_config,
     is_dataviz_assistant,
@@ -579,6 +580,7 @@ async def create_agent(
 
     await validate_resources(fields, user)
     await _normalize_view_binding(fields, provided=body.model_fields_set, user=user)
+    await normalize_agent_context(fields, provided=body.model_fields_set, user=user)
     # Keep accepting legacy clients that send a mode, but never persist a
     # user-selected strategy. Provider capabilities and turn risk decide it.
     fields["harness_mode"] = "auto"
@@ -1289,6 +1291,9 @@ async def update_agent(
 
     await validate_resources(fields, user)
     await _normalize_view_binding(fields, provided=body.model_fields_set, user=user)
+    await normalize_agent_context(
+        fields, provided=body.model_fields_set, user=user, agent_id=agent_id,
+    )
     fields["harness_mode"] = "auto"
     # A partial update keeps the tools it does not mention.
     if "default_tools" in fields:
@@ -1365,6 +1370,11 @@ async def save_agent_draft(
         raise HTTPException(409, "Agent changed. Reload before saving a draft.")
     fields = body.configuration.model_dump(exclude_unset=True)
     await _normalize_view_binding(fields, provided=body.configuration.model_fields_set, user=user)
+    # A draft is a whole configuration: no context in it is a legacy agent.
+    await normalize_agent_context(
+        fields, provided={*body.configuration.model_fields_set, "agent_context"}, user=user,
+        agent_id=agent_id,
+    )
     await validate_resources(fields, user)
     if _unknown_tools(fields.get("default_tools") or []):
         raise HTTPException(422, "Unknown agent tool")
@@ -1414,6 +1424,9 @@ async def publish_agent_version(
         exclude_unset=True
     )
     await _normalize_view_binding(fields, provided=set(fields), user=user)
+    await normalize_agent_context(
+        fields, provided={*fields, "agent_context"}, user=user, agent_id=agent_id,
+    )
     await validate_resources(fields, user)
     if _unknown_tools(fields.get("default_tools") or []) or await _unavailable_mcp_tools(
         fields.get("default_tools") or []

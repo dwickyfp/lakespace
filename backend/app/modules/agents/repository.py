@@ -45,7 +45,7 @@ _AGENT_COLUMNS = (
     "default_skills, discoverable_skills, compiled_instructions, harness_mode, "
     "policy, semantic_model_id, semantic_model_ids, semantic_view_ids, visibility, "
     "created_at, updated_at, resource_bindings, config_revision, "
-    "budget_profile, release_manifest_id, harness_policy, paused"
+    "budget_profile, release_manifest_id, harness_policy, paused, agent_context"
 )
 _AGENT_COLUMN_COUNT = len(_AGENT_COLUMNS.split(", "))
 
@@ -141,7 +141,8 @@ def _agent_row(row: list[Any]) -> dict:
         row = [*row[:25], None, *row[25:]]
     if len(row) == 29:
         row = [*row, None, None]
-    # ``budget_profile`` is the newest column; rows read before it exist have 31.
+    # ``agent_context`` is the newest column (0144); a row read before it has 35.
+    agent_context = _as_json(row[35]) if len(row) > 35 else None
     paused = bool(row[34]) if len(row) > 34 else False
     harness_policy = row[33] if len(row) > 33 else None
     release_manifest_id = row[32] if len(row) > 32 else None
@@ -217,6 +218,7 @@ def _agent_row(row: list[Any]) -> dict:
         "release_manifest_id": release_manifest_id,
         "harness_policy": _as_json(harness_policy) or {},
         "paused": paused,
+        "agent_context": agent_context or None,
     }
 
 

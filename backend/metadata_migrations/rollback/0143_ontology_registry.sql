@@ -12,7 +12,7 @@ BEGIN
        OR EXISTS (SELECT 1 FROM lakespace_meta.config_ontology_aliases WHERE ontology_id<>'ont_legacy')
     THEN
         RAISE EXCEPTION 'Ontologies other than ont_legacy exist; revert refused'
-            USING ERRCODE='object_not_in_prerequisite_state';
+            USING ERRCODE='23514';  -- a refusal, not an unknown outcome
     END IF;
 END
 $guard$;
