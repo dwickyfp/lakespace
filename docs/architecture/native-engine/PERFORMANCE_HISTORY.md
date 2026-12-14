@@ -250,6 +250,7 @@ This is the start of the record.
 
 | What | Result | Source |
 |---|---|---|
+| Reading Iceberg strings as `Utf8View` ([#799](https://github.com/dwickyfp/lakespace/pull/799), closed) | Locally a string `IN` filter went from 36 to 8.3 ms. In CI run 49366741160, cache off ÷ StarRocks on Iceberg was 0.567 and cache on 0.412, inside the 0.562–0.627 and 0.369–0.416 of the same round. Q1 with the cache was 378 ms against about 286, and the pool peak 330 MiB against 168. It also broke a docs MERGE example (`INSERT ALL BY NAME` into a table with a VARCHAR column) with an internal error not found. Not worth the fix | This file, round 7 |
 | Filtering rows inside the Parquet reader for every static predicate | Q6 1.7 times slower: a second decode pass for a predicate that keeps most rows. Now on only for a top-level equality (round 2), or for dynamic filters alone (A2) | BASELINE.md phase 2 |
 | A foyer cache for Parquet data with OpenDAL's FoyerLayer | Not used: Parquet is never cached as whole files. Blocks are cached inside `io_cache`, sealed | BASELINE.md phase 1 |
 | Checking an object's ETag before serving a cached block | Not built: the read that fills a block does not return the ETag, and an extra request per read was ruled out | BASELINE.md data cache |
