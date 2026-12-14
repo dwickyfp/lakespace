@@ -14,7 +14,6 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema as ArrowSchema, Schem
 use datafusion::error::{DataFusionError, Result};
 use datafusion::parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use futures::{StreamExt, TryStreamExt};
-use iceberg::TableIdent;
 use iceberg::expr::{Bind, Predicate};
 use iceberg::metadata_columns;
 use iceberg::scan::FileScanTask;
@@ -22,7 +21,7 @@ use iceberg::spec::{
     DataContentType, DataFileFormat, FormatVersion, ManifestContentType,
     SchemaRef as IcebergSchemaRef, SnapshotRef,
 };
-use iceberg::table::{StaticTable, Table};
+use iceberg::table::Table;
 
 use crate::descriptor::{ScanDescriptor, ScanPartition, ScanWork, TableBinding};
 use crate::stats::{FileStats, scan_statistics};
@@ -51,6 +50,9 @@ pub struct PlanMetrics {
     pub live_data_bytes: u64,
     /// The predicate used for pruning, if any.
     pub pruning_predicate: Option<String>,
+    /// Files left out because earlier files already hold the rows a
+    /// `LIMIT` asks for.
+    pub limit_skipped_files: usize,
 }
 
 /// A planned scan: the wire descriptor plus metrics.
@@ -63,22 +65,18 @@ pub struct PlannedScan {
     pub metrics: PlanMetrics,
 }
 
-/// Loads table metadata from an immutable metadata file through a storage profile.
+/// Loads table metadata from an immutable metadata file through a storage
+/// profile, reusing the profile's table for that file when it has one
+/// ([`StorageProfiles::load_table`]).
 pub async fn load_table(
     profiles: &StorageProfiles,
     profile: &str,
     metadata_location: &str,
     table_ident: &str,
 ) -> Result<Table> {
-    let file_io = profiles
-        .table_file_io(profile, table_ident, metadata_location)
+    let table = profiles
+        .load_table(profile, table_ident, metadata_location)
         .await?;
-    let ident = TableIdent::from_strs(table_ident.split('.'))
-        .map_err(|e| DataFusionError::Plan(format!("invalid table name '{table_ident}': {e}")))?;
-    let table = StaticTable::from_metadata_file(metadata_location, ident, file_io)
-        .await
-        .map_err(ice)?
-        .into_table();
     check_format(&table)?;
     Ok(table)
 }
@@ -239,6 +237,19 @@ pub async fn plan_scan_filtered(
     columns: Option<&[String]>,
     predicate: Option<&Predicate>,
 ) -> Result<PlannedScan> {
+    plan_scan_limited(table, binding, columns, predicate, None).await
+}
+
+/// Like [`plan_scan_filtered`]. With `limit`, a scan with no predicate, no
+/// delete files and no file list reads only the first files whose manifest
+/// row counts reach it; the caller still applies the limit.
+pub async fn plan_scan_limited(
+    table: &Table,
+    binding: &TableBinding,
+    columns: Option<&[String]>,
+    predicate: Option<&Predicate>,
+    limit: Option<usize>,
+) -> Result<PlannedScan> {
     let started = Instant::now();
     let metadata = table.metadata();
     if metadata.uuid().to_string() != binding.table_uuid {
@@ -331,18 +342,27 @@ pub async fn plan_scan_filtered(
 
     let tasks = restrict_to_files(tasks, &binding.data_files)?;
     let mut metrics = PlanMetrics::default();
+    let tasks = match limit {
+        Some(n) if predicate.is_none() && binding.data_files.is_empty() => {
+            let before = tasks.len();
+            let kept = covering(tasks, n as u64);
+            metrics.limit_skipped_files = before - kept.len();
+            kept
+        }
+        _ => tasks,
+    };
     for task in &tasks {
         check_task(task)?;
     }
 
     // Step 6 (row-group hints): split offsets come from the data manifests.
-    let live = load_split_offsets(table, &snapshot).await?;
-    metrics.data_manifests_read = live.manifests_read;
+    let (live, manifests_read) = live_files(table, binding, &snapshot).await?;
+    metrics.data_manifests_read = manifests_read;
     metrics.live_data_files = live.files;
     metrics.live_data_bytes = live.bytes;
     metrics.pruning_predicate = predicate.map(|p| p.to_string());
-    let split_offsets = live.offsets;
-    let file_stats = live.stats;
+    let split_offsets = &live.offsets;
+    let file_stats = &live.stats;
 
     let mut works = Vec::new();
     let mut encoder = TaskEncoder::new(snap_schema.clone());
@@ -639,6 +659,28 @@ fn check_task(task: &FileScanTask) -> Result<()> {
     Ok(())
 }
 
+/// The first tasks whose manifest row counts reach `n`, when every task
+/// before that point is a whole file without deletes and has a count; else
+/// every task. Rows of a file without deletes are exactly its count.
+fn covering(tasks: Vec<FileScanTask>, n: u64) -> Vec<FileScanTask> {
+    let mut rows = 0u64;
+    let mut end = None;
+    for (i, task) in tasks.iter().enumerate() {
+        if rows >= n {
+            end = Some(i);
+            break;
+        }
+        let (Some(count), true) = (task.record_count(), task.deletes().is_empty()) else {
+            return tasks;
+        };
+        rows = rows.saturating_add(count);
+    }
+    match end {
+        Some(i) => tasks.into_iter().take(i).collect(),
+        None => tasks,
+    }
+}
+
 struct LiveFiles {
     offsets: HashMap<String, Vec<i64>>,
     stats: HashMap<String, FileStats>,
@@ -649,6 +691,50 @@ struct LiveFiles {
 
 /// Data manifests read at the same time while collecting split offsets.
 const MANIFEST_READS_AT_ONCE: usize = 16;
+/// Snapshots whose live files this process keeps (see [`live_files`]).
+const LIVE_FILES_ENTRIES: usize = 64;
+/// A snapshot with more live files than this is read each time, not kept.
+const LIVE_FILES_MAX_FILES: usize = 200_000;
+
+type LiveKey = (String, i64);
+type LiveCache = std::sync::Mutex<std::collections::VecDeque<(LiveKey, Arc<LiveFiles>)>>;
+
+fn live_cache() -> &'static LiveCache {
+    static CACHE: std::sync::OnceLock<LiveCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The live data files of `snapshot`, with their split offsets and
+/// statistics. A snapshot's files never change and the metadata file names
+/// its manifests, so they are kept per (metadata file, snapshot) and read
+/// once. Also returns how many manifests this call read (none when kept).
+async fn live_files(
+    table: &Table,
+    binding: &TableBinding,
+    snapshot: &SnapshotRef,
+) -> Result<(Arc<LiveFiles>, usize)> {
+    let key = (binding.metadata_location.clone(), snapshot.snapshot_id());
+    if let Ok(mut cache) = live_cache().lock()
+        && let Some(i) = cache.iter().position(|(k, _)| *k == key)
+        && let Some(entry) = cache.remove(i)
+    {
+        let live = entry.1.clone();
+        cache.push_back(entry);
+        return Ok((live, 0));
+    }
+    let live = Arc::new(load_split_offsets(table, snapshot).await?);
+    let read = live.manifests_read;
+    if live.files <= LIVE_FILES_MAX_FILES
+        && let Ok(mut cache) = live_cache().lock()
+    {
+        cache.retain(|(k, _)| *k != key);
+        while cache.len() >= LIVE_FILES_ENTRIES {
+            cache.pop_front();
+        }
+        cache.push_back((key, live.clone()));
+    }
+    Ok((live, read))
+}
 
 async fn load_split_offsets(table: &Table, snapshot: &SnapshotRef) -> Result<LiveFiles> {
     let list = table
@@ -936,6 +1022,43 @@ mod tests {
         let (min, max) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
         assert!(max - min <= 110, "{sizes:?}");
         assert_eq!(a.iter().map(|p| p.work.len()).sum::<usize>(), 10);
+    }
+
+    #[test]
+    fn a_limit_keeps_the_files_that_reach_it() {
+        use iceberg::spec::Schema;
+        let schema = Arc::new(Schema::builder().build().unwrap());
+        let task = |path: &str, rows: Option<u64>| -> FileScanTask {
+            FileScanTask::builder()
+                .with_file_size_in_bytes(100)
+                .with_start(0)
+                .with_length(100)
+                .with_record_count(rows)
+                .with_data_file_path(path.to_string())
+                .with_data_file_format(DataFileFormat::Parquet)
+                .with_schema(schema.clone())
+                .with_project_field_ids(vec![])
+                .with_case_sensitive(true)
+                .build()
+                .unwrap()
+        };
+        let paths = |t: &[FileScanTask]| -> Vec<String> {
+            t.iter().map(|t| t.data_file_path().to_string()).collect()
+        };
+        let three = || {
+            vec![
+                task("a", Some(10)),
+                task("b", Some(10)),
+                task("c", Some(10)),
+            ]
+        };
+        assert_eq!(paths(&covering(three(), 1)), ["a"]);
+        assert_eq!(paths(&covering(three(), 10)), ["a"]);
+        assert_eq!(paths(&covering(three(), 11)), ["a", "b"]);
+        assert_eq!(paths(&covering(three(), 99)), ["a", "b", "c"]);
+        // A file without a row count before the limit is reached: keep all.
+        let unknown = vec![task("a", Some(5)), task("b", None), task("c", Some(10))];
+        assert_eq!(paths(&covering(unknown, 10)), ["a", "b", "c"]);
     }
 
     #[test]

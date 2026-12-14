@@ -59,7 +59,11 @@ accepted. Its query text is dbgen's, with `SUBSTRING(s, a, n)`.
 Engines run one after another on the same host, with the same passes. The
 gateway's result cache would answer a repeated query from memory, so the run
 reads the gateway's `lakespace_gateway_result_cache_hits_total` before and
-after its tracks and fails if any answer came from the cache. The report
+after its tracks and fails if any answer came from the cache. On the
+`iceberg` track it also reads `lakespace_gateway_scan_io_total` around every
+attempt, so the report lists each query's reads (catalog loads, metadata
+files, manifest lists, manifests, Parquet opens, footer and Parquet bytes) for
+its cold attempt and its last warm one. The report
 compares each pair of tracks on the queries both answered correctly: the
 other engine's warm p50 divided by LakeSpace's, per query and as a geometric
 mean (above 1 means LakeSpace was faster). Timings are reported, never gated.

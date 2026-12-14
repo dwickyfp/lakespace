@@ -108,6 +108,49 @@ Limits to state with these numbers:
 
 Sign-off: waiting for the coordinator, under the owner's delegation.
 
+## Read-performance roadmap (2026-12-14)
+
+The owner asked for the gateway's Iceberg read path to be made faster in
+phases on PR #790, each compared with the CI TPC-H run before it. The
+starting point is CI run 49149673830 (commit 769228905): Iceberg warm p50
+7.75 s total (geometric mean 313.1 ms), cold 8.36 s; the same queries over
+local Parquet files take 1.99 s (76.0 ms). Ballista is out of scope. Every
+phase keeps snapshot pinning, Iceberg compatibility and atomic commits, adds
+no other engine, and never caches whole Parquet files.
+
+### Phase 0: count, then stop rereading
+
+The gateway now counts the reads a scan makes, by kind, in
+`lakespace_gateway_scan_io_total{kind}` (`io_stats.rs`): catalog loads,
+metadata files, manifest lists, manifests, Parquet opens, footer probes and
+bytes, Parquet range reads and bytes, Puffin reads. The TPC-H harness reads
+them around every Iceberg attempt and reports each query's reads, cold and
+warm.
+
+Design choices:
+
+- **One metadata load per statement.** A storage profile keeps the last 32
+  loaded tables, keyed by table, metadata location and credential
+  generation. A vended credential's reload starts a new generation, and an
+  entry goes when its credential expires, so a cached table never outlives
+  the credential it was read with. The gateway's `open()` already loads the
+  table from the catalog to resolve its current metadata; that load is kept
+  (when the vended credential covers the location) and the scan reuses the
+  probe's binding instead of loading the table a second time.
+- **One manifest pass per snapshot.** Split offsets and file statistics come
+  from a process cache of 64 snapshots keyed by metadata location and
+  snapshot id (snapshots with more than 200 000 files are not kept). The
+  manifests of an immutable snapshot cannot change, so no invalidation is
+  needed; access is still decided before planning.
+- **Larger batches, page selection.** The scan reads 8 192-row batches with
+  row selection on, so a predicate can skip pages through the column and
+  offset indexes. The writer now writes page-level statistics and offset
+  indexes in every data file (tested).
+- **Unfiltered `LIMIT`.** With no filter and no delete files, the plan keeps
+  the first files whose manifest row counts reach the limit. A file without
+  a row count, or with deletes, before the limit is reached keeps the whole
+  plan.
+
 ## Runs
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |

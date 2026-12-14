@@ -39,6 +39,8 @@ use crate::task::TaskDecoder;
 
 /// Bytes read from the end of a data file to find its Parquet footer.
 pub const FOOTER_PREFETCH_BYTES: usize = 64 * 1024;
+/// Rows per batch the scan reads.
+pub const READ_BATCH_ROWS: usize = 8192;
 
 /// The distributed Iceberg scan leaf.
 pub struct LakeSpaceDistributedIcebergScanExec {
@@ -231,7 +233,11 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         // One planned range opens its file once, so a large footer prefetch is
         // paid per range. Footers here are tens of KiB; 64 KiB covers them and
         // the parquet reader fetches more when a footer is larger.
+        // 8192-row batches (the reader's default is 1024) and page-index row
+        // selection for scans with a predicate.
         let options = ArrowReaderOptions::builder()
+            .with_batch_size(READ_BATCH_ROWS)
+            .with_row_selection_enabled(true)
             .with_data_file_concurrency_limit(4)
             .with_parquet_options(
                 ParquetReadOptions::builder()

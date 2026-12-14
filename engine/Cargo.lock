@@ -3308,6 +3308,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "ballista-core",
+ "bytes",
  "datafusion",
  "datafusion-proto",
  "futures",
@@ -3323,6 +3324,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "typetag",
 ]
 
 [[package]]

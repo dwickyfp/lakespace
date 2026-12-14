@@ -108,7 +108,7 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
         state: &dyn Session,
         projection: Option<&[usize]>,
         filters: &[Expr],
-        _limit: Option<usize>,
+        limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let profiles = StorageProfiles::from_config(state.config())?;
         let table = planner::load_table(
@@ -130,11 +130,15 @@ impl TableProvider for LakeSpaceIcebergTableProvider {
         } else {
             None
         };
-        let planned = planner::plan_scan_filtered(
+        // A limit with filters on the scan says nothing about how many rows
+        // the files must hold, so only an unfiltered limit stops early.
+        let limit = limit.filter(|_| filters.is_empty());
+        let planned = planner::plan_scan_limited(
             &table,
             &self.binding,
             columns.as_deref(),
             predicate.as_ref(),
+            limit,
         )
         .await?;
         log::info!(

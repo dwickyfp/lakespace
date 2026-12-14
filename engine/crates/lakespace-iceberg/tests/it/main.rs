@@ -4,4 +4,5 @@
 mod g2_lite;
 mod plan_safety;
 mod pruning;
+mod read_caches;
 mod vended_overlap;

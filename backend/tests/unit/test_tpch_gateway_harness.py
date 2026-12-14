@@ -300,6 +300,15 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
     monkeypatch.setattr(tpch, "iceberg_config", lambda values: {
         "engine_db": "x", "uri": "u", "warehouse": "w", "credential": "id:secret"})
     monkeypatch.setattr(tpch, "result_cache_hits", lambda metrics: 0)
+    # Each read of the scan counters finds one more catalog load and manifest.
+    reads = {"catalog_loads": 0, "manifest_reads": 0, "footer_bytes": 0}
+
+    def fake_scan_io(metrics: str) -> dict[str, int]:
+        for kind in reads:
+            reads[kind] += 1 if kind != "footer_bytes" else 2048
+        return dict(reads)
+
+    monkeypatch.setattr(tpch, "scan_io", fake_scan_io)
     monkeypatch.setattr(tpch, "ballista", fake_ballista)
     monkeypatch.setattr(tpch, "starrocks", fake_starrocks)
     monkeypatch.setattr(tpch, "generate", lambda duckdb, scale, directory: (
@@ -321,6 +330,15 @@ def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     assert summary["tracks"]["iceberg"]["totals"] == "complete"
     raw = (tmp_path / "out" / "raw_results.jsonl").read_text().splitlines()
     assert len(raw) == 2 * 22 * 6
+    # The gateway's reads per statement: cold and last warm attempt per query.
+    iceberg = summary["tracks"]["iceberg"]
+    assert iceberg["queries"]["Q1"]["io_cold"] == {"catalog_loads": 1, "manifest_reads": 1,
+                                                    "footer_bytes": 2048}
+    assert iceberg["io_warm_total"]["catalog_loads"] == 22
+    assert "io_cold" not in summary["tracks"]["parquet"]["queries"]["Q1"]
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "Reads per statement" in report
+    assert "| Q1 | 1 / 0 / 0 / 1 / 0 / 2.0 / 0.0 | 1 / 0 / 0 / 1 / 0 / 2.0 / 0.0 |" in report
 
 
 @pytest.mark.parametrize(("faults", "failure"), [

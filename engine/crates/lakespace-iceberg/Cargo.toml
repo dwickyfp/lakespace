@@ -19,13 +19,16 @@ iceberg-catalog-rest = { workspace = true }
 iceberg-storage-opendal = { workspace = true }
 opendal = { workspace = true }
 prost = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 log = { workspace = true }
+# Storage wrappers (io_stats) register with iceberg-rust through typetag.
+bytes = "1"
+typetag = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
 
 [dev-dependencies]

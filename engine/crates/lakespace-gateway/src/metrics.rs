@@ -229,6 +229,16 @@ pub fn exposition(metrics: &Metrics, sessions: &Sessions) -> String {
         sessions.result_cache_hits()
     );
     sessions.pools().render(&mut body);
+    body.push_str(
+        "# HELP lakespace_gateway_scan_io_total Reads this process made for table scans, by kind: catalog table loads, metadata files, manifest lists, manifests, Parquet opens, footer probes and their bytes, Parquet range reads and bytes, deletion vectors.\n\
+         # TYPE lakespace_gateway_scan_io_total counter\n",
+    );
+    for (kind, n) in lakespace_iceberg::io_stats::snapshot() {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_scan_io_total{{kind=\"{kind}\"}} {n}"
+        );
+    }
     body
 }
 

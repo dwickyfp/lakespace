@@ -464,6 +464,11 @@ impl IcebergSource {
             .to_owned();
         let full = format!("{}.{namespace}.{name}", self.database);
         let ident = format!("{namespace}.{name}");
+        // The catalog just returned this metadata file's contents: keep them
+        // as the table, so binding and planning do not read the file again.
+        self.profiles
+            .keep_loaded(&self.profile, &ident, &location, loaded.metadata_ref())
+            .await?;
         let probe = self
             .bind_settled(namespace, name, location, &BindOptions::default())
             .await?;
@@ -497,6 +502,7 @@ impl IcebergSource {
         let ident = TableIdent::new(NamespaceIdent::new(namespace.to_owned()), name.to_owned());
         let mut waits = 0;
         loop {
+            lakespace_iceberg::io_stats::add(lakespace_iceberg::io_stats::Counter::CatalogLoads, 1);
             match self.catalog.load_table(&ident).await {
                 Ok(t) => return Ok(Some(t)),
                 Err(e)
@@ -556,35 +562,6 @@ impl IcebergSource {
         }
     }
 
-    /// Binds the current metadata file of `ident` (`namespace.table`) for a
-    /// scan.
-    async fn bind_current(
-        &self,
-        ident: &str,
-        options: &BindOptions,
-    ) -> Result<LakeSpaceIcebergTableProvider> {
-        let Some((namespace, name)) = ident.split_once('.') else {
-            return self.bind(ident, options).await;
-        };
-        let loaded = self.load(namespace, name).await?.ok_or_else(|| {
-            lakespace(LakeSpaceError::new(
-                ErrorCode::ObjectNotFound,
-                format!("table {}.{ident} no longer exists", self.database),
-            ))
-        })?;
-        if legacy::contains(
-            loaded.metadata().properties(),
-            lakespace_iceberg_write::producer::DYNAMIC_OBJECT,
-        ) {
-            return Err(lakespace(crate::dynamic_refresh::unverifiable()));
-        }
-        let location = loaded
-            .metadata_location()
-            .ok_or_else(|| lakespace(unavailable("give the table's metadata")))?
-            .to_owned();
-        self.bind_settled(namespace, name, location, options).await
-    }
-
     async fn bind_at(
         &self,
         ident: &str,
@@ -593,21 +570,6 @@ impl IcebergSource {
     ) -> Result<LakeSpaceIcebergTableProvider> {
         LakeSpaceIcebergTableProvider::bind(&self.profiles, &self.profile, ident, location, options)
             .await
-    }
-
-    async fn bind(
-        &self,
-        ident: &str,
-        options: &BindOptions,
-    ) -> Result<LakeSpaceIcebergTableProvider> {
-        LakeSpaceIcebergTableProvider::bind_from_catalog(
-            self.catalog.as_ref(),
-            &self.profiles,
-            &self.profile,
-            ident,
-            options,
-        )
-        .await
     }
 }
 
@@ -682,8 +644,9 @@ impl SchemaProvider for IcebergSchema {
     }
 }
 
-/// One Iceberg table as a statement found it; each scan binds its current
-/// snapshot.
+/// One Iceberg table as a statement found it. Its scans read the snapshot
+/// bound when the statement opened it, as pinned reads and dynamic refreshes
+/// do, without loading the table from the catalog again.
 pub struct IcebergTable {
     pub(crate) lineage: Option<crate::lineage::Endpoint>,
     source: Arc<IcebergSource>,
@@ -748,21 +711,11 @@ impl TableProvider for IcebergTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let options = BindOptions {
-            target_partitions: state.config().target_partitions() as u32,
-            ..BindOptions::default()
-        };
-        let current = self.source.bind_current(&self.ident, &options).await?;
-        if current.schema() != self.schema {
-            return Err(lakespace(
-                LakeSpaceError::new(
-                    ErrorCode::CatalogConflict,
-                    format!("table {} changed while the query was planned", self.full),
-                )
-                .with_hint("run the query again"),
-            ));
-        }
-        current.scan(state, projection, filters, limit).await
+        let mut binding = self.probe.binding().clone();
+        binding.target_partitions = (state.config().target_partitions() as u32).max(1);
+        LakeSpaceIcebergTableProvider::from_binding(binding, self.probe.schema())
+            .scan(state, projection, filters, limit)
+            .await
     }
 
     fn supports_filters_pushdown(

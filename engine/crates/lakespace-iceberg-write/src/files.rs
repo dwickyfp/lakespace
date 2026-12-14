@@ -97,9 +97,13 @@ impl WriteOptions {
         Self::from_properties(metadata.properties())
     }
 
+    /// Page-level statistics: every column chunk gets a column index and an
+    /// offset index, which readers use to skip pages (row selection).
     fn parquet(&self) -> WriterProperties {
         WriterProperties::builder()
             .set_compression(self.compression)
+            .set_statistics_enabled(parquet::file::properties::EnabledStatistics::Page)
+            .set_offset_index_disabled(false)
             .build()
     }
 }
@@ -782,6 +786,54 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<_, _>>()
             .unwrap()
+    }
+
+    /// Every column chunk of a written data file has a column index and an
+    /// offset index, so a reader with a predicate can select pages.
+    #[tokio::test]
+    async fn written_files_carry_page_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let io = FileIOBuilder::new(Arc::new(LocalFsStorageFactory)).build();
+        let (schema, spec) = table();
+        let mut w = TableWriter::new(
+            &io,
+            schema.clone(),
+            spec,
+            root,
+            "t",
+            &WriteOptions::default(),
+        )
+        .unwrap();
+        w.write(&rows(&schema, 0, 3000)).await.unwrap();
+        let files = w.close().await.unwrap();
+        assert!(!files.is_empty());
+        for f in &files {
+            let file = std::fs::File::open(f.file_path()).unwrap();
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+            let chunks: Vec<_> = builder
+                .metadata()
+                .row_groups()
+                .iter()
+                .flat_map(|g| g.columns())
+                .collect();
+            assert!(!chunks.is_empty());
+            for c in chunks {
+                let (column, offset) = (c.column_index_range(), c.offset_index_range());
+                assert!(
+                    column.is_some_and(|r| !r.is_empty()),
+                    "{}: {} has no column index",
+                    f.file_path(),
+                    c.column_path()
+                );
+                assert!(
+                    offset.is_some_and(|r| !r.is_empty()),
+                    "{}: {} has no offset index",
+                    f.file_path(),
+                    c.column_path()
+                );
+            }
+        }
     }
 
     #[tokio::test]

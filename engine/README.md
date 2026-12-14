@@ -129,8 +129,12 @@ in one JSON file, kept outside Git with the deployment's other files:
   `lakespace_gateway_pool_rejected_total{pool,reason}` (`queue_full`,
   `queue_timeout`), `lakespace_gateway_pool_timeouts_total{pool}`,
   `lakespace_gateway_pool_memory_bytes{pool}` and
-  `lakespace_gateway_pool_spill_bytes{pool}`. Labels are roles, error codes,
-  methods, outcomes and pools only. The endpoint has no authentication, so only a loopback
+  `lakespace_gateway_pool_spill_bytes{pool}`, and the scan reads this process
+  made, `lakespace_gateway_scan_io_total{kind}` (`catalog_loads`,
+  `metadata_reads`, `manifest_list_reads`, `manifest_reads`,
+  `parquet_opens`, `footer_reads`, `footer_bytes`, `parquet_reads`,
+  `parquet_bytes`, `puffin_reads`). Labels are roles, error codes,
+  methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback
   address is accepted; scrape it through the host. Without the setting, no
   metrics endpoint listens.
 - `users` are the principals: `kind` is `user` (default) or `service`,

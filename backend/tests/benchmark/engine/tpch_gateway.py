@@ -259,6 +259,27 @@ def result_cache_hits(metrics: str) -> int:
     raise RuntimeError("the gateway reports no result cache counter")
 
 
+def scan_io(metrics: str) -> dict[str, int]:
+    """The gateway's scan reads so far, by kind (catalog loads, metadata files,
+    manifests, Parquet opens, footer probes and bytes), from its metrics."""
+    reads: dict[str, int] = {}
+    with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith('lakespace_gateway_scan_io_total{kind="'):
+                kind = line.split('"')[1]
+                reads[kind] = int(float(line.split()[-1]))
+    return reads
+
+
+def io_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    return {kind: after[kind] - before.get(kind, 0) for kind in after}
+
+
+#: Read counts the report shows per statement, in this order.
+IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifest_reads",
+              "parquet_opens", "footer_bytes", "parquet_bytes")
+
+
 #: StarRocks sessions read every block from the object store, as LakeSpace
 #: does: no query cache and no local data cache for external tables.
 STARROCKS_SESSION = {"enable_query_cache": "false", "enable_scan_datacache": "false",
@@ -557,11 +578,14 @@ ORDER_RANK = {"exact": 0, "ties_reordered": 1, "limit_boundary_tie": 2, "unorder
 
 def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int,
-              raw: Any, scans: Callable[[], int] | None = None) -> dict[str, Any]:
+              raw: Any, scans: Callable[[], int] | None = None,
+              io: Callable[[], dict[str, int]] | None = None) -> dict[str, Any]:
     """Every query through ``run``, one cold attempt then ``warm`` warm ones.
     An error or a mismatch stops that query's attempts; every attempt is a
     raw record. With ``scans``, each query records how many scan partitions
-    the Ballista executors ran for it."""
+    the Ballista executors ran for it. With ``io``, each attempt records the
+    reads it made (one statement runs at a time), and the query keeps its
+    cold attempt's and last warm attempt's."""
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
         timings: list[float] = []
@@ -570,6 +594,7 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
         for attempt in range(1 + warm):
             record = {"track": name, "source": source, "query": f"Q{number}", "attempt": attempt,
                       "cache": "COLD_BEST_EFFORT" if attempt == 0 else "WARM"}
+            io_before = io() if io else None
             started = time.perf_counter()
             try:
                 rows = run(sql)
@@ -580,6 +605,10 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 break
             elapsed = (time.perf_counter() - started) * 1000
             timings.append(elapsed)
+            if io and io_before is not None:
+                reads = io_delta(io_before, io())
+                record["io"] = reads
+                entry["io_cold" if attempt == 0 else "io_warm"] = reads
             verdict = compare(rows, answers[number - 1], CONTRACTS[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
@@ -664,7 +693,17 @@ def summarize(track: dict[str, Any], query_count: int) -> dict[str, Any]:
         "cold_total_s": round(sum(e["cold_ms"] for e in timed) / 1000, 2),
         "warm_p50_total_s": round(sum(warm) / 1000, 2),
         "warm_p50_geomean_ms": geomean(warm),
-    }
+    } | {f"{key}_total": io_total([e[key] for e in timed if key in e])
+         for key in ("io_cold", "io_warm") if any(key in e for e in timed)}
+
+
+def io_total(reads: list[dict[str, int]]) -> dict[str, int]:
+    """Every query's reads of one kind of attempt, added up."""
+    total: dict[str, int] = {}
+    for entry in reads:
+        for kind, n in entry.items():
+            total[kind] = total.get(kind, 0) + n
+    return total
 
 
 def geomean(values: list[float], digits: int = 1) -> float | None:
@@ -884,7 +923,8 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
                 tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
-                                              engine_queries, answers, positions, args.warm, raw)
+                                              engine_queries, answers, positions, args.warm, raw,
+                                              io=lambda: scan_io(config["metrics_listen"]))
             tracks["parquet"] = run_track(on_schema(session, files), "parquet", files,
                                           engine_queries, answers, positions, args.warm, raw)
             cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
@@ -1093,6 +1133,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                          f"{entry.get('cold_ms', '—')} | {entry.get('warm_p50_ms', '—')} | "
                          f"{entry.get('warm_p95_ms', '—')} |"
                          + (f" {entry.get('cluster_scans', '—')} |" if cluster else ""))
+        if any("io_cold" in e for e in track["queries"].values()):
+            lines += io_lines(track)
         if cluster:
             gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
@@ -1102,6 +1144,28 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         if name not in summary["tracks"]:
             lines += ["", f"## {name} track", "", "Not run."]
     return "\n".join(lines) + "\n"
+
+
+def io_lines(track: dict[str, Any]) -> list[str]:
+    """Reads per statement on the gateway: the cold attempt, then the last
+    warm one, each as catalog loads / metadata files / manifest lists /
+    manifests / Parquet opens / footer KiB / Parquet MiB."""
+    def cells(reads: dict[str, int] | None) -> str:
+        if not reads:
+            return "—"
+        counts = [str(reads.get(k, 0)) for k in IO_COLUMNS[:-2]]
+        sizes = [str(round(reads.get("footer_bytes", 0) / 1024, 1)),
+                 str(round(reads.get("parquet_bytes", 0) / 1048576, 1))]
+        return " / ".join(counts + sizes)
+    lines = ["", "Reads per statement (catalog loads / metadata files / manifest lists / "
+             "manifests / Parquet opens / footer KiB / Parquet MiB):", "",
+             "| Query | Cold | Warm |", "|---|---|---|"]
+    for query, entry in track["queries"].items():
+        lines.append(f"| {query} | {cells(entry.get('io_cold'))} | "
+                     f"{cells(entry.get('io_warm'))} |")
+    lines.append(f"| Total | {cells(track.get('io_cold_total'))} | "
+                 f"{cells(track.get('io_warm_total'))} |")
+    return lines
 
 
 def comparison_lines(comparison: dict[str, Any]) -> list[str]:
