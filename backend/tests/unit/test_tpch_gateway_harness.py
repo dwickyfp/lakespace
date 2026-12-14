@@ -334,7 +334,9 @@ def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     assert code == 0 and summary["status"] == "pass"
     assert summary["tracks"]["iceberg"]["totals"] == "complete"
     raw = (tmp_path / "out" / "raw_results.jsonl").read_text().splitlines()
-    assert len(raw) == 2 * 22 * 6
+    # iceberg and parquet, then iceberg again with the data block cache on.
+    assert len(raw) == 3 * 22 * 6
+    assert summary["tracks"]["iceberg_data_cache"]["totals"] == "complete"
     # The gateway's reads per statement: cold and last warm attempt per query.
     iceberg = summary["tracks"]["iceberg"]
     assert iceberg["queries"]["Q1"]["io_cold"] == {"catalog_loads": 1, "manifest_reads": 1,
@@ -343,8 +345,8 @@ def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     assert "io_cold" not in summary["tracks"]["parquet"]["queries"]["Q1"]
     report = (tmp_path / "out" / "report.md").read_text()
     assert "Reads per statement" in report
-    assert ("| Q1 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 2.0 / 0.0 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 2.0 / 0.0 |"
-            in report)
+    assert ("| Q1 | 1 / 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 / 2.0 / 0.0 "
+            "| 1 / 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 / 2.0 / 0.0 |") in report
 
 
 @pytest.mark.parametrize(("faults", "failure"), [
@@ -373,16 +375,20 @@ def test_main_runs_ballista_and_starrocks_after_the_gateway(tmp_path, monkeypatc
     code, summary = run_main(tmp_path, monkeypatch, {}, extra=(
         "--ballista", "2", "--starrocks-image", "starrocks/allin1-ubuntu@sha256:0"))
     assert code == 0, summary["failures"]
-    assert set(summary["tracks"]) == {"iceberg", "parquet", "iceberg_ballista",
-                                      "starrocks_iceberg", "starrocks_native"}
+    assert set(summary["tracks"]) == {"iceberg", "parquet", "iceberg_data_cache",
+                                      "iceberg_ballista", "starrocks_iceberg",
+                                      "starrocks_native"}
     ballista = summary["tracks"]["iceberg_ballista"]["queries"]
     assert all(q["cluster_scans"] == 0 for q in ballista.values())
     # StarRocks' wrong Q2 is reported and left out of the comparison.
     assert summary["tracks"]["starrocks_iceberg"]["mismatches"] == 1
-    labels = {c["other"]: c["compared"] for c in summary["comparisons"]}
-    assert labels == {"starrocks_iceberg": 21, "starrocks_native": 21, "iceberg": 22}
+    labels = sorted((c["lakespace"], c["other"], c["compared"]) for c in summary["comparisons"])
+    assert labels == sorted([
+        ("iceberg", "starrocks_iceberg", 21), ("iceberg", "starrocks_native", 21),
+        ("iceberg_ballista", "starrocks_iceberg", 21), ("iceberg_ballista", "iceberg", 22),
+        ("iceberg_data_cache", "iceberg", 22)])
     assert summary["baseline_load"]["native"]["lineitem"]["rows"] == 10
-    assert summary["result_cache_hits"] == {"gateway": 0, "ballista": 0}
+    assert summary["result_cache_hits"] == {"gateway": 0, "data_cache": 0, "ballista": 0}
     report = (tmp_path / "out" / "report.md").read_text()
     assert "LakeSpace (gateway) vs StarRocks on the same Iceberg tables" in report
     assert "PASSED" in report

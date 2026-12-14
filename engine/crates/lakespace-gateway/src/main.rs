@@ -59,6 +59,9 @@ async fn run() -> Result<(), String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|_| "the configuration file cannot be read".to_owned())?;
     let config = GatewayConfig::parse(&text)?;
+    if let Some(bytes) = config.data_cache_bytes {
+        lakespace_iceberg::io_cache::configure_data_cache(bytes)?;
+    }
     // DR-007: no engine database with migrations this build does not know.
     for db in config.coordinator.iter().map(|c| c.db.as_str()).chain(
         config

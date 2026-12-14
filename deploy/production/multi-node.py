@@ -121,7 +121,8 @@ def build(text: str) -> str:
 
     anchor = "      LAKESPACE_ENGINE_DB_HOST: lakespace-catalog-db\n"
     if out.count(anchor) != 1:
-        raise SystemExit("compose.yaml: lakespace-engine-bootstrap's LAKESPACE_ENGINE_DB_HOST not found once")
+        raise SystemExit(
+            "compose.yaml: lakespace-engine-bootstrap's LAKESPACE_ENGINE_DB_HOST not found once")
     out = out.replace(anchor, anchor + SCHEDULER_ENV)
 
     marker = "  # ── notebook runtimes (OpenSandbox) "

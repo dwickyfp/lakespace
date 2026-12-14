@@ -123,9 +123,9 @@ to the same executor (inferred: current assignment not checked).
 ## 5. Plan
 
 1. Shared key and authorization (store, path, size; covers) for the metadata
-   disk tier.
-2. Memory block cache with metrics and a switch; TPC-H on and off; a larger,
-   configurable decoded-footer budget.
+   disk tier (built).
+2. Memory block cache with metrics and a switch; TPC-H on and off (built, see
+   BASELINE; the TPC-H result and the decoded-footer budget are open).
 3. Disk tier for blocks, off by default, with age limit and `remove` hooks.
 4. Exact metadata aggregates with differential tests.
 5. Later: executor affinity by file path; refill of OPTIMIZE output.

@@ -152,10 +152,11 @@ pub(crate) fn parquet_metadata_put(key: ParquetMetadataKey, metadata: Arc<Parque
     parquet_metadata().insert(key, metadata);
 }
 
-/// What a storage may read from the disk tier: files under the location
-/// its credential covers, on one store.
+/// What a storage may read from the cache tiers keyed without credentials
+/// (metadata on disk, data blocks): files under the location its credential
+/// covers, on one store.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiskScope {
+pub(crate) struct Covers {
     covers: String,
     /// The store's identity, not secret: its endpoint and region. Two
     /// stores can hold the same `s3://bucket/path`.
@@ -164,22 +165,22 @@ pub(crate) struct DiskScope {
 
 /// The disk scope of a storage built from `config`, if it covers a location
 /// on an object store.
-pub(crate) fn disk_scope(config: &StorageConfig) -> Option<DiskScope> {
+pub(crate) fn covers(config: &StorageConfig) -> Option<Covers> {
     let covers = config.props().get(COVERS_PROP)?;
     if !covers.contains("://") || covers.starts_with("file:") {
         return None;
     }
     let prop = |k: &str| config.props().get(k).map(String::as_str).unwrap_or("");
-    Some(DiskScope {
+    Some(Covers {
         covers: covers.trim_end_matches('/').to_string(),
         store: format!("{} {}", prop("s3.endpoint"), prop("s3.region")),
     })
 }
 
-impl DiskScope {
+impl Covers {
     /// The disk key of `path`, or `None` when the file is not under what this
     /// scope covers: such a file is never served from or written to disk.
-    fn key(&self, path: &str) -> Option<String> {
+    pub(crate) fn key(&self, path: &str) -> Option<String> {
         let rest = path.strip_prefix(&self.covers)?;
         let plain = rest
             .split('/')
@@ -269,18 +270,180 @@ async fn disk() -> Option<&'static Disk> {
 }
 
 /// A metadata file from the disk tier, if `scope` may read it.
-pub(crate) async fn disk_get(scope: &DiskScope, path: &str) -> Option<Bytes> {
+pub(crate) async fn disk_get(scope: &Covers, path: &str) -> Option<Bytes> {
     let key = scope.key(path)?;
     let entry = disk().await?.get(&key).await.ok()??;
     Some(entry.value().clone())
 }
 
-pub(crate) async fn disk_put(scope: &DiskScope, path: &str, bytes: Bytes) {
+pub(crate) async fn disk_put(scope: &Covers, path: &str, bytes: Bytes) {
     if let Some(key) = scope.key(path)
         && let Some(disk) = disk().await
     {
         disk.insert(key, bytes);
     }
+}
+
+/// Bytes of one cached data block: blocks are aligned to the file, so any
+/// range maps to whole blocks whichever query asked for it.
+pub const DATA_BLOCK_BYTES: u64 = 1024 * 1024;
+/// Bytes of Parquet data blocks kept in memory by default. The gateway's and
+/// a worker's configuration can change it (`data_cache_bytes`; 0 turns the
+/// cache off) before the first scan.
+pub const DATA_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+
+static DATA_CACHE_LIMIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DATA_CACHE_BYTES);
+
+/// Data block key: the store and path ([`Covers::key`]), the file's size as
+/// its manifest records it, and the block number.
+pub(crate) type BlockKey = (Arc<str>, u64, u64);
+
+static DATA: OnceLock<Option<Cache<BlockKey, Bytes>>> = OnceLock::new();
+
+/// Sets the data block cache's size in bytes; 0 turns it off. Refused once
+/// the cache is in use with another size.
+pub fn configure_data_cache(bytes: u64) -> Result<(), String> {
+    DATA_CACHE_LIMIT.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    match DATA.get() {
+        Some(made)
+            if made
+                .as_ref()
+                .map_or(0, |c| c.policy().max_capacity().unwrap_or(0))
+                != bytes =>
+        {
+            Err("the data cache is already in use with another size".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn data() -> Option<&'static Cache<BlockKey, Bytes>> {
+    DATA.get_or_init(|| {
+        let limit = DATA_CACHE_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        (limit > 0).then(|| {
+            Cache::builder()
+                .name("lakespace-parquet-data")
+                .max_capacity(limit)
+                .weigher(|k: &BlockKey, v: &Bytes| {
+                    u32::try_from(k.0.len() + v.len()).unwrap_or(u32::MAX)
+                })
+                .build()
+        })
+    })
+    .as_ref()
+}
+
+/// Data file sizes as manifests record them, by path. A scan notes the size
+/// of each file it reads; the block cache serves only files it knows, so a
+/// path reused with another size misses, and reads no scan planned (writers,
+/// maintenance) never fill it.
+fn sizes() -> &'static Cache<String, u64> {
+    static SIZES: OnceLock<Cache<String, u64>> = OnceLock::new();
+    SIZES.get_or_init(|| Cache::builder().max_capacity(1_000_000).build())
+}
+
+/// Notes the manifest size of a data file a scan is about to read.
+pub fn note_data_file(path: &str, size: u64) {
+    if size > 0 && data().is_some() {
+        sizes().insert(path.to_string(), size);
+    }
+}
+
+/// The block cache's key prefix and the file's size for `path`, when the
+/// cache is on, a scan noted the file, and `covers` allows it.
+pub(crate) fn data_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> {
+    data()?;
+    let size = sizes().get(path)?;
+    Some((Arc::from(covers.key(path)?), size))
+}
+
+/// What one ranged read took from the block cache.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BlockRead {
+    pub hits: u64,
+    pub misses: u64,
+    /// Bytes fetched from the store, whole blocks.
+    pub fetched: u64,
+}
+
+/// Reads `range` of a file of `size` bytes through the block cache: cached
+/// blocks come from memory, each run of missing blocks is one `fetch` of
+/// whole blocks, which are then kept. `None` when the range is not within the
+/// file's recorded size; the caller then reads the store directly.
+pub(crate) async fn read_blocks<F, Fut>(
+    key: &Arc<str>,
+    size: u64,
+    range: std::ops::Range<u64>,
+    fetch: F,
+) -> Option<iceberg::Result<(Bytes, BlockRead)>>
+where
+    F: Fn(std::ops::Range<u64>) -> Fut,
+    Fut: std::future::Future<Output = iceberg::Result<Bytes>>,
+{
+    let cache = data()?;
+    if range.start >= range.end || range.end > size {
+        return None;
+    }
+    let b = DATA_BLOCK_BYTES;
+    let (first, last) = (range.start / b, (range.end - 1) / b);
+    let mut blocks: Vec<Option<Bytes>> = (first..=last)
+        .map(|n| cache.get(&(key.clone(), size, n)))
+        .collect();
+    let mut stats = BlockRead {
+        hits: blocks.iter().filter(|x| x.is_some()).count() as u64,
+        ..BlockRead::default()
+    };
+    let mut i = 0;
+    while i < blocks.len() {
+        if blocks[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < blocks.len() && blocks[j + 1].is_none() {
+            j += 1;
+        }
+        let (from, to) = (
+            (first + i as u64) * b,
+            ((first + j as u64 + 1) * b).min(size),
+        );
+        let bytes = match fetch(from..to).await {
+            Ok(bytes) => bytes,
+            Err(e) => return Some(Err(e)),
+        };
+        if bytes.len() as u64 != to - from {
+            return Some(Err(iceberg::Error::new(
+                iceberg::ErrorKind::Unexpected,
+                "a data file is shorter than its manifest records",
+            )));
+        }
+        stats.misses += (j - i + 1) as u64;
+        stats.fetched += to - from;
+        for (k, slot) in blocks[i..=j].iter_mut().enumerate() {
+            let start = k as u64 * b;
+            let end = (start + b).min(to - from);
+            let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
+            cache.insert(
+                (key.clone(), size, first + i as u64 + k as u64),
+                block.clone(),
+            );
+            *slot = Some(block);
+        }
+        i = j + 1;
+    }
+    let base = first * b;
+    let (start, end) = ((range.start - base) as usize, (range.end - base) as usize);
+    let out = if blocks.len() == 1 {
+        blocks[0].take().unwrap_or_default().slice(start..end)
+    } else {
+        let mut all = Vec::with_capacity(blocks.len() * b as usize);
+        for block in blocks.iter().flatten() {
+            all.extend_from_slice(block);
+        }
+        Bytes::from(all).slice(start..end)
+    };
+    Some(Ok((out, stats)))
 }
 
 #[cfg(test)]
@@ -325,9 +488,9 @@ mod tests {
     #[test]
     fn the_disk_tier_serves_only_files_under_the_credentials_table() {
         // Covering nothing, or a local directory: memory only.
-        assert!(disk_scope(&StorageConfig::new().with_prop("s3.session-token", "t")).is_none());
-        assert!(disk_scope(&StorageConfig::new().with_prop(COVERS_PROP, "file:///lake")).is_none());
-        let orders = disk_scope(&table("s3://lake/wh/sales/orders/")).unwrap();
+        assert!(covers(&StorageConfig::new().with_prop("s3.session-token", "t")).is_none());
+        assert!(covers(&StorageConfig::new().with_prop(COVERS_PROP, "file:///lake")).is_none());
+        let orders = covers(&table("s3://lake/wh/sales/orders/")).unwrap();
         let file = "s3://lake/wh/sales/orders/metadata/snap-1.avro";
         assert_eq!(
             orders.key(file).unwrap(),
@@ -346,15 +509,121 @@ mod tests {
         }
         // The key holds no credential: a refreshed token keeps the entry.
         let refreshed =
-            disk_scope(&table("s3://lake/wh/sales/orders").with_prop("s3.session-token", "u"))
-                .unwrap();
+            covers(&table("s3://lake/wh/sales/orders").with_prop("s3.session-token", "u")).unwrap();
         assert_eq!(refreshed.key(file), orders.key(file));
         // Another store holding the same bucket name keeps its own entries.
-        let other_store = disk_scope(
+        let other_store = covers(
             &table("s3://lake/wh/sales/orders").with_prop("s3.endpoint", "http://other:9000"),
         )
         .unwrap();
         assert_ne!(other_store.key(file), orders.key(file));
+    }
+
+    #[tokio::test]
+    async fn ranges_are_served_from_whole_blocks_and_fetch_only_missing_runs() {
+        use std::sync::Mutex;
+        let size = 3 * DATA_BLOCK_BYTES + 10;
+        let file: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let fetched: Mutex<Vec<std::ops::Range<u64>>> = Mutex::new(Vec::new());
+        let fetch = |r: std::ops::Range<u64>| {
+            fetched.lock().unwrap().push(r.clone());
+            let bytes = Bytes::copy_from_slice(&file[r.start as usize..r.end as usize]);
+            async move { Ok(bytes) }
+        };
+        let key: Arc<str> = Arc::from("store\ns3://lake/t/data/blocks-test.parquet");
+        let want = |r: std::ops::Range<u64>| &file[r.start as usize..r.end as usize];
+        let b = DATA_BLOCK_BYTES;
+
+        // Inside block 1: one whole block fetched.
+        let r = b + 5..b + 100;
+        let (bytes, st) = read_blocks(&key, size, r.clone(), fetch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes[..], want(r));
+        assert_eq!(
+            st,
+            BlockRead {
+                hits: 0,
+                misses: 1,
+                fetched: b
+            }
+        );
+        // Across blocks 0..=3: block 1 is kept; 0 and 2..=3 are two runs,
+        // the last one cut at the file's end.
+        let r = 10..size;
+        let (bytes, st) = read_blocks(&key, size, r.clone(), fetch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes[..], want(r));
+        assert_eq!(
+            st,
+            BlockRead {
+                hits: 1,
+                misses: 3,
+                fetched: 3 * b + 10 - b
+            }
+        );
+        assert_eq!(
+            fetched.lock().unwrap()[1..].to_vec(),
+            vec![0..b, 2 * b..size]
+        );
+        // Everything again: no fetch.
+        let r = b - 1..2 * b + 1;
+        let (bytes, st) = read_blocks(&key, size, r.clone(), fetch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes[..], want(r));
+        assert_eq!(
+            st,
+            BlockRead {
+                hits: 3,
+                misses: 0,
+                fetched: 0
+            }
+        );
+        assert_eq!(fetched.lock().unwrap().len(), 3);
+        // Past the recorded size, or another size: not served from these blocks.
+        assert!(
+            read_blocks(&key, size, size - 1..size + 1, fetch)
+                .await
+                .is_none()
+        );
+        let (_, st) = read_blocks(&key, size + 1, 0..10, fetch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(st.misses, 1);
+        // A store that returns fewer bytes than the manifest says fails the read.
+        let short = |_r: std::ops::Range<u64>| async { Ok(Bytes::from_static(b"x")) };
+        let other: Arc<str> = Arc::from("store\ns3://lake/t/data/short.parquet");
+        assert!(
+            read_blocks(&other, size, 0..10, short)
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_data_cache_serves_only_noted_files_its_storage_covers() {
+        let covers = covers(&table("s3://lake/wh/sales/orders")).unwrap();
+        let file = "s3://lake/wh/sales/orders/data/a.parquet";
+        assert!(data_file(&covers, file).is_none(), "not noted by a scan");
+        note_data_file(file, 42);
+        let (key, size) = data_file(&covers, file).unwrap();
+        assert_eq!(
+            (&*key, size),
+            (
+                "http://store:9000 us-east-1\ns3://lake/wh/sales/orders/data/a.parquet",
+                42
+            )
+        );
+        let other = "s3://lake/wh/sales/customers/data/a.parquet";
+        note_data_file(other, 42);
+        assert!(data_file(&covers, other).is_none(), "another table");
     }
 
     #[tokio::test]

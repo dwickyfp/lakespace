@@ -445,7 +445,7 @@ The `Production Compose` job runs on every change under `deploy/`:
   - No credential is written in the environment, and every secret a service
     loads is mounted in it.
   - Only OpenSandbox gets the Docker socket.
-  - The gateway's limits are whole numbers, its query memory and spill fit
+  - The gateway's limits are whole numbers, its query memory, spill and data block cache fit
     its `mem_limit` and `/tmp`, and its drain ends within its stop grace
     period.
   - The frontend serves only the built app. It joins only the `front`

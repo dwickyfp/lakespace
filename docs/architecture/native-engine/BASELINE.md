@@ -184,8 +184,8 @@ Every storage profile's `FileIO` reads through one process cache
   this fixed).
 - **Parquet footers**: the first range read of each opened data file (its
   footer probe), keyed by file and range, up to 128 MiB, separate from the
-  metadata cache. Data pages are never cached: no whole-file cache for
-  Parquet.
+  metadata cache. Data pages were not cached in this phase; the block cache
+  below came later. No whole-file cache for Parquet.
 
 Hits are counted as `metadata_cache_hits` and `footer_cache_hits`.
 
@@ -234,6 +234,42 @@ restarts. Built (`io_cache`, foyer 0.22.6, `RUSTSEC-2024-0436` ignored in
   from disk is not covered by a stack test; the TPC-H run starts a fresh
   runner, so its cold pass is unchanged, unless the harness restarts the
   gateway between tracks.
+
+#### Data block cache in memory (data cache plan, step 2)
+
+Built (`io_cache::read_blocks`, read through `CountedRead` in `io_stats.rs`;
+design: [DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)):
+
+- Parquet data ranges are read in aligned 1 MiB blocks, kept in memory, up
+  to 512 MiB by default (`data_cache_bytes` in the gateway's and a worker's
+  configuration; 0 turns it off). Missing blocks next to each other are
+  fetched in one request. Footer probes keep their own cache.
+- Key: store endpoint and region, path, the file's size from its manifest,
+  and the block number. No credential is in the key; the same covers check
+  as the metadata disk tier decides which storage may be served a block.
+- Only files a scan noted with their manifest size are served or filled.
+  Reads the writers make themselves (OPTIMIZE and DML file rewrites,
+  position deletes) and delete files read the store directly. A scan that
+  feeds a write (a CTAS source, the scan of an UPDATE or DELETE) still
+  fills the cache: the design's "no fill for writes" is only partly met. A
+  path read again with another size misses.
+- A store that returns fewer bytes than the manifest records fails the
+  read.
+- Counters: `data_cache_hits` and `data_cache_misses`
+  (`lakespace_gateway_scan_io_total`), in blocks.
+- The memory sits outside DataFusion's pool. In Compose the bootstrap
+  passes `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`, and `check-compose.py`
+  requires pool memory, spill, the data cache and 1 GiB to fit the
+  gateway's `mem_limit`. Executors keep the 512 MiB default; their 4 GiB
+  limit holds it.
+- The TPC-H harness turns it off for every track except
+  `iceberg_data_cache`, the Iceberg track again through a second gateway
+  with 512 MiB, so the other tracks compare with earlier runs. Result: not
+  measured yet (the next CI run).
+- Tested in unit tests: block assembly over runs, a single block, the file's
+  end, another size, a short store read, and the covers and noted-file
+  rules. Not yet tested: a stack test reading through the cache, and
+  memory under concurrent load.
 
 Result, CI run 49197152840 (commit 4137d91df), 22 of 22 match. Every
 footer probe of a warm pass now comes from the cache (1 711 hits, no

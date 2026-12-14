@@ -50,13 +50,17 @@ pub enum Counter {
     MetadataDiskHits,
     /// Parquet footer probes served from the footer cache.
     FooterCacheHits,
+    /// Parquet data blocks served from the data block cache, and blocks it
+    /// fetched from the store.
+    DataCacheHits,
+    DataCacheMisses,
     /// Delete-free ranges read with DataFusion's Parquet reader
     /// ([`crate::parquet_read`]); every other range goes through iceberg-rust's.
     PlainRanges,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 14] = [
+    pub const ALL: [Counter; 16] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -70,6 +74,8 @@ impl Counter {
         Counter::MetadataCacheHits,
         Counter::MetadataDiskHits,
         Counter::FooterCacheHits,
+        Counter::DataCacheHits,
+        Counter::DataCacheMisses,
         Counter::PlainRanges,
     ];
 
@@ -89,6 +95,8 @@ impl Counter {
             Counter::MetadataCacheHits => "metadata_cache_hits",
             Counter::MetadataDiskHits => "metadata_disk_cache_hits",
             Counter::FooterCacheHits => "footer_cache_hits",
+            Counter::DataCacheHits => "data_cache_hits",
+            Counter::DataCacheMisses => "data_cache_misses",
             Counter::PlainRanges => "plain_ranges",
         }
     }
@@ -178,7 +186,7 @@ impl StorageFactory for CountedFactory {
     fn build(&self, config: &StorageConfig) -> iceberg::Result<Arc<dyn Storage>> {
         let inner = self.inner.build(config)?;
         let scope = crate::io_cache::scope(config);
-        let disk = crate::io_cache::disk_scope(config);
+        let disk = crate::io_cache::covers(config);
         Ok(Arc::new_cyclic(|me| CountedStorage {
             inner,
             scope,
@@ -194,8 +202,9 @@ struct CountedStorage {
     inner: Arc<dyn Storage>,
     /// The credentials this storage reads with; its cache entries are its own.
     scope: crate::io_cache::Scope,
-    /// The table whose files it may read from the metadata disk tier.
-    disk: Option<crate::io_cache::DiskScope>,
+    /// What its credential covers: the files it may read from the cache
+    /// tiers keyed without credentials (metadata on disk, data blocks).
+    disk: Option<crate::io_cache::Covers>,
     /// Itself, for the input files it hands out to read through it.
     me: Weak<CountedStorage>,
 }
@@ -298,11 +307,16 @@ impl Storage for CountedStorage {
             return Ok(inner);
         }
         add(Counter::ParquetOpens, 1);
+        let blocks = self
+            .disk
+            .as_ref()
+            .and_then(|covers| crate::io_cache::data_file(covers, path));
         Ok(Box::new(CountedRead {
             inner,
             scope: self.scope,
             path: path.to_string(),
             first: AtomicBool::new(true),
+            blocks,
         }))
     }
 
@@ -359,6 +373,9 @@ struct CountedRead {
     scope: crate::io_cache::Scope,
     path: String,
     first: AtomicBool,
+    /// The data block cache's key prefix and the file's manifest size, when
+    /// the block cache may serve this file.
+    blocks: Option<(Arc<str>, u64)>,
 }
 
 #[async_trait]
@@ -368,6 +385,21 @@ impl FileRead for CountedRead {
         let key = (self.scope, self.path.clone(), range.start, range.end);
         if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
+            return Ok(bytes);
+        }
+        if !footer
+            && let Some((key, size)) = &self.blocks
+            && let Some(read) =
+                crate::io_cache::read_blocks(key, *size, range.clone(), |r| self.inner.read(r))
+                    .await
+        {
+            let (bytes, blocks) = read?;
+            add(Counter::DataCacheHits, blocks.hits);
+            add(Counter::DataCacheMisses, blocks.misses);
+            if blocks.misses > 0 {
+                add(Counter::ParquetReads, 1);
+                add(Counter::ParquetBytes, blocks.fetched);
+            }
             return Ok(bytes);
         }
         let bytes = self.inner.read(range).await?;

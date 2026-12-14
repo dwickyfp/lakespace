@@ -34,6 +34,7 @@ in one JSON file, kept outside Git with the deployment's other files:
   "listen": "127.0.0.1:32010",
   "tls": {"cert": "/run/lakespace/gateway.crt", "key": "/run/lakespace/gateway.key"},
   "session_ttl_secs": 3600,
+  "data_cache_bytes": 536870912,
   "metrics_listen": "127.0.0.1:9464",
   "tables": [{"name": "lakespace.public.emp", "parquet": "/data/emp"}],
   "databases": [{"name": "lake", "iceberg": {
@@ -118,6 +119,11 @@ in one JSON file, kept outside Git with the deployment's other files:
   (every value `?`; absent when the audit does not show the statement). A
   record never holds a password, a token, an assertion, a statement's text as
   written or a value it reads or writes.
+- `data_cache_bytes` is the memory for 1 MiB Parquet data blocks (default
+  512 MiB; 0 turns the cache off). It sits outside the pools' memory, so the
+  container must hold both. Only blocks of files a scan planned, at the size
+  their manifest records, under the location the reading credential covers,
+  are served.
 - `metrics_listen` serves Prometheus metrics at `GET /metrics` (text format
   0.0.4): `lakespace_gateway_statements_total{role,outcome}`,
   `lakespace_gateway_statement_errors_total{role,code}`, the latency histogram
@@ -134,7 +140,10 @@ in one JSON file, kept outside Git with the deployment's other files:
   `metadata_reads`, `manifest_list_reads`, `manifest_reads`,
   `parquet_opens`, `footer_reads`, `footer_bytes`, `parquet_reads`,
   `parquet_bytes`, `puffin_reads`, `metadata_cache_hits` and
-  `footer_cache_hits` for reads the scan cache answered, and `plain_ranges`
+  `footer_cache_hits` for reads the scan cache answered,
+  `metadata_disk_cache_hits` for metadata read from the disk tier,
+  `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
+  and `plain_ranges`
   for delete-free ranges read with DataFusion's Parquet reader). Labels are roles, error codes,
   methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback
   address is accepted; scrape it through the host. Without the setting, no

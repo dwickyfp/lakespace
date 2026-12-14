@@ -58,6 +58,10 @@ pub struct WorkerConfig {
     /// container's limit).
     #[serde(default)]
     pub memory_pool_bytes: Option<u64>,
+    /// Executor: bytes of Parquet data blocks kept in memory (default
+    /// 512 MiB); 0 turns the data block cache off.
+    #[serde(default)]
+    pub data_cache_bytes: Option<u64>,
     /// Executor: appends one line per scan partition it runs (its id, the
     /// table and files, no data or credentials), for acceptance checks.
     #[serde(default)]
@@ -239,6 +243,9 @@ pub async fn run_scheduler(config: WorkerConfig) -> Result<(), String> {
 pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
     use ballista_executor::executor_process::{ExecutorProcessConfig, start_executor_process};
 
+    if let Some(bytes) = config.data_cache_bytes {
+        lakespace_iceberg::io_cache::configure_data_cache(bytes)?;
+    }
     let scheduler = config
         .scheduler
         .as_deref()

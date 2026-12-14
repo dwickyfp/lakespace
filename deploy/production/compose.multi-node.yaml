@@ -893,6 +893,10 @@ services:
       LAKESPACE_GATEWAY_POOL_MEMORY_BYTES: "3221225472"  # 3 GiB
       LAKESPACE_GATEWAY_POOL_SPILL_BYTES: "3221225472"   # 3 GiB, within the 4 GiB /tmp
       LAKESPACE_GATEWAY_POOL_STATEMENT_TIMEOUT_MS: "0"
+      # Parquet data blocks the gateway keeps in memory, outside the pool:
+      # memory plus spill plus this plus 1 GiB must fit its mem_limit
+      # (check-compose.py). 0 turns the data cache off.
+      LAKESPACE_GATEWAY_DATA_CACHE_BYTES: "536870912"  # 512 MiB
       # Seconds running statements get to finish on stop; below the gateway's
       # stop_grace_period.
       LAKESPACE_GATEWAY_DRAIN_SECS: "45"

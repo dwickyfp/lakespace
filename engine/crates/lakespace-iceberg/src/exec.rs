@@ -228,6 +228,11 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             .partition(|w| self.descriptor.names_stable && w.delete_indexes.is_empty());
         let direct: Vec<ScanWork> = direct.into_iter().cloned().collect();
         let mut tasks = Vec::with_capacity(applied.len());
+        // The data block cache serves a file only at the size its manifest
+        // records (io_cache).
+        for work in part.work.iter() {
+            crate::io_cache::note_data_file(&work.data_file_path, work.file_size_in_bytes);
+        }
         for work in &direct {
             profiles.check_location(&table.storage_profile, &work.data_file_path)?;
         }

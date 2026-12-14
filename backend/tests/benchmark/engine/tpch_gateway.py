@@ -204,7 +204,7 @@ def ballista(values: dict[str, str], database: str, executors: int,
             "bind_host": "127.0.0.1", "external_host": "127.0.0.1", "port": free_port(),
             "grpc_port": free_port(), "scheduler": f"127.0.0.1:{scheduler_port}",
             "executor_id": f"exec-{i}", "vcores": 2, "work_dir": str(shuffle),
-            "evidence_file": str(evidence / f"exec-{i}.jsonl"),
+            "evidence_file": str(evidence / f"exec-{i}.jsonl"), "data_cache_bytes": 0,
             "profiles": profile("EXECUTOR")})))
     processes: list[subprocess.Popen] = []
     logs = []
@@ -278,7 +278,7 @@ def io_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
 #: Read counts the report shows per statement, in this order.
 IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifest_reads",
               "metadata_cache_hits", "parquet_opens", "footer_cache_hits", "footer_bytes",
-              "parquet_bytes")
+              "parquet_bytes", "data_cache_hits", "data_cache_misses")
 
 
 #: StarRocks sessions read every block from the object store, as LakeSpace
@@ -409,6 +409,12 @@ CONTRACTS: dict[int, Contract] = {
 
 TRACKS = ("iceberg", "parquet")
 BALLISTA_TRACK = "iceberg_ballista"
+#: The Iceberg track again through a gateway with its Parquet data block
+#: cache on; every other track runs with it off, so they compare with
+#: earlier runs.
+DATA_CACHE_TRACK = "iceberg_data_cache"
+#: The gateway's own default (512 MiB).
+DATA_CACHE_BYTES = 512 * 1024 * 1024
 #: Baselines: they must run, but a query they fail is only left out of the
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
@@ -722,6 +728,7 @@ COMPARISONS = (
     ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
+    ("LakeSpace with the data block cache vs without it", DATA_CACHE_TRACK, "iceberg"),
 )
 
 
@@ -809,6 +816,8 @@ def main() -> int:
         "listen": "127.0.0.1:0",
         "metrics_listen": f"127.0.0.1:{free_port()}",
         "session_ttl_secs": 4 * 3600,
+        # Off for every track but DATA_CACHE_TRACK.
+        "data_cache_bytes": 0,
         "assertion_keys": {KEY.kid: base64.b64encode(
             KEY.private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         ).decode()},
@@ -829,7 +838,7 @@ def main() -> int:
         }],
     }
 
-    required = list(TRACKS) + ([BALLISTA_TRACK] if args.ballista else [])
+    required = list(TRACKS) + [DATA_CACHE_TRACK] + ([BALLISTA_TRACK] if args.ballista else [])
     baselines = list(BASELINE_TRACKS) if args.starrocks_image else []
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
@@ -929,6 +938,9 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             tracks["parquet"] = run_track(on_schema(session, files), "parquet", files,
                                           engine_queries, answers, positions, args.warm, raw)
             cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
+            if loaded_all:
+                run_data_cache(config, out, database, lake, engine_queries, answers, positions,
+                               args, raw, tracks, cache_hits)
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
                              positions, raw, tracks, cache_hits)
@@ -989,6 +1001,32 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
             finally:
                 session.close()
                 client.close()
+
+
+def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
+                   queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
+                   args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
+                   cache_hits: dict[str, int]) -> None:
+    """The Iceberg track again through a second gateway with the Parquet
+    data block cache on: its cold pass fills the cache, warm passes read
+    from it. The first gateway stays idle."""
+    cached = config | {
+        "coordinator": config["coordinator"] | {"name": config["coordinator"]["name"] + "-c"},
+        "metrics_listen": f"127.0.0.1:{free_port()}",
+        "data_cache_bytes": DATA_CACHE_BYTES,
+    }
+    with gateway(cached, out, "gateway-data-cache.log") as address:
+        client = GatewayClient("grpc://" + address, timeout_seconds=1800)
+        session = open_session(client, database)
+        try:
+            hits = result_cache_hits(cached["metrics_listen"])
+            tracks[DATA_CACHE_TRACK] = run_track(
+                on_schema(session, lake), DATA_CACHE_TRACK, lake, queries, answers, positions,
+                args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
+            cache_hits["data_cache"] = result_cache_hits(cached["metrics_listen"]) - hits
+        finally:
+            session.close()
+            client.close()
 
 
 def starrocks_queries(queries: list[str]) -> list[str]:
@@ -1155,17 +1193,19 @@ def io_lines(track: dict[str, Any]) -> list[str]:
     """Reads per statement on the gateway: the cold attempt, then the last
     warm one, each as catalog loads / metadata files / manifest lists /
     manifests / metadata cache hits / Parquet opens / footer cache hits /
-    footer KiB / Parquet MiB."""
+    data cache block hits / data cache block misses / footer KiB / Parquet
+    MiB."""
     def cells(reads: dict[str, int] | None) -> str:
         if not reads:
             return "—"
-        counts = [str(reads.get(k, 0)) for k in IO_COLUMNS[:-2]]
+        counts = [str(reads.get(k, 0)) for k in IO_COLUMNS if not k.endswith("_bytes")]
         sizes = [str(round(reads.get("footer_bytes", 0) / 1024, 1)),
                  str(round(reads.get("parquet_bytes", 0) / 1048576, 1))]
         return " / ".join(counts + sizes)
     lines = ["", "Reads per statement (catalog loads / metadata files / manifest lists / "
              "manifests / metadata cache hits / Parquet opens / footer cache hits / "
-             "footer KiB / Parquet MiB):", "",
+             "data cache block hits / data cache block misses / footer KiB / "
+             "Parquet MiB):", "",
              "| Query | Cold | Warm |", "|---|---|---|"]
     for query, entry in track["queries"].items():
         lines.append(f"| {query} | {cells(entry.get('io_cold'))} | "

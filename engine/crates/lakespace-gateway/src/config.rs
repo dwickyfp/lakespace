@@ -39,6 +39,10 @@ pub struct GatewayConfig {
     /// How long a session lives after sign-in.
     #[serde(default = "default_ttl")]
     pub session_ttl_secs: u64,
+    /// Bytes of Parquet data blocks the gateway keeps in memory (default
+    /// 512 MiB); 0 turns the data block cache off.
+    #[serde(default)]
+    pub data_cache_bytes: Option<u64>,
     /// Parquet tables, by full name.
     #[serde(default)]
     pub tables: Vec<TableConfig>,
