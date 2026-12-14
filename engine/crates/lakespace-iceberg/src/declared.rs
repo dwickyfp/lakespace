@@ -78,35 +78,25 @@ pub fn declared_property(declared: &DeclaredTypes) -> Option<String> {
     serde_json::to_string(&raw).ok()
 }
 
-/// Read schema for a table: narrower SQL column declarations applied, and
-/// top-level string columns read as `Utf8View`, LakeSpace's type for
-/// `VARCHAR` (ADR-002), which filters, joins and groups faster than `Utf8`.
-/// Strings inside nested types keep Iceberg's `Utf8`.
+/// Read schema for a table with narrower SQL column declarations.
 pub fn read_schema(
     schema: &iceberg::spec::Schema,
     properties: &HashMap<String, String>,
 ) -> Result<ArrowSchema> {
     let arrow = iceberg::arrow::schema_to_arrow_schema(schema)?;
     let types = declared_types(properties)?;
+    if types.is_empty() {
+        return Ok(arrow);
+    }
     let fields: Fields = arrow
         .fields()
         .iter()
-        .map(|f| string_view(read_field(f, &types)))
+        .map(|f| read_field(f, &types))
         .collect();
     Ok(ArrowSchema::new_with_metadata(
         fields,
         arrow.metadata().clone(),
     ))
-}
-
-/// A top-level string column as `Utf8View`; any other column unchanged.
-pub fn string_view(field: FieldRef) -> FieldRef {
-    match field.data_type() {
-        DataType::Utf8 | DataType::LargeUtf8 => {
-            Arc::new(field.as_ref().clone().with_data_type(DataType::Utf8View))
-        }
-        _ => field,
-    }
 }
 
 fn read_field(field: &FieldRef, types: &DeclaredTypes) -> FieldRef {
@@ -133,58 +123,4 @@ fn read_field(field: &FieldRef, types: &DeclaredTypes) -> FieldRef {
         _ => return field.clone(),
     };
     Arc::new(field.as_ref().clone().with_data_type(data_type))
-}
-
-#[cfg(test)]
-mod tests {
-    use iceberg::spec::{ListType, NestedField, PrimitiveType, Schema, Type};
-
-    use super::*;
-
-    /// Top-level strings read as `Utf8View`, declared `VARCHAR(n)` too with
-    /// its length kept; strings inside a list keep `Utf8`; other types and
-    /// `SMALLINT` declarations are unchanged.
-    #[test]
-    fn top_level_strings_read_as_views() {
-        let schema = Schema::builder()
-            .with_fields(vec![
-                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
-                NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)).into(),
-                NestedField::optional(3, "code", Type::Primitive(PrimitiveType::String)).into(),
-                NestedField::optional(4, "small", Type::Primitive(PrimitiveType::Int)).into(),
-                NestedField::optional(
-                    5,
-                    "tags",
-                    Type::List(ListType::new(
-                        NestedField::list_element(6, Type::Primitive(PrimitiveType::String), false)
-                            .into(),
-                    )),
-                )
-                .into(),
-            ])
-            .build()
-            .unwrap();
-        let properties = HashMap::from([(
-            DECLARED_TYPES.to_string(),
-            r#"{"3":"VARCHAR(4)","4":"SMALLINT"}"#.to_string(),
-        )]);
-        let read = read_schema(&schema, &properties).unwrap();
-        let ty = |n: &str| read.field_with_name(n).unwrap().data_type().clone();
-        assert_eq!(ty("id"), DataType::Int64);
-        assert_eq!(ty("name"), DataType::Utf8View);
-        assert_eq!(ty("code"), DataType::Utf8View);
-        assert_eq!(
-            read.field_with_name("code")
-                .unwrap()
-                .metadata()
-                .get("lakespace.varchar-length")
-                .map(String::as_str),
-            Some("4")
-        );
-        assert_eq!(ty("small"), DataType::Int16);
-        let DataType::List(item) = ty("tags") else {
-            panic!("tags is a list")
-        };
-        assert_eq!(item.data_type(), &DataType::Utf8);
-    }
 }

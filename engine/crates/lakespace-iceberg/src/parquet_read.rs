@@ -486,18 +486,8 @@ pub fn read(
 ) -> Result<(SendableRecordBatchStream, Arc<dyn ExecutionPlan>)> {
     let schema: Schema = serde_json::from_str(&descriptor.iceberg_schema_json)
         .map_err(|e| DataFusionError::Internal(format!("scan schema: {e}")))?;
-    // Top-level strings decode straight into `Utf8View`, the type the scan
-    // declares for them (`declared::read_schema`).
-    let arrow = iceberg::arrow::schema_to_arrow_schema(&schema).map_err(ice)?;
     let table_schema: SchemaRef =
-        Arc::new(datafusion::arrow::datatypes::Schema::new_with_metadata(
-            arrow
-                .fields()
-                .iter()
-                .map(|f| crate::declared::string_view(f.clone()))
-                .collect::<Vec<_>>(),
-            arrow.metadata().clone(),
-        ));
+        Arc::new(iceberg::arrow::schema_to_arrow_schema(&schema).map_err(ice)?);
     let ids: Vec<i32> = schema.as_struct().fields().iter().map(|f| f.id).collect();
     let projection = descriptor
         .projected_field_ids
