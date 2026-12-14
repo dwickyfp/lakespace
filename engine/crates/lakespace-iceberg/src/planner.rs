@@ -165,6 +165,7 @@ pub fn bind(
         ),
     };
     Ok(TableBinding {
+        data_snapshot_id: data_snapshot(metadata, snapshot_id),
         table_ident: table.identifier().to_string(),
         metadata_location: metadata_location.to_string(),
         snapshot_id,
@@ -177,6 +178,23 @@ pub fn bind(
         row_lineage: options.row_lineage,
         data_files: options.data_files.clone(),
     })
+}
+
+/// The newest snapshot at or before `snapshot_id` whose commit changed rows:
+/// `replace` commits rewrite files and keep every row. A parent that has
+/// expired ends the walk at the oldest snapshot still known.
+pub fn data_snapshot(metadata: &iceberg::spec::TableMetadata, snapshot_id: i64) -> i64 {
+    let mut id = snapshot_id;
+    while let Some(s) = metadata.snapshot_by_id(id) {
+        if s.summary().operation != iceberg::spec::Operation::Replace {
+            break;
+        }
+        match s.parent_snapshot_id() {
+            Some(parent) if metadata.snapshot_by_id(parent).is_some() => id = parent,
+            _ => break,
+        }
+    }
+    id
 }
 
 /// The Arrow schema a binding reads: the table's current schema for a

@@ -332,6 +332,12 @@ fn nsql_sess_002_secondary_roles() {
 fn nsql_sess_004_unknown_session_parameter() {
     rejects("alter session set foo = 1", ErrorCode::InvalidProperty);
     ok("alter session set timezone = 'UTC'");
+    ok("alter session set use_cached_result = false");
+    ok("alter session unset use_cached_result");
+    rejects(
+        "alter session set use_cached_result = 'maybe'",
+        ErrorCode::InvalidProperty,
+    );
 }
 
 /// NSQL-SESS-006 (frontend half): `EXPLAIN ANALYZE` runs queries only.

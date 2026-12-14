@@ -114,6 +114,7 @@ async fn pin_and_expiry_admission_rules() {
 /// Binding of `snapshot_id` as the planner records it.
 fn binding(table: &str, t: &iceberg::table::Table, snapshot_id: i64) -> TableBinding {
     TableBinding {
+        data_snapshot_id: snapshot_id,
         table_ident: table.to_string(),
         metadata_location: t.metadata_location().unwrap_or_default().to_string(),
         snapshot_id,

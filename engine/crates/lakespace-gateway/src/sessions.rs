@@ -348,7 +348,7 @@ impl Sessions {
                 .databases
                 .iter()
                 .map(|d| crate::iceberg_source::profile_name(d)),
-            crate::iceberg_source::pin_for_result,
+            crate::iceberg_source::pin_for_cluster,
         )));
         self
     }
@@ -444,6 +444,10 @@ impl Sessions {
     /// Completed query results reused across statements.
     pub fn result_cache_hits(&self) -> u64 {
         self.result_cache.hits()
+    }
+
+    pub fn result_cache_stats(&self) -> lakespace_sql::plan::result_cache::Stats {
+        self.result_cache.stats()
     }
 
     /// The workload pools sessions run in.

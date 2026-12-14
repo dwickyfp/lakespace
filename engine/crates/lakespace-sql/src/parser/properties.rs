@@ -50,6 +50,7 @@ pub(crate) const SESSION_PARAMETERS: Table = &[
         "BINARY_OUTPUT_FORMAT",
         ValueKind::Enum(&["HEX", "BASE64", "UTF8"]),
     ),
+    ("USE_CACHED_RESULT", ValueKind::Bool),
 ];
 
 pub(crate) const USER_PROPERTIES: Table = &[
@@ -66,6 +67,7 @@ pub(crate) const USER_PROPERTIES: Table = &[
         "BINARY_OUTPUT_FORMAT",
         ValueKind::Enum(&["HEX", "BASE64", "UTF8"]),
     ),
+    ("USE_CACHED_RESULT", ValueKind::Bool),
 ];
 
 pub(crate) const FORMAT_PROPERTIES: Table = &[

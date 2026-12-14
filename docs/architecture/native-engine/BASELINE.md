@@ -291,6 +291,30 @@ input, and the access check still runs at fetch. Tested: another session of
 the same principal reuses; another principal with the same role, or the same
 principal under another role, never does.
 
+**Result cache v2 (after the Snowflake functions).** Design choices:
+
+- The switch is Snowflake's session parameter, `USE_CACHED_RESULT`
+  (default on), at account, user or session level; the TPC-H harness sets
+  it to `FALSE` for every session it opens, so warm passes execute.
+- A result is keyed on the rows each table holds: the binding's table UUID,
+  schema id and data snapshot, the newest snapshot that is not a `replace`
+  (compaction, delete-file and manifest rewrites keep every row), without
+  the metadata file. A row-lineage read keys on its exact snapshot, which a
+  rewrite changes. Execution still reads the snapshot just bound.
+- A result is kept an hour after its last use and 24 hours at most, within
+  16 MiB per result and 256 MiB per gateway, least recently used first.
+  Memory only: a disk tier would hold query results at rest.
+- Joins, unions, `LIMIT`, `DISTINCT`, windows and every immutable aggregate
+  are eligible; volatile and session functions, user functions, subqueries
+  and scans without a pinned Iceberg snapshot are not.
+- Metrics: hits, lookups that did not reuse by reason (miss, ineligible,
+  disabled), results dropped by reason (too large, evicted, expired), and
+  the entries and bytes kept.
+- Not done: a `loadTable` that answers "not modified" from the catalog, so
+  a hit skips the table load. The gateway loads each table once per
+  statement (Phase 0 cache), and whether Polaris answers a conditional load
+  with 304 is not yet measured.
+
 Result, CI run 49202369077 (commit 80eedad12), 22 of 22 match, no result
 cache hit in the benchmark. The TPC-H tables are not clustered, so Phase 3
 should not change the time: Iceberg / local Parquet is 2.34 against 2.37

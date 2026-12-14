@@ -661,12 +661,34 @@ pub struct IcebergTable {
 }
 
 /// Freezes a scan to the binding just authorized and read for this statement.
-pub(crate) fn pin_for_result(
+pub(crate) fn pin_for_cluster(
     provider: Arc<dyn TableProvider>,
     partitions: usize,
 ) -> Option<Arc<dyn TableProvider>> {
     pin_iceberg_provider(provider, partitions)
         .map(|table| Arc::new(table) as Arc<dyn TableProvider>)
+}
+
+/// [`pin_for_cluster`] for the result cache. Its key stands for the rows the binding reads: the table, the schema and
+/// the data snapshot, without the metadata file or a `replace` snapshot that
+/// only rewrote files. A read of row lineage columns keys on the exact
+/// snapshot, whose rewrite changes `_last_updated_sequence_number`.
+pub(crate) fn pin_for_result(
+    provider: Arc<dyn TableProvider>,
+    partitions: usize,
+) -> Option<lakespace_sql::plan::result_cache::Pinned> {
+    let read = pin_iceberg_provider(provider, partitions)?;
+    let mut key = read.binding().clone();
+    if !key.row_lineage && key.data_snapshot_id != 0 {
+        key.snapshot_id = key.data_snapshot_id;
+        key.metadata_location.clear();
+    }
+    key.target_partitions = 0;
+    let key = LakeSpaceIcebergTableProvider::from_binding(key, read.schema());
+    Some(lakespace_sql::plan::result_cache::Pinned {
+        read: Arc::new(read),
+        key: Arc::new(key),
+    })
 }
 
 pub(crate) fn pin_iceberg_provider(

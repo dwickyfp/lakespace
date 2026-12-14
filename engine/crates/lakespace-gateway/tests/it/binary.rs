@@ -4603,6 +4603,32 @@ mod iceberg_stack {
             Ok(vec!["50|0|north|north".into()])
         );
         assert_eq!(hits(), 2);
+        // Result cache v2: compaction writes a replace snapshot with the
+        // same rows, so the kept result is still served.
+        lakespace_iceberg_write::actions::compact(&c, &table)
+            .await
+            .unwrap();
+        assert_eq!(
+            query(&mut alice, totals).await,
+            Ok(vec!["50|0|north|north".into()])
+        );
+        assert_eq!(hits(), 3);
+        // A join and a sum are kept as well.
+        let joined = format!("select count(*), sum(a.id) from {t} a join {t} b on a.id = b.id");
+        let first_join = query(&mut alice, &joined).await.unwrap();
+        assert_eq!(query(&mut alice, &joined).await.unwrap(), first_join);
+        assert_eq!(hits(), 4);
+        // USE_CACHED_RESULT = FALSE runs the query again.
+        query(&mut alice, "alter session set use_cached_result = false")
+            .await
+            .unwrap();
+        assert_eq!(query(&mut alice, &joined).await.unwrap(), first_join);
+        assert_eq!(hits(), 4);
+        query(&mut alice, "alter session unset use_cached_result")
+            .await
+            .unwrap();
+        assert_eq!(query(&mut alice, &joined).await.unwrap(), first_join);
+        assert_eq!(hits(), 5);
         assert_eq!(
             tables(&mut alice, false).await,
             Ok(vec![format!("{t} TABLE")])

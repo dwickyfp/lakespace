@@ -473,6 +473,7 @@ and schema, and each session setting.
 | `QUERY_TAG` | A label recorded with each statement. |
 | `STATEMENT_TIMEOUT` | How long a statement may run. |
 | `DATE_OUTPUT_FORMAT`, `TIMESTAMP_OUTPUT_FORMAT`, `BINARY_OUTPUT_FORMAT` | How results show dates, times and bytes. |
+| `USE_CACHED_RESULT` | `FALSE` runs every query again instead of reusing a kept result. |
 
 - Each run starts a new session with your defaults. A tab keeps only its
   database and schema between runs, so put `ALTER SESSION SET` at the top of
@@ -480,6 +481,31 @@ and schema, and each session setting.
 - `ALTER SESSION UNSET TIMEZONE` goes back to the default.
 - `SET name = value`, user variables such as `@total`, and hints such as
   `SET_VAR` are not LakeSpace SQL. Put the value in the query itself.
+
+## Reused results
+
+When you run the same query again under the same role, LakeSpace can
+return the result it kept from the last run instead of reading the tables
+again. A kept result is used only while the tables hold the same rows: any
+insert, update, delete or merge on a table it reads makes LakeSpace run
+the query again. Rewriting a table's files without changing its rows, such
+as `OPTIMIZE`, keeps the result.
+
+- A result is kept for an hour after it was last used, and for a day at
+  most. Very large results are not kept.
+- Results are never shared between users or roles, and each run still
+  checks that your role may read the tables.
+- A query is always run again when it calls a function whose value changes
+  between runs, such as `CURRENT_TIMESTAMP` or `RANDOM()`, a function you
+  created, or a file on a stage.
+
+To time a query, turn reuse off for the session:
+
+```sql
+ALTER SESSION SET USE_CACHED_RESULT = FALSE;
+SELECT COUNT(*) AS order_count FROM orders;
+ALTER SESSION UNSET USE_CACHED_RESULT;
+```
 
 ## Use a transaction
 

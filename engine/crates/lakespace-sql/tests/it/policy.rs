@@ -558,25 +558,38 @@ fn result_cache_binds_inputs_and_checks_access_at_fetch() {
         assert_eq!(cache.hits(), 0);
         s.execute(query).await.unwrap();
         assert_eq!(cache.hits(), 1);
+        // USE_CACHED_RESULT = FALSE runs the query again; unset, it reuses.
+        s.execute("alter session set use_cached_result = false")
+            .await
+            .unwrap();
+        s.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.stats().disabled, 1);
+        s.execute("alter session unset use_cached_result")
+            .await
+            .unwrap();
+        s.execute(query).await.unwrap();
+        assert_eq!(cache.hits(), 2);
+        let hits = 2;
 
         for query in [
             "select uuid_random()",
             "select random()",
-            "select repeat('x', 1100000)",
+            "select repeat('x', 17000000)",
             "select current_timestamp()",
             "select count(*) from emp",
         ] {
             for _ in 0..2 {
                 s.execute(query).await.unwrap();
             }
-            assert_eq!(cache.hits(), 1, "{query}");
+            assert_eq!(cache.hits(), hits, "{query}");
         }
         s.execute("begin").await.unwrap();
         s.execute(query).await.unwrap();
         s.execute("rollback").await.unwrap();
-        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.hits(), hits);
 
-        for (value, hits) in [(7, 1), (9, 1), (7, 2)] {
+        for (value, hits) in [(7, 2), (9, 2), (7, 3)] {
             let params = Parameters::values([ScalarValue::Int32(Some(value))]);
             let batches = s.execute_with("select $1::int", &params).await.unwrap();
             assert_eq!(
@@ -598,18 +611,18 @@ fn result_cache_binds_inputs_and_checks_access_at_fetch() {
             stream.next().await.unwrap().unwrap_err().code,
             ErrorCode::PermissionDenied
         );
-        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.hits(), 4);
         s.execute(query).await.unwrap();
         s.execute("alter session set timezone = 'Asia/Jakarta'")
             .await
             .unwrap();
         s.execute(query).await.unwrap();
-        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.hits(), 4);
         // Another session of the same principal under the same role, with
         // the same settings, reuses it.
         s.set_result_cache(cache.clone(), "second".into());
         s.execute(query).await.unwrap();
-        assert_eq!(cache.hits(), 4);
+        assert_eq!(cache.hits(), 5);
     });
 }
 

@@ -208,11 +208,13 @@ class Session:
 
     def __init__(self, faults: dict[tuple[str, int, int], str]) -> None:
         self.faults, self.schema, self.calls = faults, "", {}
+        self.statements: list[str] = []
 
     def query(self, sql: str) -> Result:
         if sql.startswith("USE SCHEMA "):
             self.schema = sql.split()[-1]
-        if sql.startswith(("USE ", "CREATE ", "DROP ")):
+        if sql.startswith(("USE ", "CREATE ", "DROP ", "ALTER SESSION ")):
+            self.statements.append(sql)
             return Result([], 0)
         if sql.startswith("SELECT count(*)"):
             return Result([(TABLES_COUNTS[sql.split(".")[-1]],)], 1)
@@ -319,6 +321,9 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
     monkeypatch.setattr(sys, "argv", ["tpch", "--warm", "5", "--out", str(tmp_path / "out"),
                                       *extra])
     code = tpch.main()
+    if gateway_starts:
+        # Warm passes run every query: kept results are turned off.
+        assert session.statements[0] == "ALTER SESSION SET USE_CACHED_RESULT = FALSE"
     out = tmp_path / "out"
     assert (out / "report.md").is_file() and (out / "raw_results.jsonl").is_file()
     return code, json.loads((out / "summary.json").read_text())

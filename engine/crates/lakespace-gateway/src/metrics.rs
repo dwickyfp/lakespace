@@ -223,10 +223,44 @@ pub fn exposition(metrics: &Metrics, sessions: &Sessions) -> String {
     if !body.ends_with('\n') {
         body.push('\n');
     }
+    let stats = sessions.result_cache_stats();
     let _ = writeln!(
         body,
         "# TYPE lakespace_gateway_result_cache_hits_total counter\nlakespace_gateway_result_cache_hits_total {}",
-        sessions.result_cache_hits()
+        stats.hits
+    );
+    body.push_str(
+        "# HELP lakespace_gateway_result_cache_lookups_total Queries that did not reuse a result, by reason: no kept result (miss), a plan the cache cannot serve (ineligible), USE_CACHED_RESULT off (disabled).\n\
+         # TYPE lakespace_gateway_result_cache_lookups_total counter\n",
+    );
+    for (reason, n) in [
+        ("miss", stats.misses),
+        ("ineligible", stats.ineligible),
+        ("disabled", stats.disabled),
+    ] {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_result_cache_lookups_total{{reason=\"{reason}\"}} {n}"
+        );
+    }
+    body.push_str(
+        "# HELP lakespace_gateway_result_cache_dropped_total Results not kept or no longer kept, by reason: larger than the per-result limit (too_large), the memory budget (evicted), unused too long or past their lifetime (expired).\n\
+         # TYPE lakespace_gateway_result_cache_dropped_total counter\n",
+    );
+    for (reason, n) in [
+        ("too_large", stats.too_large),
+        ("evicted", stats.evictions),
+        ("expired", stats.expirations),
+    ] {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_result_cache_dropped_total{{reason=\"{reason}\"}} {n}"
+        );
+    }
+    let _ = writeln!(
+        body,
+        "# TYPE lakespace_gateway_result_cache_entries gauge\nlakespace_gateway_result_cache_entries {}\n# TYPE lakespace_gateway_result_cache_bytes gauge\nlakespace_gateway_result_cache_bytes {}",
+        stats.entries, stats.bytes
     );
     sessions.pools().render(&mut body);
     body.push_str(

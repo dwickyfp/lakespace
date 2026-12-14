@@ -951,9 +951,13 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
 
 
 def open_session(client: GatewayClient, database: str) -> GatewaySession:
+    """A benchmark session: warm passes run every query again, so kept
+    results are turned off (``USE_CACHED_RESULT = FALSE``)."""
     assertion = sign_assertion(KEY, principal=PRINCIPAL, role=ROLE, security_context_version=1,
                                session=f"tpch-{database}-{uuid4().hex[:6]}")
-    return client.open_session(assertion)
+    session = client.open_session(assertion)
+    list(session.query("ALTER SESSION SET USE_CACHED_RESULT = FALSE").batches)
+    return session
 
 
 def on_schema(session: GatewaySession, schema: str) -> Callable[[str], list[tuple]]:

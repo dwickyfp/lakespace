@@ -84,6 +84,13 @@ pub struct TableBinding {
     /// and reads with the schema its snapshot was written with.
     #[prost(bool, tag = "11")]
     pub current: bool,
+    /// The newest snapshot at or before `snapshot_id` that changed the
+    /// table's rows: `snapshot_id` walked back past `replace` snapshots
+    /// (compaction, delete-file and manifest rewrites keep every row). Two
+    /// bindings with one data snapshot read the same rows; the result cache
+    /// keys on it. Zero when unknown.
+    #[prost(int64, tag = "12")]
+    pub data_snapshot_id: i64,
 }
 
 /// The distributed scan: one entry per output partition. Carried scheduler -> executors.
