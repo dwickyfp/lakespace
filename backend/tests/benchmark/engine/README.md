@@ -56,6 +56,20 @@ StarRocks runs with its query cache and its data cache off, so it reads from
 the object store as LakeSpace does; the report lists the session settings it
 accepted. Its query text is dbgen's, with `SUBSTRING(s, a, n)`.
 
+With `--duckdb-iceberg` DuckDB, the same version that generates the data,
+reads the same Iceberg tables with its `iceberg` extension as a second
+**CI-only baseline** (`duckdb_iceberg`). Each table's current metadata file
+and the storage credentials Polaris vends for it are read once through the
+REST catalog as the planner principal; DuckDB then reads each table with
+`iceberg_scan` of that file, so it makes no catalog call per query while
+LakeSpace loads the table from the catalog for every statement. It runs in
+the harness process with its default threads, and its query text is dbgen's
+own. Its peak resident memory is that process's (`duckdb`), which also holds
+the idle answer connection. A DuckDB error or wrong answer leaves that query
+out of the comparison without failing the run. When a baseline ran, the
+report opens with every engine's warm p50 per query side by side and the
+fastest of those that answered correctly.
+
 Engines run one after another on the same host, with the same passes. The
 gateway's result cache would answer a repeated query from memory, so the run
 reads the gateway's `lakespace_gateway_result_cache_hits_total` before and
@@ -70,7 +84,8 @@ other engine's warm p50 divided by LakeSpace's, per query and as a geometric
 mean (above 1 means LakeSpace was faster). Timings are reported, never gated.
 
 CI's "Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks baseline)" job
-runs it with `--ballista 2` and StarRocks 4.2.0 pinned by digest, on release
+runs it with `--ballista 2`, `--duckdb-iceberg` and StarRocks 4.2.0 pinned
+by digest, on release
 builds of the gateway and the worker, and keeps the output as the
 `tpch-sf1-gateway` artifact.
 To run it by hand, start the catalog stack (see its README; check
