@@ -65,6 +65,22 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, open)
+
+- **Why:** Q1 with the decoded cache took longer than reading the Parquet
+  files again (run 49454526312: 565 ms against 509 ms with the cache off
+  and 292 ms for StarRocks native), with every chunk a cache hit. The scan
+  widened a whole row group's columns (about 122,880 rows; Q1's four
+  decimals at 16 bytes a value, about 2 MB a column) before yielding its
+  first batch: fresh large buffers each query, filled long before the next
+  operator reads them. The profile shows page faults and cgroup memory
+  charging among the kernel's share.
+- **What changed:** the scan keeps each batch's columns as the cache holds
+  them (zero-copy slices) and widens one batch when it yields it, so the
+  buffers are batch-sized and still in cache when the filter and
+  aggregate read them. Answers and counters are unchanged.
+- **Measured:** judged on the same-run A/B (#807). CI is running.
+
 ### Round 7: where preparation time goes (2026-12-15, open)
 
 - **Why:** preparing a statement took about 23 ms in A5's run (499 ms of the
