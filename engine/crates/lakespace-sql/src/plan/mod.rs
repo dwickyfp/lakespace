@@ -435,7 +435,8 @@ impl LakeSpaceSession {
             let task = frame.task_ctx();
             let plan = frame.create_physical_plan().await?;
             diag_plan(&plan);
-            return datafusion::physical_plan::execute_stream(plan, Arc::new(task));
+            let stream = datafusion::physical_plan::execute_stream(plan.clone(), Arc::new(task))?;
+            return Ok(diag_metrics(plan, stream));
         };
         let calls = Arc::new(function_calls::FunctionCalls::default());
         if let Some(ai) = &self.ai {
@@ -464,7 +465,11 @@ impl LakeSpaceSession {
             &query_id,
             progress::StatementPlan::new(plan.clone(), memory).with_calls(calls),
         );
-        datafusion::physical_plan::execute_stream(plan, Arc::new(task.with_runtime(runtime)))
+        let stream = datafusion::physical_plan::execute_stream(
+            plan.clone(),
+            Arc::new(task.with_runtime(runtime)),
+        )?;
+        Ok(diag_metrics(plan, stream))
     }
 
     /// Serves `AT` and `BEFORE`. Without it, time travel is
@@ -3910,4 +3915,59 @@ fn diag_plan(plan: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) {
     {
         let _ = writeln!(file, "===== plan (pid {})\n{text}", std::process::id());
     }
+}
+
+/// Diagnostic for #806 only: with `LAKESPACE_DIAG_PLAN_FILE` set, the third
+/// run of each distinct plan appends the plan with its metrics to
+/// `<file>-metrics.txt` when its stream ends. Never merged.
+fn diag_metrics(
+    plan: Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+    stream: datafusion::physical_plan::SendableRecordBatchStream,
+) -> datafusion::physical_plan::SendableRecordBatchStream {
+    use futures::StreamExt;
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static RUNS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    let Ok(path) = std::env::var("LAKESPACE_DIAG_PLAN_FILE") else {
+        return stream;
+    };
+    let text = datafusion::physical_plan::displayable(plan.as_ref())
+        .indent(true)
+        .to_string();
+    let run = {
+        let mut runs = RUNS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let n = runs.entry(text).or_insert(0);
+        *n += 1;
+        *n
+    };
+    if run != 3 {
+        return stream;
+    }
+    let schema = stream.schema();
+    let tail = futures::stream::once(async move {
+        let shown = datafusion::physical_plan::display::DisplayableExecutionPlan::with_metrics(
+            plan.as_ref(),
+        )
+        .indent(true)
+        .to_string();
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{}-metrics.txt", path.trim_end_matches(".txt")))
+        {
+            let _ = writeln!(file, "===== metrics (pid {})\n{shown}", std::process::id());
+        }
+        None
+    })
+    .filter_map(|x: Option<datafusion::error::Result<arrow::array::RecordBatch>>| async move { x });
+    Box::pin(
+        datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(
+            schema,
+            stream.chain(tail),
+        ),
+    )
 }
