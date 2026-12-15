@@ -93,6 +93,17 @@ runs it with `--ballista 2`, `--duckdb-iceberg` and StarRocks 4.2.0 pinned
 by digest, on release
 builds of the gateway and the worker, and keeps the output as the
 `tpch-sf1-gateway` artifact.
+
+On a pull request the job also builds the gateway from the pull request's
+base and runs a same-run A/B (`LAKESPACE_GATEWAY_BASE_BIN`): after the
+cache tracks, both gateways start side by side with the `iceberg_data_cache`
+settings, each fills its cache with one pass over the 22 queries (answers
+checked), and then each query runs 4 rounds of 2 warm passes on each, the
+side that goes first alternating. `ab.json` keeps every pass, each query's
+medians and their ratio (the change over its base), and the geometric mean
+of the ratios; the report states it. Runs on different runners moved by
+±10–50% per query, so a change is judged on this comparison, not on
+totals from two runs. A wrong answer on either side fails the run.
 To run it by hand, start the catalog stack (see its README; check
 `docker compose ls` first) and build the gateway:
 

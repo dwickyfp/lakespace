@@ -18,6 +18,10 @@ With ``--duckdb-iceberg`` DuckDB (the version that generates the data, with
 its ``iceberg`` extension) reads the same Iceberg tables as a second CI-only
 baseline (``duckdb_iceberg``): each table's current metadata file and storage
 credentials come once from the same Polaris, as the planner principal.
+With ``LAKESPACE_GATEWAY_BASE_BIN`` naming a gateway built from the change's
+base, it also runs a same-run A/B (``run_ab``, written to ``ab.json``): both
+gateways up side by side with the cache-on track's settings, each query's
+warm passes alternating between them.
 
 Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
@@ -229,10 +233,12 @@ class MemoryProbe:
 
 
 @contextmanager
-def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log") -> Iterator[str]:
-    """The gateway on loopback. Its config holds the stack's credentials, so
-    it lives in a private temporary directory, never beside the report."""
-    binary = os.environ["LAKESPACE_GATEWAY_BIN"]
+def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log",
+            binary: str | None = None) -> Iterator[str]:
+    """The gateway on loopback (``binary``, by default the one under test).
+    Its config holds the stack's credentials, so it lives in a private
+    temporary directory, never beside the report."""
+    binary = binary or os.environ["LAKESPACE_GATEWAY_BIN"]
     private = Path(tempfile.mkdtemp(prefix="tpch-gateway-"))
     path = private / "gateway.json"
     path.touch(mode=0o600)
@@ -546,6 +552,10 @@ CACHE_TRACKS = (
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
 DUCKDB_TRACK = "duckdb_iceberg"
+#: The same-run A/B: rounds per query, each running the warm passes on the
+#: change's gateway and on its base's, in alternating order.
+AB_ROUNDS = 4
+AB_PASSES = 2
 #: Numeric results are equal within this tolerance; a result that needs it
 #: is reported as ``within_tolerance``, never as exact.
 REL_TOL, ABS_TOL = 1e-9, 0.011
@@ -1012,6 +1022,9 @@ def main() -> int:
     except Exception as failure:  # the report still records what ran
         run_errors.append(scrub(f"run aborted: {type(failure).__name__}: "
                                 + (str(failure).splitlines() or [""])[0][:300], secrets))
+    ab = json.loads((out / "ab.json").read_text()) if (out / "ab.json").exists() else None
+    if ab and "error" in ab:
+        run_errors.append(f"A/B: {ab['error']}")
 
     failures = gate(load, counts, tracks, required, baselines, len(queries), 1 + args.warm,
                     cache_hits, run_errors)
@@ -1052,6 +1065,9 @@ def main() -> int:
         "tracks": {name: summarize(track, len(queries)) for name, track in tracks.items()},
         "comparisons": comparisons(tracks),
     }
+    if ab and "geomean_ratio" in ab:
+        summary["ab"] = {"geomean_ratio": ab["geomean_ratio"],
+                         "ratios": {q: e["ratio"] for q, e in ab["queries"].items()}}
     (out / "environment.json").write_text(json.dumps(environment, indent=2))
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     (out / "report.md").write_text(report(environment, summary))
@@ -1105,6 +1121,14 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                     run_data_cache(config, out, database, lake, engine_queries, answers,
                                    positions, args, raw, tracks, cache_hits,
                                    track=track, memory=memory, disk=disk, hits_key=hits_key)
+            base_binary = os.environ.get("LAKESPACE_GATEWAY_BASE_BIN")
+            if loaded_all and base_binary:
+                try:
+                    ab = run_ab(config, out, database, lake, engine_queries, answers, positions,
+                                base_binary)
+                except Exception as failure:  # the report records it; the other tracks still run
+                    ab = {"error": scrub((str(failure).splitlines() or [""])[0][:300], secrets)}
+                (out / "ab.json").write_text(json.dumps(ab, indent=1))
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
                              positions, raw, tracks, cache_hits)
@@ -1290,41 +1314,70 @@ def explain_experiment(session: GatewaySession, queries: list[str], lake: str,
     (out / "explain.txt").write_text("\n".join(lines) + "\n")
 
 
-def handoff_experiment(session: GatewaySession, queries: list[str], out: Path) -> None:
-    """Diagnostic (draft PR only): each of a few queries run with the
-    client asking for the rows at once and 300 ms after the statement is
-    ready, alternating. If the delayed runs finish sooner (their time less
-    the wait), something slows a statement whose rows are asked for at
-    once."""
-    from pyarrow import flight as _flight
+def run_ab(config: dict[str, Any], out: Path, database: str, lake: str, queries: list[str],
+           answers: list[list[tuple]], positions: list[list[int]], base: str) -> dict[str, Any]:
+    """The same-run A/B: the cache-on gateway built from the change and the
+    one built from its base (``base``), up side by side with the main cache
+    track's settings. Each fills its cache with one pass over the queries;
+    then each query runs ``AB_ROUNDS`` rounds of ``AB_PASSES`` warm passes
+    on each gateway, the order alternating, so both meet the same runner at
+    the same moment. A wrong answer on either fails the run like a track's.
+    Returns each query's passes and medians, and the geometric mean of the
+    change's median over the base's (below 1: the change is faster)."""
+    def cached(name: str) -> dict[str, Any]:
+        coordinator = config["coordinator"]
+        return config | {
+            "coordinator": coordinator | {"name": f"{coordinator['name']}-ab-{name}"},
+            "metrics_listen": f"127.0.0.1:{free_port()}",
+            "data_cache_bytes": DATA_CACHE_BYTES,
+        }
+    result: dict[str, Any] = {"rounds": AB_ROUNDS, "passes": AB_PASSES, "queries": {}}
+    with gateway(cached("change"), out, "gateway-ab-change.log") as change, \
+            gateway(cached("base"), out, "gateway-ab-base.log", binary=base) as before:
+        clients = {"change": GatewayClient("grpc://" + change, timeout_seconds=1800),
+                   "base": GatewayClient("grpc://" + before, timeout_seconds=1800)}
+        sessions = {side: open_session(client, database) for side, client in clients.items()}
+        try:
+            run = {side: on_schema(session, lake) for side, session in sessions.items()}
 
-    from app.sql_frontend.engine.gateway import _statement
+            def checked(side: str, number: int) -> float:
+                started = time.perf_counter()
+                rows = run[side](queries[number - 1])
+                elapsed = (time.perf_counter() - started) * 1000
+                verdict = compare(rows, answers[number - 1], CONTRACTS[number],
+                                  positions[number - 1])
+                if verdict["verdict"] == "mismatch":
+                    raise RuntimeError(f"A/B {side} Q{number}: {verdict['detail']}")
+                return elapsed
 
-    def once(sql: str, delay: float) -> dict[str, float]:
-        descriptor = _flight.FlightDescriptor.for_command(
-            _statement("CommandStatementQuery", sql))
-        started = time.perf_counter()
-        info = session._client._flight.get_flight_info(descriptor, session._options())
-        ready = time.perf_counter()
-        if delay:
-            time.sleep(delay)
-        asked = time.perf_counter()
-        reader = session._client._flight.do_get(info.endpoints[0].ticket, session._options())
-        reader.read_all()
-        done = time.perf_counter()
-        return {"delay_ms": delay * 1000, "info_ms": (ready - started) * 1000,
-                "rows_ms": (done - asked) * 1000,
-                "total_less_wait_ms": (done - started - (asked - ready)) * 1000}
-
-    results = {}
-    for number in (1, 6, 12, 14, 17):
-        sql = queries[number - 1]
-        runs = []
-        for _ in range(5):
-            runs.append(once(sql, 0.0))
-            runs.append(once(sql, 0.3))
-        results[f"Q{number}"] = runs
-    (out / "handoff-experiment.json").write_text(json.dumps(results, indent=1))
+            for side in run:
+                for number in range(1, len(queries) + 1):
+                    checked(side, number)
+            ratios = []
+            for number in range(1, len(queries) + 1):
+                times: dict[str, list[float]] = {"change": [], "base": []}
+                for round_ in range(AB_ROUNDS):
+                    for side in (("base", "change") if round_ % 2 == 0 else ("change", "base")):
+                        times[side].extend(checked(side, number) for _ in range(AB_PASSES))
+                medians = {side: statistics.median(t) for side, t in times.items()}
+                ratio = medians["change"] / medians["base"]
+                ratios.append(ratio)
+                result["queries"][f"Q{number}"] = {
+                    "change_ms": [round(t, 1) for t in times["change"]],
+                    "base_ms": [round(t, 1) for t in times["base"]],
+                    "change_median_ms": round(medians["change"], 1),
+                    "base_median_ms": round(medians["base"], 1),
+                    "ratio": round(ratio, 3)}
+                print(f"A/B Q{number}: change {medians['change']:.1f} ms, "
+                      f"base {medians['base']:.1f} ms, ratio {ratio:.3f}", flush=True)
+            result["geomean_ratio"] = round(math.exp(sum(map(math.log, ratios)) / len(ratios)), 4)
+            print(f"A/B geomean change / base: {result['geomean_ratio']}", flush=True)
+        finally:
+            for session in sessions.values():
+                session.close()
+            for client in clients.values():
+                client.close()
+    return result
 
 
 def starrocks_queries(queries: list[str]) -> list[str]:
@@ -1530,6 +1583,14 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
     ]
     if environment.get("ballista"):
         lines += [f"Ballista: {environment['ballista']}.", ""]
+    if summary.get("ab"):
+        ab = summary["ab"]
+        worst = sorted(ab["ratios"].items(), key=lambda item: -item[1])[:3]
+        best = sorted(ab["ratios"].items(), key=lambda item: item[1])[:3]
+        lines += [f"Same-run A/B, cache on, this change against its base: geometric mean of "
+                  f"the per-query median ratio {ab['geomean_ratio']:.3f} (below 1 is faster). "
+                  "Fastest: " + ", ".join(f"{q} {r:.2f}" for q, r in best) + "; slowest: "
+                  + ", ".join(f"{q} {r:.2f}" for q, r in worst) + ".", ""]
     if environment.get("starrocks"):
         sr = environment["starrocks"]
         lines += [f"StarRocks (CI-only baseline): `{sr['image']}`, version "
