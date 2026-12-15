@@ -1264,9 +1264,51 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                 if profile is not None:
                     perf_report(profile, out)
             cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
+            if track == DATA_CACHE_TRACK:
+                try:
+                    handoff_experiment(session, queries, out)
+                except Exception as failure:
+                    print(f"handoff experiment: {failure!r}", file=sys.stderr)
         finally:
             session.close()
             client.close()
+
+
+def handoff_experiment(session: GatewaySession, queries: list[str], out: Path) -> None:
+    """Diagnostic (draft PR only): each of a few queries run with the
+    client asking for the rows at once and 300 ms after the statement is
+    ready, alternating. If the delayed runs finish sooner (their time less
+    the wait), something slows a statement whose rows are asked for at
+    once."""
+    from pyarrow import flight as _flight
+
+    from app.sql_frontend.engine.gateway import _statement
+
+    def once(sql: str, delay: float) -> dict[str, float]:
+        descriptor = _flight.FlightDescriptor.for_command(
+            _statement("CommandStatementQuery", sql))
+        started = time.perf_counter()
+        info = session._client._flight.get_flight_info(descriptor, session._options())
+        ready = time.perf_counter()
+        if delay:
+            time.sleep(delay)
+        asked = time.perf_counter()
+        reader = session._client._flight.do_get(info.endpoints[0].ticket, session._options())
+        reader.read_all()
+        done = time.perf_counter()
+        return {"delay_ms": delay * 1000, "info_ms": (ready - started) * 1000,
+                "rows_ms": (done - asked) * 1000,
+                "total_less_wait_ms": (done - started - (asked - ready)) * 1000}
+
+    results = {}
+    for number in (1, 6, 12, 14, 17):
+        sql = queries[number - 1]
+        runs = []
+        for _ in range(5):
+            runs.append(once(sql, 0.0))
+            runs.append(once(sql, 0.3))
+        results[f"Q{number}"] = runs
+    (out / "handoff-experiment.json").write_text(json.dumps(results, indent=1))
 
 
 def starrocks_queries(queries: list[str]) -> list[str]:
