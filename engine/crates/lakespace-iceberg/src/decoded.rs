@@ -17,8 +17,10 @@
 //!   after `ParquetSource`. Page-level skipping does not apply to these
 //!   ranges.
 //!
-//! Chunks are kept small: a decimal of at most 18 digits is kept as 64-bit
-//! integers and widened to the scan's type when read (`widen`).
+//! Chunks are kept small: integers, and decimals of at most 18 digits as
+//! their unscaled values, are kept in the narrowest integer type their values
+//! fit (a TPC-H discount, 0.00 to 0.10, in one byte a row) and widened to the
+//! scan's type when read (`widen`).
 //!
 //! The cache follows the data block cache's rules (`io_cache`): a file is
 //! served only at the size its manifest records and only to a storage whose
@@ -28,10 +30,10 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, Int64Array, RecordBatch, RecordBatchOptions,
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions};
+use datafusion::arrow::compute::{
+    CastOptions, cast, cast_with_options, concat, max as arrow_max, min as arrow_min,
 };
-use datafusion::arrow::compute::{CastOptions, cast_with_options, concat};
 use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
@@ -116,18 +118,41 @@ fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
     DataFusionError::ParquetError(Box::new(e))
 }
 
-/// `array` as the cache keeps it: a decimal of at most 18 digits as 64-bit
-/// integers (its unscaled values), anything else as decoded.
+/// `array` as the cache keeps it: integers, and decimals of at most 18
+/// digits (their unscaled values), in the narrowest integer type their
+/// values fit; anything else as decoded.
 fn compact(array: ArrayRef) -> ArrayRef {
-    match array.data_type() {
-        DataType::Decimal128(p, _) if *p <= 18 => {
-            let narrow: Int64Array = array
+    let ints: ArrayRef = match array.data_type() {
+        DataType::Decimal128(p, _) if *p <= 18 => Arc::new(
+            array
                 .as_primitive::<Decimal128Type>()
-                .unary::<_, Int64Type>(|v| v as i64);
-            Arc::new(narrow)
-        }
-        _ => array,
+                .unary::<_, Int64Type>(|v| v as i64),
+        ),
+        DataType::Int64 | DataType::Int32 => array.clone(),
+        _ => return array,
+    };
+    let as64 = match cast(&ints, &DataType::Int64) {
+        Ok(a) => a,
+        Err(_) => return ints,
+    };
+    let values = as64.as_primitive::<Int64Type>();
+    let (low, high) = match (arrow_min(values), arrow_max(values)) {
+        (Some(low), Some(high)) => (low, high),
+        _ => (0, 0),
+    };
+    let narrowest = [
+        (i64::from(i8::MIN), i64::from(i8::MAX), DataType::Int8),
+        (i64::from(i16::MIN), i64::from(i16::MAX), DataType::Int16),
+        (i64::from(i32::MIN), i64::from(i32::MAX), DataType::Int32),
+    ]
+    .into_iter()
+    .find(|(min, max, _)| low >= *min && high <= *max)
+    .map(|(_, _, t)| t)
+    .unwrap_or(DataType::Int64);
+    if &narrowest == ints.data_type() {
+        return ints;
     }
+    cast(&as64, &narrowest).unwrap_or(ints)
 }
 
 /// A kept chunk as the scan reads it ([`compact`] undone, then cast).
@@ -135,8 +160,11 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if array.data_type() == to {
         return Ok(array);
     }
-    if let (DataType::Int64, DataType::Decimal128(p, s)) = (array.data_type(), to) {
-        let wide = array
+    if let DataType::Decimal128(p, s) = to
+        && array.data_type().is_integer()
+    {
+        let as64 = cast(&array, &DataType::Int64)?;
+        let wide = as64
             .as_primitive::<Int64Type>()
             .unary::<_, Decimal128Type>(i128::from)
             .with_precision_and_scale(*p, *s)?;
@@ -329,7 +357,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::arrow::array::Decimal128Array;
+    use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
 
     #[test]
     fn narrow_decimals_widen_to_the_scan_type() {
@@ -339,9 +367,18 @@ mod tests {
                 .unwrap(),
         );
         let kept = compact(decimal.clone());
-        assert_eq!(kept.data_type(), &DataType::Int64);
+        assert_eq!(kept.data_type(), &DataType::Int16);
         assert!(kept.get_array_memory_size() < decimal.get_array_memory_size());
         assert_eq!(&widen(kept, decimal.data_type()).unwrap(), &decimal);
+
+        let large: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![Some(i128::from(i64::MAX)), Some(i128::from(i64::MIN))])
+                .with_precision_and_scale(18, 0)
+                .unwrap(),
+        );
+        let kept = compact(large.clone());
+        assert_eq!(kept.data_type(), &DataType::Int64);
+        assert_eq!(&widen(kept, large.data_type()).unwrap(), &large);
 
         // More than 18 digits stays as it is.
         let wide: ArrayRef = Arc::new(
@@ -350,5 +387,32 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(compact(wide.clone()).data_type(), wide.data_type());
+    }
+
+    #[test]
+    fn integers_keep_the_narrowest_type_and_widen_back() {
+        for (values, narrow) in [
+            (vec![Some(0_i64), Some(10), None], DataType::Int8),
+            (vec![Some(-200_i64), Some(7)], DataType::Int16),
+            (vec![Some(6_000_000_i64), Some(1)], DataType::Int32),
+            (vec![Some(i64::MAX), Some(1)], DataType::Int64),
+            (vec![None, None], DataType::Int8),
+        ] {
+            let array: ArrayRef = Arc::new(Int64Array::from(values));
+            let kept = compact(array.clone());
+            assert_eq!(kept.data_type(), &narrow);
+            assert_eq!(&widen(kept, &DataType::Int64).unwrap(), &array);
+        }
+        let int32: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), Some(70_000)]));
+        let kept = compact(int32.clone());
+        assert_eq!(kept.data_type(), &DataType::Int32);
+        let small: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), Some(7)]));
+        assert_eq!(
+            &widen(compact(small.clone()), &DataType::Int32).unwrap(),
+            &small
+        );
+        // Other types are kept as decoded.
+        let text: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
+        assert_eq!(compact(text.clone()).data_type(), &DataType::Utf8);
     }
 }

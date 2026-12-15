@@ -39,6 +39,8 @@ form described in [How to add an entry](#how-to-add-an-entry).
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
+| 2026-12-15 | 49366741160 (#799, dropped) | c3c49d4c9 | 5.90 s | 4.33 s | 9.63 s | 2.35 s | 12.98 s | 0.377 / 0.519 |
 | 2026-12-14 | 49334712296 (#794) | a94eb3dc9 | 6.61 s | 4.51 s | 9.74 s | 2.20 s | not measured | 0.323 / 0.470 |
 | 2026-12-14 | 49311579453 (#793) | 2986d56eb | 5.88 s | 4.40 s | 9.31 s | 2.44 s | not measured | 0.381 / 0.515 |
 | 2026-12-14 | 49305537651 (#792, slower runner) | 84ae76ea2 | 7.81 s | 5.56 s | 11.71 s | 2.91 s | 16.61 s | 0.364 / 0.504 |
@@ -61,6 +63,24 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
+
+- **Why:** in A5's run (49371869151) the decoded cache missed in the warm
+  passes of Q13, Q14, Q15, Q19 and Q20 (Q15: 95 misses and 9.8 M rows decoded
+  again), because the chunks the 22 queries read do not fit in its 384 MiB.
+  Those are among the queries furthest behind StarRocks native (Q15 3.0×,
+  Q19 2.5×, Q14 2.4×).
+- **What changed:** integer chunks and decimals of at most 18 digits are
+  kept in the narrowest of 8, 16, 32 or 64-bit integers that holds the
+  chunk's smallest and largest value, and widened to the scan's type when
+  read. TPC-H's discount and tax take one byte a row instead of eight, and
+  its keys, quantities and prices four. The cache's size limit is unchanged.
+- **Tests:** round trips for every width, nulls, the largest 18-digit
+  decimal and types that are kept as decoded; the decoded scan's integration
+  tests now take turns, since they read process-wide counters (they failed
+  when run together).
+- **Measured:** CI is running.
 
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
@@ -92,7 +112,21 @@ branches cut before #792 merged don't have it.
 - **Tests:** results equal Iceberg Java's reference rows for a table with and
   without deletion vectors; row groups are skipped by an equality; cache
   admission, size change, write and eviction rules; the decimal round trip.
-- **Measured:** CI is running.
+- **Measured** (run 49371869151, commit f0b066c2d, measured without A3's
+  write layout):
+  - Cache on ÷ StarRocks on Iceberg in the same run: 0.252, against
+    0.369–0.416 for every other branch of the round. Cache off: 0.580,
+    unchanged.
+  - Cache on ÷ local Parquet: 0.994 (1.6 in the runs before), so the phase A
+    gate's first half is met in this run.
+  - Warm total with the cache 2.79 s against StarRocks native's 2.34 s;
+    geomean vs native 0.849 (0.47–0.55 before). Faster than StarRocks native
+    in 10 of 22 queries.
+  - Warm passes decoded 12.8 M rows instead of 158.7 M; 6,094 chunk hits,
+    160 misses.
+  - Peak RSS of the cache-on gateway 1,075 MiB against 758 MiB: the decoded
+    chunks held in memory, within the cache's limit. Pool peak 124 MiB.
+  - Merged as 6184daf54.
 
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
@@ -142,8 +176,11 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     aside, because tables written by other engines would be read stale until
     the cache noticed.
   - Measurement: CI is running.
-- **A5, a cache of decoded Arrow data**: in progress, on top of reading
-  Iceberg strings as `Utf8View`.
+- **A5, a cache of decoded Arrow data**: merged; see its entry above.
+- **Gate:** cache on ÷ local Parquet 0.994 in run 49371869151, once. Row
+  groups skipped in Q14, Q15 and Q18: none (`row_groups_pruned` 0), because
+  TPC-H's files are not sorted on the filtered columns and the layout is not
+  tuned per query. That half of the gate is not met.
 
 ### Round 6, item 3: dynamic filters reach the Iceberg scan (2026-12-14, open)
 
@@ -278,19 +315,22 @@ This is the start of the record.
   disk. The size difference is not measured yet.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
-- StarRocks native is still about twice as fast as LakeSpace with its cache
-  (geomean 0.470–0.537). **LakeSpace is not yet faster than StarRocks native.**
+- StarRocks native is still faster than LakeSpace with its cache: geomean
+  0.849 in A5's single run (0.47–0.55 before). Q17, Q15, Q20, Q19 and Q14
+  are 2.4 to 5.1 times slower. **LakeSpace is not yet faster than StarRocks
+  native.**
+- The decoded cache raises the gateway's resident memory by the decoded
+  chunks it holds, up to its limit (about 320 MiB more in A5's run).
 
 ## Planned
 
 From the round 7 plan
 ([LakeSpace performance roadmap](https://claude.ai/artifact/54bhghAKXkgHWBtbUxvjAa)):
 
-- **Phase A**, the entry above:
-  - A5, a cache of decoded Arrow data, with a memory cap and an encrypted
-    disk tier;
-  - then the phase gate.
-- **Phase B** follows phase A, after its gate is checked.
+- **Phase B**, from the queries furthest behind StarRocks native: decoded
+  chunks that fit (B1, above); then join filters applied to decoded chunks
+  before the join (Q17, Q19, Q20), and planning time per statement (about
+  23 ms, 18% of the cache-on warm total).
 
 ## How to add an entry
 
