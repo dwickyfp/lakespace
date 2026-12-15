@@ -164,9 +164,13 @@ work is there:
 These are measured, not assumed. CI runs TPC-H at scale factor 1 against
 StarRocks, on the same Iceberg tables and on its native tables, and against
 DuckDB. Every answer is checked, and nothing is tuned per query. Across
-recent runs, warm queries with the caches on are about as fast as StarRocks
-native tables: between 9% faster and 3% slower by geometric mean. Cold
-first runs and runs without the caches are still slower. The
+recent runs at scale factor 1, warm queries with the caches on are about as
+fast as StarRocks native tables: between 9% faster and 3% slower by
+geometric mean. That holds only while the data fits the decoded column
+cache. At scale factor 5, run nightly, it does not fit, and LakeSpace is
+about five times slower than StarRocks native tables. It is still faster
+than DuckDB and StarRocks reading the same Iceberg tables. Cold first runs
+and runs without the caches are slower at both sizes. The
 [performance history](docs/architecture/native-engine/PERFORMANCE_HISTORY.md)
 records each change, its result and the ideas that were dropped.
 
