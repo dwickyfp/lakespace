@@ -190,7 +190,9 @@ in one JSON file, kept outside Git with the deployment's other files:
   return rows spent their time,
   `lakespace_gateway_statement_stage_micros_total{stage}` (`statements`
   counts them; `prepare`, `handoff`, `first_batch`, `execute` and
-  `transfer` are microseconds, see `stages.rs`). Labels are roles, error codes,
+  `transfer` are microseconds, see `stages.rs`; `prepare_session`,
+  `prepare_parse`, `prepare_logical`, `prepare_govern` and
+  `prepare_physical` split `prepare`). Labels are roles, error codes,
   methods, outcomes, pools and read kinds only. The endpoint has no authentication, so only a loopback
   address is accepted; scrape it through the host. Without the setting, no
   metrics endpoint listens.
