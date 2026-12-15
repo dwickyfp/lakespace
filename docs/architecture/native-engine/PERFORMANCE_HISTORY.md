@@ -39,6 +39,7 @@ form described in [How to add an entry](#how-to-add-an-entry).
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
 | 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
 | 2026-12-15 | 49366741160 (#799, dropped) | c3c49d4c9 | 5.90 s | 4.33 s | 9.63 s | 2.35 s | 12.98 s | 0.377 / 0.519 |
 | 2026-12-14 | 49334712296 (#794) | a94eb3dc9 | 6.61 s | 4.51 s | 9.74 s | 2.20 s | not measured | 0.323 / 0.470 |
@@ -64,6 +65,28 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7: where preparation time goes (2026-12-15, open)
+
+- **Why:** preparing a statement took about 23 ms in A5's run (499 ms of the
+  2.79 s cache-on warm total, 18%), and half or more of the time of the
+  shortest queries (Q2, Q6, Q11, Q22). Catalog loads are 4–19 ms of it; the
+  rest was not measured. Loading a query's tables together (A4) did not
+  shorten it.
+- **What changed:** measurement only. The gateway's stage counters gain the
+  parts of `prepare`: `prepare_session` (the session's SQL state),
+  `prepare_parse` (parsing and validation), `prepare_logical` (planning,
+  catalog loads included), `prepare_govern` (authorization and policies) and
+  `prepare_physical` (physical planning up to a stream). The TPC-H report
+  reads them per query.
+- **Measured** (run 49436282086, commit 042933272, cache-on track, sum of
+  the 22 queries' last warm pass): prepare 528 ms. Planning the logical plan
+  335 ms, of which catalog table loads 227 ms (one REST `loadTable` per
+  table, 3.4–4.4 ms each, one after another); the physical plan 157 ms
+  (about 7 ms a query); parsing 6 ms; authorization and policies 2 ms;
+  the session's SQL state under 0.1 ms. The rest, about 28 ms, is pool
+  admission and statement bookkeeping. Cache on ÷ StarRocks on Iceberg 0.241
+  in the same run (0.252 for A5 alone): the counters cost nothing measurable.
+
 ### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
 
 - **Why:** in A5's run (49371869151) the decoded cache missed in the warm
@@ -80,7 +103,16 @@ branches cut before #792 merged don't have it.
   decimal and types that are kept as decoded; the decoded scan's integration
   tests now take turns, since they read process-wide counters (they failed
   when run together).
-- **Measured:** CI is running.
+- **Measured** (run 49434242198, commit cf832a9c6, with A3's write layout):
+  - Cache on ÷ StarRocks on Iceberg 0.207 (A5's run: 0.252). Cache off
+    0.543.
+  - Warm total with the cache 2.12 s against StarRocks native's 2.13 s;
+    geomean vs native 0.981. Faster than StarRocks native in 13 of 22
+    queries.
+  - Warm passes decoded 0.9 M rows (A5: 12.8 M); misses only in Q13 (10)
+    and Q14 (1).
+  - Peak RSS of the cache-on gateway 961 MiB (A5: 1,075 MiB).
+  - Merged as 84f14ba99.
 
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
@@ -316,8 +348,8 @@ This is the start of the record.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
 - StarRocks native is still faster than LakeSpace with its cache: geomean
-  0.849 in A5's single run (0.47–0.55 before). Q17, Q15, Q20, Q19 and Q14
-  are 2.4 to 5.1 times slower. **LakeSpace is not yet faster than StarRocks
+  0.981 in B1's single run (0.849 with A5 alone, 0.47–0.55 before). Q17,
+  Q12, Q15, Q14 and Q1 are 1.8 to 4.1 times slower. **LakeSpace is not yet faster than StarRocks
   native.**
 - The decoded cache raises the gateway's resident memory by the decoded
   chunks it holds, up to its limit (about 320 MiB more in A5's run).

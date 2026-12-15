@@ -69,11 +69,40 @@ fn add_time(stage: Stage, time: Duration) {
 
 /// Every stage with its label and total (microseconds; a count for
 /// `statements`), in a fixed order.
+///
+/// After them come the parts of `prepare`: `prepare_session` (the session's
+/// SQL state for the statement) here, and the query parts the SQL crate
+/// measures (`prepare_parse`, `prepare_logical`, `prepare_govern`,
+/// `prepare_physical`; [`lakespace_sql::prepare_timing`]).
 pub fn snapshot() -> Vec<(&'static str, u64)> {
-    Stage::ALL
+    let mut all: Vec<(&'static str, u64)> = Stage::ALL
         .iter()
         .map(|s| (s.label(), TOTALS[*s as usize].load(Ordering::Relaxed)))
-        .collect()
+        .collect();
+    all.push(("prepare_session", SESSION.load(Ordering::Relaxed)));
+    all.extend(
+        lakespace_sql::prepare_timing::snapshot()
+            .into_iter()
+            .map(|(label, n)| (prepare_label(label), n)),
+    );
+    all
+}
+
+fn prepare_label(part: &str) -> &'static str {
+    match part {
+        "parse" => "prepare_parse",
+        "logical" => "prepare_logical",
+        "govern" => "prepare_govern",
+        "physical" => "prepare_physical",
+        _ => "prepare_other",
+    }
+}
+
+static SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Records the time since `started` spent getting the session's SQL state.
+pub fn session_ready(started: Instant) {
+    SESSION.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
 }
 
 /// Records a statement's preparation, which took since `started`.
