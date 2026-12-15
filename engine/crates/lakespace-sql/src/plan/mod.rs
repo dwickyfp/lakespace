@@ -680,9 +680,15 @@ impl LakeSpaceSession {
         stmt: &ParsedStatement,
         params: &Parameters,
     ) -> Result<(LogicalPlan, Option<result_cache::Access>)> {
+        use crate::prepare_timing::{Part, add};
         self.admit_transaction_read()?;
+        let started = std::time::Instant::now();
         let plan = self.plan_ungoverned(stmt, params).await?;
-        self.guard_materialized_plan(plan).await
+        add(Part::Logical, started);
+        let started = std::time::Instant::now();
+        let governed = self.guard_materialized_plan(plan).await;
+        add(Part::Govern, started);
+        governed
     }
 
     async fn guard_materialized_plan(
@@ -1476,6 +1482,7 @@ impl LakeSpaceSession {
     }
 
     async fn run_statement(&mut self, source: Source<'_>, params: &Parameters) -> Result<Output> {
+        let started = std::time::Instant::now();
         let stmt = source.parse()?;
         self.check_sandbox_statement(&stmt)?;
         validate(
@@ -1486,6 +1493,7 @@ impl LakeSpaceSession {
             },
         )?;
         self.check_linked_target(&stmt).await?;
+        crate::prepare_timing::add(crate::prepare_timing::Part::Parse, started);
         let position = stmt.position;
         // The statement dispatch is one large state machine: keep it on the
         // heap, so a caller's stack does not grow with each statement kind.
@@ -1964,6 +1972,7 @@ impl LakeSpaceSession {
                 }
                 let plan = candidate.as_ref().map_or(plan, |q| q.plan.clone());
                 let position = stmt.position;
+                let started = std::time::Instant::now();
                 let stream = match self.on_cluster(&plan).await {
                     Some(stream) => stream,
                     None => {
@@ -1977,6 +1986,7 @@ impl LakeSpaceSession {
                             .map_err(|e| engine_error(e).at_if_unset(Some(position)))?
                     }
                 };
+                crate::prepare_timing::add(crate::prepare_timing::Part::Physical, started);
                 let schema = stream.schema();
                 let stream: RowStream = Box::pin(
                     stream.map(move |r| r.map_err(|e| engine_error(e).at_if_unset(Some(position)))),
