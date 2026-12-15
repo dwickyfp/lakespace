@@ -271,6 +271,18 @@ fn uncompressed(metadata: &ParquetMetaData, range: &Range<u64>) -> u64 {
     length
 }
 
+/// A plan range's first and end byte as DataFusion takes them; an error,
+/// not a wrap, when a range from a decoded plan does not fit.
+pub(crate) fn byte_range(start: u64, length: u64) -> Result<(i64, i64)> {
+    let end = start.checked_add(length);
+    match (i64::try_from(start), end.map(i64::try_from)) {
+        (Ok(start), Some(Ok(end))) => Ok((start, end)),
+        _ => Err(DataFusionError::Internal(format!(
+            "a scan range does not fit: {start} + {length}"
+        ))),
+    }
+}
+
 fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
     ParquetError::External(Box::new(e))
 }
@@ -337,15 +349,20 @@ impl AsyncFileReader for FileIoReader {
                 .buffered(FETCH_CONCURRENCY)
                 .try_collect()
                 .await?;
-            Ok(ranges
+            ranges
                 .iter()
                 .map(|r| {
                     let i = merged.partition_point(|m| m.start <= r.start) - 1;
                     let start = (r.start - merged[i].start) as usize;
                     let end = (r.end - merged[i].start) as usize;
-                    fetched[i].slice(start..end.min(fetched[i].len()))
+                    if end > fetched[i].len() {
+                        return Err(ParquetError::EOF(
+                            "a data file is shorter than its manifest records".into(),
+                        ));
+                    }
+                    Ok(fetched[i].slice(start..end))
                 })
-                .collect())
+                .collect()
         }
         .boxed()
     }
@@ -551,12 +568,13 @@ pub fn read(
     let files = works
         .iter()
         .map(|w| {
+            let (start, end) = byte_range(w.start, w.length)?;
             let mut file = PartitionedFile::new(w.data_file_path.clone(), w.file_size_in_bytes)
-                .with_range(w.start as i64, (w.start + w.length) as i64);
+                .with_range(start, end);
             file.extensions.insert(DataPath(w.data_file_path.clone()));
-            file
+            Ok(file)
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     // The object store is never asked for bytes: every file is opened by
     // the factory above. The URL only satisfies the scan's lookup.
     let config = FileScanConfigBuilder::new(ObjectStoreUrl::local_filesystem(), Arc::new(source))
