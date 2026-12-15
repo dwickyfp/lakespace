@@ -137,8 +137,14 @@ branches cut before #792 merged don't have it.
     the join repeats the same hash lookup. Q3, Q4 and Q8 (88-96% dropped)
     were slower again; Q17, Q19 and Q20 (99.8% and more) faster again; Q13's
     filter dropped nothing.
-  - The threshold is now 99%, from those counters; judged by the next
-    A/B. CI is running.
+  - With 99%, run 49466585423: 1.025, and the counters show why: no
+    filter was switched off. The trial was counted per partition, and a
+    partition held fewer than 512 Ki rows (Q13 evaluated all of orders,
+    1.5 M rows a query at 0% dropped and 44 ns a row; Q8 all of lineitem
+    at 95.5%).
+  - Now the trial is the scan's: every partition adds to one count held by
+    the exec, and after 256 Ki rows a filter that dropped less than 99%
+    is switched off in all of them. CI is running.
 
 ### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
 

@@ -30,6 +30,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use bytes::Bytes;
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
@@ -503,17 +504,29 @@ impl Pruned {
     }
 }
 
+/// Rows a scan's dynamic filters have been evaluated on, and those they
+/// dropped, across all of the scan's partitions (the exec holds one per set
+/// of filters). Once enough rows have been evaluated and the filters dropped
+/// too few to pay for themselves, no partition evaluates them any more.
+#[derive(Debug, Default)]
+pub struct FilterTrial {
+    pub(crate) seen: AtomicU64,
+    pub(crate) dropped: AtomicU64,
+}
+
 /// Reads `works` (delete-free ranges) of a scan described by `descriptor`
 /// through `file_io`, projected to the descriptor's columns in order. The
 /// plan is returned with its stream so its metrics can be read once the
 /// stream ends ([`Pruned::of`]). `dynamic` are the dynamic filters pushed to
-/// the scan, over its `output` columns.
+/// the scan, over its `output` columns, and `trial` how well they have
+/// paid for themselves so far.
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     descriptor: &ScanDescriptor,
     works: &[&ScanWork],
     predicate: Option<&Predicate>,
     dynamic: &[Arc<dyn PhysicalExpr>],
+    trial: &Arc<FilterTrial>,
     output: &SchemaRef,
     file_io: FileIO,
     batch_size: usize,
@@ -569,6 +582,7 @@ pub fn read(
             &projection,
             physical,
             dynamic,
+            trial.clone(),
             batch_size,
             footer_hint,
         )?;

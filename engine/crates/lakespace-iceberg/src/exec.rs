@@ -4,6 +4,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+use crate::parquet_read::FilterTrial;
 use std::time::Instant;
 
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
@@ -60,6 +62,8 @@ pub struct LakeSpaceDistributedIcebergScanExec {
     /// applies them. They stay in this process: an exec sent to an executor
     /// is decoded without them.
     dynamic: Vec<Arc<dyn PhysicalExpr>>,
+    /// How well `dynamic` has paid for itself, shared by every partition.
+    trial: Arc<FilterTrial>,
 }
 
 impl LakeSpaceDistributedIcebergScanExec {
@@ -104,6 +108,7 @@ impl LakeSpaceDistributedIcebergScanExec {
             properties: Arc::new(properties),
             metrics: ExecutionPlanMetricsSet::new(),
             dynamic: Vec::new(),
+            trial: Arc::default(),
         })
     }
 
@@ -123,6 +128,7 @@ impl LakeSpaceDistributedIcebergScanExec {
             metrics: ExecutionPlanMetricsSet::new(),
             statistics: self.statistics.clone(),
             dynamic,
+            trial: Arc::default(),
         }
     }
 
@@ -362,6 +368,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             );
             let descriptor = self.descriptor.clone();
             let (dynamic, output) = (self.dynamic.clone(), self.schema.clone());
+            let trial = self.trial.clone();
             let context = context.clone();
             async move {
                 let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
@@ -374,6 +381,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         &works,
                         predicate.as_ref(),
                         &dynamic,
+                        &trial,
                         &output,
                         file_io.clone(),
                         READ_BATCH_ROWS,

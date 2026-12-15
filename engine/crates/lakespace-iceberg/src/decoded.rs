@@ -33,7 +33,9 @@
 //! deleted.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+
+use crate::parquet_read::FilterTrial;
 
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, RecordBatch, RecordBatchOptions,
@@ -102,6 +104,7 @@ pub(crate) fn read(
     projection: &[usize],
     predicate: Option<Arc<dyn PhysicalExpr>>,
     dynamic: Vec<Arc<dyn PhysicalExpr>>,
+    trial: Arc<FilterTrial>,
     batch_size: usize,
     footer_hint: usize,
 ) -> Result<SendableRecordBatchStream> {
@@ -121,7 +124,7 @@ pub(crate) fn read(
             .iter()
             .filter_map(|f| reassign_expr_columns(f.clone(), &output).ok()),
     )
-    .map(|f| RowFilter::new(f, &output))
+    .map(|f| RowFilter::new(f, &output, trial))
     .transpose()?;
     let shared = Arc::new(Shared {
         file_io,
@@ -170,15 +173,12 @@ struct RowFilter {
     keys: SchemaRef,
     /// The output position of each of `keys`' columns.
     columns: Vec<usize>,
-    /// Rows the filter has been evaluated on, and those it dropped, in this
-    /// partition's stream; once `TRIAL_ROWS` have been evaluated and it
-    /// dropped too few to pay for itself, it is no longer evaluated.
-    seen: AtomicU64,
-    dropped: AtomicU64,
+    trial: Arc<FilterTrial>,
 }
 
-/// Rows a dynamic filter is tried on before the scan judges it.
-const TRIAL_ROWS: u64 = 512 * 1024;
+/// Rows a scan's dynamic filters are tried on, over all its partitions,
+/// before the scan judges them.
+const TRIAL_ROWS: u64 = 256 * 1024;
 /// The share of rows a dynamic filter must drop to stay. Evaluating it costs
 /// about as much as a row it drops saves (10-12 ns a row in TPC-H SF1, run
 /// 49461610580: the join repeats the same hash lookup), so it pays only when
@@ -187,7 +187,11 @@ const TRIAL_ROWS: u64 = 512 * 1024;
 const KEEP_DROPPING: f64 = 0.99;
 
 impl RowFilter {
-    fn new(filter: Arc<dyn PhysicalExpr>, output: &SchemaRef) -> Result<Self> {
+    fn new(
+        filter: Arc<dyn PhysicalExpr>,
+        output: &SchemaRef,
+        trial: Arc<FilterTrial>,
+    ) -> Result<Self> {
         let mut columns: Vec<usize> = collect_columns(&filter).iter().map(|c| c.index()).collect();
         columns.sort_unstable();
         columns.dedup();
@@ -196,16 +200,15 @@ impl RowFilter {
             filter: reassign_expr_columns(filter, &keys)?,
             keys,
             columns,
-            seen: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
+            trial,
         })
     }
 
     /// Whether the filter has been tried long enough and drops too few rows.
     fn not_worth_it(&self) -> bool {
-        let seen = self.seen.load(Ordering::Relaxed);
+        let seen = self.trial.seen.load(Ordering::Relaxed);
         seen >= TRIAL_ROWS
-            && (self.dropped.load(Ordering::Relaxed) as f64) < KEEP_DROPPING * seen as f64
+            && (self.trial.dropped.load(Ordering::Relaxed) as f64) < KEEP_DROPPING * seen as f64
     }
 
     /// Which of the `rows` rows of `arrays` (cached chunks, in output
@@ -250,8 +253,9 @@ impl RowFilter {
             ))
         })?;
         let kept = keep.true_count();
-        self.seen.fetch_add(rows as u64, Ordering::Relaxed);
-        self.dropped
+        self.trial.seen.fetch_add(rows as u64, Ordering::Relaxed);
+        self.trial
+            .dropped
             .fetch_add((rows - kept) as u64, Ordering::Relaxed);
         Ok((kept < rows).then(|| keep.clone()))
     }
@@ -549,13 +553,18 @@ mod tests {
             Operator::GtEq,
             lit(rows as i64 / 10),
         ));
-        let row_filter = RowFilter::new(filter, &output).unwrap();
+        let trial = Arc::new(FilterTrial::default());
+        let row_filter = RowFilter::new(filter.clone(), &output, trial.clone()).unwrap();
         let mut evaluated = 0;
         while row_filter.keep(&arrays, &output, rows).unwrap().is_some() {
             evaluated += rows as u64;
             assert!(evaluated <= TRIAL_ROWS, "evaluated past its trial");
         }
         assert_eq!(evaluated, TRIAL_ROWS);
+        // Another partition of the same scan shares the trial: it does not
+        // evaluate the filter at all.
+        let other = RowFilter::new(filter, &output, trial).unwrap();
+        assert!(other.keep(&arrays, &output, rows).unwrap().is_none());
 
         // One that drops most rows stays.
         let filter = Arc::new(BinaryExpr::new(
@@ -563,7 +572,7 @@ mod tests {
             Operator::Lt,
             lit(10_i64),
         ));
-        let row_filter = RowFilter::new(filter, &output).unwrap();
+        let row_filter = RowFilter::new(filter, &output, Arc::default()).unwrap();
         for _ in 0..2 * TRIAL_ROWS / rows as u64 {
             let keep = row_filter.keep(&arrays, &output, rows).unwrap().unwrap();
             assert_eq!(keep.true_count(), 10);
