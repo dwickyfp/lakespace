@@ -65,6 +65,48 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)
+
+- **Why:** Q1 with the decoded cache took longer than reading the Parquet
+  files again (run 49454526312: 565 ms against 509 ms with the cache off
+  and 292 ms for StarRocks native), with every chunk a cache hit. The scan
+  widened a whole row group's columns (about 122,880 rows; Q1's four
+  decimals at 16 bytes a value, about 2 MB a column) before yielding its
+  first batch: fresh large buffers each query, filled long before the next
+  operator reads them. The profile shows page faults and cgroup memory
+  charging among the kernel's share.
+- **What changed:** the scan keeps each batch's columns as the cache holds
+  them (zero-copy slices) and widens one batch when it yields it, so the
+  buffers are batch-sized and still in cache when the filter and
+  aggregate read them. Answers and counters are unchanged.
+- **Measured:**
+  - Same-run A/B, run 49468704454: change ÷ base 0.942 (two builds of the
+    same code: 1.003). Q1 0.86 (280 against 326 ms), Q13 0.70, Q19 0.83,
+    Q14 0.85, Q3 0.89, Q7 0.90; slower Q12 1.21, Q17 1.14, Q15 1.07.
+    Gateway peak RSS with the cache 1,009 MiB (base runs: 979-992).
+  - Second same-run A/B, run 49473868053 (base: main with B4): 0.879.
+    Q14 0.33, Q19 0.63, Q6 0.68, Q18 0.81, Q5 0.86, Q17 0.89; Q1 1.04
+    this time, Q8 1.07. Cache-on warm time ÷ StarRocks native in that run
+    0.944, gateway peak RSS with the cache 922 MiB. Merged as 493a25fab.
+
+### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, not merged)
+
+- **What** ([#802](https://github.com/dwickyfp/lakespace/pull/802)): the
+  decoded scan exposed the dynamic filters it holds, so hash joins filled
+  them, and evaluated them on the join-key columns to drop rows before
+  widening the rest; a filter was switched off scan-wide when it dropped
+  less than 99% of its first 256 Ki rows.
+- **Measured:** four same-run A/B runs, 1.012-1.026. Q19 0.40-0.55, Q17
+  0.65-0.73 and Q5 0.63-0.83 faster in every run; Q3, Q4, Q8, Q10 and Q13
+  1.2-1.6 slower in every run, also with the filter switched off.
+- **Why it does not pay:** once a scan uses a join's filter, DataFusion
+  56's hash join keeps a build accumulator, and every probe partition
+  waits until all build partitions have reported before reading a row. The
+  slowest build partition gates the probe side. Evaluating the filter cost
+  10-12 ns a row (44 ns in Q13), about what a dropped row saves.
+- **Left open:** using the filter only where the build side is collected
+  once (no partition barrier). Details on the pull request's branch.
+
 ### Same-run A/B of a change against its base (2026-12-15, harness)
 
 - **Why:** between CI runs a query's time moves by 10-50% and a track's
