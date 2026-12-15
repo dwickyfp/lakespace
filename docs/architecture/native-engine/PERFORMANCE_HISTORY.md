@@ -65,7 +65,7 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, open)
+### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, not merged)
 
 - **Why:** the queries furthest behind StarRocks native in A5's run join a
   large table to a few keys: Q17 (5.1×), Q20 (2.9×), Q19 (2.5×). StarRocks
@@ -144,7 +144,20 @@ branches cut before #792 merged don't have it.
     at 95.5%).
   - Now the trial is the scan's: every partition adds to one count held by
     the exec, and after 256 Ki rows a filter that dropped less than 99%
-    is switched off in all of them. CI is running.
+    is switched off in all of them.
+  - Run 49473876699: 1.012. The trial now works (Q13 evaluated 336 Ki rows
+    a query, Q3 696 Ki), yet Q4 1.50, Q10 1.45, Q3 1.39, Q8 1.30 and Q13
+    1.23 stayed slower; Q19 0.40, Q17 0.65, Q5 0.80 and Q14 0.83 faster.
+  - Why the cost remains with the filter off: once a scan uses a join's
+    dynamic filter, DataFusion 56's hash join keeps a build accumulator,
+    and every probe partition waits until all build partitions have
+    reported (`WaitPartitionBoundsReport`) before it reads a row. The
+    slowest build partition gates the whole probe side. Without B2 no scan
+    used the filter, the join kept no accumulator and did not wait.
+  - Not merged: four A/B runs at 1.012-1.026. What it shows: dropping rows
+    in the scan pays only where nearly all rows go (Q17, Q19). A version
+    worth trying uses the filter only for joins whose build side is small
+    enough to be collected once (no partition barrier).
 
 ### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
 
