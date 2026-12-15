@@ -10,6 +10,7 @@
 pub mod catalog;
 pub mod codec;
 pub mod declared;
+mod decoded;
 pub mod descriptor;
 pub mod evidence;
 pub mod exec;

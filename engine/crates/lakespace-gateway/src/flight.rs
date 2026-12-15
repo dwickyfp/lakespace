@@ -821,6 +821,7 @@ async fn run(
     let started = Instant::now();
     let (output, query_id, cancel, notice, role, owner) = {
         let mut lakespace = session.sql_session(connection.as_ref(), sql).await?;
+        crate::stages::session_ready(started);
         let role = lakespace
             .role()
             .unwrap_or(&session.principal.role)

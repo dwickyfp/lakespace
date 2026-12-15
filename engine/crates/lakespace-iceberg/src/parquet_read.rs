@@ -233,19 +233,17 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
             .ok_or_else(|| DataFusionError::Internal("a range without its data file".into()))?
             .0
             .clone();
-        Ok(Box::new(FileIoReader {
-            file_io: self.file_io.clone(),
+        Ok(Box::new(FileIoReader::new(
+            self.file_io.clone(),
             path,
-            size: file.object_meta.size,
-            hint: metadata_size_hint,
-            read: None,
-            metadata: None,
-        }))
+            file.object_meta.size,
+            metadata_size_hint,
+        )))
     }
 }
 
 /// One data file, read through one `FileRead` opened on first use.
-struct FileIoReader {
+pub(crate) struct FileIoReader {
     file_io: FileIO,
     path: String,
     size: u64,
@@ -278,6 +276,23 @@ fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
 }
 
 impl FileIoReader {
+    pub(crate) fn new(file_io: FileIO, path: String, size: u64, hint: Option<usize>) -> Self {
+        FileIoReader {
+            file_io,
+            path,
+            size,
+            hint,
+            read: None,
+            metadata: None,
+        }
+    }
+
+    /// A reader of a file whose footer is already decoded.
+    pub(crate) fn with_metadata(mut self, metadata: Arc<ParquetMetaData>) -> Self {
+        self.metadata = Some(metadata);
+        self
+    }
+
     async fn reader(&mut self) -> std::result::Result<&dyn FileRead, ParquetError> {
         if self.read.is_none() {
             let input = self.file_io.new_input(&self.path).map_err(external)?;
@@ -484,26 +499,55 @@ pub fn read(
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let physical = match predicate.and_then(|p| to_expr(p, &table_schema)) {
+        Some((expr, _)) => {
+            let df_schema = DFSchema::try_from(table_schema.as_ref().clone())?;
+            Some(create_physical_expr(
+                &expr,
+                &df_schema,
+                &ExecutionProps::new(),
+                &PhysicalPlanningContext::default(),
+            )?)
+        }
+        None => None,
+    };
+    add(Counter::PlainRanges, works.len() as u64);
+    if crate::io_cache::decoded_cache_on() {
+        let ranges = works
+            .iter()
+            .map(|w| crate::decoded::Range {
+                path: w.data_file_path.clone(),
+                size: w.file_size_in_bytes,
+                start: w.start,
+                length: w.length,
+            })
+            .collect();
+        let stream = crate::decoded::read(
+            file_io,
+            ranges,
+            table_schema.clone(),
+            &projection,
+            physical,
+            batch_size,
+            footer_hint,
+        )?;
+        // No DataFusion reader ran: its metrics are empty, and the decoded
+        // path counts what it skipped itself.
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(
+            datafusion::physical_plan::empty::EmptyExec::new(stream.schema()),
+        );
+        return Ok((stream, plan));
+    }
     let mut source = ParquetSource::new(table_schema.clone())
         .with_metadata_size_hint(footer_hint)
         .with_enable_page_index(true)
         .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory { file_io }));
-    if let Some(p) = predicate
-        && let Some((expr, _)) = to_expr(p, &table_schema)
-    {
-        let df_schema = DFSchema::try_from(table_schema.as_ref().clone())?;
-        let physical = create_physical_expr(
-            &expr,
-            &df_schema,
-            &ExecutionProps::new(),
-            &PhysicalPlanningContext::default(),
-        )?;
+    if let (Some(p), Some(physical)) = (predicate, physical) {
         source = source
             .with_predicate(physical)
             .with_pushdown_filters(selective(p))
             .with_reorder_filters(true);
     }
-    add(Counter::PlainRanges, works.len() as u64);
     let files = works
         .iter()
         .map(|w| {

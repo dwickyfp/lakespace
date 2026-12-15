@@ -19,6 +19,7 @@ pub mod joins;
 pub mod legacy;
 pub mod parser;
 pub mod plan;
+pub mod prepare_timing;
 pub mod types;
 pub mod validate;
 

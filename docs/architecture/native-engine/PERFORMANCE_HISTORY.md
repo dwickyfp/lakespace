@@ -39,6 +39,9 @@ form described in [How to add an entry](#how-to-add-an-entry).
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
+| 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
+| 2026-12-15 | 49366741160 (#799, dropped) | c3c49d4c9 | 5.90 s | 4.33 s | 9.63 s | 2.35 s | 12.98 s | 0.377 / 0.519 |
 | 2026-12-14 | 49334712296 (#794) | a94eb3dc9 | 6.61 s | 4.51 s | 9.74 s | 2.20 s | not measured | 0.323 / 0.470 |
 | 2026-12-14 | 49311579453 (#793) | 2986d56eb | 5.88 s | 4.40 s | 9.31 s | 2.44 s | not measured | 0.381 / 0.515 |
 | 2026-12-14 | 49305537651 (#792, slower runner) | 84ae76ea2 | 7.81 s | 5.56 s | 11.71 s | 2.91 s | 16.61 s | 0.364 / 0.504 |
@@ -62,6 +65,101 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7: where preparation time goes (2026-12-15, open)
+
+- **Why:** preparing a statement took about 23 ms in A5's run (499 ms of the
+  2.79 s cache-on warm total, 18%), and half or more of the time of the
+  shortest queries (Q2, Q6, Q11, Q22). Catalog loads are 4–19 ms of it; the
+  rest was not measured. Loading a query's tables together (A4) did not
+  shorten it.
+- **What changed:** measurement only. The gateway's stage counters gain the
+  parts of `prepare`: `prepare_session` (the session's SQL state),
+  `prepare_parse` (parsing and validation), `prepare_logical` (planning,
+  catalog loads included), `prepare_govern` (authorization and policies) and
+  `prepare_physical` (physical planning up to a stream). The TPC-H report
+  reads them per query.
+- **Measured** (run 49436282086, commit 042933272, cache-on track, sum of
+  the 22 queries' last warm pass): prepare 528 ms. Planning the logical plan
+  335 ms, of which catalog table loads 227 ms (one REST `loadTable` per
+  table, 3.4–4.4 ms each, one after another); the physical plan 157 ms
+  (about 7 ms a query); parsing 6 ms; authorization and policies 2 ms;
+  the session's SQL state under 0.1 ms. The rest, about 28 ms, is pool
+  admission and statement bookkeeping. Cache on ÷ StarRocks on Iceberg 0.241
+  in the same run (0.252 for A5 alone): the counters cost nothing measurable.
+
+### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
+
+- **Why:** in A5's run (49371869151) the decoded cache missed in the warm
+  passes of Q13, Q14, Q15, Q19 and Q20 (Q15: 95 misses and 9.8 M rows decoded
+  again), because the chunks the 22 queries read do not fit in its 384 MiB.
+  Those are among the queries furthest behind StarRocks native (Q15 3.0×,
+  Q19 2.5×, Q14 2.4×).
+- **What changed:** integer chunks and decimals of at most 18 digits are
+  kept in the narrowest of 8, 16, 32 or 64-bit integers that holds the
+  chunk's smallest and largest value, and widened to the scan's type when
+  read. TPC-H's discount and tax take one byte a row instead of eight, and
+  its keys, quantities and prices four. The cache's size limit is unchanged.
+- **Tests:** round trips for every width, nulls, the largest 18-digit
+  decimal and types that are kept as decoded; the decoded scan's integration
+  tests now take turns, since they read process-wide counters (they failed
+  when run together).
+- **Measured** (run 49434242198, commit cf832a9c6, with A3's write layout):
+  - Cache on ÷ StarRocks on Iceberg 0.207 (A5's run: 0.252). Cache off
+    0.543.
+  - Warm total with the cache 2.12 s against StarRocks native's 2.13 s;
+    geomean vs native 0.981. Faster than StarRocks native in 13 of 22
+    queries.
+  - Warm passes decoded 0.9 M rows (A5: 12.8 M); misses only in Q13 (10)
+    and Q14 (1).
+  - Peak RSS of the cache-on gateway 961 MiB (A5: 1,075 MiB).
+  - Merged as 84f14ba99.
+
+### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
+
+- **Why:** with the block cache warm, the gap left is decoding. In a local
+  release benchmark on synthetic data (6 M rows, median of 7), Q6 took 44 ms
+  from cached Parquet and 6.9 ms from the same columns already in Arrow
+  memory; Q1 103 ms and 63–75 ms. Same-run CI ratios also put local Parquet
+  at about 0.6 of LakeSpace's cache-on time, so the scan path, not the
+  network, is what remains.
+- **What changed:** `decoded_cache_bytes`, by default three quarters of the
+  data cache's memory, keeps decoded Arrow column chunks, one per row group
+  and column. The total cache memory does not change.
+  - With it on, a delete-free range is read a whole row group at a time,
+    keeping the row groups DataFusion's reader would give the range and
+    skipping row groups by statistics. Each projected column chunk comes from
+    the cache or is decoded through the same reader as before (block cache,
+    footer cache and counters unchanged) and kept.
+  - Rows are not filtered in the reader on this path; the scan's filters run
+    above it. Page-index skipping does not apply.
+  - Chunks are kept small: decimals of at most 18 digits are kept as 64-bit
+    integers and widened when read. Strings stay `Utf8`, the table's type, so
+    reading them back costs nothing.
+  - Same rules as the block cache: only files a scan noted at their manifest
+    size, only under the location the reading credential covers, no filling
+    while a statement writes the file, maximum age, and drops on DROP TABLE,
+    expiry and deletes.
+  - The small and disk cache tracks of the TPC-H benchmark set it to 0, so
+    they still measure data blocks alone.
+- **Tests:** results equal Iceberg Java's reference rows for a table with and
+  without deletion vectors; row groups are skipped by an equality; cache
+  admission, size change, write and eviction rules; the decimal round trip.
+- **Measured** (run 49371869151, commit f0b066c2d, measured without A3's
+  write layout):
+  - Cache on ÷ StarRocks on Iceberg in the same run: 0.252, against
+    0.369–0.416 for every other branch of the round. Cache off: 0.580,
+    unchanged.
+  - Cache on ÷ local Parquet: 0.994 (1.6 in the runs before), so the phase A
+    gate's first half is met in this run.
+  - Warm total with the cache 2.79 s against StarRocks native's 2.34 s;
+    geomean vs native 0.849 (0.47–0.55 before). Faster than StarRocks native
+    in 10 of 22 queries.
+  - Warm passes decoded 12.8 M rows instead of 158.7 M; 6,094 chunk hits,
+    160 misses.
+  - Peak RSS of the cache-on gateway 1,075 MiB against 758 MiB: the decoded
+    chunks held in memory, within the cache's limit. Pool peak 124 MiB.
+  - Merged as 6184daf54.
+
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
 The goal of phase A is for LakeSpace with its cache to be no slower than the
@@ -82,23 +180,39 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     a row filter inside the Parquet reader, so columns of rows a join would
     drop are not decoded.
   - A static range predicate still keeps row filtering off; see round 2.
-  - Measurement: CI is running.
+  - Measured (runs 49341072653 and 49355119601): cache-on geomean divided by
+    StarRocks on Iceberg 0.404 in the second run, against 0.415 and 0.416
+    for #794 and #795 in the same CI round: within noise. Not merged.
 - **A3, write layout** ([#796](https://github.com/dwickyfp/lakespace/pull/796)).
   - A table that names no codec is written with Snappy instead of zstd.
   - Row groups hold at most 128 Ki rows; the writer's own limit was about
     1 Mi. Pages hold at most 20 000 rows.
   - Existing files are not rewritten.
-  - Measurement: CI is running.
+  - Measured in two runs (49340221231 and 49355105389, commit 995f6860a).
+    The per-query geomean of cache-on time divided by StarRocks on Iceberg
+    was 0.387 and 0.369, against 0.404–0.416 for the three other phase A
+    branches in the same CI round (lower is better). That is about 8 % less
+    time with the cache. Cache off did not change (0.574–0.592 against
+    0.562–0.627). Q5 and Q8 gained most with the cache (0.27 against
+    0.40–0.42).
+  - Merged: it helps with the cache in both runs and slows no track.
 - **A4, a query's tables load together**
   ([#795](https://github.com/dwickyfp/lakespace/pull/795)).
   - DataFusion's planner loads a statement's tables one after another. Now
     all of them are loaded from the catalog at once before planning.
   - Every load still goes to the catalog, so freshness is unchanged.
+  - Measured (runs 49338406662 and 49355102362): prepare time in the cache-on
+    track was about 480 ms per pass, the same as without it; no measurable
+    gain. Not merged.
   - The plan also proposed a snapshot cache invalidated on commit. It was set
     aside, because tables written by other engines would be read stale until
     the cache noticed.
   - Measurement: CI is running.
-- **A5, a cache of decoded Arrow data**: not started.
+- **A5, a cache of decoded Arrow data**: merged; see its entry above.
+- **Gate:** cache on ÷ local Parquet 0.994 in run 49371869151, once. Row
+  groups skipped in Q14, Q15 and Q18: none (`row_groups_pruned` 0), because
+  TPC-H's files are not sorted on the filtered columns and the layout is not
+  tuned per query. That half of the gate is not met.
 
 ### Round 6, item 3: dynamic filters reach the Iceberg scan (2026-12-14, open)
 
@@ -218,6 +332,7 @@ This is the start of the record.
 
 | What | Result | Source |
 |---|---|---|
+| Reading Iceberg strings as `Utf8View` ([#799](https://github.com/dwickyfp/lakespace/pull/799), closed) | Locally a string `IN` filter went from 36 to 8.3 ms. In CI run 49366741160, cache off ÷ StarRocks on Iceberg was 0.567 and cache on 0.412, inside the 0.562–0.627 and 0.369–0.416 of the same round. Q1 with the cache was 378 ms against about 286, and the pool peak 330 MiB against 168. It also broke a docs MERGE example (`INSERT ALL BY NAME` into a table with a VARCHAR column) with an internal error not found. Not worth the fix | This file, round 7 |
 | Filtering rows inside the Parquet reader for every static predicate | Q6 1.7 times slower: a second decode pass for a predicate that keeps most rows. Now on only for a top-level equality (round 2), or for dynamic filters alone (A2) | BASELINE.md phase 2 |
 | A foyer cache for Parquet data with OpenDAL's FoyerLayer | Not used: Parquet is never cached as whole files. Blocks are cached inside `io_cache`, sealed | BASELINE.md phase 1 |
 | Checking an object's ETag before serving a cached block | Not built: the read that fills a block does not return the ETag, and an extra request per read was ruled out | BASELINE.md data cache |
@@ -232,19 +347,22 @@ This is the start of the record.
   disk. The size difference is not measured yet.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
-- StarRocks native is still about twice as fast as LakeSpace with its cache
-  (geomean 0.470–0.537). **LakeSpace is not yet faster than StarRocks native.**
+- StarRocks native is still faster than LakeSpace with its cache: geomean
+  0.981 in B1's single run (0.849 with A5 alone, 0.47–0.55 before). Q17,
+  Q12, Q15, Q14 and Q1 are 1.8 to 4.1 times slower. **LakeSpace is not yet faster than StarRocks
+  native.**
+- The decoded cache raises the gateway's resident memory by the decoded
+  chunks it holds, up to its limit (about 320 MiB more in A5's run).
 
 ## Planned
 
 From the round 7 plan
 ([LakeSpace performance roadmap](https://claude.ai/artifact/54bhghAKXkgHWBtbUxvjAa)):
 
-- **Phase A**, the entry above:
-  - A5, a cache of decoded Arrow data, with a memory cap and an encrypted
-    disk tier;
-  - then the phase gate.
-- **Phase B** follows phase A, after its gate is checked.
+- **Phase B**, from the queries furthest behind StarRocks native: decoded
+  chunks that fit (B1, above); then join filters applied to decoded chunks
+  before the join (Q17, Q19, Q20), and planning time per statement (about
+  23 ms, 18% of the cache-on warm total).
 
 ## How to add an entry
 
