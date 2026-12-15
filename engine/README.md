@@ -129,6 +129,16 @@ in one JSON file, kept outside Git with the deployment's other files:
   statement that writes reads through without adding blocks. Blocks carry no
   ETag check: a file rewritten in place at the same size outside LakeSpace
   can be served stale until `cache_max_age_secs`.
+- `decoded_cache_bytes` (default: three quarters of `data_cache_bytes`; 0
+  keeps all of it for blocks) is the part of the data cache that keeps
+  decoded Arrow column chunks instead of Parquet blocks, so the total does
+  not change. With it on, a delete-free range is read a whole row group at a
+  time: each projected column chunk comes from this cache or is decoded and
+  kept, row groups are still skipped by statistics, and the scan's filters
+  run above it. Decimals of at most 18 digits are kept as 64-bit integers.
+  It follows the data block rules above: the manifest size, the
+  credential's location, no filling by statements that write, the maximum
+  age and the drops.
 - `cache_max_age_secs` (default a day) is the longest any cached file is
   served, in memory and on disk. DROP TABLE, snapshot expiry and every file
   delete drop the files under the table's location from every cache at
@@ -165,6 +175,7 @@ in one JSON file, kept outside Git with the deployment's other files:
   `footer_cache_hits` for reads the scan cache answered,
   `metadata_disk_cache_hits` for metadata read from the disk tier,
   `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
+  `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
   `cache_integrity_misses` for disk entries that failed their seal check,
   `cache_evicted_files` for files dropped from every cache,
   `plain_ranges` for delete-free ranges read with DataFusion's Parquet

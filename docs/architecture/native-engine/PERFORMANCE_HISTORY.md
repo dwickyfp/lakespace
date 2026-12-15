@@ -62,6 +62,38 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
+
+- **Why:** with the block cache warm, the gap left is decoding. In a local
+  release benchmark on synthetic data (6 M rows, median of 7), Q6 took 44 ms
+  from cached Parquet and 6.9 ms from the same columns already in Arrow
+  memory; Q1 103 ms and 63–75 ms. Same-run CI ratios also put local Parquet
+  at about 0.6 of LakeSpace's cache-on time, so the scan path, not the
+  network, is what remains.
+- **What changed:** `decoded_cache_bytes`, by default three quarters of the
+  data cache's memory, keeps decoded Arrow column chunks, one per row group
+  and column. The total cache memory does not change.
+  - With it on, a delete-free range is read a whole row group at a time,
+    keeping the row groups DataFusion's reader would give the range and
+    skipping row groups by statistics. Each projected column chunk comes from
+    the cache or is decoded through the same reader as before (block cache,
+    footer cache and counters unchanged) and kept.
+  - Rows are not filtered in the reader on this path; the scan's filters run
+    above it. Page-index skipping does not apply.
+  - Chunks are kept small: decimals of at most 18 digits are kept as 64-bit
+    integers and widened when read. Strings stay `Utf8`, the table's type, so
+    reading them back costs nothing.
+  - Same rules as the block cache: only files a scan noted at their manifest
+    size, only under the location the reading credential covers, no filling
+    while a statement writes the file, maximum age, and drops on DROP TABLE,
+    expiry and deletes.
+  - The small and disk cache tracks of the TPC-H benchmark set it to 0, so
+    they still measure data blocks alone.
+- **Tests:** results equal Iceberg Java's reference rows for a table with and
+  without deletion vectors; row groups are skipped by an equality; cache
+  admission, size change, write and eviction rules; the decimal round trip.
+- **Measured:** CI is running.
+
 ### Round 7, phase A: rows skipped before decode (2026-12-14, open)
 
 The goal of phase A is for LakeSpace with its cache to be no slower than the
@@ -231,6 +263,7 @@ This is the start of the record.
 
 | What | Result | Source |
 |---|---|---|
+| Reading Iceberg strings as `Utf8View` ([#799](https://github.com/dwickyfp/lakespace/pull/799), closed) | Locally a string `IN` filter went from 36 to 8.3 ms. In CI run 49366741160, cache off ÷ StarRocks on Iceberg was 0.567 and cache on 0.412, inside the 0.562–0.627 and 0.369–0.416 of the same round. Q1 with the cache was 378 ms against about 286, and the pool peak 330 MiB against 168. It also broke a docs MERGE example (`INSERT ALL BY NAME` into a table with a VARCHAR column) with an internal error not found. Not worth the fix | This file, round 7 |
 | Filtering rows inside the Parquet reader for every static predicate | Q6 1.7 times slower: a second decode pass for a predicate that keeps most rows. Now on only for a top-level equality (round 2), or for dynamic filters alone (A2) | BASELINE.md phase 2 |
 | A foyer cache for Parquet data with OpenDAL's FoyerLayer | Not used: Parquet is never cached as whole files. Blocks are cached inside `io_cache`, sealed | BASELINE.md phase 1 |
 | Checking an object's ETag before serving a cached block | Not built: the read that fills a block does not return the ETag, and an extra request per read was ruled out | BASELINE.md data cache |

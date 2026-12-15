@@ -49,3 +49,8 @@ workspace = true
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+
+# Its own process: it turns the decoded column cache on before any read.
+[[test]]
+name = "decoded"
+path = "tests/decoded/main.rs"

@@ -45,6 +45,12 @@ pub struct GatewayConfig {
     /// pool's memory; refused when that is more than half of it.
     #[serde(default)]
     pub data_cache_bytes: Option<u64>,
+    /// Bytes of the data cache's memory that hold decoded column chunks
+    /// instead of Parquet blocks (default: three quarters of it); 0 keeps it
+    /// all for blocks. A warm scan of a decoded chunk skips decompressing and
+    /// decoding its pages.
+    #[serde(default)]
+    pub decoded_cache_bytes: Option<u64>,
     /// Bytes of disk for Parquet data blocks the memory tier evicts (default
     /// 0: off; at least 64 MiB when on). Entries are sealed with the cache
     /// key file's key (`LAKESPACE_CACHE_KEY_FILE`); without one, a random key

@@ -64,6 +64,10 @@ pub struct WorkerConfig {
     /// are taken from it.
     #[serde(default)]
     pub data_cache_bytes: Option<u64>,
+    /// Executor: bytes of the data cache's memory that hold decoded column
+    /// chunks (default: three quarters of it); 0 keeps it all for blocks.
+    #[serde(default)]
+    pub decoded_cache_bytes: Option<u64>,
     /// Executor: bytes of disk for Parquet data blocks the memory tier
     /// evicts (default 0: off; at least 64 MiB when on), sealed like the
     /// gateway's.
@@ -264,6 +268,7 @@ pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
         config.data_cache_bytes,
         config.memory_pool_bytes,
     )
+    .with_decoded(config.decoded_cache_bytes)
     .with_data_disk(data_disk);
     lakespace_iceberg::io_cache::configure_data_disk(
         data_disk,

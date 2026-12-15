@@ -1176,8 +1176,10 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
                    hits_key: str) -> None:
     """The Iceberg track again through another gateway with the Parquet
-    data block cache on (``memory`` bytes, and ``disk`` bytes of disk tier
-    when not 0): its cold pass fills the cache, warm passes read from it.
+    data cache on (``memory`` bytes, and ``disk`` bytes of disk tier when not
+    0): its cold pass fills the cache, warm passes read from it. The main
+    cache track splits ``memory`` as the gateway does by default, a quarter
+    for data blocks and three quarters for decoded column chunks.
     The first gateway stays idle. The disk tier has no key file: a random
     key, and its directory starts empty."""
     cached = config | {
@@ -1186,6 +1188,10 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
         "metrics_listen": f"127.0.0.1:{free_port()}",
         "data_cache_bytes": memory,
     }
+    if track != DATA_CACHE_TRACK:
+        # The small and disk tiers measure data blocks alone: no decoded
+        # column cache takes a share of their memory.
+        cached["decoded_cache_bytes"] = 0
     if disk:
         cached |= {"data_disk_cache_bytes": disk,
                    "data_disk_cache_dir": str(out / f"{hits_key}-blocks")}

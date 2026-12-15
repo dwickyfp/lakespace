@@ -92,10 +92,14 @@ pub enum Counter {
     /// bytes: each fetched range scaled by its column chunk's uncompressed to
     /// compressed ratio (an estimate per range, exact per whole chunk).
     DecompressedBytes,
+    /// Column chunks of row groups the decoded cache served, and those it
+    /// decoded because it did not hold them.
+    DecodedCacheHits,
+    DecodedCacheMisses,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 31] = [
+    pub const ALL: [Counter; 33] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -127,6 +131,8 @@ impl Counter {
         Counter::RowsDecoded,
         Counter::RowsOut,
         Counter::DecompressedBytes,
+        Counter::DecodedCacheHits,
+        Counter::DecodedCacheMisses,
     ];
 
     /// The label the gateway exposes it under.
@@ -163,6 +169,8 @@ impl Counter {
             Counter::RowsDecoded => "rows_decoded",
             Counter::RowsOut => "rows_out",
             Counter::DecompressedBytes => "decompressed_bytes",
+            Counter::DecodedCacheHits => "decoded_cache_hits",
+            Counter::DecodedCacheMisses => "decoded_cache_misses",
         }
     }
 }
