@@ -1266,12 +1266,30 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
             cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
             if track == DATA_CACHE_TRACK:
                 try:
-                    handoff_experiment(session, queries, out)
+                    explain_experiment(session, queries, lake, out)
                 except Exception as failure:
-                    print(f"handoff experiment: {failure!r}", file=sys.stderr)
+                    print(f"explain experiment: {failure!r}", file=sys.stderr)
         finally:
             session.close()
             client.close()
+
+
+def explain_experiment(session: GatewaySession, queries: list[str], lake: str,
+                       out: Path) -> None:
+    """Diagnostic (draft PR only): EXPLAIN ANALYZE of a few queries over the
+    cached Iceberg tables (warm) and over the same data as local Parquet, in
+    the same gateway, written to explain.txt."""
+    lines = []
+    for number in (1, 3, 4, 13):
+        for schema in (lake, "tpch_src.tpch"):
+            list(session.query(f"USE SCHEMA {schema}").batches)
+            for attempt in range(3):
+                rows = rows_of(session, "EXPLAIN ANALYZE " + queries[number - 1])
+                if attempt == 2:
+                    lines.append(f"===== Q{number} {schema}")
+                    lines.extend(str(cell) for row in rows for cell in row)
+    list(session.query(f"USE SCHEMA {lake}").batches)
+    (out / "explain.txt").write_text("\n".join(lines) + "\n")
 
 
 def handoff_experiment(session: GatewaySession, queries: list[str], out: Path) -> None:
