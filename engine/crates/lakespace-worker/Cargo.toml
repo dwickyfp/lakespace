@@ -9,6 +9,7 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+mimalloc = { workspace = true }
 lakespace-iceberg = { path = "../lakespace-iceberg" }
 lakespace-iceberg-write = { path = "../lakespace-iceberg-write" }
 lakespace-sql = { path = "../lakespace-sql" }

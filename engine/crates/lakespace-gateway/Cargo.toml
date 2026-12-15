@@ -11,6 +11,7 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+mimalloc = { workspace = true }
 chrono = { workspace = true }
 # The Ready action checks a session time zone name as sessions do.
 chrono-tz = { workspace = true }

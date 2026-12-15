@@ -13,6 +13,11 @@ const THREAD_STACK: usize = 16 << 20;
 
 const USAGE: &str = "usage: lakespace-worker scheduler|executor --config <file>";
 
+/// mimalloc for every allocation of the process (see the workspace's
+/// `mimalloc` dependency).
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

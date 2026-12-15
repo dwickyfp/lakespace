@@ -30,6 +30,10 @@ ballista = { version = "=56.0.0", default-features = false }
 ballista-core = { version = "=56.0.0" }
 ballista-scheduler = { version = "=56.0.0", default-features = false }
 ballista-executor = { version = "=56.0.0", default-features = false }
+# The gateway's and worker's memory allocator (as DataFusion's own CLI and
+# benchmarks use): faster than the system allocator for many small,
+# short-lived allocations in hash tables and aggregates.
+mimalloc = { version = "0.1", default-features = false }
 # iceberg-rust core only (no iceberg-datafusion): main as of 2026-12-02, on Arrow 60, with v3
 # deletion-vector read (#3035, #3145), row lineage read (#3058), variant read (#2880) and
 # shredded variant read (#3683), before the breaking catalog and cache changes (#3784, #3870).

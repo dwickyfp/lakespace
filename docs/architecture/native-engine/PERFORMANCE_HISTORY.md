@@ -62,6 +62,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B3: mimalloc as the gateway's and worker's allocator (2026-12-15, open)
+
+- **Why:** with the decoded cache, warm queries spend their time in joins,
+  aggregates and sorts, which allocate many small, short-lived buffers.
+  DataFusion's own CLI and benchmarks run on mimalloc for this reason; the
+  gateway and worker used the system allocator (glibc's on Linux, where CI
+  and the images run).
+- **What changed:** both binaries set mimalloc (MIT) as their global
+  allocator. No setting; the memory pool and its limits are unchanged.
+- **Local check:** on macOS, whose allocator is not glibc's, a Q1/Q6/Q12
+  micro-benchmark over 6 M rows showed no difference beyond noise (Q1 in
+  memory 58.8–72.6 ms against 60.8–69.1 ms). Only the Linux CI run decides.
+- **Measured:** CI is running. Peak RSS is watched as closely as time: an
+  allocator can keep freed memory longer.
+
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
 - **Why:** with the block cache warm, the gap left is decoding. In a local
