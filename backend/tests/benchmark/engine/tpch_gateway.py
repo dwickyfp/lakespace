@@ -1304,7 +1304,7 @@ def explain_experiment(session: GatewaySession, queries: list[str], lake: str,
     tables and over the same data as local Parquet, in the same gateway,
     written to explain.txt (EXPLAIN ANALYZE is not served)."""
     lines = []
-    for number in (1, 3, 4, 13):
+    for number in (1, 3, 12, 13, 15, 17):
         for schema in (lake, "tpch_src.tpch"):
             list(session.query(f"USE SCHEMA {schema}").batches)
             rows = rows_of(session, "EXPLAIN " + queries[number - 1])
