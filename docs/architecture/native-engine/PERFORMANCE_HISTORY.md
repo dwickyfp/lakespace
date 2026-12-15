@@ -65,6 +65,20 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 8: join filters only from joins that collect their build side once (2026-12-15, open)
+
+- **What:** B2 again, with B2's row filter in the decoded scan, plus two
+  physical optimizer rules around DataFusion's last filter pushdown. The
+  first wraps the probe side of every `Partitioned` hash join in a node that
+  takes no filter; the second removes those nodes. Partitioned joins then
+  keep no dynamic filter, so none of them makes its probe partitions wait
+  for every build partition. `CollectLeft` joins, which build once, still
+  fill the scan's filter. The plan dump of #806 shows Q17's inner join with
+  `part` (204 rows) as `CollectLeft` over a 6 million row probe; its
+  aggregate side sits under a `Partitioned` semi join, which gets no filter.
+- **Measured:** CI is running.
+
+
 ### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)
 
 - **Why:** Q1 with the decoded cache took longer than reading the Parquet

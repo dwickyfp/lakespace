@@ -41,6 +41,7 @@ pub mod function_calls;
 mod functions;
 mod grants;
 pub mod internal;
+mod join_filters;
 mod joined_change;
 mod keyed_rows;
 pub mod linked;
@@ -97,6 +98,7 @@ use datafusion::execution::{SessionState, SessionStateBuilder, SessionStateDefau
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::logical_expr::planner::ExprPlanner;
 use datafusion::optimizer::{Analyzer, AnalyzerRule};
+use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
 use datafusion::sql::parser::Statement as DfStatement;
 use futures::{Stream, StreamExt, TryStreamExt};
@@ -249,6 +251,9 @@ impl LakeSpaceSession {
             .with_expr_planners(expr_planners)
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
+            .with_physical_optimizer_rules(join_filters::optimizer_rules(
+                PhysicalOptimizer::new().rules,
+            ))
             .build();
         let ctx = SessionContext::new_with_state(state);
         for f in variant::udfs()
