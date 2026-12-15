@@ -358,7 +358,9 @@ the `AGENTS.md`; add the `CLAUDE.md` pair with any new scoped guide.
 Apply only relevant project skills: [antislop core](.agents/skills/antislop/SKILL.md)
 plus `antislop-copywriting` for prose, `antislop-ui` for visuals, `antislop-human`
 for accessibility, `antislop-layoutmobile` for responsive layout, or
-`antislop-code` for comment hygiene, from `.agents/skills/`. Backend work does not require
+`antislop-code` for comment hygiene, from `.agents/skills/`. Rust work in
+`engine/` may use the Rust skills listed in
+[.agents/skills/RUST_SKILLS.md](.agents/skills/RUST_SKILLS.md). Backend work does not require
 unrelated design skills. Clear implementation tasks apply guidance during work;
 explicit audits use audit mode without a mandatory mode-selection question.
 Frontend-specific precedence and layout activation live in its scoped guide.

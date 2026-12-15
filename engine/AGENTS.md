@@ -64,6 +64,10 @@ it never opens the engine database, Polaris or the lake for user data.
 - Correctness oracle: Iceberg Java 1.12 (`fixtures/`). A scan or write change
   reruns the fixture and stack gates (`cargo test -- --ignored`).
 
+Rust skills for style, ownership, errors, concurrency, performance and
+`unsafe` review are in `.agents/skills/` ([list](../.agents/skills/RUST_SKILLS.md)).
+This guide wins where they differ.
+
 Validation for any change here: `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked` and `cargo deny check`.
