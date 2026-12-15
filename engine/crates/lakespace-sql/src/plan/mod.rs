@@ -69,6 +69,7 @@ pub mod schedule;
 pub mod schemas;
 mod semantic_verification;
 mod semantics;
+mod semi_joins;
 mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
@@ -96,7 +97,7 @@ use datafusion::common::{DataFusionError, SchemaError};
 use datafusion::execution::{SessionState, SessionStateBuilder, SessionStateDefaults};
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::logical_expr::planner::ExprPlanner;
-use datafusion::optimizer::{Analyzer, AnalyzerRule};
+use datafusion::optimizer::{Analyzer, AnalyzerRule, Optimizer};
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
 use datafusion::sql::parser::Statement as DfStatement;
 use futures::{Stream, StreamExt, TryStreamExt};
@@ -249,6 +250,7 @@ impl LakeSpaceSession {
             .with_expr_planners(expr_planners)
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
+            .with_optimizer_rules(semi_joins::optimizer_rules(Optimizer::new().rules))
             .build();
         let ctx = SessionContext::new_with_state(state);
         for f in variant::udfs()
