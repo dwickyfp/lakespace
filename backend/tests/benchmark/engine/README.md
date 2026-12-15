@@ -94,6 +94,13 @@ by digest, on release
 builds of the gateway and the worker, and keeps the output as the
 `tpch-sf1-gateway` artifact.
 
+The "Benchmarks" workflow (`.github/workflows/bench.yml`) runs the same
+harness at a larger scale factor (5 by default) nightly on main and on
+demand (Actions, "Run workflow", with the scale factor and warm passes as
+inputs), without Ballista or the A/B, and keeps the output as the
+`tpch-sf<scale>-gateway` artifact. There the tables are larger than the
+caches, so it shows whether a gain measured at SF1 holds on more data.
+
 On a pull request the job also builds the gateway from the pull request's
 base and runs a same-run A/B (`LAKESPACE_GATEWAY_BASE_BIN`): after the
 cache tracks, both gateways start side by side with the `iceberg_data_cache`

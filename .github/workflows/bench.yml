@@ -1,0 +1,107 @@
+name: Benchmarks
+
+# TPC-H above scale factor 1, so a gain measured on CI's SF1 job is checked
+# on more data: tables larger than the caches, more row groups per file and
+# longer scans. Same harness as CI's engine-tpch job
+# (backend/tests/benchmark/engine/tpch_gateway.py): every engine's answers are
+# checked against DuckDB, LakeSpace's must match, timings are reported only.
+# StarRocks is a CI-only baseline, never part of the product.
+#
+# Runs nightly on main, on demand (scale factor as input), and on a pull
+# request that changes this file, so a change to it is proven before merge.
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: TPC-H scale factor
+        default: "5"
+      warm:
+        description: Warm passes per query
+        default: "3"
+  pull_request:
+    paths:
+      - .github/workflows/bench.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  tpch-larger:
+    name: TPC-H at a larger scale factor (gateway, DuckDB and StarRocks baselines)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # The same pinned StarRocks 4.2.0 all-in-one image as CI's engine-tpch job.
+      STARROCKS_IMAGE: starrocks/allin1-ubuntu@sha256:2c7afcae44e549b9e79655984f39fef23107645dc18ed2b81636eeb0a5027984
+      SCALE: ${{ inputs.scale || '5' }}
+      WARM: ${{ inputs.warm || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk for the release build, the data and the StarRocks image
+        working-directory: .
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine -> target
+          key: tpch-release
+
+      - name: Start the catalog stack
+        working-directory: engine/catalog-stack
+        run: |
+          ./init-env.sh
+          docker compose up -d --wait
+          ./bootstrap.sh
+
+      - name: Build the release gateway
+        run: cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway
+
+      - name: Pull the StarRocks baseline image
+        run: docker pull "$STARROCKS_IMAGE"
+
+      - uses: astral-sh/setup-uv@v5
+      - name: TPC-H through Flight SQL, cold and warm; DuckDB and StarRocks
+        working-directory: backend
+        env:
+          LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
+          LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
+          LAKESPACE_BENCH_PROFILE: release
+        run: >-
+          uv run --locked --with duckdb==1.1.3 --with pymysql==1.1.1
+          python -m tests.benchmark.engine.tpch_gateway --scale "$SCALE" --warm "$WARM"
+          --duckdb-iceberg --starrocks-image "$STARROCKS_IMAGE"
+          --out "$RUNNER_TEMP/tpch"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpch-sf${{ env.SCALE }}-gateway
+          path: |
+            ${{ runner.temp }}/tpch/*.json
+            ${{ runner.temp }}/tpch/*.jsonl
+            ${{ runner.temp }}/tpch/report.md
+          if-no-files-found: warn
+
+      - name: Tear down the catalog stack
+        if: always()
+        working-directory: engine/catalog-stack
+        run: if [ -f .env ]; then docker compose down -v; fi
