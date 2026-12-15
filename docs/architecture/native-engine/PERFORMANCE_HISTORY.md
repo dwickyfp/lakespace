@@ -101,7 +101,26 @@ branches cut before #792 merged don't have it.
     group skipped in any query (`dynamic_rows_pruned` and
     `row_groups_pruned_dynamic` 0); cache on ÷ StarRocks on Iceberg 0.252
     against B1's 0.207 on a runner where StarRocks native was 22% slower.
-  - With the fix: CI is running.
+  - With the fix (49442175906): the probe scans dropped 0.1–17 M rows a
+    query with the cache on (Q17 12.0 M, Q21 17.2 M); rows leaving the
+    scans fell from 7.65 M to 1.04 M in Q3 and from 12.2 M to 0.21 M in
+    Q17. Q17 took 97 ms against 163–226 ms before. Cache on ÷ StarRocks on
+    Iceberg 0.216 (B1: 0.207); cache on ÷ Parquet 0.987 (B1: 0.933). Q1,
+    Q6 and Q13, which have no dynamic filter, moved by 15–50% against
+    Parquet between the two runs, so one run does not settle this.
+  - The filters are now evaluated on the columns they read before the
+    others are widened from the cache's narrow integers, and the rows they
+    drop are never widened. In the profile of the cache-on track (#806)
+    widening was 6.5% of CPU time. CI is running.
+
+### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
+
+- **What was tried:** the gateway and worker allocating with mimalloc
+  (#804).
+- **Measured** (run 49438674686, base A5 without B1): cache on ÷ StarRocks
+  on Iceberg 0.247 against A5's 0.241–0.252 on other runners, so no
+  measurable gain; the cache-on gateway's peak RSS 1,329 MiB against
+  1,075 MiB. Not merged.
 
 ### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
 

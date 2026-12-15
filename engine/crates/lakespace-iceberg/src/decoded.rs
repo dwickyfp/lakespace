@@ -34,9 +34,11 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions};
+use datafusion::arrow::array::{
+    Array, ArrayRef, AsArray, BooleanArray, RecordBatch, RecordBatchOptions,
+};
 use datafusion::arrow::compute::{
-    CastOptions, cast, cast_with_options, concat, filter_record_batch, max as arrow_max,
+    CastOptions, cast, cast_with_options, concat, filter as filter_array, max as arrow_max,
     min as arrow_min,
 };
 use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
@@ -51,7 +53,7 @@ use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderO
 use datafusion::parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
 use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
 use datafusion::physical_expr::expressions::Literal;
-use datafusion::physical_expr::utils::reassign_expr_columns;
+use datafusion::physical_expr::utils::{collect_columns, reassign_expr_columns};
 use datafusion::physical_expr::{PhysicalExpr, conjunction_opt};
 use datafusion::physical_expr_common::physical_expr::snapshot_physical_expr;
 use datafusion::physical_optimizer::pruning::{PruningPredicate, PruningPredicateBuilder};
@@ -83,8 +85,8 @@ struct Shared {
     pruning: Option<PruningPredicate>,
     /// Dynamic filters over `table_schema`, for row group statistics.
     dynamic: Vec<Arc<dyn PhysicalExpr>>,
-    /// The same filters over `output`, for rows.
-    dynamic_rows: Option<Arc<dyn PhysicalExpr>>,
+    /// The same filters over the output columns they read, for rows.
+    dynamic_rows: Option<RowFilter>,
     batch_size: usize,
     footer_hint: usize,
 }
@@ -117,7 +119,9 @@ pub(crate) fn read(
         dynamic
             .iter()
             .filter_map(|f| reassign_expr_columns(f.clone(), &output).ok()),
-    );
+    )
+    .map(|f| RowFilter::new(f, &output))
+    .transpose()?;
     let shared = Arc::new(Shared {
         file_io,
         table_schema,
@@ -156,26 +160,64 @@ fn dynamic_pruning(shared: &Shared) -> Result<Option<PruningPredicate>> {
         .filter(|p| !p.always_true()))
 }
 
-/// The rows of `batch` that `filter`'s current value keeps (a null is not
-/// kept, as in a filter).
-fn keep_matching(filter: &Arc<dyn PhysicalExpr>, batch: RecordBatch) -> Result<RecordBatch> {
-    let current = snapshot_physical_expr(filter.clone())?;
-    if let Some(literal) = current.downcast_ref::<Literal>()
-        && literal.value() == &ScalarValue::Boolean(Some(true))
-    {
-        return Ok(batch);
+/// The dynamic filters over the output columns they read: they are
+/// evaluated on those columns alone, before the others are widened, so
+/// the rows they drop are never widened.
+struct RowFilter {
+    /// The conjunction, over `keys`.
+    filter: Arc<dyn PhysicalExpr>,
+    keys: SchemaRef,
+    /// The output position of each of `keys`' columns.
+    columns: Vec<usize>,
+}
+
+impl RowFilter {
+    fn new(filter: Arc<dyn PhysicalExpr>, output: &SchemaRef) -> Result<Self> {
+        let mut columns: Vec<usize> = collect_columns(&filter).iter().map(|c| c.index()).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        let keys = Arc::new(output.project(&columns)?);
+        Ok(Self {
+            filter: reassign_expr_columns(filter, &keys)?,
+            keys,
+            columns,
+        })
     }
-    let keep = current.evaluate(&batch)?.into_array(batch.num_rows())?;
-    let keep = keep.as_boolean_opt().ok_or_else(|| {
-        DataFusionError::Internal(format!(
-            "a dynamic filter returned {} instead of booleans",
-            keep.data_type()
-        ))
-    })?;
-    if keep.true_count() == batch.num_rows() {
-        return Ok(batch);
+
+    /// Which of the `rows` rows of `arrays` (cached chunks, in output
+    /// order) the filters' current value keeps (a null is not kept, as in
+    /// a filter); `None` while it keeps every row.
+    fn keep(
+        &self,
+        arrays: &[ArrayRef],
+        output: &SchemaRef,
+        rows: usize,
+    ) -> Result<Option<BooleanArray>> {
+        let current = snapshot_physical_expr(self.filter.clone())?;
+        if let Some(literal) = current.downcast_ref::<Literal>()
+            && literal.value() == &ScalarValue::Boolean(Some(true))
+        {
+            return Ok(None);
+        }
+        let keys = self
+            .columns
+            .iter()
+            .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
+            .collect::<Result<Vec<_>>>()?;
+        let batch = RecordBatch::try_new_with_options(
+            self.keys.clone(),
+            keys,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )?;
+        let keep = current.evaluate(&batch)?.into_array(rows)?;
+        let keep = keep.as_boolean_opt().ok_or_else(|| {
+            DataFusionError::Internal(format!(
+                "a dynamic filter returned {} instead of booleans",
+                keep.data_type()
+            ))
+        })?;
+        Ok((keep.true_count() < rows).then(|| keep.clone()))
     }
-    Ok(filter_record_batch(&batch, keep)?)
 }
 
 fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
@@ -409,30 +451,32 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
                 }
             }
         }
+        let mut arrays: Vec<ArrayRef> = arrays
+            .into_iter()
+            .map(|a| a.expect("every column decoded or cached"))
+            .collect();
+        let mut rows = rows;
+        if let Some(row_filter) = &shared.dynamic_rows
+            && let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)?
+        {
+            let kept = keep.true_count();
+            add(Counter::DynamicRowsPruned, (rows - kept) as u64);
+            arrays = arrays
+                .iter()
+                .map(|a| filter_array(a.as_ref(), &keep))
+                .collect::<std::result::Result<_, _>>()?;
+            rows = kept;
+        }
         let arrays = arrays
             .into_iter()
             .zip(shared.output.fields())
-            .map(|(a, field)| {
-                widen(
-                    a.expect("every column decoded or cached"),
-                    field.data_type(),
-                )
-            })
+            .map(|(a, field)| widen(a, field.data_type()))
             .collect::<Result<Vec<ArrayRef>>>()?;
         let batch = RecordBatch::try_new_with_options(
             shared.output.clone(),
             arrays,
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )?;
-        let (batch, rows) = match &shared.dynamic_rows {
-            Some(filter) => {
-                let batch = keep_matching(filter, batch)?;
-                let kept = batch.num_rows();
-                add(Counter::DynamicRowsPruned, (rows - kept) as u64);
-                (batch, kept)
-            }
-            None => (batch, rows),
-        };
         add(Counter::RowsOut, rows as u64);
         let mut offset = 0;
         while offset < rows {
