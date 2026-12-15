@@ -177,7 +177,8 @@ in one JSON file, kept outside Git with the deployment's other files:
   `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
   `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
   `dynamic_rows_pruned` for rows of decoded chunks a join's keys dropped in
-  the scan,
+  the scan, `dynamic_filter_rows` and `dynamic_filter_micros` for the rows
+  those filters were evaluated on and the time it took,
   `cache_integrity_misses` for disk entries that failed their seal check,
   `cache_evicted_files` for files dropped from every cache,
   `plain_ranges` for delete-free ranges read with DataFusion's Parquet

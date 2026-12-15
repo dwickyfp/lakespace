@@ -118,7 +118,19 @@ branches cut before #792 merged don't have it.
     the same run, Q3 and Q4 were slower in both runs with the filters
     (Q4 1.20 and 1.40 against 0.30–0.82 before), and Q5, Q19 and Q20
     faster. Not decided on these runs: judged on the same-run A/B
-    (#807). CI is running.
+    (#807).
+  - Same-run A/B, run 49454519908: change ÷ base 1.023 (two builds of the
+    same code: 1.003). Faster: Q19 0.55, Q5 0.63, Q17 0.70, Q7 0.75, Q14
+    0.82, Q6 0.84. Slower: Q13 1.63, Q4 1.61, Q10 1.46, Q3 1.33, Q8 1.31,
+    Q22 1.25. Not a gain as it stood.
+  - Cost of the filter, measured locally (release build, decoded fixtures):
+    7-10 ns a row for a partitioned join's filter (a `CASE` over the hash
+    partitions), 2-4 ns for a single build side. Where it drops few rows,
+    that cost is not paid back.
+  - So the scan now tries each filter on its first 512 Ki rows and stops
+    evaluating it if it dropped less than a third of them (counters
+    `dynamic_filter_rows` and `dynamic_filter_micros` record the cost).
+    The threshold is a judgement, checked by the A/B. CI is running.
 
 ### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
 

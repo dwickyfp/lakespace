@@ -99,10 +99,14 @@ pub enum Counter {
     /// Rows of decoded chunks a dynamic filter (a join's build-side keys)
     /// dropped in the scan, before the operator that made it.
     DynamicRowsPruned,
+    /// Rows the scan evaluated dynamic filters on, and the time that took
+    /// (microseconds): what dropping `DynamicRowsPruned` cost.
+    DynamicFilterRows,
+    DynamicFilterMicros,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 34] = [
+    pub const ALL: [Counter; 36] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -137,6 +141,8 @@ impl Counter {
         Counter::DecodedCacheHits,
         Counter::DecodedCacheMisses,
         Counter::DynamicRowsPruned,
+        Counter::DynamicFilterRows,
+        Counter::DynamicFilterMicros,
     ];
 
     /// The label the gateway exposes it under.
@@ -176,6 +182,8 @@ impl Counter {
             Counter::DecodedCacheHits => "decoded_cache_hits",
             Counter::DecodedCacheMisses => "decoded_cache_misses",
             Counter::DynamicRowsPruned => "dynamic_rows_pruned",
+            Counter::DynamicFilterRows => "dynamic_filter_rows",
+            Counter::DynamicFilterMicros => "dynamic_filter_micros",
         }
     }
 }

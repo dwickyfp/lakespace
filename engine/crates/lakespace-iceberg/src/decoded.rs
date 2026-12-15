@@ -33,6 +33,7 @@
 //! deleted.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, RecordBatch, RecordBatchOptions,
@@ -169,7 +170,20 @@ struct RowFilter {
     keys: SchemaRef,
     /// The output position of each of `keys`' columns.
     columns: Vec<usize>,
+    /// Rows the filter has been evaluated on, and those it dropped, across
+    /// the scan's partitions; once `TRIAL_ROWS` have been evaluated and it
+    /// dropped too few to pay for itself, it is no longer evaluated.
+    seen: AtomicU64,
+    dropped: AtomicU64,
 }
+
+/// Rows a dynamic filter is tried on before the scan judges it.
+const TRIAL_ROWS: u64 = 512 * 1024;
+/// The share of rows a dynamic filter must drop to stay. A partitioned
+/// join's filter costs 7-10 ns a row to evaluate (2-4 ns for a single
+/// build side); a row it drops saves widening it and probing the join with
+/// it. The threshold is set by the TPC-H same-run A/B, not derived.
+const KEEP_DROPPING: f64 = 1.0 / 3.0;
 
 impl RowFilter {
     fn new(filter: Arc<dyn PhysicalExpr>, output: &SchemaRef) -> Result<Self> {
@@ -181,7 +195,16 @@ impl RowFilter {
             filter: reassign_expr_columns(filter, &keys)?,
             keys,
             columns,
+            seen: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
         })
+    }
+
+    /// Whether the filter has been tried long enough and drops too few rows.
+    fn not_worth_it(&self) -> bool {
+        let seen = self.seen.load(Ordering::Relaxed);
+        seen >= TRIAL_ROWS
+            && (self.dropped.load(Ordering::Relaxed) as f64) < KEEP_DROPPING * seen as f64
     }
 
     /// Which of the `rows` rows of `arrays` (cached chunks, in output
@@ -193,6 +216,9 @@ impl RowFilter {
         output: &SchemaRef,
         rows: usize,
     ) -> Result<Option<BooleanArray>> {
+        if self.not_worth_it() {
+            return Ok(None);
+        }
         let current = snapshot_physical_expr(self.filter.clone())?;
         if let Some(literal) = current.downcast_ref::<Literal>()
             && literal.value() == &ScalarValue::Boolean(Some(true))
@@ -209,14 +235,24 @@ impl RowFilter {
             keys,
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )?;
+        let started = std::time::Instant::now();
         let keep = current.evaluate(&batch)?.into_array(rows)?;
+        add(Counter::DynamicFilterRows, rows as u64);
+        add(
+            Counter::DynamicFilterMicros,
+            started.elapsed().as_micros() as u64,
+        );
         let keep = keep.as_boolean_opt().ok_or_else(|| {
             DataFusionError::Internal(format!(
                 "a dynamic filter returned {} instead of booleans",
                 keep.data_type()
             ))
         })?;
-        Ok((keep.true_count() < rows).then(|| keep.clone()))
+        let kept = keep.true_count();
+        self.seen.fetch_add(rows as u64, Ordering::Relaxed);
+        self.dropped
+            .fetch_add((rows - kept) as u64, Ordering::Relaxed);
+        Ok((kept < rows).then(|| keep.clone()))
     }
 }
 
@@ -492,6 +528,46 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
 mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
+
+    #[test]
+    fn a_filter_that_drops_too_few_rows_stops_after_its_trial() {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, lit};
+
+        let output: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("other", DataType::Int64, false),
+            Field::new("id", DataType::Int64, false),
+        ]));
+        let rows = 64 * 1024;
+        let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows as i64));
+        let arrays = vec![ids.clone(), ids];
+        // Keeps 9 rows in 10: below the share a filter must drop.
+        let filter = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("id", 1)),
+            Operator::GtEq,
+            lit(rows as i64 / 10),
+        ));
+        let row_filter = RowFilter::new(filter, &output).unwrap();
+        let mut evaluated = 0;
+        while row_filter.keep(&arrays, &output, rows).unwrap().is_some() {
+            evaluated += rows as u64;
+            assert!(evaluated <= TRIAL_ROWS, "evaluated past its trial");
+        }
+        assert_eq!(evaluated, TRIAL_ROWS);
+
+        // One that drops most rows stays.
+        let filter = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("id", 1)),
+            Operator::Lt,
+            lit(10_i64),
+        ));
+        let row_filter = RowFilter::new(filter, &output).unwrap();
+        for _ in 0..2 * TRIAL_ROWS / rows as u64 {
+            let keep = row_filter.keep(&arrays, &output, rows).unwrap().unwrap();
+            assert_eq!(keep.true_count(), 10);
+        }
+    }
 
     #[test]
     fn narrow_decimals_widen_to_the_scan_type() {
