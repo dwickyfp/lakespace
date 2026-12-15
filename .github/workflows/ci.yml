@@ -616,6 +616,25 @@ jobs:
           docker compose up -d --wait
           ./bootstrap.sh
 
+      # The same-run A/B: the cache-on gateway built from the pull request's
+      # base runs beside this one, query by query (tpch_gateway.run_ab). Built
+      # first, in this checkout (build scripts keep absolute paths, so another
+      # directory sharing the target breaks them), and the change's build
+      # then recompiles only what differs.
+      - name: Build the base's release gateway for the same-run A/B
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git checkout -q --detach "$BASE_SHA"
+          built=0
+          cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway && built=1
+          [ "$built" = 1 ] && cp target/release/lakespace-gateway "$RUNNER_TEMP/lakespace-gateway-base"
+          git checkout -q --detach "$head_sha"
+          [ "$built" = 1 ]
+
       - name: Build the release gateway and worker
         run: cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway -p lakespace-worker --bin lakespace-worker
 
@@ -630,6 +649,7 @@ jobs:
           LAKESPACE_WORKER_BIN: ${{ github.workspace }}/engine/target/release/lakespace-worker
           LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
           LAKESPACE_BENCH_PROFILE: release
+          LAKESPACE_GATEWAY_BASE_BIN: ${{ github.event_name == 'pull_request' && format('{0}/lakespace-gateway-base', runner.temp) || '' }}
         run: >-
           uv run --locked --with duckdb==1.1.3 --with pymysql==1.1.1
           python -m tests.benchmark.engine.tpch_gateway --scale 1 --warm 5
