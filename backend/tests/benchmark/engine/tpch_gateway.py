@@ -1311,7 +1311,7 @@ def explain_experiment(session: GatewaySession, queries: list[str], lake: str,
             lines.append(f"===== Q{number} {schema}")
             lines.extend(str(cell) for row in rows for cell in row)
     list(session.query(f"USE SCHEMA {lake}").batches)
-    (out / "explain.txt").write_text("\n".join(lines) + "\n")
+    (out / "perf-explain.txt").write_text("\n".join(lines) + "\n")
 
 
 def run_ab(config: dict[str, Any], out: Path, database: str, lake: str, queries: list[str],
