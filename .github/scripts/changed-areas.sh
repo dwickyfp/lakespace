@@ -53,7 +53,7 @@ while IFS= read -r f; do
     # The assistant loads these at process start.
     docs/sql_docs/*) backend=true ;;
     frontend/*) frontend=true ;;
-    docs/* | *.md | .agents/* | skills/* | anti-slop/* | .devmesh/* | workspace/* \
+    docs/* | *.md | .agents/* | anti-slop/* | workspace/* \
       | .gitignore | .gitattributes | .dockerignore) ;;
     *) all "unclassified path: $f" ;;
   esac

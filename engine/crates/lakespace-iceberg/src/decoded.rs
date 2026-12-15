@@ -38,13 +38,15 @@ use std::sync::atomic::Ordering;
 use crate::parquet_read::FilterTrial;
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, RecordBatch, RecordBatchOptions,
+    Array, ArrayRef, AsArray, BooleanArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
 };
 use datafusion::arrow::compute::{
     CastOptions, cast, cast_with_options, concat, filter as filter_array, max as arrow_max,
     min as arrow_min,
 };
-use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
+use datafusion::arrow::datatypes::{
+    DataType, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, SchemaRef,
+};
 use datafusion::common::ScalarValue;
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
@@ -314,12 +316,17 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if let DataType::Decimal128(p, s) = to
         && array.data_type().is_integer()
     {
-        let as64 = cast(&array, &DataType::Int64)?;
-        let wide = as64
-            .as_primitive::<Int64Type>()
-            .unary::<_, Decimal128Type>(i128::from)
-            .with_precision_and_scale(*p, *s)?;
-        return Ok(Arc::new(wide));
+        // Straight from the kept width to i128, without an Int64 copy.
+        let wide: PrimitiveArray<Decimal128Type> = match array.data_type() {
+            DataType::Int8 => array.as_primitive::<Int8Type>().unary(i128::from),
+            DataType::Int16 => array.as_primitive::<Int16Type>().unary(i128::from),
+            DataType::Int32 => array.as_primitive::<Int32Type>().unary(i128::from),
+            DataType::Int64 => array.as_primitive::<Int64Type>().unary(i128::from),
+            _ => cast(&array, &DataType::Int64)?
+                .as_primitive::<Int64Type>()
+                .unary(i128::from),
+        };
+        return Ok(Arc::new(wide.with_precision_and_scale(*p, *s)?));
     }
     Ok(cast_with_options(
         &array,
@@ -370,12 +377,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
 
     // The row groups DataFusion's reader would give this range.
     let mut filter = RowGroupAccessPlanFilter::new(ParquetAccessPlan::new_all(groups.len()));
+    let (start, end) = crate::parquet_read::byte_range(range.start, range.length)?;
     filter.prune_by_range(
         groups,
-        &FileRange {
-            start: range.start as i64,
-            end: (range.start + range.length) as i64,
-        },
+        &FileRange { start, end },
         RowGroupRangeAssignment::StartOffset,
     );
     let plan = filter.build();

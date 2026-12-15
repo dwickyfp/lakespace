@@ -1,7 +1,6 @@
 .git
 .gitignore
 .claude
-.devmesh
 docker/data
 **/.DS_Store
 **/__pycache__

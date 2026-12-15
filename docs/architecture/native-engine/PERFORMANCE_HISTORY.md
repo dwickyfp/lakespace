@@ -65,18 +65,61 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 8: join filters only from joins that collect their build side once (2026-12-15, open)
+### Round 9: join filters only where they cross a grouped aggregate (2026-12-15, open)
 
-- **What:** B2 again, with B2's row filter in the decoded scan, plus two
-  physical optimizer rules around DataFusion's last filter pushdown. The
-  first wraps the probe side of every `Partitioned` hash join in a node that
-  takes no filter; the second removes those nodes. Partitioned joins then
-  keep no dynamic filter, so none of them makes its probe partitions wait
-  for every build partition. `CollectLeft` joins, which build once, still
-  fill the scan's filter. The plan dump of #806 shows Q17's inner join with
-  `part` (204 rows) as `CollectLeft` over a 6 million row probe; its
-  aggregate side sits under a `Partitioned` semi join, which gets no filter.
+- **What:** B2's row filter in the decoded scan again, but a hash join
+  keeps its dynamic filter only when its probe side reaches the scan through
+  an aggregate grouped on the join key; every other join's probe side is
+  shielded during DataFusion's last filter pushdown, so it keeps no filter
+  and makes no probe partition wait. #806's plan metrics for Q17 show why:
+  the subquery's partial aggregate spends 256 ms of compute (188 ms on
+  group ids) on all 6 million lineitem rows, while the semi join above it
+  builds on 6.09 thousand rows with 204 keys. A filter that passes the
+  aggregate saves that aggregation; one that only meets a hash probe saves
+  about what it costs (round 8).
 - **Measured:** CI is running.
+
+### Round 8: join filters only from joins that collect their build side once (2026-12-15, not merged)
+
+- **What** ([#814](https://github.com/dwickyfp/lakespace/pull/814)): B2's
+  row filter in the decoded scan, plus two physical optimizer rules around
+  DataFusion's last filter pushdown. Before it, the probe side of each
+  `Partitioned` hash join was wrapped in a node that takes no filter; after
+  it, the wrappers were removed. Only `CollectLeft` joins, which build once
+  and so make no probe partition wait, filled the scan's filter.
+- **Measured:** same-run A/B, run 49520493780: 1.035 (slower). Q19 0.60,
+  Q5 0.76 and Q15 0.86 as in B2; Q17 1.27, Q13 1.21, Q20 1.23 and Q22 1.27
+  slower, though no Partitioned join kept a filter.
+- **Conclusion:** the partition barrier is not the whole cost. Evaluating
+  the filter in the scan costs about what the dropped rows save, and Q17
+  lost its gain with only the `CollectLeft` filter. Join filters in the
+  decoded scan are dropped for now; a cheaper evaluation (on the narrow
+  cached keys, or by row group statistics only) would be a new item.
+
+### Rust audit, read path: three per-batch costs removed (2026-12-15, merged)
+
+- **What** (found by the read-path audit with the Rust skills in
+  `.agents/skills/`):
+  - The plan codecs asked whether a function is a LakeSpace one by
+    building every LakeSpace function, for each scalar function of each plan
+    written (result-cache keys, Ballista stages). They now look the name up
+    in a set built once. Decoding still builds a fresh function, so
+    FLATTEN's per-plan state starts clean.
+  - Decimal columns kept in the decoded cache as Int8 or Int16 were widened
+    through an Int64 copy, per batch. They now go straight to Decimal128.
+  - A read spanning several cached data blocks copied every block whole,
+    then sliced. It now copies only the bytes asked for.
+- **Measured** ([#812](https://github.com/dwickyfp/lakespace/pull/812)),
+  same-run A/B, run 49510788852:
+  - First run: 0.961. Q6 0.66, Q13 0.68, Q19 0.86, Q15 0.89, Q3, Q4 and Q7
+    about 0.91; Q12 1.52 with both sides between 69 and 210 ms.
+  - Second run (same run, second attempt): 0.947. Q6 0.59, Q1 0.86, Q8
+    0.89, Q14 0.89, Q17 0.90; nothing slower than 1.09.
+  - Q6 faster in both runs fits the decimal widening: its filter and sum
+    read three narrow decimal columns. 22 of 22 correct. Cache-on warm
+    total 2.38 s against StarRocks native 2.35 s in the second run (native ÷
+    LakeSpace geometric mean 1.041); cold 3.78 s against 3.14 s; cache off
+    0.403. Gateway peak RSS with the cache 940 MiB, no spill.
 
 
 ### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)

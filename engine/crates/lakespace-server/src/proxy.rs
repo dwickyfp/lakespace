@@ -30,6 +30,9 @@ const INTERNAL_TOKEN: HeaderName = HeaderName::from_static("x-lakespace-internal
 /// Attempts for a request that is safe to repeat (`GET`, `HEAD`, `OPTIONS`
 /// without a body), as the edge's `proxy_next_upstream_tries 3`.
 const ATTEMPTS: usize = 3;
+/// How often one address may hand a request back unsent before the proxy
+/// moves on.
+const RESENDS: usize = 2;
 
 /// The forwarding state shared by every request.
 pub struct Proxy {
@@ -155,6 +158,9 @@ async fn forward(
         // A kept connection may have closed meanwhile: then the request comes
         // back unsent and goes on a new connection.
         let mut sender = pool.idle(address);
+        // An address that takes connections and closes them at once would
+        // otherwise get the same request forever.
+        let mut unsent_returns = 0;
         let response = loop {
             let mut current = match sender.take() {
                 Some(current) => current,
@@ -186,6 +192,12 @@ async fn forward(
                     let mut error: TrySendError<_> = error;
                     match error.take_message() {
                         Some(unsent) => {
+                            unsent_returns += 1;
+                            if unsent_returns > RESENDS {
+                                log::warn!("{address} closed {RESENDS} connections unused");
+                                body = Some(unsent.into_body());
+                                break None;
+                            }
                             pending = Some(unsent);
                             continue;
                         }
