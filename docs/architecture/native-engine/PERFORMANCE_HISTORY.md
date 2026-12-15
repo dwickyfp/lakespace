@@ -222,12 +222,18 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     all of them are loaded from the catalog at once before planning.
   - Every load still goes to the catalog, so freshness is unchanged.
   - Measured (runs 49338406662 and 49355102362): prepare time in the cache-on
-    track was about 480 ms per pass, the same as without it; no measurable
-    gain. Not merged.
+    track was about 480 ms per pass, the same as without it. The gain
+    expected, about 5 ms on a statement with several tables, is below the
+    spread between runners.
+  - Same-run A/B (#807), run 49454536171: the change ÷ its base, geometric
+    mean of the per-query medians 0.954 (the A/B of two builds of the same
+    code: 1.003). Queries over several tables gained most: Q7 0.89, Q10
+    0.90, Q22 0.90, Q11 0.93, Q20 0.94, Q5 0.94. Q1 and Q6 read one table,
+    which this does not change; their 1.04 and 1.39 are the A/B's spread
+    for one query. Second run: CI is running.
   - The plan also proposed a snapshot cache invalidated on commit. It was set
     aside, because tables written by other engines would be read stale until
     the cache noticed.
-  - Measurement: CI is running.
 - **A5, a cache of decoded Arrow data**: merged; see its entry above.
 - **Gate:** cache on ÷ local Parquet 0.994 in run 49371869151, once. Row
   groups skipped in Q14, Q15 and Q18: none (`row_groups_pruned` 0), because
