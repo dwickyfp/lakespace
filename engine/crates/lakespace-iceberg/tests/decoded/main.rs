@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::Mutex;
+
 use datafusion::prelude::{SessionConfig, SessionContext};
 use lakespace_iceberg::io_cache::{self, CacheBudget};
 use lakespace_iceberg::io_stats::{self, Counter};
@@ -17,6 +19,9 @@ use lakespace_testkit::cluster::{self, WAREHOUSE_PROFILE};
 use lakespace_testkit::fixtures::Manifest;
 
 const TABLE: &str = "ice001_large";
+
+/// The scan counters are process-wide: the tests that read them take turns.
+static COUNTERS: Mutex<()> = Mutex::const_new(());
 
 async fn context(m: &Manifest, label: &str) -> SessionContext {
     io_cache::configure(
@@ -61,6 +66,7 @@ async fn rows(ctx: &SessionContext, sql: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
 async fn decoded_ranges_match_the_reference() {
+    let _turn = COUNTERS.lock().await;
     let m = Manifest::load();
     for label in ["appended", "current"] {
         let ctx = context(&m, label).await;
@@ -87,6 +93,7 @@ async fn decoded_ranges_match_the_reference() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
 async fn predicates_skip_row_groups_and_keep_answers() {
+    let _turn = COUNTERS.lock().await;
     let m = Manifest::load();
     let ctx = context(&m, "appended").await;
     let pruned = io_stats::get(Counter::RowGroupsPruned);
