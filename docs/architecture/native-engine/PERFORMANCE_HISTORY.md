@@ -62,6 +62,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7: where preparation time goes (2026-12-15, open)
+
+- **Why:** preparing a statement took about 23 ms in A5's run (499 ms of the
+  2.79 s cache-on warm total, 18%), and half or more of the time of the
+  shortest queries (Q2, Q6, Q11, Q22). Catalog loads are 4–19 ms of it; the
+  rest was not measured. Loading a query's tables together (A4) did not
+  shorten it.
+- **What changed:** measurement only. The gateway's stage counters gain the
+  parts of `prepare`: `prepare_session` (the session's SQL state),
+  `prepare_parse` (parsing and validation), `prepare_logical` (planning,
+  catalog loads included), `prepare_govern` (authorization and policies) and
+  `prepare_physical` (physical planning up to a stream). The TPC-H report
+  reads them per query.
+- **Measured:** CI is running.
+
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
 - **Why:** with the block cache warm, the gap left is decoding. In a local
