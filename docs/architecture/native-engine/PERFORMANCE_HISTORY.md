@@ -83,7 +83,13 @@ branches cut before #792 merged don't have it.
     (B1 alone 0.207), ÷ StarRocks native 1.040 (1.019), ÷ Parquet 0.875
     (0.933); the Parquet track, also built with LTO, ÷ StarRocks on
     Iceberg 0.231 (0.222). Inside the spread between runners. Judged on
-    the same-run A/B (#807): CI is running.
+    the same-run A/B (#807).
+  - Same-run A/B, run 49454526312: change ÷ base 0.922 (two builds of the
+    same code: 1.003). 17 of 22 queries faster, among them Q14 0.41, Q18
+    0.79, Q15 0.80, Q6 0.88, Q9 0.92; slower Q19 1.10, Q12 1.06, Q2 1.04,
+    Q17 1.03, Q7 1.02. In the same run the cache-on track's warm time ÷
+    StarRocks native was 0.987 (geometric mean), its first below 1.0, on
+    this branch. Second A/B run: CI is running.
 
 ### Round 7: where preparation time goes (2026-12-15, open)
 
