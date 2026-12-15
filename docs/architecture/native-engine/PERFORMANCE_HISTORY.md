@@ -62,6 +62,18 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, open)
+
+- **Why:** the release profile was Cargo's default (no LTO, 16 code
+  generation units per crate), so generic Arrow and DataFusion kernels and
+  the engine's own scan code were optimized apart. Warm queries are now
+  bound by that compute.
+- **What changed:** `[profile.release]` sets `lto = "thin"` and
+  `codegen-units = 1`. It applies to every release build: the benchmark's
+  gateway and worker and the images. Debug builds and tests are unchanged.
+- **Cost:** longer release builds (CI's took 8 minutes before).
+- **Measured:** CI is running.
+
 ### Round 7, A5: a cache of decoded column chunks (2026-12-15, open)
 
 - **Why:** with the block cache warm, the gap left is decoding. In a local
