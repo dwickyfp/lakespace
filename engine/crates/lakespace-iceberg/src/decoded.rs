@@ -104,12 +104,16 @@ pub(crate) fn read(
         batch_size: batch_size.max(1),
         footer_hint,
     });
+    let output_for_pieces = output.clone();
     let batches = stream::iter(ranges)
         .then(move |range| {
             let shared = shared.clone();
             async move { range_batches(&shared, &range).await }
         })
-        .map_ok(|batches| stream::iter(batches.into_iter().map(Ok)))
+        .map_ok(move |pieces| {
+            let output = output_for_pieces.clone();
+            stream::iter(pieces.into_iter().map(move |piece| piece.widen(&output)))
+        })
         .try_flatten();
     Ok(Box::pin(RecordBatchStreamAdapter::new(output, batches)))
 }
@@ -180,7 +184,33 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     )?)
 }
 
-async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch>> {
+/// One output batch of a range, its columns still as the cache keeps them
+/// (zero-copy slices of the cached chunks). It is widened only when the scan
+/// yields it, so the widened columns are written just before the next
+/// operator reads them, in batch-sized buffers, rather than a whole row
+/// group's at once.
+struct Piece {
+    arrays: Vec<ArrayRef>,
+    rows: usize,
+}
+
+impl Piece {
+    fn widen(self, output: &SchemaRef) -> Result<RecordBatch> {
+        let arrays = self
+            .arrays
+            .into_iter()
+            .zip(output.fields())
+            .map(|(a, field)| widen(a, field.data_type()))
+            .collect::<Result<Vec<ArrayRef>>>()?;
+        Ok(RecordBatch::try_new_with_options(
+            output.clone(),
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(self.rows)),
+        )?)
+    }
+}
+
+async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let mut footer = FileIoReader::new(
         shared.file_io.clone(),
         range.path.clone(),
@@ -328,26 +358,18 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<RecordBatch
                 }
             }
         }
-        let arrays = arrays
+        let arrays: Vec<ArrayRef> = arrays
             .into_iter()
-            .zip(shared.output.fields())
-            .map(|(a, field)| {
-                widen(
-                    a.expect("every column decoded or cached"),
-                    field.data_type(),
-                )
-            })
-            .collect::<Result<Vec<ArrayRef>>>()?;
-        let batch = RecordBatch::try_new_with_options(
-            shared.output.clone(),
-            arrays,
-            &RecordBatchOptions::new().with_row_count(Some(rows)),
-        )?;
+            .map(|a| a.expect("every column decoded or cached"))
+            .collect();
         add(Counter::RowsOut, rows as u64);
         let mut offset = 0;
         while offset < rows {
             let n = shared.batch_size.min(rows - offset);
-            out.push(batch.slice(offset, n));
+            out.push(Piece {
+                arrays: arrays.iter().map(|a| a.slice(offset, n)).collect(),
+                rows: n,
+            });
             offset += n;
         }
     }
