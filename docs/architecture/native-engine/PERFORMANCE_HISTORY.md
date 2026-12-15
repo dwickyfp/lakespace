@@ -86,9 +86,22 @@ branches cut before #792 merged don't have it.
     is `true` and nothing is dropped.
   - With the cache off, the filters only prune row groups and pages in
     DataFusion's reader, as #794 measured.
+  - The scan lists the filters it keeps among its expressions. DataFusion
+    56's hash join fills its filter from the build side only when it finds
+    it in the probe subtree's expressions; the scan did not list them, so a
+    filter that reached only the scan (a partitioned join, where no filter
+    operator sits above the probe scan) stayed `true`. This is also why #794
+    measured no gain.
 - **Tests:** a join keeps its answer and its probe scan skips row groups
-  and drops rows; an empty build side; the TopK and plan tests of #794.
-- **Measured:** CI is running.
+  and drops rows, with the build side collected once and with both sides
+  partitioned by the key; an empty build side; the TopK and plan tests of
+  #794.
+- **Measured:**
+  - First run (49435332528, before the fix): no row was dropped and no row
+    group skipped in any query (`dynamic_rows_pruned` and
+    `row_groups_pruned_dynamic` 0); cache on ÷ StarRocks on Iceberg 0.252
+    against B1's 0.207 on a runner where StarRocks native was 22% slower.
+  - With the fix: CI is running.
 
 ### Round 7, B1: decoded chunks in the narrowest integer type (2026-12-15, open)
 

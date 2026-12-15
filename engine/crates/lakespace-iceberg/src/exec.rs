@@ -206,11 +206,22 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         vec![]
     }
 
+    /// The dynamic filters this scan keeps. A hash join fills its filter
+    /// from the build side only when it finds the filter in its probe
+    /// subtree's expressions: without them here, a filter that reached only
+    /// this scan stayed `true`.
     fn apply_expressions(
         &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
     ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
+        let mut recursion = TreeNodeRecursion::Continue;
+        for filter in &self.dynamic {
+            recursion = f(filter)?;
+            if recursion == TreeNodeRecursion::Stop {
+                break;
+            }
+        }
+        Ok(recursion)
     }
 
     fn replace_children(
