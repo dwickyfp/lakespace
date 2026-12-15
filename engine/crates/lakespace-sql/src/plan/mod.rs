@@ -70,6 +70,7 @@ pub mod schedule;
 pub mod schemas;
 mod semantic_verification;
 mod semantics;
+mod semi_joins;
 mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
@@ -97,7 +98,7 @@ use datafusion::common::{DataFusionError, SchemaError};
 use datafusion::execution::{SessionState, SessionStateBuilder, SessionStateDefaults};
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::logical_expr::planner::ExprPlanner;
-use datafusion::optimizer::{Analyzer, AnalyzerRule};
+use datafusion::optimizer::{Analyzer, AnalyzerRule, Optimizer};
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
 use datafusion::sql::parser::Statement as DfStatement;
@@ -251,6 +252,7 @@ impl LakeSpaceSession {
             .with_expr_planners(expr_planners)
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
+            .with_optimizer_rules(semi_joins::optimizer_rules(Optimizer::new().rules))
             .with_physical_optimizer_rules(join_filters::optimizer_rules(
                 PhysicalOptimizer::new().rules,
             ))

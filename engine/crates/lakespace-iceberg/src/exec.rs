@@ -295,7 +295,6 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         let profiles = StorageProfiles::from_config(context.session_config())?;
         profiles.check_location(&table.storage_profile, &table.metadata_location)?;
 
-        let decoder = TaskDecoder::new(&self.descriptor)?;
         // Ranges without deletes of a table whose column names cannot have
         // changed are plain Parquet: DataFusion's reader takes them
         // (`parquet_read`). The rest go through iceberg-rust's reader.
@@ -327,13 +326,18 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         .map_err(|e| DataFusionError::Internal(format!("scan predicate: {e}")))?,
                 )
             };
-        for work in applied {
-            profiles.check_location(&table.storage_profile, &work.data_file_path)?;
-            let task = decoder.task(work)?;
-            for d in task.deletes() {
-                profiles.check_location(&table.storage_profile, d.file_path())?;
+        // The decoder parses the table's schema and partition specs: only
+        // ranges read through iceberg-rust need it.
+        if !applied.is_empty() {
+            let decoder = TaskDecoder::new(&self.descriptor)?;
+            for work in applied {
+                profiles.check_location(&table.storage_profile, &work.data_file_path)?;
+                let task = decoder.task(work)?;
+                for d in task.deletes() {
+                    profiles.check_location(&table.storage_profile, d.file_path())?;
+                }
+                tasks.push(task);
             }
-            tasks.push(task);
         }
 
         let runtime = Runtime::try_current().map_err(ice)?;

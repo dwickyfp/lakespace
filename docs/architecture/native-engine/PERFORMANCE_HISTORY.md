@@ -65,7 +65,32 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 9: join filters only where they cross a grouped aggregate (2026-12-15, open)
+### Semi and anti joins below inner joins (2026-12-15, merged)
+
+- **Found by** the new SF5 benchmark workflow
+  ([#815](https://github.com/dwickyfp/lakespace/pull/815), run
+  49548746726): at TPC-H SF5, Q18 ran out of memory on the gateway in the
+  direct Parquet track and with the data cache on (2 GiB default pool, less
+  the cache), after spilling 172 MiB. The other 21 queries matched in every
+  track. #806's plan metrics at SF1 show why: Q18 joins customer, orders
+  and lineitem in full (a 122.7 MB hash table of 1.5 million orders, and
+  6 million joined rows) before the semi join from `o_orderkey IN
+  (subquery)` keeps 57 orders. A hash join's build side cannot spill.
+- **What:** a logical optimizer rule after DataFusion's filter pushdown
+  moves a semi or anti join below an inner join, onto the side that holds
+  all of its key columns, and below a projection that passes the keys
+  through: `(A ⋈ B) ⋉ S = (A ⋉ S) ⋈ B`. Joins with a residual filter and
+  null-aware anti joins (`NOT IN`) stay where they are. Q18's orders shrink
+  to 57 rows before they meet customer and lineitem; Q20's semi join moves
+  onto supplier.
+- **Measured** ([#818](https://github.com/dwickyfp/lakespace/pull/818)),
+  same-run A/B at SF1, run 49561645430: 0.962. Q18 0.656 (207 against
+  316 ms; spreads 152–230 and 263–358 ms do not overlap), Q19 0.72, Q1
+  0.79, Q10 0.79. Q6 read 1.58 with both spreads 27–62 ms; its plan has no
+  semi join. 22 of 22 correct in every track. The SF5 run of the
+  Benchmarks workflow on #815 checks the out-of-memory fix.
+
+### Round 9: join filters only where they cross a grouped aggregate (2026-12-15, merged)
 
 - **What:** B2's row filter in the decoded scan again, but a hash join
   keeps its dynamic filter only when its probe side reaches the scan through
