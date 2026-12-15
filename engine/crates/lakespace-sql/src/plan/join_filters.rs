@@ -1,18 +1,22 @@
-//! Hash join dynamic filters only where the build side is collected once.
+//! Hash join dynamic filters only where they skip a grouped aggregate.
 //!
 //! A hash join that hands its build-side keys to a scan as a dynamic filter
 //! keeps an accumulator of them, and in DataFusion 56 every probe partition
 //! then waits until all build partitions have reported before it reads a
-//! row. A `CollectLeft` join builds once, so that wait costs nothing; a
-//! `Partitioned` join waits for its slowest build partition. Measured on
-//! TPC-H (PERFORMANCE_HISTORY.md, round 7, B2), the wait cost more than the
-//! filter saved.
+//! row. The scan then evaluates the filter on every row it decodes. Measured
+//! on TPC-H (PERFORMANCE_HISTORY.md, rounds 7 and 8), a filter that only
+//! meets the join's own hash probe costs about what it saves.
 //!
-//! So the probe side of every `Partitioned` hash join is shielded while
-//! DataFusion's last filter pushdown runs (its `Post` phase, where dynamic
-//! filters are made), and the shields are removed right after. The join then
-//! finds no consumer for its filter and does not keep one. Static filters are
-//! untouched: they were pushed down in the earlier phase.
+//! The case where it pays is a probe side that groups on the join key before
+//! the join (TPC-H Q17's `avg(l_quantity)` per `l_partkey` under a semi join
+//! with 204 parts): DataFusion passes a filter on grouping columns through
+//! the aggregate, so the scan below it drops the rows before they are
+//! grouped. So the probe side of every hash join whose probe does not reach
+//! a grouped aggregate is shielded while DataFusion's last filter pushdown
+//! runs (its `Post` phase, where dynamic filters are made), and the shields
+//! are removed right after. Those joins then find no consumer for their
+//! filter and do not keep one. Static filters are untouched: they were
+//! pushed down in the earlier phase.
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,7 +28,12 @@ use datafusion::execution::TaskContext;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
-use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+use datafusion::physical_plan::aggregates::AggregateExec;
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::{
     ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
     ReplaceChildrenOptions, SendableRecordBatchStream,
@@ -42,16 +51,33 @@ pub(crate) fn optimizer_rules(
         return rules;
     };
     let mut out = rules;
-    out.insert(post, Arc::new(ShieldPartitionedProbes));
+    out.insert(post, Arc::new(ShieldProbes));
     out.insert(post + 2, Arc::new(RemoveShields));
     out
 }
 
-/// Wraps the probe side of every `Partitioned` hash join in a [`Shield`].
-#[derive(Debug)]
-pub(crate) struct ShieldPartitionedProbes;
+/// Whether `plan` reaches a grouped aggregate through nodes that pass a
+/// filter straight down (projections, repartitions, filters).
+fn reaches_grouped_aggregate(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        return !aggregate.group_expr().expr().is_empty();
+    }
+    let passes = plan.downcast_ref::<ProjectionExec>().is_some()
+        || plan.downcast_ref::<RepartitionExec>().is_some()
+        || plan.downcast_ref::<CoalescePartitionsExec>().is_some()
+        || plan.downcast_ref::<FilterExec>().is_some();
+    match plan.children().as_slice() {
+        [child] if passes => reaches_grouped_aggregate(child),
+        _ => false,
+    }
+}
 
-impl PhysicalOptimizerRule for ShieldPartitionedProbes {
+/// Wraps in a [`Shield`] the probe side of every hash join whose probe does
+/// not reach a grouped aggregate.
+#[derive(Debug)]
+pub(crate) struct ShieldProbes;
+
+impl PhysicalOptimizerRule for ShieldProbes {
     fn optimize(
         &self,
         plan: Arc<dyn ExecutionPlan>,
@@ -61,7 +87,7 @@ impl PhysicalOptimizerRule for ShieldPartitionedProbes {
             let Some(join) = node.downcast_ref::<HashJoinExec>() else {
                 return Ok(Transformed::no(node));
             };
-            if *join.partition_mode() != PartitionMode::Partitioned
+            if reaches_grouped_aggregate(join.right())
                 || !join.dynamic_expressions_produced().is_empty()
             {
                 return Ok(Transformed::no(node));
@@ -81,7 +107,7 @@ impl PhysicalOptimizerRule for ShieldPartitionedProbes {
     }
 
     fn name(&self) -> &str {
-        "lakespace_shield_partitioned_probes"
+        "lakespace_shield_probes"
     }
 
     fn schema_check(&self) -> bool {
@@ -186,7 +212,7 @@ mod tests {
         let names: Vec<&str> = rules.iter().map(|r| r.name()).collect();
         let post = FilterPushdown::new_post_optimization();
         let at = names.iter().rposition(|n| *n == post.name()).unwrap();
-        assert_eq!(names[at - 1], "lakespace_shield_partitioned_probes");
+        assert_eq!(names[at - 1], "lakespace_shield_probes");
         assert_eq!(names[at + 1], "lakespace_remove_shields");
         assert_eq!(names.len(), PhysicalOptimizer::new().rules.len() + 2);
     }
