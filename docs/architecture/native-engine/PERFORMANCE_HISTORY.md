@@ -65,6 +65,23 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Same-run A/B of a change against its base (2026-12-15, harness)
+
+- **Why:** between CI runs a query's time moves by 10-50% and a track's
+  geometric mean by about 20% (cache on ÷ StarRocks on Iceberg 0.207-0.252
+  for the same code), so a few percent cannot be seen across runs.
+- **What** ([#807](https://github.com/dwickyfp/lakespace/pull/807)): on a
+  pull request, CI also builds the gateway of the pull request's base.
+  After the tracks, both gateways run side by side with the decoded cache
+  on: one pass each to fill the cache (answers checked), then 4 rounds of
+  every query, the side that goes first alternating, 2 passes a side each
+  round. `ab.json` holds each query's medians and the geometric mean of
+  change ÷ base.
+- **Its noise:** two builds of the same code, run 49454498665: geometric
+  mean 1.003; one query's ratio ranged 0.57 (Q14) to 1.37 (Q19). A change
+  is judged by the geometric mean, in two runs, and a single query's ratio
+  only where it repeats.
+
 ### Round 7: where preparation time goes (2026-12-15, open)
 
 - **Why:** preparing a statement took about 23 ms in A5's run (499 ms of the
@@ -210,7 +227,10 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     code: 1.003). Queries over several tables gained most: Q7 0.89, Q10
     0.90, Q22 0.90, Q11 0.93, Q20 0.94, Q5 0.94. Q1 and Q6 read one table,
     which this does not change; their 1.04 and 1.39 are the A/B's spread
-    for one query. Second run: CI is running.
+    for one query.
+  - Second same-run A/B, run 49459041883: 0.952. Q19 0.69, Q13 0.74, Q8
+    0.83, Q18 0.88, Q12 0.89, Q5 0.90; Q1 1.42 (one table, base spread 238
+    to 456 ms). Merged as bfc1e29b7.
   - The plan also proposed a snapshot cache invalidated on commit. It was set
     aside, because tables written by other engines would be read stale until
     the cache noticed.
