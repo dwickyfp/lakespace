@@ -170,8 +170,8 @@ struct RowFilter {
     keys: SchemaRef,
     /// The output position of each of `keys`' columns.
     columns: Vec<usize>,
-    /// Rows the filter has been evaluated on, and those it dropped, across
-    /// the scan's partitions; once `TRIAL_ROWS` have been evaluated and it
+    /// Rows the filter has been evaluated on, and those it dropped, in this
+    /// partition's stream; once `TRIAL_ROWS` have been evaluated and it
     /// dropped too few to pay for itself, it is no longer evaluated.
     seen: AtomicU64,
     dropped: AtomicU64,
@@ -179,11 +179,12 @@ struct RowFilter {
 
 /// Rows a dynamic filter is tried on before the scan judges it.
 const TRIAL_ROWS: u64 = 512 * 1024;
-/// The share of rows a dynamic filter must drop to stay. A partitioned
-/// join's filter costs 7-10 ns a row to evaluate (2-4 ns for a single
-/// build side); a row it drops saves widening it and probing the join with
-/// it. The threshold is set by the TPC-H same-run A/B, not derived.
-const KEEP_DROPPING: f64 = 1.0 / 3.0;
+/// The share of rows a dynamic filter must drop to stay. Evaluating it costs
+/// about as much as a row it drops saves (10-12 ns a row in TPC-H SF1, run
+/// 49461610580: the join repeats the same hash lookup), so it pays only when
+/// nearly every row drops. The threshold comes from that run's counters and
+/// is judged by the next same-run A/B.
+const KEEP_DROPPING: f64 = 0.99;
 
 impl RowFilter {
     fn new(filter: Arc<dyn PhysicalExpr>, output: &SchemaRef) -> Result<Self> {
@@ -542,7 +543,7 @@ mod tests {
         let rows = 64 * 1024;
         let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows as i64));
         let arrays = vec![ids.clone(), ids];
-        // Keeps 9 rows in 10: below the share a filter must drop.
+        // Drops 1 row in 10: below the share a filter must drop.
         let filter = Arc::new(BinaryExpr::new(
             Arc::new(Column::new("id", 1)),
             Operator::GtEq,

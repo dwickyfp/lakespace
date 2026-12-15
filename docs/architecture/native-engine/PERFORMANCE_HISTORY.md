@@ -127,10 +127,18 @@ branches cut before #792 merged don't have it.
     7-10 ns a row for a partitioned join's filter (a `CASE` over the hash
     partitions), 2-4 ns for a single build side. Where it drops few rows,
     that cost is not paid back.
-  - So the scan now tries each filter on its first 512 Ki rows and stops
-    evaluating it if it dropped less than a third of them (counters
-    `dynamic_filter_rows` and `dynamic_filter_micros` record the cost).
-    The threshold is a judgement, checked by the A/B. CI is running.
+  - So the scan tries each filter on the first 512 Ki rows of each
+    partition and stops evaluating it if it dropped too few of them
+    (counters `dynamic_filter_rows` and `dynamic_filter_micros` record the
+    cost).
+  - With a threshold of one third, run 49461610580: 1.026. The filters drop
+    88-100% of rows in nearly every query, so none was switched off, and
+    evaluating them cost 10-12 ns a row, about what a dropped row saves:
+    the join repeats the same hash lookup. Q3, Q4 and Q8 (88-96% dropped)
+    were slower again; Q17, Q19 and Q20 (99.8% and more) faster again; Q13's
+    filter dropped nothing.
+  - The threshold is now 99%, from those counters; judged by the next
+    A/B. CI is running.
 
 ### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
 
