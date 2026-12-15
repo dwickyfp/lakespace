@@ -88,6 +88,12 @@ branches cut before #792 merged don't have it.
     Q14 0.33, Q19 0.63, Q6 0.68, Q18 0.81, Q5 0.86, Q17 0.89; Q1 1.04
     this time, Q8 1.07. Cache-on warm time ÷ StarRocks native in that run
     0.944, gateway peak RSS with the cache 922 MiB. Merged as 493a25fab.
+  - On main after the merge, run 49483562331: cache-on warm time ÷
+    StarRocks native 1.026 (geometric mean; the run before, without B5,
+    0.912), 22 of 22 correct. Between runners Q14 moved from 33 to 74 ms
+    and Q17 from 208 to 294 ms; the same-run A/B, not this comparison,
+    judges B5. Against native the cache-on track is not yet ahead in
+    every run.
 
 ### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, not merged)
 
