@@ -126,6 +126,50 @@ flowchart LR
 | **Control plane** | PostgreSQL 17 holds control metadata, durable jobs, outbox and audit. Redis holds sessions, caches and wakeups |
 | **Deployment** | One single-host Compose file ([deploy/production](deploy/production/README.md)) |
 
+### What makes LakeSpace fast
+
+Queries run in one Rust process, the gateway, with no JVM. Most of a query's
+time goes to finding the data, reading it and decoding it, so most of the
+work is there:
+
+- **Planning from metadata only.** A statement's tables load together
+  before planning, not one after another. Row counts, null counts and
+  min/max values come from the Iceberg manifests the planner already reads.
+  DataFusion uses them to order joins and choose build sides. They also
+  answer `COUNT(*)`, `MIN` and `MAX` on unfiltered, delete-free tables
+  without a scan.
+- **Reading less.** Files and row groups whose statistics rule out a
+  filter are skipped. Pages are skipped with page indexes, which LakeSpace
+  writers record. Only projected columns are read, and nearby byte ranges
+  are merged into one request. A hash join's build-side bounds, and a
+  top-N query's running bound, reach the Iceberg scan, which skips row groups
+  and pages outside them as each file opens.
+- **Not reading twice.** Three caches, each limited to what its storage
+  credential may read:
+  - Metadata and Parquet footers, in memory and in an encrypted disk tier.
+  - Data blocks in aligned 1 MiB pieces, charged to the query memory pool.
+  - Decoded column chunks, kept in the narrowest integer type that holds
+    their values and widened one batch at a time.
+
+  An entry is dropped when its file is deleted, when its table is dropped,
+  or at a maximum age. Writes never fill a cache.
+- **Decoding and computing in columns.** Execution is Apache Arrow and
+  DataFusion, vectorized and spread across cores; distributed reads run on
+  Ballista executors. Release builds use thin LTO and one code generation
+  unit, so Arrow and DataFusion kernels inline into the engine's loops.
+- **Governance inside the plan.** Row access and masking policies are
+  expressions in the same plan, so they are optimized with the query. They
+  do not need a second pass.
+
+These are measured, not assumed. CI runs TPC-H at scale factor 1 against
+StarRocks, on the same Iceberg tables and on its native tables, and against
+DuckDB. Every answer is checked, and nothing is tuned per query. Across
+recent runs, warm queries with the caches on are about as fast as StarRocks
+native tables: between 9% faster and 3% slower by geometric mean. Cold
+first runs and runs without the caches are still slower. The
+[performance history](docs/architecture/native-engine/PERFORMANCE_HISTORY.md)
+records each change, its result and the ideas that were dropped.
+
 The target split between Rust and Python, and the order in which HTTP routes
 move to a Rust front door after W5, is in the
 [hybrid backend roadmap](docs/roadmap/BACKEND_RUST.md).
