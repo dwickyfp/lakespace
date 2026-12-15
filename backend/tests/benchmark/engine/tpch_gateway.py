@@ -1276,18 +1276,16 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
 
 def explain_experiment(session: GatewaySession, queries: list[str], lake: str,
                        out: Path) -> None:
-    """Diagnostic (draft PR only): EXPLAIN ANALYZE of a few queries over the
-    cached Iceberg tables (warm) and over the same data as local Parquet, in
-    the same gateway, written to explain.txt."""
+    """Diagnostic (draft PR only): EXPLAIN of a few queries over the Iceberg
+    tables and over the same data as local Parquet, in the same gateway,
+    written to explain.txt (EXPLAIN ANALYZE is not served)."""
     lines = []
     for number in (1, 3, 4, 13):
         for schema in (lake, "tpch_src.tpch"):
             list(session.query(f"USE SCHEMA {schema}").batches)
-            for attempt in range(3):
-                rows = rows_of(session, "EXPLAIN ANALYZE " + queries[number - 1])
-                if attempt == 2:
-                    lines.append(f"===== Q{number} {schema}")
-                    lines.extend(str(cell) for row in rows for cell in row)
+            rows = rows_of(session, "EXPLAIN " + queries[number - 1])
+            lines.append(f"===== Q{number} {schema}")
+            lines.extend(str(cell) for row in rows for cell in row)
     list(session.query(f"USE SCHEMA {lake}").batches)
     (out / "explain.txt").write_text("\n".join(lines) + "\n")
 
