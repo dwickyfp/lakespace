@@ -42,6 +42,7 @@ pub mod impersonation;
 pub mod inspector;
 pub mod internal_databases;
 mod lineage;
+pub mod logger;
 mod merge_receipt;
 pub mod metrics;
 pub mod ml_functions;
