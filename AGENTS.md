@@ -28,9 +28,8 @@ MySQL clients. Read [README.md](README.md) for the product and
 ## Development workflow
 
 1. Inspect the active checkout, branch, staged/unstaged changes and relevant
-   services. Identify concurrent work and preserve it. Retrieve the current
-   DevMesh handoff when a development session exists; keep its goal, constraints
-   and acceptance criteria across collaboration round-trips.
+   services. Identify concurrent work and preserve it. When the work continues
+   an earlier session, keep its goal, constraints and acceptance criteria.
 2. Identify the owning domain, actual callers/writers and applicable guides.
    For a new app, domain, workload or architectural replacement, record its
    entrypoints, caller identity, metadata/payload owners, external effects,
@@ -358,7 +357,8 @@ the `AGENTS.md`; add the `CLAUDE.md` pair with any new scoped guide.
 Apply only relevant project skills: [antislop core](.agents/skills/antislop/SKILL.md)
 plus `antislop-copywriting` for prose, `antislop-ui` for visuals, `antislop-human`
 for accessibility, `antislop-layoutmobile` for responsive layout, or
-`antislop-code` for comment hygiene, from `.agents/skills/`. Backend work does not require
+`antislop-code` for comment hygiene, and `lakespace-page-layout` for Console
+page layout, from `.agents/skills/`. Backend work does not require
 unrelated design skills. Clear implementation tasks apply guidance during work;
 explicit audits use audit mode without a mandatory mode-selection question.
 Frontend-specific precedence and layout activation live in its scoped guide.
