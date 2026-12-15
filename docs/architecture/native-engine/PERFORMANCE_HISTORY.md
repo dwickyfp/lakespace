@@ -39,6 +39,7 @@ form described in [How to add an entry](#how-to-add-an-entry).
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
 | 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
 | 2026-12-15 | 49366741160 (#799, dropped) | c3c49d4c9 | 5.90 s | 4.33 s | 9.63 s | 2.35 s | 12.98 s | 0.377 / 0.519 |
 | 2026-12-14 | 49334712296 (#794) | a94eb3dc9 | 6.61 s | 4.51 s | 9.74 s | 2.20 s | not measured | 0.323 / 0.470 |
@@ -347,8 +348,8 @@ This is the start of the record.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
 - StarRocks native is still faster than LakeSpace with its cache: geomean
-  0.849 in A5's single run (0.47–0.55 before). Q17, Q15, Q20, Q19 and Q14
-  are 2.4 to 5.1 times slower. **LakeSpace is not yet faster than StarRocks
+  0.981 in B1's single run (0.849 with A5 alone, 0.47–0.55 before). Q17,
+  Q12, Q15, Q14 and Q1 are 1.8 to 4.1 times slower. **LakeSpace is not yet faster than StarRocks
   native.**
 - The decoded cache raises the gateway's resident memory by the decoded
   chunks it holds, up to its limit (about 320 MiB more in A5's run).
