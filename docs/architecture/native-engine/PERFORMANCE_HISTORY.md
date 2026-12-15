@@ -65,6 +65,26 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Semi and anti joins below inner joins (2026-12-15, open)
+
+- **Found by** the new SF5 benchmark workflow
+  ([#815](https://github.com/dwickyfp/lakespace/pull/815), run
+  49548746726): at TPC-H SF5, Q18 ran out of memory on the gateway in the
+  direct Parquet track and with the data cache on (2 GiB default pool, less
+  the cache), after spilling 172 MiB. The other 21 queries matched in every
+  track. #806's plan metrics at SF1 show why: Q18 joins customer, orders
+  and lineitem in full (a 122.7 MB hash table of 1.5 million orders, and
+  6 million joined rows) before the semi join from `o_orderkey IN
+  (subquery)` keeps 57 orders. A hash join's build side cannot spill.
+- **What:** a logical optimizer rule after DataFusion's filter pushdown
+  moves a semi or anti join below an inner join, onto the side that holds
+  all of its key columns, and below a projection that passes the keys
+  through: `(A ⋈ B) ⋉ S = (A ⋉ S) ⋈ B`. Joins with a residual filter and
+  null-aware anti joins (`NOT IN`) stay where they are. Q18's orders shrink
+  to 57 rows before they meet customer and lineitem; Q20's semi join moves
+  onto supplier.
+- **Measured:** CI is running.
+
 ### Round 8: join filters only from joins that collect their build side once (2026-12-15, not merged)
 
 - **What** ([#814](https://github.com/dwickyfp/lakespace/pull/814)): B2's
