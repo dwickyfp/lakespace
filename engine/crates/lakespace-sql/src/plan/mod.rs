@@ -3908,6 +3908,7 @@ fn diag_plan(plan: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) {
         return;
     };
     let text = datafusion::physical_plan::displayable(plan.as_ref())
+        .set_show_statistics(true)
         .indent(true)
         .to_string();
     let mut seen = SEEN
