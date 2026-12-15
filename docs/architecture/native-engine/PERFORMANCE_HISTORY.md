@@ -65,7 +65,7 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, open)
+### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)
 
 - **Why:** Q1 with the decoded cache took longer than reading the Parquet
   files again (run 49454526312: 565 ms against 509 ms with the cache off
@@ -84,7 +84,34 @@ branches cut before #792 merged don't have it.
     same code: 1.003). Q1 0.86 (280 against 326 ms), Q13 0.70, Q19 0.83,
     Q14 0.85, Q3 0.89, Q7 0.90; slower Q12 1.21, Q17 1.14, Q15 1.07.
     Gateway peak RSS with the cache 1,009 MiB (base runs: 979-992).
-    Second run: CI is running.
+  - Second same-run A/B, run 49473868053 (base: main with B4): 0.879.
+    Q14 0.33, Q19 0.63, Q6 0.68, Q18 0.81, Q5 0.86, Q17 0.89; Q1 1.04
+    this time, Q8 1.07. Cache-on warm time ÷ StarRocks native in that run
+    0.944, gateway peak RSS with the cache 922 MiB. Merged as 493a25fab.
+  - On main after the merge, run 49483562331: cache-on warm time ÷
+    StarRocks native 1.026 (geometric mean; the run before, without B5,
+    0.912), 22 of 22 correct. Between runners Q14 moved from 33 to 74 ms
+    and Q17 from 208 to 294 ms; the same-run A/B, not this comparison,
+    judges B5. Against native the cache-on track is not yet ahead in
+    every run.
+
+### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, not merged)
+
+- **What** ([#802](https://github.com/dwickyfp/lakespace/pull/802)): the
+  decoded scan exposed the dynamic filters it holds, so hash joins filled
+  them, and evaluated them on the join-key columns to drop rows before
+  widening the rest; a filter was switched off scan-wide when it dropped
+  less than 99% of its first 256 Ki rows.
+- **Measured:** four same-run A/B runs, 1.012-1.026. Q19 0.40-0.55, Q17
+  0.65-0.73 and Q5 0.63-0.83 faster in every run; Q3, Q4, Q8, Q10 and Q13
+  1.2-1.6 slower in every run, also with the filter switched off.
+- **Why it does not pay:** once a scan uses a join's filter, DataFusion
+  56's hash join keeps a build accumulator, and every probe partition
+  waits until all build partitions have reported before reading a row. The
+  slowest build partition gates the probe side. Evaluating the filter cost
+  10-12 ns a row (44 ns in Q13), about what a dropped row saves.
+- **Left open:** using the filter only where the build side is collected
+  once (no partition barrier). Details on the pull request's branch.
 
 ### Same-run A/B of a change against its base (2026-12-15, harness)
 
@@ -103,7 +130,7 @@ branches cut before #792 merged don't have it.
   is judged by the geometric mean, in two runs, and a single query's ratio
   only where it repeats.
 
-### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, open)
+### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, merged)
 
 - **Why:** the release profile was Cargo's default (no LTO, 16 code
   generation units per crate), so generic Arrow and DataFusion kernels and
@@ -127,7 +154,15 @@ branches cut before #792 merged don't have it.
     0.79, Q15 0.80, Q6 0.88, Q9 0.92; slower Q19 1.10, Q12 1.06, Q2 1.04,
     Q17 1.03, Q7 1.02. In the same run the cache-on track's warm time ÷
     StarRocks native was 0.987 (geometric mean), its first below 1.0, on
-    this branch. Second A/B run: CI is running.
+    this branch.
+  - Second same-run A/B, run 49466986080: 0.946. Q13 0.62, Q14 0.77, Q22
+    0.89, Q18 0.90; slower Q12 1.20 and Q17 1.15, as in the first run.
+    Cache-on warm time ÷ StarRocks native in that run 0.962. Merged.
+  - On main after the merge (4d178a78d), run 49473713976: cache-on warm
+    time ÷ StarRocks native 0.912 (geometric mean), 22 of 22 answers
+    correct on every track; warm totals 2.78 s against 2.84 s, cold 4.56 s
+    against 3.94 s; cache off 2.81 times native's time. Gateway peak RSS
+    with the cache 925 MiB, no spill.
 
 ### Round 7: where preparation time goes (2026-12-15, open)
 
