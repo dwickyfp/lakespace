@@ -65,6 +65,22 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Rust audit, read path: three per-batch costs removed (2026-12-15, open)
+
+- **What** (found by the read-path audit with the Rust skills in
+  `.agents/skills/`):
+  - The plan codecs asked whether a function is a LakeSpace one by
+    building every LakeSpace function, for each scalar function of each plan
+    written (result-cache keys, Ballista stages). They now look the name up
+    in a set built once. Decoding still builds a fresh function, so
+    FLATTEN's per-plan state starts clean.
+  - Decimal columns kept in the decoded cache as Int8 or Int16 were widened
+    through an Int64 copy, per batch. They now go straight to Decimal128.
+  - A read spanning several cached data blocks copied every block whole,
+    then sliced. It now copies only the bytes asked for.
+- **Measured:** CI is running.
+
+
 ### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)
 
 - **Why:** Q1 with the decoded cache took longer than reading the Parquet

@@ -1188,11 +1188,17 @@ where
     let out = if blocks.len() == 1 {
         blocks[0].take().unwrap_or_default().slice(start..end)
     } else {
-        let mut all = Vec::with_capacity(blocks.len() * b as usize);
+        // Only the asked-for bytes of each block are copied.
+        let mut all = Vec::with_capacity(end - start);
+        let mut offset = 0;
         for block in blocks.iter().flatten() {
-            all.extend_from_slice(block);
+            let (lo, hi) = (start.max(offset), end.min(offset + block.len()));
+            if lo < hi {
+                all.extend_from_slice(&block[lo - offset..hi - offset]);
+            }
+            offset += block.len();
         }
-        Bytes::from(all).slice(start..end)
+        Bytes::from(all)
     };
     Some(Ok((out, stats)))
 }

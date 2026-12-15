@@ -19,7 +19,7 @@
 //! the same rows. An error after rows start is the statement's error.
 
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::sync::{Arc, LazyLock};
 
@@ -58,7 +58,7 @@ fn type_of(f: &ScalarUDF) -> std::any::TypeId {
 
 /// DataFusion's own scalar functions by name, with their implementation
 /// type: a LakeSpace function registered under the same name is not one.
-static DEFAULT_SCALARS: LazyLock<Vec<(String, std::any::TypeId)>> = LazyLock::new(|| {
+static DEFAULT_SCALARS: LazyLock<HashMap<String, std::any::TypeId>> = LazyLock::new(|| {
     SessionStateDefaults::default_scalar_functions()
         .iter()
         .map(|f| (f.name().to_owned(), type_of(f)))
@@ -82,9 +82,7 @@ fn shippable_scalar(f: &ScalarUDF) -> bool {
         return true;
     }
     let t = type_of(f);
-    DEFAULT_SCALARS
-        .iter()
-        .any(|(name, ty)| name == f.name() && *ty == t)
+    DEFAULT_SCALARS.get(f.name()) == Some(&t)
 }
 
 /// True when every part of `expr` runs the same on every cluster member.
