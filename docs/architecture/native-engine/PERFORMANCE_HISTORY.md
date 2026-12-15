@@ -110,6 +110,11 @@ branches cut before #792 merged don't have it.
   - Second same-run A/B, run 49466986080: 0.946. Q13 0.62, Q14 0.77, Q22
     0.89, Q18 0.90; slower Q12 1.20 and Q17 1.15, as in the first run.
     Cache-on warm time ÷ StarRocks native in that run 0.962. Merged.
+  - On main after the merge (4d178a78d), run 49473713976: cache-on warm
+    time ÷ StarRocks native 0.912 (geometric mean), 22 of 22 answers
+    correct on every track; warm totals 2.78 s against 2.84 s, cold 4.56 s
+    against 3.94 s; cache off 2.81 times native's time. Gateway peak RSS
+    with the cache 925 MiB, no spill.
 
 ### Round 7: where preparation time goes (2026-12-15, open)
 
