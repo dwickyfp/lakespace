@@ -33,6 +33,7 @@
 //! `FUTURE` grants on kinds other than tables or on a whole database, and
 //! grants on connections.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -365,14 +366,18 @@ impl StorePolicy {
     }
 
     /// The grants by name with the grants on each live object of `live`.
-    fn with_live(&self, live: &[(Securable, String)]) -> Governance {
-        let mut governance = self.by_name.clone();
+    /// Borrowed when no live object carries a grant of its own, which is the
+    /// usual case: the grants by name are copied only to add to them.
+    fn with_live(&self, live: &[(Securable, String)]) -> Cow<'_, Governance> {
+        let mut governance = Cow::Borrowed(&self.by_name);
         for (securable, id) in live {
             let (Some(granted), Some(on)) = (self.on_objects.get(id), object_of(securable)) else {
                 continue;
             };
             for (privilege, grantee) in granted {
-                governance.add_privilege(grantee, privilege, on.clone());
+                governance
+                    .to_mut()
+                    .add_privilege(grantee, privilege, on.clone());
             }
         }
         governance

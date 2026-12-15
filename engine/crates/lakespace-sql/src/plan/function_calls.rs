@@ -50,8 +50,13 @@ pub struct FunctionCalls(Mutex<BTreeMap<String, u64>>);
 impl FunctionCalls {
     pub(crate) fn add(&self, name: &str, rows: usize) {
         if let Ok(mut calls) = self.0.lock() {
-            let n = calls.entry(name.to_owned()).or_default();
-            *n = n.saturating_add(rows as u64);
+            // The name is copied only the first time it is counted.
+            match calls.get_mut(name) {
+                Some(n) => *n = n.saturating_add(rows as u64),
+                None => {
+                    calls.insert(name.to_owned(), rows as u64);
+                }
+            }
         }
     }
 
