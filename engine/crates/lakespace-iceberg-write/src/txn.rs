@@ -875,7 +875,19 @@ impl Coordinator {
         intent.committed_snapshot_id = Some(snapshot_id);
         intent.transition(TxnState::Committed, note);
         self.store.put(intent).await?;
-        self.finish(intent).await
+        // The snapshot is on main: a failed cleanup must not turn that into
+        // an error. The intent stays COMMITTED, and recovery removes its
+        // orphan files later.
+        match self.finish(intent).await {
+            Ok(report) => Ok(report),
+            Err(e) => {
+                log::warn!(
+                    "{} committed; orphan cleanup left for recovery: {e}",
+                    intent.txn_id
+                );
+                Ok(report(intent, 0))
+            }
+        }
     }
 
     /// Removes files no committed snapshot references, then marks DONE.

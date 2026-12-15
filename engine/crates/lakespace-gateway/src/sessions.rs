@@ -7,7 +7,7 @@
 //! same session can read them.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::SchemaRef;
@@ -240,7 +240,8 @@ impl GatewaySession {
     /// Keeps a prepared statement; returns its handle.
     pub fn prepare(&self, sql: String) -> String {
         let handle = uuid::Uuid::new_v4().simple().to_string();
-        if let Ok(mut p) = self.prepared.lock() {
+        {
+            let mut p = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
             p.insert(
                 handle.clone(),
                 Prepared {
@@ -254,28 +255,35 @@ impl GatewaySession {
 
     /// A prepared statement of this session.
     pub fn prepared(&self, handle: &str) -> Option<Prepared> {
-        self.prepared.lock().ok()?.get(handle).cloned()
+        self.prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(handle)
+            .cloned()
     }
 
     /// Binds values to a prepared statement; false if there is none.
     pub fn bind(&self, handle: &str, parameters: Parameters) -> bool {
-        match self.prepared.lock() {
-            Ok(mut p) => match p.get_mut(handle) {
-                Some(s) => {
-                    s.parameters = parameters;
-                    true
-                }
-                None => false,
-            },
-            Err(_) => false,
+        match self
+            .prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(handle)
+        {
+            Some(s) => {
+                s.parameters = parameters;
+                true
+            }
+            None => false,
         }
     }
 
     /// Closes a prepared statement.
     pub fn unprepare(&self, handle: &str) {
-        if let Ok(mut p) = self.prepared.lock() {
-            p.remove(handle);
-        }
+        self.prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(handle);
     }
 
     /// Takes a result; a handle can be read once.
@@ -434,10 +442,12 @@ impl Sessions {
             prepared: Mutex::new(HashMap::new()),
             expires: Instant::now() + self.ttl,
         });
-        if let Ok(mut open) = self.open.lock() {
-            open.retain(|_, s| s.expires > Instant::now());
-            open.insert(token.clone(), session);
-        }
+        // A panic elsewhere must not leave sign-ins returning tokens that
+        // were never stored: the map holds no invariant across entries.
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|_, s| s.expires > Instant::now());
+        open.insert(token.clone(), session);
+        drop(open);
         token
     }
 
@@ -457,7 +467,7 @@ impl Sessions {
 
     /// The live session of `token`. An expired session is closed.
     pub fn find(&self, token: &str) -> Option<Arc<GatewaySession>> {
-        let mut open = self.open.lock().ok()?;
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let session = open.get(token)?.clone();
         if session.expires <= Instant::now() {
             open.remove(token);
@@ -469,7 +479,11 @@ impl Sessions {
     /// Closes a session; its unread results are dropped. Returns the
     /// session that was open.
     pub fn close(&self, token: &str) -> Option<Arc<GatewaySession>> {
-        let session = self.open.lock().ok()?.remove(token)?;
+        let session = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(token)?;
         session.cancel_all(cancel::SESSION_CLOSED);
         Some(session)
     }
@@ -477,24 +491,27 @@ impl Sessions {
     /// Cancels every statement with rows left in every open session, for
     /// `reason`; returns how many.
     pub fn cancel_everything(&self, reason: &'static str) -> usize {
-        let all: Vec<Arc<GatewaySession>> = match self.open.lock() {
-            Ok(open) => open.values().cloned().collect(),
-            Err(_) => return 0,
-        };
+        let all: Vec<Arc<GatewaySession>> = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
         all.iter().map(|s| s.cancel_all(reason)).sum()
     }
 
     /// Cancels the statement of `handle` in any open session of `user`;
     /// false if no such session has it with rows left.
     pub fn cancel(&self, user: &str, handle: &str) -> bool {
-        let mine: Vec<Arc<GatewaySession>> = match self.open.lock() {
-            Ok(open) => open
-                .values()
-                .filter(|s| s.principal.user == user && s.expires > Instant::now())
-                .cloned()
-                .collect(),
-            Err(_) => return false,
-        };
+        let mine: Vec<Arc<GatewaySession>> = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|s| s.principal.user == user && s.expires > Instant::now())
+            .cloned()
+            .collect();
         mine.iter().any(|s| s.cancel(handle, cancel::CLIENT))
     }
 
@@ -509,15 +526,15 @@ impl Sessions {
         actor: &str,
         active_role: Option<&str>,
     ) -> bool {
-        let candidates: Vec<Arc<GatewaySession>> = match self.open.lock() {
-            Ok(open) => open
-                .values()
-                .filter(|s| whose.is_none_or(|u| s.principal.user == u))
-                .filter(|s| s.expires > Instant::now())
-                .cloned()
-                .collect(),
-            Err(_) => return false,
-        };
+        let candidates: Vec<Arc<GatewaySession>> = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|s| whose.is_none_or(|u| s.principal.user == u))
+            .filter(|s| s.expires > Instant::now())
+            .cloned()
+            .collect();
         candidates.iter().any(|s| {
             let reason = if s.principal.user == actor {
                 cancel::CLIENT
@@ -536,9 +553,7 @@ impl Sessions {
 
     /// How many sessions have not expired.
     pub fn active(&self) -> usize {
-        let Ok(open) = self.open.lock() else {
-            return 0;
-        };
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         open.values().filter(|s| s.expires > now).count()
     }

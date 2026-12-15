@@ -223,12 +223,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
 
     // The row groups DataFusion's reader would give this range.
     let mut filter = RowGroupAccessPlanFilter::new(ParquetAccessPlan::new_all(groups.len()));
+    let (start, end) = crate::parquet_read::byte_range(range.start, range.length)?;
     filter.prune_by_range(
         groups,
-        &FileRange {
-            start: range.start as i64,
-            end: (range.start + range.length) as i64,
-        },
+        &FileRange { start, end },
         RowGroupRangeAssignment::StartOffset,
     );
     let plan = filter.build();

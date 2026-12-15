@@ -564,7 +564,7 @@ fn projected_field_ids(
     let schema = table
         .metadata()
         .schema_by_id(binding.schema_id)
-        .expect("checked in bind");
+        .ok_or_else(|| missing_schema(binding.schema_id))?;
     let id_of = |c: &str| -> Result<i32> {
         if binding.row_lineage && ROW_LINEAGE_COLUMNS.contains(&c) {
             return metadata_columns::get_metadata_field_id(c).map_err(ice);
@@ -582,12 +582,18 @@ fn projected_field_ids(
     }
 }
 
+/// A binding names a schema its table does not have (a plan decoded on
+/// another process is not trusted to match).
+fn missing_schema(id: i32) -> DataFusionError {
+    DataFusionError::Plan(format!("schema {id} is missing"))
+}
+
 /// Every column a full scan of `binding` reads, lineage columns last.
 fn scan_columns(table: &Table, binding: &TableBinding) -> Result<Vec<String>> {
     let schema = table
         .metadata()
         .schema_by_id(binding.schema_id)
-        .expect("checked in bind");
+        .ok_or_else(|| missing_schema(binding.schema_id))?;
     let mut cols: Vec<String> = schema
         .as_struct()
         .fields()
