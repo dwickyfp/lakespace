@@ -65,7 +65,6 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-<<<<<<< HEAD
 ### Same-run A/B of a change against its base (2026-12-15, harness)
 
 - **Why:** between CI runs a query's time moves by 10-50% and a track's
@@ -82,7 +81,7 @@ branches cut before #792 merged don't have it.
   mean 1.003; one query's ratio ranged 0.57 (Q14) to 1.37 (Q19). A change
   is judged by the geometric mean, in two runs, and a single query's ratio
   only where it repeats.
-=======
+
 ### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, merged)
 
 - **Why:** the release profile was Cargo's default (no LTO, 16 code
@@ -111,7 +110,6 @@ branches cut before #792 merged don't have it.
   - Second same-run A/B, run 49466986080: 0.946. Q13 0.62, Q14 0.77, Q22
     0.89, Q18 0.90; slower Q12 1.20 and Q17 1.15, as in the first run.
     Cache-on warm time ÷ StarRocks native in that run 0.962. Merged.
->>>>>>> origin/main
 
 ### Round 7: where preparation time goes (2026-12-15, open)
 
