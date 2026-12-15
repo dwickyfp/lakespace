@@ -618,17 +618,22 @@ jobs:
 
       # The same-run A/B: the cache-on gateway built from the pull request's
       # base runs beside this one, query by query (tpch_gateway.run_ab). Built
-      # first, into the same target, so the change's build reuses it.
+      # first, in this checkout (build scripts keep absolute paths, so another
+      # directory sharing the target breaks them), and the change's build
+      # then recompiles only what differs.
       - name: Build the base's release gateway for the same-run A/B
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          head_sha=$(git rev-parse HEAD)
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          (cd "$RUNNER_TEMP/base/engine" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/engine/target" cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway)
-          cp target/release/lakespace-gateway "$RUNNER_TEMP/lakespace-gateway-base"
-          git worktree remove --force "$RUNNER_TEMP/base"
+          git checkout -q --detach "$BASE_SHA"
+          built=0
+          cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway && built=1
+          [ "$built" = 1 ] && cp target/release/lakespace-gateway "$RUNNER_TEMP/lakespace-gateway-base"
+          git checkout -q --detach "$head_sha"
+          [ "$built" = 1 ]
 
       - name: Build the release gateway and worker
         run: cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway -p lakespace-worker --bin lakespace-worker
