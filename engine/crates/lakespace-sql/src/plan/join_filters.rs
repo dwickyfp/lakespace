@@ -26,7 +26,8 @@ use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+    ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
+    ReplaceChildrenOptions, SendableRecordBatchStream,
 };
 
 /// The default physical optimizer rules with the shields placed around
@@ -61,7 +62,7 @@ impl PhysicalOptimizerRule for ShieldPartitionedProbes {
                 return Ok(Transformed::no(node));
             };
             if *join.partition_mode() != PartitionMode::Partitioned
-                || join.dynamic_filter_expr().is_some()
+                || !join.dynamic_expressions_produced().is_empty()
             {
                 return Ok(Transformed::no(node));
             }
@@ -71,7 +72,10 @@ impl PhysicalOptimizerRule for ShieldPartitionedProbes {
                     input: join.right().clone(),
                 }) as Arc<dyn ExecutionPlan>,
             ];
-            Ok(Transformed::yes(node.clone().with_new_children(children)?))
+            Ok(Transformed::yes(node.clone().replace_children(
+                children,
+                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Keep),
+            )?))
         })
         .data()
     }
