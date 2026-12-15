@@ -65,7 +65,7 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Semi and anti joins below inner joins (2026-12-15, open)
+### Semi and anti joins below inner joins (2026-12-15, merged)
 
 - **Found by** the new SF5 benchmark workflow
   ([#815](https://github.com/dwickyfp/lakespace/pull/815), run
@@ -83,7 +83,12 @@ branches cut before #792 merged don't have it.
   null-aware anti joins (`NOT IN`) stay where they are. Q18's orders shrink
   to 57 rows before they meet customer and lineitem; Q20's semi join moves
   onto supplier.
-- **Measured:** CI is running.
+- **Measured** ([#818](https://github.com/dwickyfp/lakespace/pull/818)),
+  same-run A/B at SF1, run 49561645430: 0.962. Q18 0.656 (207 against
+  316 ms; spreads 152–230 and 263–358 ms do not overlap), Q19 0.72, Q1
+  0.79, Q10 0.79. Q6 read 1.58 with both spreads 27–62 ms; its plan has no
+  semi join. 22 of 22 correct in every track. The SF5 run of the
+  Benchmarks workflow on #815 checks the out-of-memory fix.
 
 ### Round 8: join filters only from joins that collect their build side once (2026-12-15, not merged)
 
