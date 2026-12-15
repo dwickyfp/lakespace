@@ -79,7 +79,12 @@ branches cut before #792 merged don't have it.
   them (zero-copy slices) and widens one batch when it yields it, so the
   buffers are batch-sized and still in cache when the filter and
   aggregate read them. Answers and counters are unchanged.
-- **Measured:** judged on the same-run A/B (#807). CI is running.
+- **Measured:**
+  - Same-run A/B, run 49468704454: change ÷ base 0.942 (two builds of the
+    same code: 1.003). Q1 0.86 (280 against 326 ms), Q13 0.70, Q19 0.83,
+    Q14 0.85, Q3 0.89, Q7 0.90; slower Q12 1.21, Q17 1.14, Q15 1.07.
+    Gateway peak RSS with the cache 1,009 MiB (base runs: 979-992).
+    Second run: CI is running.
 
 ### Same-run A/B of a change against its base (2026-12-15, harness)
 
