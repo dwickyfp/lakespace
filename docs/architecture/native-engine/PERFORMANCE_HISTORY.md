@@ -112,7 +112,13 @@ branches cut before #792 merged don't have it.
   - The filters are now evaluated on the columns they read before the
     others are widened from the cache's narrow integers, and the rows they
     drop are never widened. In the profile of the cache-on track (#806)
-    widening was 6.5% of CPU time. CI is running.
+    widening was 6.5% of CPU time. Run 49447407256: cache on ÷ StarRocks
+    on Iceberg 0.246, ÷ StarRocks native 1.117 (1.112 in the first run
+    with the fix, B1's run 1.019), ÷ Parquet 0.954. Against Parquet in
+    the same run, Q3 and Q4 were slower in both runs with the filters
+    (Q4 1.20 and 1.40 against 0.30–0.82 before), and Q5, Q19 and Q20
+    faster. Not decided on these runs: judged on the same-run A/B
+    (#807). CI is running.
 
 ### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
 
