@@ -101,6 +101,13 @@ unimplemented = "deny"
 # the fields callers match on.
 result_large_err = "allow"
 
+[profile.release]
+# Shipped binaries: cross-crate inlining (thin LTO) and one code generation
+# unit per crate, so Arrow and DataFusion kernels inline into the engine's
+# loops. Builds take longer; the code is the same.
+lto = "thin"
+codegen-units = 1
+
 [profile.dev]
 # Keep the debug target small on developer machines and CI caches.
 debug = "line-tables-only"
