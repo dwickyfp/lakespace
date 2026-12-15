@@ -432,7 +432,10 @@ impl LakeSpaceSession {
         frame: datafusion::dataframe::DataFrame,
     ) -> datafusion::error::Result<datafusion::physical_plan::SendableRecordBatchStream> {
         let (Some(observer), Some(query_id)) = (&self.statement_observer, self.query_id()) else {
-            return frame.execute_stream().await;
+            let task = frame.task_ctx();
+            let plan = frame.create_physical_plan().await?;
+            diag_plan(&plan);
+            return datafusion::physical_plan::execute_stream(plan, Arc::new(task));
         };
         let calls = Arc::new(function_calls::FunctionCalls::default());
         if let Some(ai) = &self.ai {
@@ -448,6 +451,7 @@ impl LakeSpaceSession {
         );
         let task = frame.task_ctx();
         let plan = frame.create_physical_plan().await?;
+        diag_plan(&plan);
         let memory = Arc::new(progress::TrackedMemory::new(
             task.runtime_env().memory_pool.clone(),
         ));
@@ -3877,5 +3881,33 @@ mod tests {
             super::engine_error(other).code,
             ErrorCode::StorageUnavailable
         );
+    }
+}
+
+/// Diagnostic for the TPC-H benchmark's draft pull request only (#806):
+/// with `LAKESPACE_DIAG_PLAN_FILE` set, each distinct physical plan is
+/// appended to that file once. Never merged.
+fn diag_plan(plan: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) {
+    use std::collections::HashSet;
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let Ok(path) = std::env::var("LAKESPACE_DIAG_PLAN_FILE") else {
+        return;
+    };
+    let text = datafusion::physical_plan::displayable(plan.as_ref())
+        .indent(true)
+        .to_string();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if seen.insert(text.clone())
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "===== plan (pid {})\n{text}", std::process::id());
     }
 }

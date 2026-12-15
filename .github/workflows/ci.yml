@@ -659,6 +659,7 @@ jobs:
           LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
           LAKESPACE_BENCH_PROFILE: release
           LAKESPACE_TPCH_PERF: "1"
+          LAKESPACE_DIAG_PLAN_FILE: ${{ runner.temp }}/tpch/perf-plans.txt
           LAKESPACE_GATEWAY_BASE_BIN: ${{ github.event_name == 'pull_request' && format('{0}/lakespace-gateway-base', runner.temp) || '' }}
         run: >-
           uv run --locked --with duckdb==1.1.3 --with pymysql==1.1.1
