@@ -591,3 +591,68 @@ def test_polaris_tables_read_each_table_with_vended_credentials(monkeypatch) -> 
     assert calls[0][1]["scope"] == "PRINCIPAL_ROLE:ALL"
     assert calls[2][0] == "http://polaris/api/catalog/v1/lake%20cat/namespaces/tpch/tables/region"
     assert calls[2][2] == {"X-Iceberg-Access-Delegation": "vended-credentials"}
+
+
+def ab_harness(monkeypatch, slow: dict[str, float], wrong: str | None = None):
+    """``run_ab`` with both gateways faked: each statement on ``side`` takes
+    ``slow[side]`` on a fake clock, and ``wrong`` answers wrongly. Returns
+    the order the sides ran in."""
+    order: list[str] = []
+    clock = {"now": 0.0}
+
+    @contextmanager
+    def fake_gateway(config, work, log="gateway.log", binary=None):
+        yield "base" if binary else "change"
+
+    class FakeClient:
+        def __init__(self, address, timeout_seconds):
+            self.side = address.removeprefix("grpc://")
+
+        def close(self):
+            pass
+
+    class FakeSession:
+        def __init__(self, side):
+            self.side = side
+
+        def close(self):
+            pass
+
+    def on_schema(session, schema):
+        def run(sql):
+            order.append(session.side)
+            clock["now"] += slow[session.side]
+            return [("x",)] if session.side == wrong else [("ok",)]
+        return run
+
+    monkeypatch.setattr(tpch, "gateway", fake_gateway)
+    monkeypatch.setattr(tpch, "GatewayClient", FakeClient)
+    monkeypatch.setattr(tpch, "open_session", lambda client, database: FakeSession(client.side))
+    monkeypatch.setattr(tpch, "on_schema", on_schema)
+    monkeypatch.setattr(tpch, "free_port", lambda: 1)
+    monkeypatch.setattr(tpch.time, "perf_counter", lambda: clock["now"])
+    monkeypatch.setattr(tpch, "CONTRACTS", {1: Contract(()), 2: Contract(())})
+    return order
+
+
+def test_the_ab_alternates_sides_and_reports_the_change_over_its_base(monkeypatch, tmp_path):
+    order = ab_harness(monkeypatch, {"change": 0.010, "base": 0.020})
+    config = {"coordinator": {"name": "c"}}
+    result = tpch.run_ab(config, tmp_path, "d", "d.s", ["q1", "q2"], [[("ok",)], [("ok",)]],
+                         [[0], [0]], "/base")
+    # One filling pass per side, then rounds that alternate which side goes first.
+    assert order[:4] == ["change", "change", "base", "base"]
+    first_round = order[4:4 + 2 * tpch.AB_PASSES]
+    second_round = order[4 + 2 * tpch.AB_PASSES:4 + 4 * tpch.AB_PASSES]
+    assert first_round[0] == "base" and second_round[0] == "change"
+    q1 = result["queries"]["Q1"]
+    assert len(q1["change_ms"]) == len(q1["base_ms"]) == tpch.AB_ROUNDS * tpch.AB_PASSES
+    assert (q1["change_median_ms"], q1["base_median_ms"], q1["ratio"]) == (10.0, 20.0, 0.5)
+    assert result["geomean_ratio"] == 0.5
+
+
+def test_a_wrong_answer_on_either_side_stops_the_ab(monkeypatch, tmp_path):
+    ab_harness(monkeypatch, {"change": 0.01, "base": 0.01}, wrong="base")
+    with pytest.raises(RuntimeError, match="A/B base Q1"):
+        tpch.run_ab({"coordinator": {"name": "c"}}, tmp_path, "d", "d.s", ["q1"],
+                    [[("ok",)]], [[0]], "/base")
