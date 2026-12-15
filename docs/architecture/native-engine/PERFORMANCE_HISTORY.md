@@ -65,6 +65,56 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### TPC-H SF5: the first larger-scale baseline (2026-12-15)
+
+- **What:** the Benchmarks workflow
+  ([#815](https://github.com/dwickyfp/lakespace/pull/815)) runs the same
+  harness at SF5 nightly: 30 million lineitem rows, no Ballista, no A/B.
+- **Measured**, run 49573074057 (main with #818), 22 of 22 correct in every
+  track:
+  - Warm totals: LakeSpace cache off 40.49 s, cache on 29.64 s, DuckDB on
+    Iceberg 71.31 s, StarRocks on Iceberg 49.49 s, StarRocks native 6.95 s.
+    Cold: 42.67, 41.99, 71.43, 50.94 and 9.29 s.
+  - Native ÷ LakeSpace geometric mean: 0.209 with the caches on, 0.153
+    without. At SF1 the same build is about 1.05 with the caches on.
+  - Q6, a filter and sum over four lineitem columns: cache on 886 ms, cache
+    off 804 ms, StarRocks native 75 ms.
+  - Gateway peak RSS 1796 MiB with the caches on, 1323 MiB without; spill
+    172 MiB (Q18's aggregate).
+- **Conclusion:** the parity at SF1 holds only while every scanned column
+  fits the decoded cache. The benchmark's 512 MiB data cache gives it
+  384 MiB, which SF5's lineitem columns do not fit, so warm queries decode
+  Parquet again. Q6 is slower with the cache on than off: chunks are
+  compacted and inserted and then evicted before they are read again.
+  Against engines reading the same Parquet, LakeSpace stays ahead (cache
+  off: DuckDB 0.08 and StarRocks on Iceberg about 0.12 of StarRocks
+  native's speed, LakeSpace 0.153). Next: a cache that keeps a stable part
+  of a working set larger than itself instead of churning, and faster
+  decoding from Parquet.
+
+### Round 10: hash joins build once below 2 million estimated rows (2026-12-15, not merged)
+
+- **What** ([#819](https://github.com/dwickyfp/lakespace/pull/819)):
+  DataFusion's `hash_join_single_partition_threshold_rows` from 131,072 to
+  2,000,000 as the engine default. Q12's lineitem filter cannot be analysed
+  and is estimated at 20% (1.2 million rows) though it keeps 31 thousand,
+  so its join with orders repartitions all 1.5 million orders.
+- **Measured:** same-run A/B, run 49580824718: 1.010. Q12 0.88 (spreads
+  51–388 and 100–424 ms), Q7 0.73, Q14 0.55; Q13 1.59, Q10 1.40, Q9 1.27.
+  22 of 22 correct.
+- **Conclusion:** dropped. Joins that build hundreds of thousands of rows
+  once (Q13's 150 thousand customers) lose more than Q12 gains. A better
+  estimate of the filter, not a higher threshold, is what Q12 needs.
+
+### Filter conjunct order (2026-12-15, not built)
+
+- **Idea:** put Q12's date comparisons before its ship-mode `OR`, so the
+  rest of the filter runs on the 14% of rows they keep.
+- **Why not:** DataFusion 56 already orders conjuncts cheap-first
+  (`reorder_predicates`), and it filters rows before a conjunct only when
+  that conjunct is not cheap; string equality and `OR` count as cheap, so
+  every conjunct runs on all rows whatever the order.
+
 ### Semi and anti joins below inner joins (2026-12-15, merged)
 
 - **Found by** the new SF5 benchmark workflow
