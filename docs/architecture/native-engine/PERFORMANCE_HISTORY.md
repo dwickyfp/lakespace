@@ -65,110 +65,72 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 7, B5: decoded chunks widened batch by batch (2026-12-15, merged)
+
+- **Why:** Q1 with the decoded cache took longer than reading the Parquet
+  files again (run 49454526312: 565 ms against 509 ms with the cache off
+  and 292 ms for StarRocks native), with every chunk a cache hit. The scan
+  widened a whole row group's columns (about 122,880 rows; Q1's four
+  decimals at 16 bytes a value, about 2 MB a column) before yielding its
+  first batch: fresh large buffers each query, filled long before the next
+  operator reads them. The profile shows page faults and cgroup memory
+  charging among the kernel's share.
+- **What changed:** the scan keeps each batch's columns as the cache holds
+  them (zero-copy slices) and widens one batch when it yields it, so the
+  buffers are batch-sized and still in cache when the filter and
+  aggregate read them. Answers and counters are unchanged.
+- **Measured:**
+  - Same-run A/B, run 49468704454: change ÷ base 0.942 (two builds of the
+    same code: 1.003). Q1 0.86 (280 against 326 ms), Q13 0.70, Q19 0.83,
+    Q14 0.85, Q3 0.89, Q7 0.90; slower Q12 1.21, Q17 1.14, Q15 1.07.
+    Gateway peak RSS with the cache 1,009 MiB (base runs: 979-992).
+  - Second same-run A/B, run 49473868053 (base: main with B4): 0.879.
+    Q14 0.33, Q19 0.63, Q6 0.68, Q18 0.81, Q5 0.86, Q17 0.89; Q1 1.04
+    this time, Q8 1.07. Cache-on warm time ÷ StarRocks native in that run
+    0.944, gateway peak RSS with the cache 922 MiB. Merged as 493a25fab.
+  - On main after the merge, run 49483562331: cache-on warm time ÷
+    StarRocks native 1.026 (geometric mean; the run before, without B5,
+    0.912), 22 of 22 correct. Between runners Q14 moved from 33 to 74 ms
+    and Q17 from 208 to 294 ms; the same-run A/B, not this comparison,
+    judges B5. Against native the cache-on track is not yet ahead in
+    every run.
+
 ### Round 7, B2: join keys filter decoded chunks in the scan (2026-12-15, not merged)
 
-- **Why:** the queries furthest behind StarRocks native in A5's run join a
-  large table to a few keys: Q17 (5.1×), Q20 (2.9×), Q19 (2.5×). StarRocks
-  sends the join's build-side keys to the scan as runtime filters, so the
-  probe side never carries rows that cannot match. DataFusion 56 builds the
-  same kind of filter (a hash join's key range and key set, a TopK's bound)
-  and pushes it through repartitions, and through aggregates when it reads
-  only grouping columns (Q17's and Q20's per-part subqueries), but the
-  Iceberg scan dropped it.
-- **What changed:**
-  - The scan keeps the dynamic filters pushed to it after optimization
-    (from [#794](https://github.com/dwickyfp/lakespace/pull/794)), and
-    reports none as applied, so the join still applies them. Scan tasks
-    compare an `IN` list's values as a set.
-  - With the decoded cache on, a range's row groups are also skipped by the
-    filters' current values against their statistics, and each row group's
-    rows that the filters reject are dropped before they go up (new counter
-    `dynamic_rows_pruned`). While the build side is not finished the filter
-    is `true` and nothing is dropped.
-  - With the cache off, the filters only prune row groups and pages in
-    DataFusion's reader, as #794 measured.
-  - The scan lists the filters it keeps among its expressions. DataFusion
-    56's hash join fills its filter from the build side only when it finds
-    it in the probe subtree's expressions; the scan did not list them, so a
-    filter that reached only the scan (a partitioned join, where no filter
-    operator sits above the probe scan) stayed `true`. This is also why #794
-    measured no gain.
-- **Tests:** a join keeps its answer and its probe scan skips row groups
-  and drops rows, with the build side collected once and with both sides
-  partitioned by the key; an empty build side; the TopK and plan tests of
-  #794.
-- **Measured:**
-  - First run (49435332528, before the fix): no row was dropped and no row
-    group skipped in any query (`dynamic_rows_pruned` and
-    `row_groups_pruned_dynamic` 0); cache on ÷ StarRocks on Iceberg 0.252
-    against B1's 0.207 on a runner where StarRocks native was 22% slower.
-  - With the fix (49442175906): the probe scans dropped 0.1–17 M rows a
-    query with the cache on (Q17 12.0 M, Q21 17.2 M); rows leaving the
-    scans fell from 7.65 M to 1.04 M in Q3 and from 12.2 M to 0.21 M in
-    Q17. Q17 took 97 ms against 163–226 ms before. Cache on ÷ StarRocks on
-    Iceberg 0.216 (B1: 0.207); cache on ÷ Parquet 0.987 (B1: 0.933). Q1,
-    Q6 and Q13, which have no dynamic filter, moved by 15–50% against
-    Parquet between the two runs, so one run does not settle this.
-  - The filters are now evaluated on the columns they read before the
-    others are widened from the cache's narrow integers, and the rows they
-    drop are never widened. In the profile of the cache-on track (#806)
-    widening was 6.5% of CPU time. Run 49447407256: cache on ÷ StarRocks
-    on Iceberg 0.246, ÷ StarRocks native 1.117 (1.112 in the first run
-    with the fix, B1's run 1.019), ÷ Parquet 0.954. Against Parquet in
-    the same run, Q3 and Q4 were slower in both runs with the filters
-    (Q4 1.20 and 1.40 against 0.30–0.82 before), and Q5, Q19 and Q20
-    faster. Not decided on these runs: judged on the same-run A/B
-    (#807).
-  - Same-run A/B, run 49454519908: change ÷ base 1.023 (two builds of the
-    same code: 1.003). Faster: Q19 0.55, Q5 0.63, Q17 0.70, Q7 0.75, Q14
-    0.82, Q6 0.84. Slower: Q13 1.63, Q4 1.61, Q10 1.46, Q3 1.33, Q8 1.31,
-    Q22 1.25. Not a gain as it stood.
-  - Cost of the filter, measured locally (release build, decoded fixtures):
-    7-10 ns a row for a partitioned join's filter (a `CASE` over the hash
-    partitions), 2-4 ns for a single build side. Where it drops few rows,
-    that cost is not paid back.
-  - So the scan tries each filter on the first 512 Ki rows of each
-    partition and stops evaluating it if it dropped too few of them
-    (counters `dynamic_filter_rows` and `dynamic_filter_micros` record the
-    cost).
-  - With a threshold of one third, run 49461610580: 1.026. The filters drop
-    88-100% of rows in nearly every query, so none was switched off, and
-    evaluating them cost 10-12 ns a row, about what a dropped row saves:
-    the join repeats the same hash lookup. Q3, Q4 and Q8 (88-96% dropped)
-    were slower again; Q17, Q19 and Q20 (99.8% and more) faster again; Q13's
-    filter dropped nothing.
-  - With 99%, run 49466585423: 1.025, and the counters show why: no
-    filter was switched off. The trial was counted per partition, and a
-    partition held fewer than 512 Ki rows (Q13 evaluated all of orders,
-    1.5 M rows a query at 0% dropped and 44 ns a row; Q8 all of lineitem
-    at 95.5%).
-  - Now the trial is the scan's: every partition adds to one count held by
-    the exec, and after 256 Ki rows a filter that dropped less than 99%
-    is switched off in all of them.
-  - Run 49473876699: 1.012. The trial now works (Q13 evaluated 336 Ki rows
-    a query, Q3 696 Ki), yet Q4 1.50, Q10 1.45, Q3 1.39, Q8 1.30 and Q13
-    1.23 stayed slower; Q19 0.40, Q17 0.65, Q5 0.80 and Q14 0.83 faster.
-  - Why the cost remains with the filter off: once a scan uses a join's
-    dynamic filter, DataFusion 56's hash join keeps a build accumulator,
-    and every probe partition waits until all build partitions have
-    reported (`WaitPartitionBoundsReport`) before it reads a row. The
-    slowest build partition gates the whole probe side. Without B2 no scan
-    used the filter, the join kept no accumulator and did not wait.
-  - Not merged: four A/B runs at 1.012-1.026. What it shows: dropping rows
-    in the scan pays only where nearly all rows go (Q17, Q19). A version
-    worth trying uses the filter only for joins whose build side is small
-    enough to be collected once (no partition barrier).
+- **What** ([#802](https://github.com/dwickyfp/lakespace/pull/802)): the
+  decoded scan exposed the dynamic filters it holds, so hash joins filled
+  them, and evaluated them on the join-key columns to drop rows before
+  widening the rest; a filter was switched off scan-wide when it dropped
+  less than 99% of its first 256 Ki rows.
+- **Measured:** four same-run A/B runs, 1.012-1.026. Q19 0.40-0.55, Q17
+  0.65-0.73 and Q5 0.63-0.83 faster in every run; Q3, Q4, Q8, Q10 and Q13
+  1.2-1.6 slower in every run, also with the filter switched off.
+- **Why it does not pay:** once a scan uses a join's filter, DataFusion
+  56's hash join keeps a build accumulator, and every probe partition
+  waits until all build partitions have reported before reading a row. The
+  slowest build partition gates the probe side. Evaluating the filter cost
+  10-12 ns a row (44 ns in Q13), about what a dropped row saves.
+- **Left open:** using the filter only where the build side is collected
+  once (no partition barrier). Details on the pull request's branch.
 
-### Round 7, B3: mimalloc as the global allocator (2026-12-15, rejected)
+### Same-run A/B of a change against its base (2026-12-15, harness)
 
-- **What was tried:** the gateway and worker allocating with mimalloc
-  (#804).
-- **Measured** (run 49438674686, base A5 without B1): cache on ÷ StarRocks
-  on Iceberg 0.247 against A5's 0.241–0.252 on other runners, so no
-  measurable gain; the cache-on gateway's peak RSS 1,329 MiB against
-  1,075 MiB. Not merged.
+- **Why:** between CI runs a query's time moves by 10-50% and a track's
+  geometric mean by about 20% (cache on ÷ StarRocks on Iceberg 0.207-0.252
+  for the same code), so a few percent cannot be seen across runs.
+- **What** ([#807](https://github.com/dwickyfp/lakespace/pull/807)): on a
+  pull request, CI also builds the gateway of the pull request's base.
+  After the tracks, both gateways run side by side with the decoded cache
+  on: one pass each to fill the cache (answers checked), then 4 rounds of
+  every query, the side that goes first alternating, 2 passes a side each
+  round. `ab.json` holds each query's medians and the geometric mean of
+  change ÷ base.
+- **Its noise:** two builds of the same code, run 49454498665: geometric
+  mean 1.003; one query's ratio ranged 0.57 (Q14) to 1.37 (Q19). A change
+  is judged by the geometric mean, in two runs, and a single query's ratio
+  only where it repeats.
 
-### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, open)
+### Round 7, B4: release builds with thin LTO and one codegen unit (2026-12-15, merged)
 
 - **Why:** the release profile was Cargo's default (no LTO, 16 code
   generation units per crate), so generic Arrow and DataFusion kernels and
@@ -192,7 +154,15 @@ branches cut before #792 merged don't have it.
     0.79, Q15 0.80, Q6 0.88, Q9 0.92; slower Q19 1.10, Q12 1.06, Q2 1.04,
     Q17 1.03, Q7 1.02. In the same run the cache-on track's warm time ÷
     StarRocks native was 0.987 (geometric mean), its first below 1.0, on
-    this branch. Second A/B run: CI is running.
+    this branch.
+  - Second same-run A/B, run 49466986080: 0.946. Q13 0.62, Q14 0.77, Q22
+    0.89, Q18 0.90; slower Q12 1.20 and Q17 1.15, as in the first run.
+    Cache-on warm time ÷ StarRocks native in that run 0.962. Merged.
+  - On main after the merge (4d178a78d), run 49473713976: cache-on warm
+    time ÷ StarRocks native 0.912 (geometric mean), 22 of 22 answers
+    correct on every track; warm totals 2.78 s against 2.84 s, cold 4.56 s
+    against 3.94 s; cache off 2.81 times native's time. Gateway peak RSS
+    with the cache 925 MiB, no spill.
 
 ### Round 7: where preparation time goes (2026-12-15, open)
 
@@ -339,7 +309,10 @@ to 2.6–2.9 s warm with the cache; **this is an estimate, not a measurement.**
     code: 1.003). Queries over several tables gained most: Q7 0.89, Q10
     0.90, Q22 0.90, Q11 0.93, Q20 0.94, Q5 0.94. Q1 and Q6 read one table,
     which this does not change; their 1.04 and 1.39 are the A/B's spread
-    for one query. Second run: CI is running.
+    for one query.
+  - Second same-run A/B, run 49459041883: 0.952. Q19 0.69, Q13 0.74, Q8
+    0.83, Q18 0.88, Q12 0.89, Q5 0.90; Q1 1.42 (one table, base spread 238
+    to 456 ms). Merged as bfc1e29b7.
   - The plan also proposed a snapshot cache invalidated on commit. It was set
     aside, because tables written by other engines would be read stale until
     the cache noticed.
