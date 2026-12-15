@@ -1170,6 +1170,59 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
                 client.close()
 
 
+def perf_record(pid: int, out: Path) -> subprocess.Popen:
+    """Diagnostic only: samples the gateway's stacks (frame pointers) while
+    the main cache track runs."""
+    return subprocess.Popen(["perf", "record", "-F", "999", "-g", "-p", str(pid),
+                             "-o", str(out / "perf.data")],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def perf_report(process: subprocess.Popen, out: Path) -> None:
+    """Writes the hottest functions, by own samples and by samples under
+    them, and the folded stacks."""
+    import collections
+    import re
+    import signal
+    process.send_signal(signal.SIGINT)
+    process.wait(timeout=120)
+    script = subprocess.run(["perf", "script", "-i", str(out / "perf.data")],
+                            capture_output=True, text=True, check=False).stdout
+    folded: collections.Counter[str] = collections.Counter()
+    own: collections.Counter[str] = collections.Counter()
+    under: collections.Counter[str] = collections.Counter()
+    total = 0
+    for block in script.split("\n\n"):
+        lines = [line for line in block.splitlines() if line.strip()]
+        if len(lines) < 2:
+            continue
+        frames = []
+        for line in lines[1:]:
+            parts = line.strip().split(" ", 1)
+            name = parts[1] if len(parts) > 1 else parts[0]
+            name = re.sub(r"\s*\(.*\)$", "", name)
+            name = re.sub(r"\+0x[0-9a-f]+$", "", name)
+            name = re.sub(r"::h[0-9a-f]{16}$", "", name)
+            frames.append(name)
+        if not frames:
+            continue
+        total += 1
+        own[frames[0]] += 1
+        for name in set(frames):
+            under[name] += 1
+        folded[";".join(reversed(frames))] += 1
+    with (out / "perf-summary.txt").open("w") as f:
+        f.write(f"samples {total}\n\nown samples\n")
+        for name, n in own.most_common(120):
+            f.write(f"{100 * n / max(total, 1):6.2f}% {name}\n")
+        f.write("\nsamples under\n")
+        for name, n in under.most_common(400):
+            f.write(f"{100 * n / max(total, 1):6.2f}% {name}\n")
+    with (out / "perf-folded.txt").open("w") as f:
+        for stack, n in folded.most_common():
+            f.write(f"{stack} {n}\n")
+
+
 def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                    args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
@@ -1200,9 +1253,16 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
         session = open_session(client, database)
         try:
             hits = result_cache_hits(cached["metrics_listen"])
-            tracks[track] = run_track(
-                on_schema(session, lake), track, lake, queries, answers, positions,
-                args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
+            profile = (perf_record(WATCHED[f"gateway-{hits_key}"], out)
+                       if track == DATA_CACHE_TRACK and os.environ.get("LAKESPACE_TPCH_PERF")
+                       else None)
+            try:
+                tracks[track] = run_track(
+                    on_schema(session, lake), track, lake, queries, answers, positions,
+                    args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
+            finally:
+                if profile is not None:
+                    perf_report(profile, out)
             cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
         finally:
             session.close()
