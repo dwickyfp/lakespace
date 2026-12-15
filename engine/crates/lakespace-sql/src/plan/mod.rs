@@ -230,7 +230,18 @@ impl LakeSpaceSession {
         // A numeric literal with a decimal point is an exact DECIMAL.
         let config = SessionConfig::new()
             .with_default_catalog_and_schema("lakespace", "public")
-            .set_bool("datafusion.sql_parser.parse_float_as_decimal", true);
+            .set_bool("datafusion.sql_parser.parse_float_as_decimal", true)
+            // A hash join builds once (`CollectLeft`) when its build side is
+            // estimated under this many rows, instead of repartitioning both
+            // sides. A filter DataFusion cannot analyse (string `OR`s,
+            // column-to-column comparisons) is estimated at 20% of its input:
+            // TPC-H Q12's 31 thousand lineitem rows count as 1.2 million, so
+            // with DataFusion's 131,072 its join repartitioned all 1.5 million
+            // orders. Measured in PERFORMANCE_HISTORY.md.
+            .set_usize(
+                "datafusion.optimizer.hash_join_single_partition_threshold_rows",
+                2_000_000,
+            );
         let mut expr_planners: Vec<Arc<dyn ExprPlanner>> =
             vec![Arc::new(variant::LakeSpaceExprPlanner)];
         expr_planners.extend(SessionStateDefaults::default_expr_planners());

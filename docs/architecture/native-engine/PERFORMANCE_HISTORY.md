@@ -65,6 +65,20 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 10: hash joins build once below 2 million estimated rows (2026-12-15, open)
+
+- **What:** DataFusion's `hash_join_single_partition_threshold_rows` from
+  131,072 to 2,000,000, as the engine's default for every session. A hash
+  join whose build side is estimated under it builds its table once
+  (`CollectLeft`) instead of repartitioning both sides by the join key.
+  #806's plan statistics show why for Q12: its lineitem filter (string
+  `OR`, column-to-column date comparisons) cannot be analysed, so it is
+  estimated at DataFusion's default 20% (1.2 million rows) although it keeps
+  31 thousand, and the join with orders repartitions all 1.5 million orders.
+  Other joins whose build is estimated between the two values change too,
+  so the A/B covers all 22 queries.
+- **Measured:** CI is running.
+
 ### Semi and anti joins below inner joins (2026-12-15, open)
 
 - **Found by** the new SF5 benchmark workflow
