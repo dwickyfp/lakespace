@@ -16,8 +16,9 @@
 //! it, so every worker sees the same values. Everything else the codecs pass
 //! to the codec they wrap.
 
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use arrow::datatypes::{Field, SchemaRef};
 use datafusion::catalog::TableProvider;
@@ -42,8 +43,13 @@ use super::{
 /// Marks a function definition written by LakeSpace.
 const MAGIC: &[u8] = b"lakespace1";
 
+/// The names of [`shippable`]'s functions, built once: `encode` asks about
+/// every scalar function of every plan it writes.
+static SHIPPABLE_NAMES: LazyLock<HashSet<String>> =
+    LazyLock::new(|| shippable().iter().map(|f| f.name().to_owned()).collect());
+
 /// Every LakeSpace function a plan can carry that has no parameters beyond its
-/// name. Built afresh for each lookup: a function with per-plan state
+/// name. Built afresh for each decode: a function with per-plan state
 /// (FLATTEN's sequence) starts clean.
 fn shippable() -> Vec<ScalarUDF> {
     let mut out: Vec<ScalarUDF> = variant::udfs()
@@ -85,8 +91,7 @@ fn encode(udf: &ScalarUDF, buf: &mut Vec<u8>) -> DfResult<bool> {
             .map_err(|e| DataFusionError::External(Box::new(e)))?;
         return Ok(true);
     }
-    let lakespace =
-        semantics::is_null_strict(udf) || shippable().iter().any(|f| f.name() == udf.name());
+    let lakespace = semantics::is_null_strict(udf) || SHIPPABLE_NAMES.contains(udf.name());
     if lakespace {
         buf.extend_from_slice(MAGIC);
     }
@@ -116,6 +121,11 @@ fn decode_lakespace(name: &str, definition: &[u8]) -> DfResult<Arc<ScalarUDF>> {
             .map_err(|e| DataFusionError::External(Box::new(e)))?;
         let target = Field::try_from(&field)?;
         return Ok(Arc::new(variant::variant_cast(Arc::new(target), safe)));
+    }
+    if !SHIPPABLE_NAMES.contains(name) {
+        return internal_err!(
+            "the plan names a LakeSpace function {name} this worker does not have"
+        );
     }
     match shippable().into_iter().find(|f| f.name() == name) {
         Some(f) => Ok(Arc::new(f)),

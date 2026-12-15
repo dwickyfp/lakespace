@@ -30,11 +30,15 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions};
+use datafusion::arrow::array::{
+    Array, ArrayRef, AsArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
+};
 use datafusion::arrow::compute::{
     CastOptions, cast, cast_with_options, concat, max as arrow_max, min as arrow_min,
 };
-use datafusion::arrow::datatypes::{DataType, Decimal128Type, Int64Type, SchemaRef};
+use datafusion::arrow::datatypes::{
+    DataType, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, SchemaRef,
+};
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
 use datafusion::datasource::physical_plan::parquet::{
@@ -167,12 +171,17 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if let DataType::Decimal128(p, s) = to
         && array.data_type().is_integer()
     {
-        let as64 = cast(&array, &DataType::Int64)?;
-        let wide = as64
-            .as_primitive::<Int64Type>()
-            .unary::<_, Decimal128Type>(i128::from)
-            .with_precision_and_scale(*p, *s)?;
-        return Ok(Arc::new(wide));
+        // Straight from the kept width to i128, without an Int64 copy.
+        let wide: PrimitiveArray<Decimal128Type> = match array.data_type() {
+            DataType::Int8 => array.as_primitive::<Int8Type>().unary(i128::from),
+            DataType::Int16 => array.as_primitive::<Int16Type>().unary(i128::from),
+            DataType::Int32 => array.as_primitive::<Int32Type>().unary(i128::from),
+            DataType::Int64 => array.as_primitive::<Int64Type>().unary(i128::from),
+            _ => cast(&array, &DataType::Int64)?
+                .as_primitive::<Int64Type>()
+                .unary(i128::from),
+        };
+        return Ok(Arc::new(wide.with_precision_and_scale(*p, *s)?));
     }
     Ok(cast_with_options(
         &array,
