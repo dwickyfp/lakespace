@@ -503,34 +503,51 @@ pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64
 /// decoded, evicting chunks the next pass needed: at TPC-H SF5 (384 MiB of
 /// decoded cache) Q6 found 44% of its chunks cached, yet every row group
 /// still missed one of its columns and was decoded again, and the scan was
-/// slower than without the cache. So the cache takes in whole row groups,
-/// and only a fraction of them, the same ones on every pass: a row group is
-/// admitted when a fixed hash of its file and index falls below the
-/// fraction. The fraction follows eviction pressure: when more than a
-/// quarter of the bytes inserted over a window (an eighth of the cache) are
-/// evicted for room, it shrinks by a quarter, down to 1/64; when under a
-/// twentieth are, it grows by a quarter, up to 1. A working set that fits
-/// is never evicted, so the fraction stays at 1 and every row group is
-/// admitted, as before.
+/// slower than without the cache. So when the cache thrashes it takes in
+/// whole row groups, and only a fraction of them, the same ones on every
+/// pass: a row group is admitted when a fixed hash of its file and index
+/// falls below the fraction.
+///
+/// The fraction is reconsidered after every window of demand (bytes of
+/// chunks scans asked for, found or not) of a quarter of the cache. It
+/// shrinks by a quarter, down to 1/64, when the cache thrashed in the
+/// window: under half the demand was found, and over a quarter of the bytes
+/// inserted were evicted for room. It grows by a quarter, up to 1, when
+/// evictions were under a twentieth of the demand. A working set that fits,
+/// or mostly hits, keeps the fraction at 1: every row group is admitted and
+/// the cache's own frequency-based eviction decides, as before.
 struct Admission {
     /// The admitted fraction, as a share of `u32::MAX`.
     fraction: AtomicU64,
+    demand: AtomicU64,
+    found: AtomicU64,
     inserted: AtomicU64,
     evicted: AtomicU64,
-    /// Inserted bytes after which the fraction is reconsidered.
+    /// Demanded bytes after which the fraction is reconsidered.
     window: u64,
 }
 
 const ADMIT_ALL: u64 = u32::MAX as u64;
 const ADMIT_MIN: u64 = ADMIT_ALL / 64;
 
+/// One window's bytes.
+#[derive(Debug, Clone, Copy, Default)]
+struct Window {
+    demand: u64,
+    found: u64,
+    inserted: u64,
+    evicted: u64,
+}
+
 impl Admission {
     fn new(capacity: u64) -> Self {
         Self {
             fraction: AtomicU64::new(ADMIT_ALL),
+            demand: AtomicU64::new(0),
+            found: AtomicU64::new(0),
             inserted: AtomicU64::new(0),
             evicted: AtomicU64::new(0),
-            window: (capacity / 8).max(1),
+            window: (capacity / 4).max(1),
         }
     }
 
@@ -549,22 +566,35 @@ impl Admission {
     }
 
     fn inserted(&self, bytes: u64) {
-        let total = self.inserted.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.inserted.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// A row group's chunks were asked for: `found` bytes of them cached,
+    /// `missed` decoded.
+    fn demanded(&self, found: u64, missed: u64) {
+        self.found.fetch_add(found, Ordering::Relaxed);
+        let bytes = found + missed;
+        let total = self.demand.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if total < self.window {
             return;
         }
-        // One caller per window resets it; the others' bytes count towards
+        // One caller per window closes it; the others' bytes count towards
         // the next.
         if self
-            .inserted
+            .demand
             .compare_exchange(total, 0, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
         {
             return;
         }
-        let evicted = self.evicted.swap(0, Ordering::Relaxed);
+        let window = Window {
+            demand: total,
+            found: self.found.swap(0, Ordering::Relaxed),
+            inserted: self.inserted.swap(0, Ordering::Relaxed),
+            evicted: self.evicted.swap(0, Ordering::Relaxed),
+        };
         let fraction = self.fraction.load(Ordering::Relaxed);
-        let next = next_fraction(fraction, evicted, total);
+        let next = next_fraction(fraction, window);
         if next != fraction {
             self.fraction.store(next, Ordering::Relaxed);
             add(Counter::DecodedAdmissionChanges, 1);
@@ -572,12 +602,12 @@ impl Admission {
     }
 }
 
-/// The admitted fraction after a window that inserted `inserted` bytes and
-/// evicted `evicted` for room.
-fn next_fraction(fraction: u64, evicted: u64, inserted: u64) -> u64 {
-    if evicted.saturating_mul(4) > inserted {
+/// The admitted fraction after `window`.
+fn next_fraction(fraction: u64, w: Window) -> u64 {
+    let thrashed = w.found.saturating_mul(2) < w.demand && w.evicted.saturating_mul(4) > w.inserted;
+    if thrashed {
         (fraction / 4 * 3).max(ADMIT_MIN)
-    } else if evicted.saturating_mul(20) < inserted {
+    } else if w.evicted.saturating_mul(20) < w.demand {
         (fraction + fraction / 4).min(ADMIT_ALL)
     } else {
         fraction
@@ -593,6 +623,14 @@ fn admission() -> &'static Admission {
 /// keyed `file` ([`decoded_file`]); see [`Admission`].
 pub(crate) fn decoded_admits(file: &str, size: u64, row_group: u32) -> bool {
     admission().admits(file, size, row_group)
+}
+
+/// A scan asked the decoded cache for a row group's chunks: `found` bytes
+/// were cached, `missed` bytes were decoded.
+pub(crate) fn decoded_demanded(found: u64, missed: u64) {
+    if decoded().is_some() {
+        admission().demanded(found, missed);
+    }
 }
 
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
@@ -1324,28 +1362,46 @@ pub struct CacheFill(pub bool);
 mod tests {
     use super::*;
 
+    fn window(demand: u64, found: u64, inserted: u64, evicted: u64) -> Window {
+        Window {
+            demand,
+            found,
+            inserted,
+            evicted,
+        }
+    }
+
     #[test]
-    fn the_admitted_fraction_follows_eviction_pressure() {
-        // Heavy eviction shrinks it by a quarter, down to the floor.
-        assert_eq!(next_fraction(ADMIT_ALL, 50, 100), ADMIT_ALL / 4 * 3);
-        assert_eq!(next_fraction(ADMIT_MIN, 100, 100), ADMIT_MIN);
-        // Little eviction grows it, never past everything.
-        assert_eq!(next_fraction(ADMIT_ALL / 2, 0, 100), ADMIT_ALL / 2 * 5 / 4);
-        assert_eq!(next_fraction(ADMIT_ALL, 0, 100), ADMIT_ALL);
-        // In between it stays.
-        assert_eq!(next_fraction(ADMIT_ALL / 2, 10, 100), ADMIT_ALL / 2);
+    fn the_admitted_fraction_shrinks_only_when_the_cache_thrashes() {
+        // Few hits and most insertions evicted: shrink, down to the floor.
+        let thrash = window(100, 10, 90, 80);
+        assert_eq!(next_fraction(ADMIT_ALL, thrash), ADMIT_ALL / 4 * 3);
+        assert_eq!(next_fraction(ADMIT_MIN, thrash), ADMIT_MIN);
+        // Evicting while mostly hitting is the cache working: no change.
+        assert_eq!(next_fraction(ADMIT_ALL, window(100, 80, 20, 20)), ADMIT_ALL);
+        // Missing without evicting (a cold fill): grow.
+        assert_eq!(
+            next_fraction(ADMIT_ALL / 2, window(100, 0, 100, 0)),
+            ADMIT_ALL / 2 * 5 / 4
+        );
+        // Nothing inserted and nothing evicted (all bypassed): grow too.
+        assert_eq!(
+            next_fraction(ADMIT_ALL / 2, window(100, 0, 0, 0)),
+            ADMIT_ALL / 2 * 5 / 4
+        );
+        assert_eq!(next_fraction(ADMIT_ALL, window(100, 100, 0, 0)), ADMIT_ALL);
     }
 
     #[test]
     fn admission_picks_the_same_row_groups_every_time() {
-        let a = Admission::new(800);
+        let a = Admission::new(400);
         assert!((0..100).all(|rg| a.admits("k", 7, rg)));
-        // A window that evicted everything it inserted halves the cache's
-        // intake step by step; the chosen row groups do not change between
-        // calls.
+        // Windows of demand (100 bytes each) that missed and evicted what
+        // they inserted shrink the fraction step by step.
         for _ in 0..3 {
-            a.evicted(100);
             a.inserted(100);
+            a.evicted(100);
+            a.demanded(0, 100);
         }
         let fraction = a.fraction.load(Ordering::Relaxed);
         assert!(fraction < ADMIT_ALL / 2, "{fraction}");
@@ -1356,7 +1412,7 @@ mod tests {
         assert!((200..=600).contains(&admitted), "{admitted} of 1000");
         // Windows without eviction bring it back to everything.
         for _ in 0..20 {
-            a.inserted(100);
+            a.demanded(100, 0);
         }
         assert_eq!(a.fraction.load(Ordering::Relaxed), ADMIT_ALL);
     }

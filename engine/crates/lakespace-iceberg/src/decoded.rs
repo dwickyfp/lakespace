@@ -464,6 +464,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
         let admitted = file_key
             .as_ref()
             .is_some_and(|(k, size)| io_cache::decoded_admits(k, *size, rg as u32));
+        let cached: Vec<bool> = arrays.iter().map(Option::is_some).collect();
         let hits = arrays.iter().filter(|a| a.is_some()).count();
         add(Counter::DecodedCacheHits, hits as u64);
         let mut missing: Vec<usize> = columns
@@ -539,6 +540,19 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 }
             }
         }
+        let found: u64 = arrays
+            .iter()
+            .zip(&cached)
+            .filter(|(_, c)| **c)
+            .map(|(a, _)| a.as_ref().map_or(0, |a| a.get_array_memory_size() as u64))
+            .sum();
+        let missed: u64 = arrays
+            .iter()
+            .zip(&cached)
+            .filter(|(_, c)| !**c)
+            .map(|(a, _)| a.as_ref().map_or(0, |a| a.get_array_memory_size() as u64))
+            .sum();
+        io_cache::decoded_demanded(found, missed);
         let mut arrays: Vec<ArrayRef> = arrays
             .into_iter()
             .map(|a| a.expect("every column decoded or cached"))

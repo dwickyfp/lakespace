@@ -65,20 +65,29 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 11: the decoded cache admits a stable fraction of whole row groups (2026-12-16, open)
+### Round 11: the decoded cache admits a stable fraction of whole row groups when it thrashes (2026-12-16, open)
 
 - **What** (adaptive-engine review item R01): at SF5, warm Q6 found 495 of
   its 1128 chunks in the decoded cache, yet decoded all 30 million rows
   again: the cache held scattered columns, so every row group missed one.
-  The cache now admits whole row groups, and when chunks it keeps are
-  evicted for room (over a quarter of the bytes inserted in a window of an
-  eighth of the cache) only a fraction of them, picked by a fixed hash of
-  file and row group, so the same ones stay cached on every pass. The
-  fraction shrinks by a quarter under eviction (down to 1/64) and grows
-  back when none happens. A row group outside it is decoded without being
-  compacted or kept. Counters: `decoded_cache_bypassed`,
-  `decoded_admission_changes`.
-- **Measured:** pending (same-run SF1 A/B; SF5 on the Benchmarks workflow).
+  When the cache thrashes, it now admits whole row groups, and only a
+  fraction of them, picked by a fixed hash of file and row group, so the
+  same ones stay cached on every pass. A row group outside the fraction is
+  decoded without being compacted or kept. Counters:
+  `decoded_cache_bypassed`, `decoded_admission_changes`.
+- **First version, measured and replaced:** the fraction shrank whenever
+  over a quarter of a window's inserted bytes were evicted. Same-run SF1
+  A/B, run 49782554495: 1.054 (Q19 1.67, Q13 1.42, Q18 1.35, Q10 1.37;
+  Q14 0.70, Q1 0.84); the fraction changed twice and 4017 chunks were
+  bypassed. SF1's columns slightly exceed the 384 MiB cache too, and the
+  cache's own frequency-based eviction kept the right columns better than
+  a uniform hash. It also could not grow back once little was inserted.
+- **Second version:** windows count demand (bytes asked for, found or
+  not), a quarter of the cache each. The fraction shrinks by a quarter
+  (down to 1/64) only when the cache thrashed: under half the demand was
+  found and over a quarter of the inserted bytes were evicted. It grows by
+  a quarter when evictions were under a twentieth of the demand.
+- **Measured:** pending.
 
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
