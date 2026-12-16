@@ -13,6 +13,8 @@
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
 //!   as the rest of the scan, then kept.
+//! - Row groups are read one at a time and their batches go up before the
+//!   next is read, so a partition holds one decoded row group, not a range.
 //! - The scan's own filters run above it, as they do after `ParquetSource`.
 //!   Page-level skipping does not apply to these ranges.
 //! - Dynamic filters a parent pushed to the scan (a hash join's build-side
@@ -32,8 +34,8 @@
 //! goes at the maximum age, when its table is dropped or its files are
 //! deleted.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::parquet_read::FilterTrial;
 
@@ -57,6 +59,7 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
 use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
+use datafusion::parquet::file::metadata::ParquetMetaData;
 use datafusion::physical_expr::expressions::Literal;
 use datafusion::physical_expr::utils::{collect_columns, reassign_expr_columns};
 use datafusion::physical_expr::{PhysicalExpr, conjunction_opt};
@@ -139,14 +142,29 @@ pub(crate) fn read(
         footer_hint,
     });
     let output_for_pieces = output.clone();
+    // One range's footer at a time, then one row group at a time: a row
+    // group's batches go up before the next is read, so a partition holds
+    // one decoded row group rather than its whole range.
     let batches = stream::iter(ranges)
         .then(move |range| {
             let shared = shared.clone();
-            async move { range_batches(&shared, &range).await }
+            async move {
+                let opened = Arc::new(open_range(&shared, range).await?);
+                Ok::<_, DataFusionError>((shared, opened))
+            }
         })
-        .map_ok(move |pieces| {
+        .map_ok(move |(shared, opened)| {
             let output = output_for_pieces.clone();
-            stream::iter(pieces.into_iter().map(move |piece| piece.widen(&output)))
+            stream::iter(opened.kept.clone())
+                .then(move |rg| {
+                    let (shared, opened) = (shared.clone(), opened.clone());
+                    async move { row_group(&shared, &opened, rg).await }
+                })
+                .map_ok(move |pieces| {
+                    let output = output.clone();
+                    stream::iter(pieces.into_iter().map(move |piece| piece.widen(&output)))
+                })
+                .try_flatten()
         })
         .try_flatten();
     Ok(Box::pin(RecordBatchStreamAdapter::new(output, batches)))
@@ -364,7 +382,20 @@ impl Piece {
     }
 }
 
-async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
+/// A range whose footer is read and whose row groups are chosen; its row
+/// groups are read one at a time ([`row_group`]).
+struct Opened {
+    range: Range,
+    metadata: Arc<ParquetMetaData>,
+    kept: Vec<usize>,
+    /// Each output column's index in the file.
+    columns: Vec<usize>,
+    file_key: Option<(Arc<str>, u64)>,
+    /// Arrow reader metadata, made on the first miss.
+    decode_meta: Mutex<Option<ArrowReaderMetadata>>,
+}
+
+async fn open_range(shared: &Shared, range: Range) -> Result<Opened> {
     let mut footer = FileIoReader::new(
         shared.file_io.clone(),
         range.path.clone(),
@@ -440,13 +471,32 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let file_key = covers
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));
+    Ok(Opened {
+        range,
+        metadata,
+        kept,
+        columns,
+        file_key,
+        decode_meta: Mutex::new(None),
+    })
+}
 
+/// The output pieces of row group `rg` of an opened range.
+async fn row_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<Piece>> {
+    let Opened {
+        range,
+        metadata,
+        columns,
+        file_key,
+        ..
+    } = opened;
+    let schema_descr = metadata.file_metadata().schema_descr_ptr();
+    let groups = metadata.row_groups();
     let mut out = Vec::new();
-    let mut decode_meta: Option<ArrowReaderMetadata> = None;
-    for rg in kept {
+    {
         let rows = groups[rg].num_rows() as usize;
         if rows == 0 {
-            continue;
+            return Ok(out);
         }
         let key = |column: usize| {
             file_key
@@ -470,8 +520,13 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
         if !missing.is_empty() {
             add(Counter::DecodedCacheMisses, missing.len() as u64);
             add(Counter::RowsDecoded, rows as u64);
-            let meta = match &decode_meta {
-                Some(m) => m.clone(),
+            let cached_meta = opened
+                .decode_meta
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let meta = match cached_meta {
+                Some(m) => m,
                 None => {
                     let file = parquet_to_arrow_schema(
                         &schema_descr,
@@ -481,7 +536,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
                     let m =
                         ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
-                    decode_meta = Some(m.clone());
+                    *opened
+                        .decode_meta
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(m.clone());
                     m
                 }
             };
@@ -517,7 +575,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 }
                 for (slot, _) in arrays
                     .iter_mut()
-                    .zip(&columns)
+                    .zip(columns.iter())
                     .filter(|(slot, c)| slot.is_none() && **c == column)
                 {
                     *slot = Some(array.clone());

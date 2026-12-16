@@ -65,6 +65,16 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 13: the decoded scan streams one row group at a time (2026-12-16, open)
+
+- **What** (adaptive-engine review R03): `decoded.rs::range_batches`
+  collected every row group of a range (up to the 4 MiB split, several row
+  groups of a small table, one 128K-row group of lineitem) before the
+  first batch went up. A range now opens its footer and chooses its row
+  groups once, then yields each row group's batches before reading the
+  next, so a partition holds one decoded row group.
+- **Measured:** pending (same-run SF1 A/B for time; gateway peak RSS).
+
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
 - **What:** the Benchmarks workflow
