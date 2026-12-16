@@ -52,7 +52,7 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| R16 delete/schema-aware fast scan | open (confirmed) | `parquet_read.rs::eligible` requires one schema, no name mapping, no row lineage and plain top-level columns; `exec.rs` sends a range to the fast path only if `names_stable` and it has no delete files. | After R01/R03: field-id resolution first (schema-evolved tables), then position deletes. |
+| R16 delete/schema-aware fast scan | partial: untouched columns of evolved tables (round 15b); deletes open | `parquet_read.rs::eligible` requires one schema, no name mapping, no row lineage and plain top-level columns; `exec.rs` sends a range to the fast path only if `names_stable` and it has no delete files. | After R01/R03: field-id resolution first (schema-evolved tables), then position deletes. |
 | R17 external indexes | deferred | No bloom filters written (`files.rs`). | Measure page-index pruning on SSB first. |
 | R18 layout | open; Snappy rejected (Round 14) | `files.rs`: 512 MiB target, Snappy, 131,072 rows per row group, 20,000 rows per page, page statistics, offset index, no bloom filters; only codec and target size are table properties. | A layout matrix run on the Benchmarks workflow before any default change. |
 | R19–R21 | deferred | Clustering and compaction exist (`compaction.rs`); disk data tier exists. | After R01 shows what the memory tier keeps. |

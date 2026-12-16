@@ -62,31 +62,55 @@ use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use iceberg::expr::{Predicate, PredicateOperator};
 use iceberg::io::{FileIO, FileRead};
-use iceberg::spec::{Datum, PrimitiveLiteral, PrimitiveType, Schema, Type};
+use iceberg::spec::{Datum, NestedField, PrimitiveLiteral, PrimitiveType, Schema, Type};
 
 use crate::descriptor::{ScanDescriptor, ScanWork};
 use crate::io_stats::{Counter, add};
 use crate::planner::ice;
 
 /// Whether a scan of `schema` reading `field_ids` may read delete-free
-/// ranges by column name. `schemas` is the number of schemas the table has
-/// ever had.
-pub fn eligible(
-    schemas: usize,
+/// ranges by column name. `history` is every schema the table has had.
+///
+/// Reading by name is right when every data file holds each read column
+/// under the name and type the scan expects. A table whose schema evolved
+/// qualifies for the columns that evolution did not touch: each read column
+/// is a plain top-level column with the same id, name, type and nullability
+/// in every schema, and no schema gave its name to another id (a column
+/// dropped and added again under the same name). A column added later, or
+/// renamed, or promoted, sends the scan to the field-id reader.
+pub fn eligible<'a>(
+    history: impl IntoIterator<Item = &'a Schema>,
     schema: &Schema,
     field_ids: &[i32],
     name_mapping: bool,
     row_lineage: bool,
 ) -> bool {
-    if schemas != 1 || name_mapping || row_lineage || field_ids.is_empty() {
+    if name_mapping || row_lineage || field_ids.is_empty() {
         return false;
     }
-    let top: Vec<i32> = schema.as_struct().fields().iter().map(|f| f.id).collect();
-    field_ids.iter().all(|id| {
-        top.contains(id)
-            && schema
-                .field_by_id(*id)
-                .is_some_and(|f| matches!(f.field_type.as_ref(), Type::Primitive(p) if plain(p)))
+    let top = schema.as_struct().fields();
+    let read: Vec<&NestedField> = match field_ids
+        .iter()
+        .map(|id| top.iter().find(|f| f.id == *id).map(|f| f.as_ref()))
+        .collect::<Option<Vec<_>>>()
+    {
+        Some(read) => read,
+        None => return false,
+    };
+    if !read
+        .iter()
+        .all(|f| matches!(f.field_type.as_ref(), Type::Primitive(p) if plain(p)))
+    {
+        return false;
+    }
+    history.into_iter().all(|old| {
+        let fields = old.as_struct().fields();
+        read.iter().all(|f| {
+            fields.iter().all(|o| (o.id == f.id) == (o.name == f.name))
+                && fields.iter().any(|o| {
+                    o.id == f.id && o.field_type == f.field_type && o.required == f.required
+                })
+        })
     })
 }
 
@@ -647,7 +671,6 @@ pub fn read(
 #[cfg(test)]
 mod tests {
     use iceberg::expr::Reference;
-    use iceberg::spec::NestedField;
 
     use super::*;
 
@@ -706,19 +729,89 @@ mod tests {
     #[test]
     fn only_stable_plain_columns_are_eligible() {
         let s = schema();
-        assert!(eligible(1, &s, &[1, 2], false, false));
+        assert!(eligible([&s], &s, &[1, 2], false, false));
+        assert!(!eligible([&s], &s, &[1, 2], true, false), "name mapping");
+        assert!(!eligible([&s], &s, &[1, 2], false, true), "row lineage");
+        assert!(!eligible([&s], &s, &[1, 3], false, false), "binary column");
         assert!(
-            !eligible(2, &s, &[1, 2], false, false),
-            "the schema evolved"
-        );
-        assert!(!eligible(1, &s, &[1, 2], true, false), "name mapping");
-        assert!(!eligible(1, &s, &[1, 2], false, true), "row lineage");
-        assert!(!eligible(1, &s, &[1, 3], false, false), "binary column");
-        assert!(
-            !eligible(1, &s, &[1, 2_147_483_646], false, false),
+            !eligible([&s], &s, &[1, 2_147_483_646], false, false),
             "metadata column"
         );
-        assert!(!eligible(1, &s, &[], false, false));
+        assert!(!eligible([&s], &s, &[], false, false));
+    }
+
+    fn evolved(fields: Vec<NestedField>) -> Schema {
+        Schema::builder()
+            .with_fields(fields.into_iter().map(Arc::new).collect::<Vec<_>>())
+            .build()
+            .unwrap()
+    }
+
+    /// An evolved table reads by name the columns evolution left alone.
+    #[test]
+    fn untouched_columns_of_an_evolved_table_are_eligible() {
+        let long = || Type::Primitive(PrimitiveType::Long);
+        let int = || Type::Primitive(PrimitiveType::Int);
+        let string = || Type::Primitive(PrimitiveType::String);
+        let first = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(2, "name", string()),
+        ]);
+        // Column 4 added later.
+        let added = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(2, "name", string()),
+            NestedField::optional(4, "score", int()),
+        ]);
+        let history = [&first, &added];
+        assert!(eligible(history, &added, &[1, 2], false, false));
+        assert!(
+            !eligible(history, &added, &[1, 4], false, false),
+            "older files lack the added column"
+        );
+
+        // Column 2 renamed.
+        let renamed = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(2, "label", string()),
+        ]);
+        let history = [&first, &renamed];
+        assert!(eligible(history, &renamed, &[1], false, false));
+        assert!(!eligible(history, &renamed, &[2], false, false), "renamed");
+
+        // Column 2 dropped, a new column 5 takes its name.
+        let reused = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(5, "name", string()),
+        ]);
+        let history = [&first, &reused];
+        assert!(eligible(history, &reused, &[1], false, false));
+        assert!(
+            !eligible(history, &reused, &[5], false, false),
+            "older files hold another column under the name"
+        );
+
+        // Column 4 promoted from int to long.
+        let promoted = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(2, "name", string()),
+            NestedField::optional(4, "score", long()),
+        ]);
+        let history = [&first, &added, &promoted];
+        assert!(
+            !eligible(history, &promoted, &[4], false, false),
+            "promoted"
+        );
+        assert!(eligible(history, &promoted, &[1, 2], false, false));
+
+        // Made optional.
+        let optional = evolved(vec![
+            NestedField::optional(1, "id", long()),
+            NestedField::optional(2, "name", string()),
+        ]);
+        let history = [&first, &optional];
+        assert!(!eligible(history, &optional, &[1], false, false));
+        assert!(eligible(history, &optional, &[2], false, false));
     }
 
     #[test]

@@ -65,6 +65,19 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 15b: the fast scan reads evolved tables' untouched columns (2026-12-16, open)
+
+- **What** (adaptive-engine review R16, first part): a delete-free range was
+  read by column name (decoded cache or `ParquetSource`) only when the table
+  had ever had one schema; any `ALTER TABLE ... ADD COLUMN` sent every later
+  scan to iceberg-rust's field-id reader. It now qualifies when each column
+  the scan reads has the same id, name, type and nullability in every schema
+  the table has had, and no schema used the name for another id. A column
+  added, renamed, promoted or made optional, read by the scan, still goes to
+  the field-id reader. Position deletes on the fast path stay open.
+- **Measured:** TPC-H tables never evolve, so the benchmark does not show
+  it; unit tests cover add, rename, drop-and-reuse, promotion and nullability.
+
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
 - **What** (adaptive-engine review R05): the decoded path dropped rows only
