@@ -1281,6 +1281,9 @@ fn parse_table_action(p: &mut Parser, ctx: &mut Ctx) -> Result<AlterAction> {
     } else if eat_all(p, &["REWRITE", "MANIFESTS"]) {
         maint(ctx)?;
         return Ok(AlterAction::Maintenance(Maintenance::RewriteManifests));
+    } else if eat_all(p, &["REFRESH", "STATISTICS"]) {
+        maint(ctx)?;
+        return Ok(AlterAction::Maintenance(Maintenance::RefreshStatistics));
     } else {
         return Err(syntax_at(
             &tok,

@@ -912,6 +912,7 @@ impl Analyzer<'_> {
                 Maintenance::Optimize { .. } | Maintenance::RewriteManifests => {
                     base.or(WRITES).or(METADATA)
                 }
+                Maintenance::RefreshStatistics => base.or(READS).or(METADATA),
                 Maintenance::ExpireSnapshots { .. } | Maintenance::RemoveOrphanFiles { .. } => {
                     base.or(METADATA).or(DROPS)
                 }

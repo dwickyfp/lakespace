@@ -884,6 +884,7 @@ fn maintenance_privileges_follow_the_spec() {
     let alter = [
         "alter table t optimize",
         "alter table t rewrite manifests",
+        "alter table t refresh statistics",
         "alter table t expire snapshots retain last 3 dry run",
         "alter table t remove orphan files dry run",
     ];
@@ -986,6 +987,13 @@ fn maintenance_actions_reach_the_hook_checked() {
             format!(
                 "lakespace.public.t {:?} dry_run=false",
                 MaintenanceAction::RewriteManifests
+            ),
+        ),
+        (
+            "alter table t refresh statistics",
+            format!(
+                "lakespace.public.t {:?} dry_run=false",
+                MaintenanceAction::RefreshStatistics
             ),
         ),
     ] {
