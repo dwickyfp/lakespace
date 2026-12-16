@@ -65,6 +65,42 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 14: new tables written with Snappy instead of zstd (2026-12-16, rejected)
+
+- **Why:** a perf profile of the gateway on TPC-H SF5 without the caches
+  (diagnostic run 49813626635, cache-off Iceberg track, 183,727 samples)
+  spent 18% of its CPU in zstd decompression, 26% in Parquet value
+  decoding, 10% in aggregation and 9% probing join hash tables. The
+  writer's default codec is Snappy (`files.rs`), but Polaris, like Iceberg
+  Java, stores `write.parquet.compression-codec=zstd` on a table created
+  without one, so every LakeSpace table is zstd.
+- **What** ([#828](https://github.com/dwickyfp/lakespace/pull/828),
+  closed): CREATE TABLE and CTAS named `snappy`.
+- **Measured:** SF5 run 49823893028 landed on a slower runner (StarRocks
+  native 10.17 s against 7.06 s in main's nightly 49795212066), so only
+  ratios within each run count. StarRocks native ÷ LakeSpace without the
+  caches: 0.13 against 0.168 on main; LakeSpace's cache-off total as a
+  share of DuckDB's, which read the same files: 0.66 against 0.53. Files
+  grew 24% (Q1's cold read 340 MB against 274 MB). SF1 (run 49823899781):
+  cache-off warm total 5.69 s against 5.70 s.
+- **Conclusion:** rejected. The decompression Snappy saves is lost again
+  reading a quarter more bytes through the object store. Tables stay zstd;
+  the remaining cache-off cost is Parquet value decoding, aggregation and
+  join probing.
+
+### Round 13: the decoded scan streams one row group at a time (2026-12-16, not merged)
+
+- **What** (adaptive-engine review R03,
+  [#827](https://github.com/dwickyfp/lakespace/pull/827), closed):
+  `decoded.rs::range_batches` collected every row group of a range before
+  the first batch went up; it would open a range once and yield each row
+  group's batches before reading the next.
+- **Measured:** same-run SF1 A/B 1.004 (run 49813716567); the cache
+  track's gateway peak RSS 935 MiB, within main's recent 954 to 1005 MiB.
+- **Conclusion:** not merged, nothing measurable. Ranges are split at
+  4 MiB, so nearly every range holds one row group and there was nothing
+  to stream. Worth revisiting only for tables with many small row groups.
+
 ### Round 11: the decoded cache admits a stable fraction of whole row groups (2026-12-16, rejected)
 
 - **Why:** at SF5, warm Q6 found 495 of its 1128 chunks in the decoded
