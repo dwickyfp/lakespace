@@ -19,6 +19,11 @@ Because the format keeps every version, you can read a table as it was
 earlier, restore a dropped table, and compact a table's files without
 changing its rows.
 
+LakeSpace writes a new table's data as Parquet files compressed with
+Snappy, which every Parquet reader supports and which is quick to read.
+Tables created before LakeSpace named the codec keep the one they were
+created with.
+
 ## Before you start
 
 - Creating a database needs `CREATE DATABASE` on the account. Ask an

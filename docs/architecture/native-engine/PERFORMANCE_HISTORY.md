@@ -65,6 +65,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 14: new tables are written with Snappy, as intended (2026-12-16, open)
+
+- **Why:** a perf profile of the gateway on TPC-H SF5 without the caches
+  (run 49813626635, 183,727 samples, cache-off Iceberg track) spent 18% of
+  its CPU in zstd decompression (`ZSTD_decompressSequences`), 26% in
+  Parquet value decoding, 10% in aggregation and 9% probing join hash
+  tables. The writer's default codec is Snappy (`files.rs`), but Polaris,
+  like Iceberg Java, stores `write.parquet.compression-codec=zstd` on a
+  table created without one, so every LakeSpace table was zstd.
+- **What:** CREATE TABLE and CTAS name `snappy` in the table properties.
+  Existing tables keep their codec; a user can still name another codec.
+- **Measured:** pending (SF5 on the Benchmarks workflow against main's
+  nightly; the SF1 same-run A/B cannot show it, both binaries read the
+  same tables).
+
 ### Round 11: the decoded cache admits a stable fraction of whole row groups (2026-12-16, rejected)
 
 - **Why:** at SF5, warm Q6 found 495 of its 1128 chunks in the decoded

@@ -50,6 +50,9 @@ const DEFAULT_TARGET_FILE_SIZE: usize = 512 * 1024 * 1024;
 /// Parquet reader supports and which decompresses several times faster than
 /// zstd at the cost of larger files.
 const DEFAULT_COMPRESSION: Compression = Compression::SNAPPY;
+/// [`DEFAULT_COMPRESSION`] as the `write.parquet.compression-codec` value
+/// LakeSpace names on the tables it creates.
+pub const DEFAULT_CODEC: &str = "snappy";
 /// Rows per row group, the most: smaller groups let readers skip more of a
 /// file by statistics and spread a file's reading over more tasks.
 const ROW_GROUP_ROWS: usize = 128 * 1024;
@@ -800,6 +803,17 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn the_codec_named_on_new_tables_is_the_default() {
+        let props = HashMap::from([(
+            "write.parquet.compression-codec".to_string(),
+            DEFAULT_CODEC.to_string(),
+        )]);
+        let named = WriteOptions::from_properties(&props).unwrap();
+        assert_eq!(named.compression, DEFAULT_COMPRESSION);
+        assert_eq!(WriteOptions::default().compression, DEFAULT_COMPRESSION);
     }
 
     /// A table naming no codec is written with Snappy, in row groups of at

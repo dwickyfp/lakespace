@@ -114,6 +114,8 @@ use crate::objects::{
 /// The Iceberg table properties that carry the owner, comment and retention
 /// of a table LakeSpace created, so it can be recorded again without its record.
 const OWNER_PROPERTY: &str = "owner";
+/// The table property naming the Parquet codec of its data files.
+const CODEC_PROPERTY: &str = "write.parquet.compression-codec";
 const COMMENT_PROPERTY: &str = "comment";
 const RETENTION_PROPERTY: &str = "lakespace.retention-days";
 
@@ -1918,7 +1920,18 @@ fn creation(
     let (schema, declared) = iceberg_schema_declared(&definition.columns)?;
     let schema = keyed(schema, &definition.primary_key)?;
     let spec = partition_spec(&schema, &definition.partition_by)?;
-    let mut properties = vec![("format-version".to_owned(), "3".to_owned())];
+    let mut properties = vec![
+        ("format-version".to_owned(), "3".to_owned()),
+        // Named, not left to the catalog: Polaris (Iceberg Java) stores
+        // zstd as the codec of a table created without one, which replaced
+        // LakeSpace's own default, Snappy, on every table. Snappy files are
+        // larger, but zstd decompression was 18% of the gateway's CPU on
+        // TPC-H SF5 without the caches (PERFORMANCE_HISTORY, round 14).
+        (
+            CODEC_PROPERTY.to_owned(),
+            lakespace_iceberg_write::files::DEFAULT_CODEC.to_owned(),
+        ),
+    ];
     if let Some(declared) = declared_property(&declared) {
         properties.push((DECLARED_TYPES.to_owned(), declared));
     }
