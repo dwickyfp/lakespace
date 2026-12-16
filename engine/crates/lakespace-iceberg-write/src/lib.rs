@@ -55,6 +55,7 @@ pub mod pg_connection;
 pub mod pins;
 pub mod policy;
 pub mod producer;
+pub(crate) mod prune;
 pub mod rest;
 pub mod row_level;
 pub mod scheduler;

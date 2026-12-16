@@ -65,6 +65,25 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 15: mutations read only candidate files and stream them (2026-12-16)
+
+- **Why:** adaptive-engine review M01 and M02. UPDATE, DELETE and MERGE
+  read every live data file of the table, planned the whole table's scan
+  again for each file, and collected each file's rows, kept and matched,
+  before writing.
+- **What:** the writer receives the statement's bound condition (one-table
+  UPDATE and DELETE) or each MERGE key's source range, converts it with the
+  scan's filter conversion, and skips a live file only when its manifest
+  bounds or null counts prove no row matches (`prune.rs`; inclusive bounds,
+  anything unknown keeps the file). One scan planning pass serves the
+  statement. A copy-on-write rewrite streams each file through the predicate
+  into its writer; rows before the first match are held up to 64 MiB, then
+  read again and checked by position. Merge-on-read keeps no unchanged rows.
+  New counters `mutation_files_read` and `mutation_files_pruned`. M05
+  (choosing the mode from the matched fraction) is deferred; the reasons are
+  in the review.
+- **Measured:** in the combined benchmark.
+
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
 - **What** (adaptive-engine review R05): the decoded path dropped rows only

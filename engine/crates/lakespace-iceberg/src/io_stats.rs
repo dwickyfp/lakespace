@@ -109,10 +109,14 @@ pub enum Counter {
     StaticRowsPruned,
     StaticFilterRows,
     StaticFilterMicros,
+    /// Live data files an UPDATE, DELETE or MERGE read, and those it skipped
+    /// because their statistics show that no row matches.
+    MutationFilesRead,
+    MutationFilesPruned,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 39] = [
+    pub const ALL: [Counter; 41] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -152,6 +156,8 @@ impl Counter {
         Counter::StaticRowsPruned,
         Counter::StaticFilterRows,
         Counter::StaticFilterMicros,
+        Counter::MutationFilesRead,
+        Counter::MutationFilesPruned,
     ];
 
     /// The label the gateway exposes it under.
@@ -196,6 +202,8 @@ impl Counter {
             Counter::StaticRowsPruned => "static_rows_pruned",
             Counter::StaticFilterRows => "static_filter_rows",
             Counter::StaticFilterMicros => "static_filter_micros",
+            Counter::MutationFilesRead => "mutation_files_read",
+            Counter::MutationFilesPruned => "mutation_files_pruned",
         }
     }
 }

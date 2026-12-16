@@ -69,10 +69,10 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| M01 candidate pruning | open (confirmed) | `actions.rs::rewrite_cow`/`row_delta` read every live data file; no bounds check. | First mutation item: prune files by manifest bounds of the predicate's columns (inclusive metrics), conservatively. |
-| M02 streaming mutation | open (confirmed) | `files.rs::read_live_rows -> Vec<RecordBatch>` (`try_collect`); `split` keeps matched and kept rows. | After M01. |
+| M01 candidate pruning | done (Round 15) | `prune.rs`: the bound condition of a one-table UPDATE or DELETE (`BoundRowChange::prune`), and each MERGE key's source range (`merge.rs::key_ranges`), become an Iceberg predicate through the scan's conversion (`filters.rs`); a live file is skipped only when its inclusive bounds or null counts prove no row matches. Missing bounds, other types, floating point, `NOT EQUAL`, `NOT IN` and `LIKE` keep the file. One scan planning pass per statement instead of one per file. Counters `mutation_files_read` and `mutation_files_pruned`. `UPDATE ... FROM`, `DELETE ... USING` and transaction COMMIT read every file. | Partition-value pruning is covered by the bounds of identity partitions only. |
+| M02 streaming mutation | done (Round 15) | `actions.rs::rewrite_file` streams each file through the predicate into its writer (kept rows in file order, each batch followed by its new versions); unmatched rows before the first match are held up to 64 MiB, then counted and read again, checked by position, so the predicate sees each row once. `match_file` (merge-on-read) holds no kept rows and streams new versions into one writer. | MERGE still holds its source (M04). |
 | M03/M04 distributed DML, MERGE | open (confirmed) | `merge.rs` concatenates the source (`concat_batches`) and indexes it in memory. | Separate design through the existing coordinator; not part of the read work. |
-| M05 adaptive mode | open (confirmed) | `row_level.rs::mode_for` reads the Iceberg property only. | After M01/M02 measurements. |
+| M05 adaptive mode | deferred (Round 15) | `row_level.rs::mode_for` reads the Iceberg property only. Position-delete files (v2) and deletion vectors (v3) are standard and the reader applies them, so compatibility does not block it. Deferred because: the matched fraction is known only after the scan, while a copy-on-write rewrite now writes during it, so choosing afterwards needs a second design (new versions and positions first, kept rows on a second read for copy-on-write); the specification allows no default enablement before paired measurements against always-CoW and always-MoR, including later reads and compaction, and AGENTS.md allows no opt-in flag, so the only allowed form changes every table without a mode. | Run the paired write/read/compaction benchmark first; then the two-phase rewrite with the decision on actual matched rows per file (with M06). |
 | M06/M07 | open | `compaction.rs`: under 75% or over 180% of target, delete ratio 0.3, 5 input files. | After M05. |
 | M08 clone-safe GC | done (fail-closed) | `orphan.rs::shared_references` aborts on any unresolved member; `iceberg_source.rs` always passes the clone share lookup. Caveat: `shared: None` skips protection (only tests use it). | Keep; storage reclamation for unresolved members later. |
 
@@ -95,7 +95,8 @@ read path items above come first.
    recorded as such in the report.
 5. R05 predicate-first decoding in the decoded path.
 6. B01: SSB in the harness, then TPC-DS queries.
-7. M01 mutation candidate pruning.
+7. M01 mutation candidate pruning and M02 streaming (Round 15); M05
+   deferred (see the table above).
 
 Each step is one pull request with its PERFORMANCE_HISTORY entry; a step
 that does not pay is recorded and dropped.

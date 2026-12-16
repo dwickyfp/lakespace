@@ -190,7 +190,9 @@ Warnings from the engine go to standard error, one line each;
   (statistics, bloom filters, a limit), `row_groups_pruned_dynamic`,
   `page_rows_pruned`, `filter_rows_pruned`, `pages_pruned`, `rows_decoded`,
   `rows_out` and `decompressed_bytes`, fetched data counted at its column
-  chunk's uncompressed ratio), and where statements that
+  chunk's uncompressed ratio, and `mutation_files_read` and
+  `mutation_files_pruned` for the live data files an UPDATE, DELETE or MERGE
+  read or skipped by their statistics), and where statements that
   return rows spent their time,
   `lakespace_gateway_statement_stage_micros_total{stage}` (`statements`
   counts them; `prepare`, `handoff`, `first_batch`, `execute` and
