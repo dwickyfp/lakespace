@@ -83,7 +83,7 @@ struct InternalStages {
     root: String,
     storage: BTreeMap<String, String>,
     config: StageVendorConfig,
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
     served: std::sync::RwLock<BTreeMap<String, Arc<DatabaseVendor>>>,
 }
 
@@ -297,7 +297,7 @@ impl StageVendor {
     pub fn contains_secret(&self, bytes: &[u8]) -> bool {
         let found = |s: &str| !s.is_empty() && bytes.windows(s.len()).any(|w| w == s.as_bytes());
         self.all_vendors().iter().any(|v| {
-            found(&v.secret)
+            found(v.secret.as_str())
                 || v.cache.try_lock().is_ok_and(|cache| {
                     cache.values().any(|c| {
                         found(&c.credential.secret_key)
@@ -443,7 +443,7 @@ struct DatabaseVendor {
     region: String,
     path_style: bool,
     access_key_id: String,
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
     role_arn: Option<String>,
     duration_secs: u32,
     http: HttpClient,
@@ -489,7 +489,7 @@ impl DatabaseVendor {
         lake_root: &str,
         storage: &BTreeMap<String, String>,
         v: &StageVendorConfig,
-        secret: String,
+        secret: zeroize::Zeroizing<String>,
     ) -> std::result::Result<Self, String> {
         let rest = lake_root
             .strip_prefix("s3://")
@@ -690,7 +690,7 @@ impl DatabaseVendor {
             .map_err(|_| unavailable("the STS endpoint is not a valid URL".into()))?;
         let signer = AwsCredential {
             key_id: self.access_key_id.clone(),
-            secret_key: self.secret.clone(),
+            secret_key: self.secret.as_str().to_owned(),
             token: None,
         };
         AwsAuthorizer::new(&signer, "sts", &self.region)
@@ -843,7 +843,7 @@ mod tests {
             "s3://lake/warehouse",
             &BTreeMap::from([("s3.path-style-access".into(), "true".into())]),
             &config,
-            SECRET.into(),
+            String::from(SECRET).into(),
         )
         .unwrap()
     }
@@ -1286,7 +1286,7 @@ mod tests {
                     role_arn: None,
                     duration_secs: 900,
                 },
-                secret: SECRET.into(),
+                secret: String::from(SECRET).into(),
                 served: std::sync::RwLock::new(BTreeMap::new()),
             }),
         };

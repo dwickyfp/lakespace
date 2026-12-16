@@ -80,7 +80,7 @@ use base64::prelude::BASE64_STANDARD;
 use datafusion::catalog::TableProvider;
 use datafusion::common::ScalarValue;
 use futures::{Stream, StreamExt, TryStreamExt, stream};
-use lakespace_sql::ast::Statement;
+use lakespace_sql::ast::{ParsedStatement, Statement};
 use lakespace_sql::error::{ErrorCode, LakeSpaceError};
 use lakespace_sql::features::Phase;
 use lakespace_sql::parser::LakeSpaceParser;
@@ -311,6 +311,13 @@ impl Chosen {
         Self::of(lakespace, kind, control)
     }
 
+    /// Like [`new`](Self::new), for a statement parsed already; `None` is
+    /// text that did not parse.
+    fn parsed(lakespace: &LakeSpaceSession, stmt: Option<&ParsedStatement>) -> Self {
+        let (kind, control) = classify_parsed(stmt);
+        Self::of(lakespace, kind, control)
+    }
+
     /// A query a client protocol built without text: a read.
     pub(crate) fn read(lakespace: &LakeSpaceSession) -> Self {
         Self::of(lakespace, Kind::Read, false)
@@ -344,6 +351,11 @@ impl Chosen {
 /// as a read counts as a write: after a crash its outcome is left to its
 /// own recovery.
 fn classify(sql: &str) -> (Kind, bool) {
+    classify_parsed(LakeSpaceParser::new().parse_one(sql).ok().as_ref())
+}
+
+/// [`classify`] of a statement parsed already.
+fn classify_parsed(stmt: Option<&ParsedStatement>) -> (Kind, bool) {
     fn reads(s: &Statement) -> bool {
         match s {
             Statement::Query(_)
@@ -357,7 +369,7 @@ fn classify(sql: &str) -> (Kind, bool) {
             _ => false,
         }
     }
-    let Ok(s) = LakeSpaceParser::new().parse_one(sql) else {
+    let Some(s) = stmt else {
         return (Kind::Write, false);
     };
     let control = match &s.statement {
@@ -820,15 +832,29 @@ async fn run(
 ) -> Result<FlightInfo, Status> {
     let started = Instant::now();
     let (output, query_id, cancel, notice, role, owner) = {
-        let mut lakespace = session.sql_session(connection.as_ref(), sql).await?;
+        // Parsed once here for the transaction check, the statement's kind
+        // and its run. Text that does not parse runs as text, so its error
+        // is the one the engine reports.
+        let parsed = LakeSpaceParser::new().parse_one(sql).ok();
+        let mut lakespace = session
+            .sql_session_for(connection.as_ref(), || {
+                parsed.as_ref().is_some_and(crate::sessions::is_begin)
+            })
+            .await?;
         crate::stages::session_ready(started);
         let role = lakespace
             .role()
             .unwrap_or(&session.principal.role)
             .to_owned();
         let mut pending = Pending::new(metrics, session, &role);
-        let mut chosen = Chosen::new(&lakespace, sql);
-        let work = lakespace.execute_stream_with(sql, parameters);
+        let mut chosen = Chosen::parsed(&lakespace, parsed.as_ref());
+        let engine = &mut *lakespace;
+        let work = async move {
+            match parsed {
+                Some(stmt) => engine.execute_statement_stream(stmt, parameters).await,
+                None => engine.execute_stream_with(sql, parameters).await,
+            }
+        };
         let output = in_pool(metrics, session, coordinator, &mut chosen, &role, work).await;
         pending.done();
         crate::stages::prepared(started);

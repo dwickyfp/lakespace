@@ -50,7 +50,7 @@ use lakespace_sql::plan::policy::{
 };
 
 use crate::assertion::{Kind, PrincipalRecord, PrincipalStore};
-use crate::ownership::{LiveObjects, Named};
+use crate::ownership::{LiveKind, LiveObjects, Named};
 use crate::policy_store::{PgPrivileges, StoreTarget, StoredPrivileges};
 
 /// The roles that administer the store (0065 `user_store_administrator`):
@@ -313,40 +313,29 @@ impl StorePolicy {
         object: &Securable,
         live: &[(Securable, String)],
     ) -> bool {
-        let Some(target) = object_of(object) else {
-            return false;
-        };
+        self.may_or_read_in_scope(role, privilege, object, None, None, live)
+    }
+
+    /// [`StorePolicy::may`], or else, for a read of `view`, `SELECT` on all
+    /// views of its schema, or, for a read of `stream`, `SELECT` on all
+    /// streams of its schema or database. The grants with `live` are put
+    /// together once for all three questions.
+    pub fn may_or_read_in_scope(
+        &self,
+        role: &str,
+        privilege: Privilege,
+        object: &Securable,
+        view: Option<&TableReference>,
+        stream: Option<&TableReference>,
+        live: &[(Securable, String)],
+    ) -> bool {
         let governance = self.with_live(live);
-        governance.may_ddl(role, privilege.as_str(), &target)
-    }
-
-    /// Whether `role` may read `view` through `SELECT` on all views of its
-    /// schema, with the grants on `live` as for [`StorePolicy::may`].
-    pub fn may_read_view_in_schema(
-        &self,
-        role: &str,
-        view: &TableReference,
-        live: &[(Securable, String)],
-    ) -> bool {
-        match (view.catalog(), view.schema()) {
-            (Some(d), Some(s)) => self.with_live(live).may_read_views_in(role, d, s),
-            _ => false,
-        }
-    }
-
-    /// Whether `role` may read `stream` through `SELECT` on all streams of
-    /// its schema or database, with the grants on `live` as for
-    /// [`StorePolicy::may`].
-    pub fn may_read_stream_in_scope(
-        &self,
-        role: &str,
-        stream: &TableReference,
-        live: &[(Securable, String)],
-    ) -> bool {
-        match (stream.catalog(), stream.schema()) {
-            (Some(d), Some(s)) => self.with_live(live).may_read_streams_in(role, d, s),
-            _ => false,
-        }
+        let in_scope =
+            |table: Option<&TableReference>| table.and_then(|t| Some((t.catalog()?, t.schema()?)));
+        object_of(object)
+            .is_some_and(|target| governance.may_ddl(role, privilege.as_str(), &target))
+            || in_scope(view).is_some_and(|(d, s)| governance.may_read_views_in(role, d, s))
+            || in_scope(stream).is_some_and(|(d, s)| governance.may_read_streams_in(role, d, s))
     }
 
     /// Whether `role` holds `USAGE` on `table`'s database and schema, with
@@ -729,22 +718,32 @@ impl GrantLookup for StoreGrants {
         let mut live = Vec::new();
         let (mut view, mut stream) = (None, None);
         for securable in schema_of(object).into_iter().chain([object.clone()]) {
-            if let Some(id) = self.catalog.live(&securable).await? {
-                if let (Privilege::Select, Securable::Table(name)) = (privilege, &securable) {
-                    if self.catalog.is_view(&id).await? {
-                        view = Some(name.clone());
-                    } else if self.catalog.is_stream(&id).await? {
-                        stream = Some(name.clone());
+            if let (Privilege::Select, Securable::Table(name)) = (privilege, &securable) {
+                // One catalog read gives the ID and whether a view or a
+                // stream is read, which scope grants on views and streams
+                // need.
+                if let Some((id, kind)) = self.catalog.live_kind(&securable).await? {
+                    match kind {
+                        LiveKind::View => view = Some(name.clone()),
+                        LiveKind::Stream => stream = Some(name.clone()),
+                        LiveKind::Other => {}
                     }
+                    live.push((securable, id));
                 }
+            } else if let Some(id) = self.catalog.live(&securable).await? {
                 live.push((securable, id));
             }
         }
         // Answer from the grants as they are after the catalog was read.
         let policy = self.current().ok_or_else(stale)?;
-        Ok(policy.may(role, privilege, object, &live)
-            || view.is_some_and(|v| policy.may_read_view_in_schema(role, &v, &live))
-            || stream.is_some_and(|s| policy.may_read_stream_in_scope(role, &s, &live)))
+        Ok(policy.may_or_read_in_scope(
+            role,
+            privilege,
+            object,
+            view.as_ref(),
+            stream.as_ref(),
+            &live,
+        ))
     }
 
     /// With the store as the only source of grants, whether the owner `role`

@@ -23,6 +23,11 @@ use crate::pools::{Pool, Pools};
 /// oldest, which frees its place in the workload pool.
 pub const MAX_KEPT_RESULTS: usize = 8;
 
+/// Prepared statements a session keeps at most; preparing another closes
+/// the oldest, so a driver that never closes its statements cannot grow a
+/// session's memory until it expires.
+pub const MAX_PREPARED: usize = 256;
+
 /// Builds the LakeSpace session a principal signs in to: its catalogs and policy
 /// provider. The gateway then sets the user and the active role.
 pub type SessionFactory = dyn Fn(&Principal) -> LakeSpaceSession + Send + Sync;
@@ -45,8 +50,16 @@ pub struct GatewaySession {
     /// The cancellation of each statement whose rows are kept or being
     /// read, by handle; gone once its rows are.
     running: Mutex<HashMap<String, Weak<Cancel>>>,
-    prepared: Mutex<HashMap<String, Prepared>>,
+    prepared: Mutex<PreparedStatements>,
     expires: Instant,
+}
+
+/// The prepared statements of a session, by handle, with the order they
+/// were prepared in for eviction.
+#[derive(Default)]
+struct PreparedStatements {
+    by_handle: HashMap<String, Prepared>,
+    order: VecDeque<String>,
 }
 
 pub(crate) struct KeptRows {
@@ -90,6 +103,22 @@ impl GatewaySession {
         connection: Option<&crate::connection::Connection>,
         sql: &str,
     ) -> Result<tokio::sync::MutexGuard<'_, LakeSpaceSession>, tonic::Status> {
+        self.sql_session_for(connection, || {
+            lakespace_sql::LakeSpaceParser::new()
+                .parse_one(sql)
+                .is_ok_and(|stmt| is_begin(&stmt))
+        })
+        .await
+    }
+
+    /// Like [`sql_session`](Self::sql_session), for a caller that parsed
+    /// the statement already: `begins` says whether it is `BEGIN`, and is
+    /// asked only when no connection tracks the transaction.
+    pub(crate) async fn sql_session_for(
+        self: &Arc<Self>,
+        connection: Option<&crate::connection::Connection>,
+        begins: impl FnOnce() -> bool,
+    ) -> Result<tokio::sync::MutexGuard<'_, LakeSpaceSession>, tonic::Status> {
         let lakespace = self.lakespace.lock().await;
         let id = connection.map(|c| c.attach(self)).transpose()?;
         let mut owner = self
@@ -101,11 +130,7 @@ impl GatewaySession {
                 "the open transaction belongs to another Flight connection",
             ));
         }
-        if id.is_none()
-            && lakespace_sql::LakeSpaceParser::new()
-                .parse_one(sql)
-                .is_ok_and(|stmt| matches!(stmt.statement, lakespace_sql::ast::Statement::Begin))
-        {
+        if id.is_none() && begins() {
             return Err(tonic::Status::unimplemented(
                 "this transport cannot track transaction disconnects",
             ));
@@ -237,19 +262,25 @@ impl GatewaySession {
         handles.iter().filter(|h| self.cancel(h, reason)).count()
     }
 
-    /// Keeps a prepared statement; returns its handle.
+    /// Keeps a prepared statement; returns its handle. Beyond
+    /// [`MAX_PREPARED`], the oldest prepared statement is closed.
     pub fn prepare(&self, sql: String) -> String {
         let handle = uuid::Uuid::new_v4().simple().to_string();
-        {
-            let mut p = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
-            p.insert(
-                handle.clone(),
-                Prepared {
-                    sql,
-                    parameters: Parameters::default(),
-                },
-            );
+        let mut p = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
+        while p.by_handle.len() >= MAX_PREPARED {
+            let Some(oldest) = p.order.pop_front() else {
+                break;
+            };
+            p.by_handle.remove(&oldest);
         }
+        p.by_handle.insert(
+            handle.clone(),
+            Prepared {
+                sql,
+                parameters: Parameters::default(),
+            },
+        );
+        p.order.push_back(handle.clone());
         handle
     }
 
@@ -258,6 +289,7 @@ impl GatewaySession {
         self.prepared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .by_handle
             .get(handle)
             .cloned()
     }
@@ -268,6 +300,7 @@ impl GatewaySession {
             .prepared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .by_handle
             .get_mut(handle)
         {
             Some(s) => {
@@ -280,10 +313,11 @@ impl GatewaySession {
 
     /// Closes a prepared statement.
     pub fn unprepare(&self, handle: &str) {
-        self.prepared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(handle);
+        let mut p = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
+        if p.by_handle.remove(handle).is_some() {
+            // At most MAX_PREPARED entries: a scan is cheap.
+            p.order.retain(|h| h != handle);
+        }
     }
 
     /// Takes a result; a handle can be read once.
@@ -415,10 +449,7 @@ impl Sessions {
             .is_err()
         {
             // The rebuild above cannot fail; say so if it ever does.
-            eprintln!(
-                "lakespace-gateway: workload pool {} runtime was not installed",
-                pool.name
-            );
+            log::error!("workload pool {} runtime was not installed", pool.name);
         }
         let token = uuid::Uuid::new_v4().simple().to_string();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -439,7 +470,7 @@ impl Sessions {
             pool,
             results: Mutex::new(VecDeque::new()),
             running: Mutex::new(HashMap::new()),
-            prepared: Mutex::new(HashMap::new()),
+            prepared: Mutex::default(),
             expires: Instant::now() + self.ttl,
         });
         // A panic elsewhere must not leave sign-ins returning tokens that
@@ -557,6 +588,11 @@ impl Sessions {
         let now = Instant::now();
         open.values().filter(|s| s.expires > now).count()
     }
+}
+
+/// Whether `stmt` opens a transaction.
+pub(crate) fn is_begin(stmt: &lakespace_sql::ast::ParsedStatement) -> bool {
+    matches!(stmt.statement, lakespace_sql::ast::Statement::Begin)
 }
 
 #[cfg(test)]
@@ -679,6 +715,33 @@ mod tests {
         for i in 1..=super::MAX_KEPT_RESULTS {
             assert!(s.take(&format!("q{i}")).is_some(), "q{i}");
         }
+    }
+
+    /// Prepared statements are capped; preparing one more closes the
+    /// oldest, and a closed one frees its place.
+    #[test]
+    fn prepared_statements_are_capped_oldest_first() {
+        let live = Sessions::new(Duration::from_secs(60));
+        let s = live
+            .find(&live.open(alice(), LakeSpaceSession::new()))
+            .unwrap();
+        let handles: Vec<String> = (0..super::MAX_PREPARED)
+            .map(|i| s.prepare(format!("select {i}")))
+            .collect();
+        s.unprepare(&handles[1]);
+        // Fills the freed place: nothing is evicted.
+        let filler = s.prepare("select 'filler'".into());
+        assert!(s.prepared(&handles[0]).is_some());
+        // One more than the cap closes the oldest still open.
+        let newest = s.prepare("select 'newest'".into());
+        assert!(s.prepared(&handles[0]).is_none(), "the oldest was closed");
+        assert!(!s.bind(&handles[0], Default::default()));
+        assert!(s.prepared(&handles[1]).is_none());
+        for h in &handles[2..] {
+            assert!(s.prepared(h).is_some(), "{h}");
+        }
+        assert_eq!(s.prepared(&filler).unwrap().sql, "select 'filler'");
+        assert_eq!(s.prepared(&newest).unwrap().sql, "select 'newest'");
     }
 
     /// Rows that report why they stopped, for the cancellation tests.

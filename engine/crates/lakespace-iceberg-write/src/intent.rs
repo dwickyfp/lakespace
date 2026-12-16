@@ -54,6 +54,20 @@ pub enum TxnState {
     Aborted,
 }
 
+impl TxnState {
+    /// The name stored in the `state` column, as serialized.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TxnState::Open => "OPEN",
+            TxnState::Committing => "COMMITTING",
+            TxnState::Unknown => "UNKNOWN",
+            TxnState::Committed => "COMMITTED",
+            TxnState::Done => "DONE",
+            TxnState::Aborted => "ABORTED",
+        }
+    }
+}
+
 /// One commit attempt: the snapshot it proposed on top of `parent`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
@@ -609,10 +623,7 @@ impl PgIntentStore {
         let mut stored = intent.clone();
         stored.version = next;
         let json = body(&stored)?;
-        let state = serde_json::to_value(intent.state)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
+        let state = intent.state.as_str();
         let (next_i, expected_i) = (next as i64, expected as i64);
         let n = if expected == 0 {
             self.client.get().await.map_err(unavailable)?
@@ -908,6 +919,23 @@ impl PgIntentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_column_name_is_its_serialized_name() {
+        for state in [
+            TxnState::Open,
+            TxnState::Committing,
+            TxnState::Unknown,
+            TxnState::Committed,
+            TxnState::Done,
+            TxnState::Aborted,
+        ] {
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::Value::from(state.as_str())
+            );
+        }
+    }
 
     fn intent(txn_id: &str) -> Intent {
         Intent {

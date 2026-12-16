@@ -483,6 +483,10 @@ pub fn full_name(table: &TableReference) -> Option<TableName> {
 
 impl LakeSpacePolicy {
     fn effective_policy(&self, name: TableName, role: &str) -> Result<TablePolicy> {
+        // Most tables have no policy: skip the role closure for them.
+        if !self.rows.contains_key(&name) && !self.masks.contains_key(&name) {
+            return Ok(TablePolicy::default());
+        }
         // The role and every role it inherits: the set its grants come from.
         let roles = self.governance.closure([role.to_owned()]);
         let mut bound: Vec<BoundColumn> = vec![];
