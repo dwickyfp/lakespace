@@ -12,7 +12,9 @@
 //!   predicate excludes by their statistics, with DataFusion's own filter.
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
-//!   as the rest of the scan, then kept.
+//!   as the rest of the scan, then kept if the cache admits the row group
+//!   (`io_cache::decoded_admits`: whole row groups, a stable fraction of
+//!   them when the working set exceeds the cache).
 //! - The scan's own filters run above it, as they do after `ParquetSource`.
 //!   Page-level skipping does not apply to these ranges.
 //! - Dynamic filters a parent pushed to the scan (a hash join's build-side
@@ -457,6 +459,11 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .iter()
             .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
             .collect();
+        // Whether the cache takes this row group in: whole row groups, a
+        // stable fraction of them when the working set exceeds the cache.
+        let admitted = file_key
+            .as_ref()
+            .is_some_and(|(k, size)| io_cache::decoded_admits(k, *size, rg as u32));
         let hits = arrays.iter().filter(|a| a.is_some()).count();
         add(Counter::DecodedCacheHits, hits as u64);
         let mut missing: Vec<usize> = columns
@@ -469,6 +476,9 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
         missing.dedup();
         if !missing.is_empty() {
             add(Counter::DecodedCacheMisses, missing.len() as u64);
+            if !admitted {
+                add(Counter::DecodedCacheBypassed, missing.len() as u64);
+            }
             add(Counter::RowsDecoded, rows as u64);
             let meta = match &decode_meta {
                 Some(m) => m.clone(),
@@ -504,10 +514,12 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     .map_err(parquet)?;
             for (i, &column) in missing.iter().enumerate() {
                 let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
-                let array = compact(match parts.as_slice() {
+                let whole = match parts.as_slice() {
                     [one] => datafusion::arrow::array::make_array(one.to_data()),
                     _ => concat(&parts)?,
-                });
+                };
+                // Only a chunk the cache keeps is made compact.
+                let array = if admitted { compact(whole) } else { whole };
                 if array.len() != rows {
                     return Err(DataFusionError::Internal(format!(
                         "row group {rg} of {} decoded {} rows of {rows}",
@@ -522,7 +534,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 {
                     *slot = Some(array.clone());
                 }
-                if let Some(k) = key(column) {
+                if admitted && let Some(k) = key(column) {
                     io_cache::decoded_put(&range.path, k, array);
                 }
             }

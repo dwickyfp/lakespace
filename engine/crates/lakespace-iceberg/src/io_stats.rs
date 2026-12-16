@@ -96,6 +96,11 @@ pub enum Counter {
     /// decoded because it did not hold them.
     DecodedCacheHits,
     DecodedCacheMisses,
+    /// Column chunks decoded for a row group the decoded cache did not admit
+    /// (`io_cache::decoded_admits`): read once, not kept.
+    DecodedCacheBypassed,
+    /// Times the decoded cache's admitted fraction of row groups changed.
+    DecodedAdmissionChanges,
     /// Rows of decoded chunks a dynamic filter (a join's build-side keys)
     /// dropped in the scan, before the operator that made it.
     DynamicRowsPruned,
@@ -106,7 +111,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 36] = [
+    pub const ALL: [Counter; 38] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -140,6 +145,8 @@ impl Counter {
         Counter::DecompressedBytes,
         Counter::DecodedCacheHits,
         Counter::DecodedCacheMisses,
+        Counter::DecodedCacheBypassed,
+        Counter::DecodedAdmissionChanges,
         Counter::DynamicRowsPruned,
         Counter::DynamicFilterRows,
         Counter::DynamicFilterMicros,
@@ -181,6 +188,8 @@ impl Counter {
             Counter::DecompressedBytes => "decompressed_bytes",
             Counter::DecodedCacheHits => "decoded_cache_hits",
             Counter::DecodedCacheMisses => "decoded_cache_misses",
+            Counter::DecodedCacheBypassed => "decoded_cache_bypassed",
+            Counter::DecodedAdmissionChanges => "decoded_admission_changes",
             Counter::DynamicRowsPruned => "dynamic_rows_pruned",
             Counter::DynamicFilterRows => "dynamic_filter_rows",
             Counter::DynamicFilterMicros => "dynamic_filter_micros",

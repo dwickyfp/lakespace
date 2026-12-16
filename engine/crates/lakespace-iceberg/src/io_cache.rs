@@ -50,6 +50,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,6 +60,7 @@ use bytes::Bytes;
 use datafusion::arrow::array::ArrayRef;
 use datafusion::parquet::file::metadata::ParquetMetaData;
 use iceberg::io::StorageConfig;
+use moka::notification::RemovalCause;
 use moka::sync::Cache;
 
 use crate::io_stats::{Counter, add};
@@ -463,6 +465,14 @@ fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
                     .weigher(|k: &DecodedKey, v: &ArrayRef| {
                         weight(k.0.len(), v.get_array_memory_size())
                     })
+                    .eviction_listener(|k: Arc<DecodedKey>, v: ArrayRef, cause| {
+                        // Entries pushed out for room, or refused room on
+                        // insertion; not those invalidated or expired.
+                        if cause == RemovalCause::Size {
+                            admission()
+                                .evicted(u64::from(weight(k.0.len(), v.get_array_memory_size())));
+                        }
+                    })
                     .support_invalidation_closures()
                     .build()
             })
@@ -487,6 +497,104 @@ pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64
     Some((Arc::from(covers.key(path)?), size))
 }
 
+/// Which row groups the decoded cache takes in.
+///
+/// A scan whose columns do not fit the cache used to insert every chunk it
+/// decoded, evicting chunks the next pass needed: at TPC-H SF5 (384 MiB of
+/// decoded cache) Q6 found 44% of its chunks cached, yet every row group
+/// still missed one of its columns and was decoded again, and the scan was
+/// slower than without the cache. So the cache takes in whole row groups,
+/// and only a fraction of them, the same ones on every pass: a row group is
+/// admitted when a fixed hash of its file and index falls below the
+/// fraction. The fraction follows eviction pressure: when more than a
+/// quarter of the bytes inserted over a window (an eighth of the cache) are
+/// evicted for room, it shrinks by a quarter, down to 1/64; when under a
+/// twentieth are, it grows by a quarter, up to 1. A working set that fits
+/// is never evicted, so the fraction stays at 1 and every row group is
+/// admitted, as before.
+struct Admission {
+    /// The admitted fraction, as a share of `u32::MAX`.
+    fraction: AtomicU64,
+    inserted: AtomicU64,
+    evicted: AtomicU64,
+    /// Inserted bytes after which the fraction is reconsidered.
+    window: u64,
+}
+
+const ADMIT_ALL: u64 = u32::MAX as u64;
+const ADMIT_MIN: u64 = ADMIT_ALL / 64;
+
+impl Admission {
+    fn new(capacity: u64) -> Self {
+        Self {
+            fraction: AtomicU64::new(ADMIT_ALL),
+            inserted: AtomicU64::new(0),
+            evicted: AtomicU64::new(0),
+            window: (capacity / 8).max(1),
+        }
+    }
+
+    fn admits(&self, file: &str, size: u64, row_group: u32) -> bool {
+        let fraction = self.fraction.load(Ordering::Relaxed);
+        if fraction >= ADMIT_ALL {
+            return true;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        (file, size, row_group).hash(&mut h);
+        (h.finish() >> 32) < fraction
+    }
+
+    fn evicted(&self, bytes: u64) {
+        self.evicted.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn inserted(&self, bytes: u64) {
+        let total = self.inserted.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if total < self.window {
+            return;
+        }
+        // One caller per window resets it; the others' bytes count towards
+        // the next.
+        if self
+            .inserted
+            .compare_exchange(total, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let evicted = self.evicted.swap(0, Ordering::Relaxed);
+        let fraction = self.fraction.load(Ordering::Relaxed);
+        let next = next_fraction(fraction, evicted, total);
+        if next != fraction {
+            self.fraction.store(next, Ordering::Relaxed);
+            add(Counter::DecodedAdmissionChanges, 1);
+        }
+    }
+}
+
+/// The admitted fraction after a window that inserted `inserted` bytes and
+/// evicted `evicted` for room.
+fn next_fraction(fraction: u64, evicted: u64, inserted: u64) -> u64 {
+    if evicted.saturating_mul(4) > inserted {
+        (fraction / 4 * 3).max(ADMIT_MIN)
+    } else if evicted.saturating_mul(20) < inserted {
+        (fraction + fraction / 4).min(ADMIT_ALL)
+    } else {
+        fraction
+    }
+}
+
+fn admission() -> &'static Admission {
+    static ADMISSION: OnceLock<Admission> = OnceLock::new();
+    ADMISSION.get_or_init(|| Admission::new(settings().budget.decoded))
+}
+
+/// Whether the decoded cache takes in row group `row_group` of the file
+/// keyed `file` ([`decoded_file`]); see [`Admission`].
+pub(crate) fn decoded_admits(file: &str, size: u64, row_group: u32) -> bool {
+    admission().admits(file, size, row_group)
+}
+
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
     decoded()?.get(key)
 }
@@ -500,7 +608,9 @@ pub(crate) fn decoded_put(path: &str, key: DecodedKey, array: ArrayRef) {
     with_held(path, |held| {
         if held.size == Some(key.1) && held.writers == 0 {
             push_bounded(&mut held.stores, key.0.clone(), |k| drop_blocks(k, key.1));
+            let bytes = u64::from(weight(key.0.len(), array.get_array_memory_size()));
             cache.insert(key, array);
+            admission().inserted(bytes);
         }
     });
 }
@@ -1213,6 +1323,43 @@ pub struct CacheFill(pub bool);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_admitted_fraction_follows_eviction_pressure() {
+        // Heavy eviction shrinks it by a quarter, down to the floor.
+        assert_eq!(next_fraction(ADMIT_ALL, 50, 100), ADMIT_ALL / 4 * 3);
+        assert_eq!(next_fraction(ADMIT_MIN, 100, 100), ADMIT_MIN);
+        // Little eviction grows it, never past everything.
+        assert_eq!(next_fraction(ADMIT_ALL / 2, 0, 100), ADMIT_ALL / 2 * 5 / 4);
+        assert_eq!(next_fraction(ADMIT_ALL, 0, 100), ADMIT_ALL);
+        // In between it stays.
+        assert_eq!(next_fraction(ADMIT_ALL / 2, 10, 100), ADMIT_ALL / 2);
+    }
+
+    #[test]
+    fn admission_picks_the_same_row_groups_every_time() {
+        let a = Admission::new(800);
+        assert!((0..100).all(|rg| a.admits("k", 7, rg)));
+        // A window that evicted everything it inserted halves the cache's
+        // intake step by step; the chosen row groups do not change between
+        // calls.
+        for _ in 0..3 {
+            a.evicted(100);
+            a.inserted(100);
+        }
+        let fraction = a.fraction.load(Ordering::Relaxed);
+        assert!(fraction < ADMIT_ALL / 2, "{fraction}");
+        let first: Vec<bool> = (0..1000).map(|rg| a.admits("k", 7, rg)).collect();
+        let second: Vec<bool> = (0..1000).map(|rg| a.admits("k", 7, rg)).collect();
+        assert_eq!(first, second);
+        let admitted = first.iter().filter(|x| **x).count();
+        assert!((200..=600).contains(&admitted), "{admitted} of 1000");
+        // Windows without eviction bring it back to everything.
+        for _ in 0..20 {
+            a.inserted(100);
+        }
+        assert_eq!(a.fraction.load(Ordering::Relaxed), ADMIT_ALL);
+    }
 
     #[test]
     fn entries_are_kept_by_scope_path_and_range() {

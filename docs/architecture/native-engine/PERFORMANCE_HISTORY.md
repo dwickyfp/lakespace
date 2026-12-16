@@ -65,6 +65,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 11: the decoded cache admits a stable fraction of whole row groups (2026-12-16, open)
+
+- **What** (adaptive-engine review item R01): at SF5, warm Q6 found 495 of
+  its 1128 chunks in the decoded cache, yet decoded all 30 million rows
+  again: the cache held scattered columns, so every row group missed one.
+  The cache now admits whole row groups, and when chunks it keeps are
+  evicted for room (over a quarter of the bytes inserted in a window of an
+  eighth of the cache) only a fraction of them, picked by a fixed hash of
+  file and row group, so the same ones stay cached on every pass. The
+  fraction shrinks by a quarter under eviction (down to 1/64) and grows
+  back when none happens. A row group outside it is decoded without being
+  compacted or kept. Counters: `decoded_cache_bypassed`,
+  `decoded_admission_changes`.
+- **Measured:** pending (same-run SF1 A/B; SF5 on the Benchmarks workflow).
+
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
 - **What:** the Benchmarks workflow

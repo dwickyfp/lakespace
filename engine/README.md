@@ -138,7 +138,11 @@ Warnings from the engine go to standard error, one line each;
   not change. With it on, a delete-free range is read a whole row group at a
   time: each projected column chunk comes from this cache or is decoded and
   kept, row groups are still skipped by statistics, and the scan's filters
-  run above it. Decimals of at most 18 digits are kept as 64-bit integers.
+  run above it. The cache takes in whole row groups; when scans need more
+  than it holds (chunks are evicted for room soon after they are kept), it
+  takes in a fraction of them, the same ones on every pass, so that part
+  stays cached instead of every chunk being evicted before it is read
+  again. Decimals of at most 18 digits are kept as 64-bit integers.
   It follows the data block rules above: the manifest size, the
   credential's location, no filling by statements that write, the maximum
   age and the drops.
@@ -179,6 +183,9 @@ Warnings from the engine go to standard error, one line each;
   `metadata_disk_cache_hits` for metadata read from the disk tier,
   `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
   `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
+  `decoded_cache_bypassed` for chunks decoded for a row group the decoded
+  cache did not admit, `decoded_admission_changes` for changes of the
+  fraction of row groups it admits,
   `dynamic_rows_pruned` for rows of decoded chunks a join's keys dropped in
   the scan, `dynamic_filter_rows` and `dynamic_filter_micros` for the rows
   those filters were evaluated on and the time it took,
