@@ -292,6 +292,85 @@ async fn count_rows(m: &Manifest, table: &str, label: Option<&str>, sql_where: &
     batches.iter().map(|b| b.num_rows()).sum()
 }
 
+/// The fixture table registered as `t` in a fresh session.
+async fn session(m: &Manifest, table: &str) -> SessionContext {
+    let t = m.table(table);
+    let profiles = cluster::profiles(&m.warehouse(), "x");
+    let provider = LakeSpaceIcebergTableProvider::bind(
+        &profiles,
+        WAREHOUSE_PROFILE,
+        &format!("lakespace.{table}"),
+        &t.metadata_location,
+        &BindOptions {
+            snapshot_id: Some(snapshot(t, "appended")),
+            ..BindOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ctx = SessionContext::new_with_config(
+        SessionConfig::new().with_extension(Arc::new(cluster::profiles(&m.warehouse(), "x"))),
+    );
+    ctx.register_table("t", Arc::new(provider)).unwrap();
+    ctx
+}
+
+async fn ids(ctx: &SessionContext, sql: &str) -> Vec<i64> {
+    let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            datafusion::arrow::compute::cast(
+                b.column(0),
+                &datafusion::arrow::datatypes::DataType::Int64,
+            )
+            .unwrap()
+            .as_any()
+            .downcast_ref::<datafusion::arrow::array::Int64Array>()
+            .unwrap()
+            .values()
+            .to_vec()
+        })
+        .collect()
+}
+
+/// A TopK's bound reaches the scan as a dynamic filter (the plan shows it)
+/// and the answer is unchanged; a join's answer is unchanged too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn dynamic_filters_reach_the_scan_and_keep_answers_exact() {
+    let m = Manifest::load();
+    let ctx = session(&m, TABLE).await;
+    let topk = "SELECT id FROM t ORDER BY id LIMIT 5";
+    let plan = ctx
+        .sql(&format!("EXPLAIN {topk}"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let text = datafusion::arrow::util::pretty::pretty_format_batches(&plan)
+        .unwrap()
+        .to_string();
+    assert!(text.contains("dynamic_filters=1"), "{text}");
+    let mut all = ids(&ctx, "SELECT id FROM t").await;
+    all.sort_unstable();
+    assert_eq!(ids(&ctx, topk).await, all[..5].to_vec());
+
+    let joined = ids(
+        &ctx,
+        "SELECT t.id FROM t JOIN (SELECT id FROM t WHERE id IN (7, 1234, 250000)) s \
+         ON t.id = s.id ORDER BY t.id",
+    )
+    .await;
+    let expected: Vec<i64> = all
+        .iter()
+        .copied()
+        .filter(|i| [7, 1234, 250_000].contains(i))
+        .collect();
+    assert_eq!(joined, expected);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
 async fn plain_ranges_go_to_the_datafusion_reader() {

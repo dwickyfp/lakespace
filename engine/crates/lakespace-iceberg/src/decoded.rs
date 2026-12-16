@@ -13,9 +13,13 @@
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
 //!   as the rest of the scan, then kept.
-//! - Rows are not filtered here: the scan's filters run above it, as they do
-//!   after `ParquetSource`. Page-level skipping does not apply to these
-//!   ranges.
+//! - The scan's own filters run above it, as they do after `ParquetSource`.
+//!   Page-level skipping does not apply to these ranges.
+//! - Dynamic filters a parent pushed to the scan (a hash join's build-side
+//!   keys, a TopK's bound) skip row groups by their statistics and drop rows
+//!   of each row group before it goes up, with the values known when the
+//!   range or row group is read. The operator that made them still applies
+//!   them.
 //!
 //! Chunks are kept small: integers, and decimals of at most 18 digits as
 //! their unscaled values, are kept in the narrowest integer type their values
@@ -29,16 +33,21 @@
 //! deleted.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use crate::parquet_read::FilterTrial;
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
+    Array, ArrayRef, AsArray, BooleanArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
 };
 use datafusion::arrow::compute::{
-    CastOptions, cast, cast_with_options, concat, max as arrow_max, min as arrow_min,
+    CastOptions, cast, cast_with_options, concat, filter as filter_array, max as arrow_max,
+    min as arrow_min,
 };
 use datafusion::arrow::datatypes::{
     DataType, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, SchemaRef,
 };
+use datafusion::common::ScalarValue;
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
 use datafusion::datasource::listing::FileRange;
 use datafusion::datasource::physical_plan::parquet::{
@@ -48,7 +57,10 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
 use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
-use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr::expressions::Literal;
+use datafusion::physical_expr::utils::{collect_columns, reassign_expr_columns};
+use datafusion::physical_expr::{PhysicalExpr, conjunction_opt};
+use datafusion::physical_expr_common::physical_expr::snapshot_physical_expr;
 use datafusion::physical_optimizer::pruning::{PruningPredicate, PruningPredicateBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
@@ -76,17 +88,25 @@ struct Shared {
     /// The projected columns' names and types, in output order.
     output: SchemaRef,
     pruning: Option<PruningPredicate>,
+    /// Dynamic filters over `table_schema`, for row group statistics.
+    dynamic: Vec<Arc<dyn PhysicalExpr>>,
+    /// The same filters over the output columns they read, for rows.
+    dynamic_rows: Option<RowFilter>,
     batch_size: usize,
     footer_hint: usize,
 }
 
 /// The rows of `ranges`, projected to `projection` of `table_schema`.
+/// `dynamic` are dynamic filters over `table_schema`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
     file_io: FileIO,
     ranges: Vec<Range>,
     table_schema: SchemaRef,
     projection: &[usize],
     predicate: Option<Arc<dyn PhysicalExpr>>,
+    dynamic: Vec<Arc<dyn PhysicalExpr>>,
+    trial: Arc<FilterTrial>,
     batch_size: usize,
     footer_hint: usize,
 ) -> Result<SendableRecordBatchStream> {
@@ -100,11 +120,21 @@ pub(crate) fn read(
                 .ok()
         })
         .filter(|p| !p.always_true());
+    // A filter reading a column the scan does not output drops no rows here.
+    let dynamic_rows = conjunction_opt(
+        dynamic
+            .iter()
+            .filter_map(|f| reassign_expr_columns(f.clone(), &output).ok()),
+    )
+    .map(|f| RowFilter::new(f, &output, trial))
+    .transpose()?;
     let shared = Arc::new(Shared {
         file_io,
         table_schema,
         output: output.clone(),
         pruning,
+        dynamic,
+        dynamic_rows,
         batch_size: batch_size.max(1),
         footer_hint,
     });
@@ -120,6 +150,121 @@ pub(crate) fn read(
         })
         .try_flatten();
     Ok(Box::pin(RecordBatchStreamAdapter::new(output, batches)))
+}
+
+/// The dynamic filters' current values as a statistics predicate; `None`
+/// while they cannot skip anything (not built yet, or not usable).
+fn dynamic_pruning(shared: &Shared) -> Result<Option<PruningPredicate>> {
+    let snapshots = shared
+        .dynamic
+        .iter()
+        .map(|f| snapshot_physical_expr(f.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(conjunction_opt(snapshots)
+        .and_then(|p| {
+            PruningPredicateBuilder::new()
+                .with_file_schema(shared.table_schema.clone())
+                .try_build(p)
+                .ok()
+        })
+        .filter(|p| !p.always_true()))
+}
+
+/// The dynamic filters over the output columns they read: they are
+/// evaluated on those columns alone, before the others are widened, so
+/// the rows they drop are never widened.
+struct RowFilter {
+    /// The conjunction, over `keys`.
+    filter: Arc<dyn PhysicalExpr>,
+    keys: SchemaRef,
+    /// The output position of each of `keys`' columns.
+    columns: Vec<usize>,
+    trial: Arc<FilterTrial>,
+}
+
+/// Rows a scan's dynamic filters are tried on, over all its partitions,
+/// before the scan judges them.
+const TRIAL_ROWS: u64 = 256 * 1024;
+/// The share of rows a dynamic filter must drop to stay. Evaluating it costs
+/// about as much as a row it drops saves (10-12 ns a row in TPC-H SF1, run
+/// 49461610580: the join repeats the same hash lookup), so it pays only when
+/// nearly every row drops. The threshold comes from that run's counters and
+/// is judged by the next same-run A/B.
+const KEEP_DROPPING: f64 = 0.99;
+
+impl RowFilter {
+    fn new(
+        filter: Arc<dyn PhysicalExpr>,
+        output: &SchemaRef,
+        trial: Arc<FilterTrial>,
+    ) -> Result<Self> {
+        let mut columns: Vec<usize> = collect_columns(&filter).iter().map(|c| c.index()).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        let keys = Arc::new(output.project(&columns)?);
+        Ok(Self {
+            filter: reassign_expr_columns(filter, &keys)?,
+            keys,
+            columns,
+            trial,
+        })
+    }
+
+    /// Whether the filter has been tried long enough and drops too few rows.
+    fn not_worth_it(&self) -> bool {
+        let seen = self.trial.seen.load(Ordering::Relaxed);
+        seen >= TRIAL_ROWS
+            && (self.trial.dropped.load(Ordering::Relaxed) as f64) < KEEP_DROPPING * seen as f64
+    }
+
+    /// Which of the `rows` rows of `arrays` (cached chunks, in output
+    /// order) the filters' current value keeps (a null is not kept, as in
+    /// a filter); `None` while it keeps every row.
+    fn keep(
+        &self,
+        arrays: &[ArrayRef],
+        output: &SchemaRef,
+        rows: usize,
+    ) -> Result<Option<BooleanArray>> {
+        if self.not_worth_it() {
+            return Ok(None);
+        }
+        let current = snapshot_physical_expr(self.filter.clone())?;
+        if let Some(literal) = current.downcast_ref::<Literal>()
+            && literal.value() == &ScalarValue::Boolean(Some(true))
+        {
+            return Ok(None);
+        }
+        let keys = self
+            .columns
+            .iter()
+            .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
+            .collect::<Result<Vec<_>>>()?;
+        let batch = RecordBatch::try_new_with_options(
+            self.keys.clone(),
+            keys,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )?;
+        let started = std::time::Instant::now();
+        let keep = current.evaluate(&batch)?.into_array(rows)?;
+        add(Counter::DynamicFilterRows, rows as u64);
+        add(
+            Counter::DynamicFilterMicros,
+            started.elapsed().as_micros() as u64,
+        );
+        let keep = keep.as_boolean_opt().ok_or_else(|| {
+            DataFusionError::Internal(format!(
+                "a dynamic filter returned {} instead of booleans",
+                keep.data_type()
+            ))
+        })?;
+        let kept = keep.true_count();
+        self.trial.seen.fetch_add(rows as u64, Ordering::Relaxed);
+        self.trial
+            .dropped
+            .fetch_add((rows - kept) as u64, Ordering::Relaxed);
+        Ok((kept < rows).then(|| keep.clone()))
+    }
 }
 
 fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
@@ -251,8 +396,25 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             &ParquetFileMetrics::new(0, &range.path, &metrics),
         );
     }
+    let plan = filter.build();
+    let after_static = plan.row_group_indexes().len();
+    add(Counter::RowGroupsPruned, (in_range - after_static) as u64);
+    let mut filter = RowGroupAccessPlanFilter::new(plan);
+    if let Some(pruning) = dynamic_pruning(shared)? {
+        let metrics = ExecutionPlanMetricsSet::new();
+        filter.prune_by_statistics(
+            &shared.table_schema,
+            &schema_descr,
+            groups,
+            &pruning,
+            &ParquetFileMetrics::new(0, &range.path, &metrics),
+        );
+    }
     let kept = filter.build().row_group_indexes();
-    add(Counter::RowGroupsPruned, (in_range - kept.len()) as u64);
+    add(
+        Counter::RowGroupsPrunedDynamic,
+        (after_static - kept.len()) as u64,
+    );
 
     // Each output column's index in the file, by name: these ranges come
     // from tables whose names never changed (`parquet_read::eligible`).
@@ -365,10 +527,22 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 }
             }
         }
-        let arrays: Vec<ArrayRef> = arrays
+        let mut arrays: Vec<ArrayRef> = arrays
             .into_iter()
             .map(|a| a.expect("every column decoded or cached"))
             .collect();
+        let mut rows = rows;
+        if let Some(row_filter) = &shared.dynamic_rows
+            && let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)?
+        {
+            let kept = keep.true_count();
+            add(Counter::DynamicRowsPruned, (rows - kept) as u64);
+            arrays = arrays
+                .iter()
+                .map(|a| filter_array(a.as_ref(), &keep))
+                .collect::<std::result::Result<_, _>>()?;
+            rows = kept;
+        }
         add(Counter::RowsOut, rows as u64);
         let mut offset = 0;
         while offset < rows {
@@ -387,6 +561,51 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
 mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
+
+    #[test]
+    fn a_filter_that_drops_too_few_rows_stops_after_its_trial() {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, lit};
+
+        let output: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("other", DataType::Int64, false),
+            Field::new("id", DataType::Int64, false),
+        ]));
+        let rows = 64 * 1024;
+        let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows as i64));
+        let arrays = vec![ids.clone(), ids];
+        // Drops 1 row in 10: below the share a filter must drop.
+        let filter = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("id", 1)),
+            Operator::GtEq,
+            lit(rows as i64 / 10),
+        ));
+        let trial = Arc::new(FilterTrial::default());
+        let row_filter = RowFilter::new(filter.clone(), &output, trial.clone()).unwrap();
+        let mut evaluated = 0;
+        while row_filter.keep(&arrays, &output, rows).unwrap().is_some() {
+            evaluated += rows as u64;
+            assert!(evaluated <= TRIAL_ROWS, "evaluated past its trial");
+        }
+        assert_eq!(evaluated, TRIAL_ROWS);
+        // Another partition of the same scan shares the trial: it does not
+        // evaluate the filter at all.
+        let other = RowFilter::new(filter, &output, trial).unwrap();
+        assert!(other.keep(&arrays, &output, rows).unwrap().is_none());
+
+        // One that drops most rows stays.
+        let filter = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("id", 1)),
+            Operator::Lt,
+            lit(10_i64),
+        ));
+        let row_filter = RowFilter::new(filter, &output, Arc::default()).unwrap();
+        for _ in 0..2 * TRIAL_ROWS / rows as u64 {
+            let keep = row_filter.keep(&arrays, &output, rows).unwrap().unwrap();
+            assert_eq!(keep.true_count(), 10);
+        }
+    }
 
     #[test]
     fn narrow_decimals_widen_to_the_scan_type() {

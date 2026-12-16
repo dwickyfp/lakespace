@@ -306,9 +306,9 @@ fn comparable(task: &FileScanTask) -> Result<serde_json::Value> {
     Ok(value)
 }
 
-/// A schema keeps its identifier fields as a set and serializes them in hash
-/// order, which differs between two equal schemas; sorted, equal sets compare
-/// equal.
+/// A schema keeps its identifier fields as a set, and an `IN` predicate its
+/// values, and both serialize in hash order, which differs between two equal
+/// tasks; sorted, equal sets compare equal.
 fn sort_sets(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(o) => {
@@ -317,6 +317,10 @@ fn sort_sets(value: &mut serde_json::Value) {
                     && let serde_json::Value::Array(ids) = inner
                 {
                     ids.sort_by_key(|id| id.as_i64());
+                } else if key == "literals"
+                    && let serde_json::Value::Array(values) = inner
+                {
+                    values.sort_by_cached_key(|v| v.to_string());
                 } else {
                     sort_sets(inner);
                 }
@@ -397,6 +401,19 @@ fn internal(msg: &str) -> DataFusionError {
 
 #[cfg(test)]
 mod tests {
+    /// An `IN` list's values compare as a set: hash order is not a change.
+    #[test]
+    fn in_list_values_compare_in_any_order() {
+        let mut a = serde_json::json!({"predicate": {"Set": {"literals": [1234, 7, 250000]}}});
+        let mut b = serde_json::json!({"predicate": {"Set": {"literals": [7, 250000, 1234]}}});
+        super::sort_sets(&mut a);
+        super::sort_sets(&mut b);
+        assert_eq!(a, b);
+        let mut c = serde_json::json!({"predicate": {"Set": {"literals": [7, 250001, 1234]}}});
+        super::sort_sets(&mut c);
+        assert_ne!(a, c);
+    }
+
     use super::*;
 
     /// Two equal schemas can list their identifier fields in different

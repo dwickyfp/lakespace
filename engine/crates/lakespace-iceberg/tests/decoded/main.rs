@@ -130,3 +130,74 @@ async fn predicates_skip_row_groups_and_keep_answers() {
     .await;
     assert_eq!(by_region.len(), 2, "{by_region:?}");
 }
+
+/// A join's build-side keys reach the decoded scan of its probe side: they
+/// drop the probe rows that cannot match, and the answer is the join's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn join_keys_drop_probe_rows_and_keep_answers() {
+    let _turn = COUNTERS.lock().await;
+    let m = Manifest::load();
+    let ctx = context(&m, "appended").await;
+    let dropped = io_stats::get(Counter::DynamicRowsPruned);
+    let skipped = io_stats::get(Counter::RowGroupsPrunedDynamic);
+    let sql = "SELECT t.id, t.region FROM t \
+               JOIN (SELECT id FROM t WHERE id IN (7, 1234, 250000)) s ON t.id = s.id \
+               ORDER BY t.id";
+    let joined = rows(&ctx, sql).await;
+    let direct = rows(
+        &ctx,
+        "SELECT id, region FROM t WHERE id IN (7, 1234, 250000) ORDER BY id",
+    )
+    .await;
+    assert_eq!(joined.len(), 3, "{joined:?}");
+    assert_eq!(joined, direct);
+    // The keys' range skips most row groups by their bounds, and the rows
+    // left that no key matches are dropped in the scan.
+    assert!(io_stats::get(Counter::RowGroupsPrunedDynamic) > skipped);
+    assert!(io_stats::get(Counter::DynamicRowsPruned) > dropped);
+
+    // With no build rows the answer is empty too.
+    let none = rows(
+        &ctx,
+        "SELECT t.id FROM t JOIN (SELECT id FROM t WHERE id < 0) s ON t.id = s.id",
+    )
+    .await;
+    assert!(none.is_empty());
+}
+
+/// The same through a partitioned hash join (both sides repartitioned by the
+/// key), where no filter operator above the probe scan holds the filter: the
+/// join still fills it, and the scan drops the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures: engine/fixtures/generate.sh, then cargo test -- --ignored"]
+async fn a_partitioned_join_fills_the_filter_its_probe_scan_holds() {
+    let _turn = COUNTERS.lock().await;
+    let m = Manifest::load();
+    let ctx = context(&m, "appended").await;
+    for setting in [
+        "SET datafusion.optimizer.hash_join_single_partition_threshold = 0",
+        "SET datafusion.optimizer.hash_join_single_partition_threshold_rows = 0",
+    ] {
+        ctx.sql(setting).await.unwrap();
+    }
+    let sql = "SELECT count(*) AS n FROM t JOIN (SELECT id FROM t WHERE id % 1000 = 7) s \
+               ON t.id = s.id";
+    let plan = ctx
+        .sql(&format!("EXPLAIN {sql}"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let text = datafusion::arrow::util::pretty::pretty_format_batches(&plan)
+        .unwrap()
+        .to_string();
+    assert!(text.contains("mode=Partitioned"), "{text}");
+    let dropped = io_stats::get(Counter::DynamicRowsPruned);
+    assert_eq!(rows(&ctx, sql).await, vec![r#"{"n":300}"#.to_string()]);
+    assert!(
+        io_stats::get(Counter::DynamicRowsPruned) - dropped > 250_000,
+        "the probe scan dropped the rows no build key matches"
+    );
+}

@@ -140,6 +140,30 @@ branches cut before #792 merged don't have it.
   semi join. 22 of 22 correct in every track. The SF5 run of the
   Benchmarks workflow on #815 checks the out-of-memory fix.
 
+### Round 9: join filters only where they cross a grouped aggregate (2026-12-15, merged)
+
+- **What:** B2's row filter in the decoded scan again, but a hash join
+  keeps its dynamic filter only when its probe side reaches the scan through
+  an aggregate grouped on the join key; every other join's probe side is
+  shielded during DataFusion's last filter pushdown, so it keeps no filter
+  and makes no probe partition wait. #806's plan metrics for Q17 show why:
+  the subquery's partial aggregate spends 256 ms of compute (188 ms on
+  group ids) on all 6 million lineitem rows, while the semi join above it
+  builds on 6.09 thousand rows with 204 keys. A filter that passes the
+  aggregate saves that aggregation; one that only meets a hash probe saves
+  about what it costs (round 8).
+- **Measured** ([#817](https://github.com/dwickyfp/lakespace/pull/817)),
+  same-run A/B, three runs:
+  - Run 49549666779, first attempt: 0.970. Q17 0.606 (129 against 212 ms).
+  - Same run, second attempt: 0.925. Q17 0.467 (145 against 310 ms;
+    spreads 100–241 and 218–348 ms).
+  - Run 49578115750, after #818 merged: 1.005. Q17 0.694 (118 against
+    171 ms).
+  - Q19 read 1.25, 1.01 and 1.22, each time with its spreads overlapping
+    (77–192 against 78–192 ms in the last), inside the A/A band of
+    0.57–1.37 for one query; it is the query to watch. 22 of 22 correct in
+    every track.
+
 ### Round 8: join filters only from joins that collect their build side once (2026-12-15, not merged)
 
 - **What** ([#814](https://github.com/dwickyfp/lakespace/pull/814)): B2's
