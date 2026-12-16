@@ -65,6 +65,46 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 11: the decoded cache admits a stable fraction of whole row groups (2026-12-16, rejected)
+
+- **Why:** at SF5, warm Q6 found 495 of its 1128 chunks in the decoded
+  cache, yet decoded all 30 million rows: the cache held scattered
+  columns, so every row group missed one (run 49573074057).
+- **What** (adaptive-engine review R01,
+  [#823](https://github.com/dwickyfp/lakespace/pull/823), closed): under
+  eviction pressure the cache admitted whole row groups, only a fraction
+  of them chosen by a fixed hash of file and row group, so the same ones
+  stayed; the rest were decoded without being kept.
+- **Measured**, two versions:
+  - Shrinking whenever a quarter of inserted bytes were evicted: same-run
+    SF1 A/B 1.054 (run 49782554495; Q19 1.67, Q13 1.42); at SF5 (run
+    49782548255) cache-on took 0.98 of cache-off's time, against 0.73 on
+    main.
+  - Shrinking only when under half the demand hit and a quarter of the
+    inserts were evicted: SF1 A/B 0.989 (run 49791138136, 29 chunks
+    bypassed: neutral); SF5 (run 49802600968) cache-on 0.948 of
+    cache-off, against 0.726 on main's same-day nightly (run
+    49795212066); decoded hits fell from 62,942 to 39,249.
+- **Conclusion:** rejected. The cache's own frequency-based admission
+  (moka's TinyLFU) keeps more useful chunks than a uniform subset, even
+  with scattered columns. The SF5 cache-on gap is capacity, not policy.
+
+### Round 12: repeated strings kept as dictionaries in the decoded cache (2026-12-16, rejected)
+
+- **What** (adaptive-engine review R04 for strings,
+  [#825](https://github.com/dwickyfp/lakespace/pull/825), closed): a string
+  chunk kept as a dictionary with 8- or 16-bit keys when smaller, cast
+  back to strings when read, so more row groups fit the cache.
+- **Measured:** same-run SF1 A/B 1.048 (run 49802859043; Q12 1.55, Q19
+  1.35, Q1 1.20: the cast back costs more than it saves while the cache
+  fits). SF5 (run 49802862320): cache-on 0.778 of cache-off against 0.726
+  on main; decoded hits unchanged (62,343).
+- **Conclusion:** rejected. At SF5 the cache is filled by lineitem's
+  numeric columns (about 660 MB of quantity, price, discount, tax, dates
+  and keys), not by strings, so smaller strings add no hits. With a 384
+  MiB decoded cache, SF5 speed is set by decoding Parquet, which is what
+  to profile next (review item R08).
+
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
 - **What:** the Benchmarks workflow
