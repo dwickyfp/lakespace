@@ -109,8 +109,13 @@ async fn predicates_skip_row_groups_and_keep_answers() {
         "an equality on the id skips row groups by their bounds"
     );
     assert!(io_stats::get(Counter::DecodedCacheMisses) > misses);
+    let static_dropped = io_stats::get(Counter::StaticRowsPruned);
     let all = rows(&ctx, "SELECT id FROM t WHERE id >= 1000 AND id < 2000").await;
     assert_eq!(all.len(), 1000);
+    assert!(
+        io_stats::get(Counter::StaticRowsPruned) > static_dropped,
+        "the scan's predicate drops the rows of a kept row group outside its range"
+    );
     let sum = ctx
         .sql("SELECT sum(id) AS s, count(*) AS n FROM t WHERE id >= 1000 AND id < 2000")
         .await
