@@ -27,9 +27,9 @@ row groups. This shaped R01 below.
 |---|---|---|---|
 | B01 harness | partial | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). No TPC-DS, SSB or ClickBench; single runner, no repeated paired runs. | Add SSB (star joins, small dimension filters) to the same harness, then TPC-DS queries the engine supports. Keep native and Iceberg tables apart in reports. |
 | B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Keep adding a counter with each mechanism (R01 adds `decoded_cache_bypassed`, `decoded_admission_changes`). |
-| R01 cache admission | open → in progress | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | [#823](https://github.com/dwickyfp/lakespace/pull/823): admit whole row groups, a stable hash-chosen fraction of them under eviction pressure; others are decoded without being compacted or kept. |
+| R01 cache admission | rejected (Round 11) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
 | R03 streaming decoded scan | open | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
-| R04 narrow decimals | open | `compact` narrows integers and decimals of at most 18 digits; `widen` rebuilds `Decimal128` per batch. | Measure widening's share first (a counter of widened bytes); only then try kernels on narrow types. |
+| R04 narrow decimals | open; strings rejected (Round 12) | `compact` narrows integers and decimals of at most 18 digits; `widen` rebuilds `Decimal128` per batch. | Measure widening's share first (a counter of widened bytes); only then try kernels on narrow types. |
 | R05 late materialization | partial (corrected) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; static predicates still run above the scan. `ParquetSource` uses row filters only for equality predicates (`selective`). | After R01: evaluate the static predicate on its own columns first inside the decoded path, materializing payload columns only for surviving rows, under the same trial rule as dynamic filters. |
 | R06 single-flight decode | open | No in-flight coalescing; concurrent identical misses decode twice. | After R03, only if concurrent-scan measurements show duplicate decodes. |
 | R07 memory accounting | open | The decoded cache's weight is `get_array_memory_size` of the cached array; slices held by operators are not charged. | Report RSS beside the pool peak (already in the harness); act only on a measured gap. |
@@ -83,10 +83,11 @@ read path items above come first.
 
 ## Delivery order
 
-1. R01 (#823): measured by the SF1 same-run A/B and an SF5 Benchmarks run on
-   the branch; kept only if cache-on is no longer slower than cache-off at
-   SF5 and SF1 is neutral.
-2. R03 streaming decoded scan.
+1. R01 (#823) and R04 for strings (#825): measured and rejected (Rounds 11
+   and 12). At SF5 the 384 MiB decoded cache is filled by numeric columns;
+   speed there is set by Parquet decoding.
+2. R08: profile cache-off decoding at SF5, then act on the hottest part.
+   R03 streaming decoded scan alongside (memory only).
 3. R02 statistics wiring, with a statistics step for the benchmark tables
    recorded as such in the report.
 4. R05 predicate-first decoding in the decoded path.
