@@ -103,10 +103,16 @@ pub enum Counter {
     /// (microseconds): what dropping `DynamicRowsPruned` cost.
     DynamicFilterRows,
     DynamicFilterMicros,
+    /// Rows of decoded chunks the scan's own predicate dropped before the
+    /// payload columns were widened, the rows it was evaluated on and the
+    /// time that took (microseconds).
+    StaticRowsPruned,
+    StaticFilterRows,
+    StaticFilterMicros,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 36] = [
+    pub const ALL: [Counter; 39] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -143,6 +149,9 @@ impl Counter {
         Counter::DynamicRowsPruned,
         Counter::DynamicFilterRows,
         Counter::DynamicFilterMicros,
+        Counter::StaticRowsPruned,
+        Counter::StaticFilterRows,
+        Counter::StaticFilterMicros,
     ];
 
     /// The label the gateway exposes it under.
@@ -184,6 +193,9 @@ impl Counter {
             Counter::DynamicRowsPruned => "dynamic_rows_pruned",
             Counter::DynamicFilterRows => "dynamic_filter_rows",
             Counter::DynamicFilterMicros => "dynamic_filter_micros",
+            Counter::StaticRowsPruned => "static_rows_pruned",
+            Counter::StaticFilterRows => "static_filter_rows",
+            Counter::StaticFilterMicros => "static_filter_micros",
         }
     }
 }

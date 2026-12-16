@@ -65,6 +65,20 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
+
+- **What** (adaptive-engine review R05): the decoded path dropped rows only
+  by dynamic join filters; the scan's own predicate ran above it, after
+  every payload column of every row had been widened and sliced. The
+  predicate (the deterministic Iceberg predicate `ParquetSource` already
+  uses as a row filter) is now evaluated on its own columns first, and the
+  payload columns are filtered while still narrow. It keeps running while
+  it drops at least half the rows after a 256K-row trial (dynamic filters
+  need 99%), since a row it drops saves widening every payload column; the
+  filter above still runs, so answers do not change. New counters
+  `static_rows_pruned`, `static_filter_rows`, `static_filter_micros`.
+- **Measured:** in the combined benchmark (one run for all of this batch).
+
 ### Round 14: new tables written with Snappy instead of zstd (2026-12-16, rejected)
 
 - **Why:** a perf profile of the gateway on TPC-H SF5 without the caches

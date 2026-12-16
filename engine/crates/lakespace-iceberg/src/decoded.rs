@@ -13,8 +13,14 @@
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
 //!   as the rest of the scan, then kept.
-//! - The scan's own filters run above it, as they do after `ParquetSource`.
-//!   Page-level skipping does not apply to these ranges.
+//! - The scan's predicate also drops rows of each row group before the
+//!   payload columns are widened and sliced, evaluated on its own columns
+//!   only (late materialization of cached chunks). It is the same
+//!   deterministic Iceberg predicate `ParquetSource` uses as a row filter,
+//!   and the scan's own filters still run above it, so dropping a row here
+//!   never changes an answer. It stops once its trial shows it drops too few
+//!   rows to pay for evaluating it twice. Page-level skipping does not apply
+//!   to these ranges.
 //! - Dynamic filters a parent pushed to the scan (a hash join's build-side
 //!   keys, a TopK's bound) skip row groups by their statistics and drop rows
 //!   of each row group before it goes up, with the values known when the
@@ -60,7 +66,7 @@ use datafusion::parquet::arrow::{ProjectionMask, parquet_to_arrow_schema};
 use datafusion::physical_expr::expressions::Literal;
 use datafusion::physical_expr::utils::{collect_columns, reassign_expr_columns};
 use datafusion::physical_expr::{PhysicalExpr, conjunction_opt};
-use datafusion::physical_expr_common::physical_expr::snapshot_physical_expr;
+use datafusion::physical_expr_common::physical_expr::{is_volatile, snapshot_physical_expr};
 use datafusion::physical_optimizer::pruning::{PruningPredicate, PruningPredicateBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
@@ -92,6 +98,8 @@ struct Shared {
     dynamic: Vec<Arc<dyn PhysicalExpr>>,
     /// The same filters over the output columns they read, for rows.
     dynamic_rows: Option<RowFilter>,
+    /// The scan's predicate over the output columns it reads, for rows.
+    static_rows: Option<RowFilter>,
     batch_size: usize,
     footer_hint: usize,
 }
@@ -111,6 +119,21 @@ pub(crate) fn read(
     footer_hint: usize,
 ) -> Result<SendableRecordBatchStream> {
     let output = Arc::new(table_schema.project(projection)?);
+    // A predicate reading a column the scan does not output, or one whose
+    // value may change between evaluations, drops no rows here.
+    let static_rows = predicate
+        .as_ref()
+        .filter(|p| !is_volatile(p))
+        .and_then(|p| reassign_expr_columns(p.clone(), &output).ok())
+        .map(|p| {
+            RowFilter::new(
+                p,
+                &output,
+                Arc::new(FilterTrial::default()),
+                FilterKind::Static,
+            )
+        })
+        .transpose()?;
     // A predicate the pruning rewrite cannot use prunes nothing.
     let pruning = predicate
         .and_then(|p| {
@@ -126,7 +149,7 @@ pub(crate) fn read(
             .iter()
             .filter_map(|f| reassign_expr_columns(f.clone(), &output).ok()),
     )
-    .map(|f| RowFilter::new(f, &output, trial))
+    .map(|f| RowFilter::new(f, &output, trial, FilterKind::Dynamic))
     .transpose()?;
     let shared = Arc::new(Shared {
         file_io,
@@ -135,6 +158,7 @@ pub(crate) fn read(
         pruning,
         dynamic,
         dynamic_rows,
+        static_rows,
         batch_size: batch_size.max(1),
         footer_hint,
     });
@@ -170,9 +194,44 @@ fn dynamic_pruning(shared: &Shared) -> Result<Option<PruningPredicate>> {
         .filter(|p| !p.always_true()))
 }
 
-/// The dynamic filters over the output columns they read: they are
-/// evaluated on those columns alone, before the others are widened, so
-/// the rows they drop are never widened.
+/// Which filter a [`RowFilter`] holds: its threshold and its counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterKind {
+    /// The scan's own predicate.
+    Static,
+    /// Dynamic filters a parent pushed to the scan.
+    Dynamic,
+}
+
+impl FilterKind {
+    /// The share of rows the filter must drop to stay after its trial.
+    fn keep_dropping(self) -> f64 {
+        match self {
+            FilterKind::Static => KEEP_DROPPING_STATIC,
+            FilterKind::Dynamic => KEEP_DROPPING,
+        }
+    }
+
+    /// Counters of rows dropped, rows evaluated and time spent.
+    fn counters(self) -> (Counter, Counter, Counter) {
+        match self {
+            FilterKind::Static => (
+                Counter::StaticRowsPruned,
+                Counter::StaticFilterRows,
+                Counter::StaticFilterMicros,
+            ),
+            FilterKind::Dynamic => (
+                Counter::DynamicRowsPruned,
+                Counter::DynamicFilterRows,
+                Counter::DynamicFilterMicros,
+            ),
+        }
+    }
+}
+
+/// Filters over the output columns they read: they are evaluated on those
+/// columns alone, before the others are widened, so the rows they drop are
+/// never widened.
 struct RowFilter {
     /// The conjunction, over `keys`.
     filter: Arc<dyn PhysicalExpr>,
@@ -180,6 +239,7 @@ struct RowFilter {
     /// The output position of each of `keys`' columns.
     columns: Vec<usize>,
     trial: Arc<FilterTrial>,
+    kind: FilterKind,
 }
 
 /// Rows a scan's dynamic filters are tried on, over all its partitions,
@@ -191,12 +251,19 @@ const TRIAL_ROWS: u64 = 256 * 1024;
 /// nearly every row drops. The threshold comes from that run's counters and
 /// is judged by the next same-run A/B.
 const KEEP_DROPPING: f64 = 0.99;
+/// The same for the scan's predicate. Its rows are evaluated again by the
+/// filter above the scan, but each row it drops here saves widening and
+/// slicing every payload column and the filter's own copy, which is worth
+/// more than one evaluation; half the rows is the break-even guess, judged
+/// by the combined benchmark (PERFORMANCE_HISTORY round 15).
+const KEEP_DROPPING_STATIC: f64 = 0.5;
 
 impl RowFilter {
     fn new(
         filter: Arc<dyn PhysicalExpr>,
         output: &SchemaRef,
         trial: Arc<FilterTrial>,
+        kind: FilterKind,
     ) -> Result<Self> {
         let mut columns: Vec<usize> = collect_columns(&filter).iter().map(|c| c.index()).collect();
         columns.sort_unstable();
@@ -207,6 +274,7 @@ impl RowFilter {
             keys,
             columns,
             trial,
+            kind,
         })
     }
 
@@ -214,7 +282,8 @@ impl RowFilter {
     fn not_worth_it(&self) -> bool {
         let seen = self.trial.seen.load(Ordering::Relaxed);
         seen >= TRIAL_ROWS
-            && (self.trial.dropped.load(Ordering::Relaxed) as f64) < KEEP_DROPPING * seen as f64
+            && (self.trial.dropped.load(Ordering::Relaxed) as f64)
+                < self.kind.keep_dropping() * seen as f64
     }
 
     /// Which of the `rows` rows of `arrays` (cached chunks, in output
@@ -247,14 +316,12 @@ impl RowFilter {
         )?;
         let started = std::time::Instant::now();
         let keep = current.evaluate(&batch)?.into_array(rows)?;
-        add(Counter::DynamicFilterRows, rows as u64);
-        add(
-            Counter::DynamicFilterMicros,
-            started.elapsed().as_micros() as u64,
-        );
+        let (_, evaluated, micros) = self.kind.counters();
+        add(evaluated, rows as u64);
+        add(micros, started.elapsed().as_micros() as u64);
         let keep = keep.as_boolean_opt().ok_or_else(|| {
             DataFusionError::Internal(format!(
-                "a dynamic filter returned {} instead of booleans",
+                "a row filter returned {} instead of booleans",
                 keep.data_type()
             ))
         })?;
@@ -532,16 +599,24 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .map(|a| a.expect("every column decoded or cached"))
             .collect();
         let mut rows = rows;
-        if let Some(row_filter) = &shared.dynamic_rows
-            && let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)?
+        // The scan's predicate first: it holds no state to wait for and
+        // usually drops more than a join's keys.
+        for row_filter in [&shared.static_rows, &shared.dynamic_rows]
+            .into_iter()
+            .flatten()
         {
-            let kept = keep.true_count();
-            add(Counter::DynamicRowsPruned, (rows - kept) as u64);
-            arrays = arrays
-                .iter()
-                .map(|a| filter_array(a.as_ref(), &keep))
-                .collect::<std::result::Result<_, _>>()?;
-            rows = kept;
+            if rows == 0 {
+                break;
+            }
+            if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
+                let kept = keep.true_count();
+                add(row_filter.kind.counters().0, (rows - kept) as u64);
+                arrays = arrays
+                    .iter()
+                    .map(|a| filter_array(a.as_ref(), &keep))
+                    .collect::<std::result::Result<_, _>>()?;
+                rows = kept;
+            }
         }
         add(Counter::RowsOut, rows as u64);
         let mut offset = 0;
@@ -582,7 +657,8 @@ mod tests {
             lit(rows as i64 / 10),
         ));
         let trial = Arc::new(FilterTrial::default());
-        let row_filter = RowFilter::new(filter.clone(), &output, trial.clone()).unwrap();
+        let row_filter =
+            RowFilter::new(filter.clone(), &output, trial.clone(), FilterKind::Dynamic).unwrap();
         let mut evaluated = 0;
         while row_filter.keep(&arrays, &output, rows).unwrap().is_some() {
             evaluated += rows as u64;
@@ -591,7 +667,7 @@ mod tests {
         assert_eq!(evaluated, TRIAL_ROWS);
         // Another partition of the same scan shares the trial: it does not
         // evaluate the filter at all.
-        let other = RowFilter::new(filter, &output, trial).unwrap();
+        let other = RowFilter::new(filter, &output, trial, FilterKind::Dynamic).unwrap();
         assert!(other.keep(&arrays, &output, rows).unwrap().is_none());
 
         // One that drops most rows stays.
@@ -600,11 +676,52 @@ mod tests {
             Operator::Lt,
             lit(10_i64),
         ));
-        let row_filter = RowFilter::new(filter, &output, Arc::default()).unwrap();
+        let row_filter =
+            RowFilter::new(filter, &output, Arc::default(), FilterKind::Dynamic).unwrap();
         for _ in 0..2 * TRIAL_ROWS / rows as u64 {
             let keep = row_filter.keep(&arrays, &output, rows).unwrap().unwrap();
             assert_eq!(keep.true_count(), 10);
         }
+    }
+
+    /// The scan's own predicate stays at a lower share of dropped rows than
+    /// a dynamic filter: one that drops 6 rows in 10 keeps running past its
+    /// trial, one that drops 1 in 10 stops.
+    #[test]
+    fn the_scan_predicate_stays_while_it_drops_half_the_rows() {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, lit};
+
+        let output: SchemaRef =
+            Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let rows = 64 * 1024;
+        let arrays: Vec<ArrayRef> = vec![Arc::new(Int64Array::from_iter_values(0..rows as i64))];
+        let drops = |share: i64| {
+            Arc::new(BinaryExpr::new(
+                Arc::new(Column::new("id", 0)),
+                Operator::GtEq,
+                lit(rows as i64 * share / 10),
+            )) as Arc<dyn PhysicalExpr>
+        };
+        let most = RowFilter::new(drops(6), &output, Arc::default(), FilterKind::Static).unwrap();
+        for _ in 0..2 * TRIAL_ROWS / rows as u64 {
+            assert!(most.keep(&arrays, &output, rows).unwrap().is_some());
+        }
+        let few = RowFilter::new(drops(1), &output, Arc::default(), FilterKind::Static).unwrap();
+        let mut evaluated = 0;
+        while few.keep(&arrays, &output, rows).unwrap().is_some() {
+            evaluated += rows as u64;
+        }
+        assert_eq!(evaluated, TRIAL_ROWS);
+        // A dynamic filter dropping 6 in 10 stops after its trial.
+        let dynamic =
+            RowFilter::new(drops(6), &output, Arc::default(), FilterKind::Dynamic).unwrap();
+        let mut evaluated = 0;
+        while dynamic.keep(&arrays, &output, rows).unwrap().is_some() {
+            evaluated += rows as u64;
+        }
+        assert_eq!(evaluated, TRIAL_ROWS);
     }
 
     #[test]
