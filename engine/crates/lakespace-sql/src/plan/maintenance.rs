@@ -1,5 +1,6 @@
 //! Table maintenance (grammar/maintenance.md): `ALTER TABLE t OPTIMIZE |
-//! EXPIRE SNAPSHOTS | REMOVE ORPHAN FILES | REWRITE MANIFESTS [DRY RUN]` and
+//! EXPIRE SNAPSHOTS | REMOVE ORPHAN FILES | REWRITE MANIFESTS |
+//! REFRESH STATISTICS [DRY RUN]` and
 //! `SHOW TABLE HEALTH`, carried out by the session's [`TableMaintenance`]
 //! hook.
 //!
@@ -83,6 +84,8 @@ pub enum MaintenanceAction {
         older_than: Option<std::time::Duration>,
     },
     RewriteManifests,
+    /// Recompute the distinct-value statistics of the current snapshot.
+    RefreshStatistics,
 }
 
 /// What the hook did with an action.
@@ -291,6 +294,7 @@ pub(crate) fn plan(m: &Maintenance) -> Result<(MaintenanceAction, bool)> {
             *dry_run,
         ),
         Maintenance::RewriteManifests => (MaintenanceAction::RewriteManifests, false),
+        Maintenance::RefreshStatistics => (MaintenanceAction::RefreshStatistics, false),
     })
 }
 

@@ -105,6 +105,9 @@ def iceberg_config(values: dict[str, str]) -> dict[str, Any]:
         "uri": values["LAKESPACE_CATALOG_POLARIS_URI"],
         "warehouse": values["LAKESPACE_CATALOG_NAME"],
         "credential": credential("PLANNER"), "ddl_credential": credential("WRITER"),
+        # For ALTER TABLE ... REFRESH STATISTICS after the load; nothing
+        # queues maintenance on its own, so no job runs during the tracks.
+        "maintenance_credential": credential("MAINTENANCE"),
         "lake_root": f"s3://{values['LAKE_BUCKET']}/warehouse",
         "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
         "engine_db": (
@@ -1014,11 +1017,12 @@ def main() -> int:
     tracks: dict[str, Any] = {}
     cache_hits: dict[str, int] = {}
     baseline: dict[str, Any] = {}
+    statistics: dict[str, Any] = {}
     secrets = [values[k] for k in values if k.endswith(("_SECRET", "_PASSWORD"))]
     (out / "raw_results.jsonl").write_text("")  # present even when the gateway never starts
     try:
         execute(config, values, args, out, lake, files, counts, queries, answers,
-                positions, load, tracks, cache_hits, baseline, secrets)
+                positions, load, tracks, cache_hits, baseline, statistics, secrets)
     except Exception as failure:  # the report still records what ran
         run_errors.append(scrub(f"run aborted: {type(failure).__name__}: "
                                 + (str(failure).splitlines() or [""])[0][:300], secrets))
@@ -1060,6 +1064,7 @@ def main() -> int:
         "required": {"tracks": required, "baselines": baselines,
                      "queries_per_track": len(queries), "attempts_per_query": 1 + args.warm},
         "load": load,
+        "statistics": statistics,
         "result_cache_hits": cache_hits,
         "baseline_load": baseline.get("load", {}),
         "tracks": {name: summarize(track, len(queries)) for name, track in tracks.items()},
@@ -1083,10 +1088,11 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             lake: str, files: str, counts: dict[str, int], queries: list[str],
             answers: list[list[tuple]], positions: list[list[int]], load: dict[str, Any],
             tracks: dict[str, Any], cache_hits: dict[str, int], baseline: dict[str, Any],
-            secrets: list[str]) -> None:
-    """Loads the tables and runs every track, one engine at a time, filling
-    ``load``, ``tracks``, ``cache_hits`` and ``baseline`` as it goes so a
-    failure part way still leaves what ran. The tables are dropped last."""
+            statistics: dict[str, Any], secrets: list[str]) -> None:
+    """Loads the tables, refreshes their statistics and runs every track, one
+    engine at a time, filling ``load``, ``statistics``, ``tracks``,
+    ``cache_hits`` and ``baseline`` as it goes so a failure part way still
+    leaves what ran. The tables are dropped last."""
     database = lake.split(".")[0]
     engine_queries = [lakespace_sql(sql) for sql in queries]
     with gateway(config, out) as address, (out / "raw_results.jsonl").open("w") as raw:
@@ -1108,6 +1114,9 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                     load[table] = {"error": str(failure).splitlines()[0][:300]}
                     loaded_all = False
                 print(f"load {table}: {load[table]}", flush=True)
+            if loaded_all:
+                statistics.update(refresh_statistics(session, lake))
+                print(f"statistics: {statistics}", flush=True)
             hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
                 tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
@@ -1151,6 +1160,37 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                 print(f"drop schema: {failure}", file=sys.stderr)
             session.close()
             client.close()
+
+
+#: How long the statistics refresh after the load may take, all tables.
+STATISTICS_TIMEOUT_S = 1800
+
+
+def refresh_statistics(session: GatewaySession, lake: str) -> dict[str, Any]:
+    """Queues ``ALTER TABLE ... REFRESH STATISTICS`` for every table and waits
+    until ``SHOW TABLE HEALTH`` no longer recommends it, as StarRocks's own
+    tables are analyzed after their load. The planner then has distinct
+    counts. A failure is recorded, not fatal: the tracks run without them."""
+    begun = time.perf_counter()
+    try:
+        for table in TABLES:
+            list(session.query(f"ALTER TABLE {lake}.{table} REFRESH STATISTICS").batches)
+        pending = list(TABLES)
+        while pending and time.perf_counter() - begun < STATISTICS_TIMEOUT_S:
+            batches = list(session.query(f"SHOW TABLE HEALTH IN SCHEMA {lake}").batches)
+            stale = set()
+            for batch in batches:
+                rows = batch.to_pylist()
+                for row in rows:
+                    if "REFRESH STATISTICS" in str(row.get("recommended_action") or ""):
+                        stale.add(str(row.get("name")).lower())
+            pending = [t for t in TABLES if t in stale]
+            if pending:
+                time.sleep(5)
+        return {"seconds": round(time.perf_counter() - begun, 1), "pending": pending}
+    except Exception as failure:  # the report records it; the tracks still run
+        return {"seconds": round(time.perf_counter() - begun, 1),
+                "error": (str(failure).splitlines() or [""])[0][:300]}
 
 
 def open_session(client: GatewayClient, database: str) -> GatewaySession:
@@ -1543,6 +1583,13 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
     for table, entry in summary["load"].items():
         lines.append(f"| {table} | {entry.get('rows', '—')} | "
                      f"{entry.get('seconds', entry.get('error', '—'))} |")
+    stats = summary.get("statistics") or {}
+    if stats:
+        state = (f"error: {stats['error']}" if "error" in stats
+                 else f"still pending: {', '.join(stats['pending'])}" if stats.get("pending")
+                 else "refreshed")
+        lines += ["", f"Statistics (ALTER TABLE ... REFRESH STATISTICS): {state}, "
+                      f"{stats.get('seconds')} s."]
     for kind, tables in summary.get("baseline_load", {}).items():
         engine = "DuckDB Iceberg" if kind == DUCKDB_TRACK else f"StarRocks {kind}"
         lines += ["", f"{engine} tables: "

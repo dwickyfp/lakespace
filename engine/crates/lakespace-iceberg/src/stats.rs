@@ -16,13 +16,26 @@
 //! `Inexact`. This takes a writer's integer bounds as the column's actual
 //! minimum and maximum, as Iceberg Java, iceberg-rust and Spark write them
 //! and as Iceberg's own Spark aggregate pushdown reads them.
+//!
+//! Distinct counts come from the table's statistics file (Puffin), whose
+//! Theta-sketch blobs carry an `ndv` property per column, as Iceberg Java,
+//! Spark and LakeSpace's own statistics refresh write them. The file of the
+//! scanned snapshot is used, else the nearest ancestor's: rows added since
+//! make the estimate low, never wrong in kind, and it is always `Inexact`
+//! and at most the scan's row count. DataFusion uses it to estimate join
+//! and aggregate output sizes.
+//!
+//! `total_byte_size` stays absent on purpose: given a byte size, DataFusion's
+//! join selection compares it against its byte threshold instead of its row
+//! threshold, and manifest sizes are compressed bytes, which would make every
+//! table look small enough to broadcast.
 
 use std::collections::HashMap;
 
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::common::stats::Precision;
 use datafusion::common::{ColumnStatistics, ScalarValue, Statistics};
-use iceberg::spec::{DataFile, Datum, PrimitiveLiteral};
+use iceberg::spec::{DataFile, Datum, PrimitiveLiteral, TableMetadata};
 
 /// The statistics one live data file's manifest entry carries.
 #[derive(Debug, Clone, Default)]
@@ -44,6 +57,44 @@ impl FileStats {
             upper: file.upper_bounds().clone(),
         }
     }
+}
+
+/// The blob type of a Theta sketch in an Iceberg statistics file.
+const THETA_BLOB: &str = "apache-datasketches-theta-v1";
+/// The blob property holding a column's distinct-value estimate.
+const NDV_PROPERTY: &str = "ndv";
+/// How many ancestors of the scanned snapshot are searched for a statistics
+/// file.
+const NDV_ANCESTORS: usize = 64;
+
+/// Distinct-value estimates by field id, from the statistics file of
+/// `snapshot_id` or of its nearest ancestor that has one. Empty when none
+/// has, or for blobs that are not single-column Theta sketches with a
+/// readable `ndv`.
+pub fn snapshot_ndv(metadata: &TableMetadata, snapshot_id: i64) -> HashMap<i32, u64> {
+    let mut id = Some(snapshot_id);
+    for _ in 0..NDV_ANCESTORS {
+        let Some(current) = id else { break };
+        if let Some(file) = metadata.statistics_for_snapshot(current) {
+            return file
+                .blob_metadata
+                .iter()
+                .filter(|b| b.r#type == THETA_BLOB)
+                .filter_map(|b| match b.fields.as_slice() {
+                    [field] => b
+                        .properties
+                        .get(NDV_PROPERTY)
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .map(|ndv| (*field, ndv)),
+                    _ => None,
+                })
+                .collect();
+        }
+        id = metadata
+            .snapshot_by_id(current)
+            .and_then(|s| s.parent_snapshot_id());
+    }
+    HashMap::new()
 }
 
 /// Converts an Iceberg bound to the scalar of the column's Arrow type, or
@@ -105,12 +156,14 @@ fn exact_bounds(arrow: &DataType) -> bool {
 
 /// Statistics of a scan over `files`, for the columns of `schema` whose
 /// Iceberg field ids are `field_ids` (same order). `exact`: the scan
-/// returns every row of every file in `files`, nothing more or less.
+/// returns every row of every file in `files`, nothing more or less. `ndv`:
+/// distinct-value estimates by field id ([`snapshot_ndv`]).
 pub fn scan_statistics(
     schema: &SchemaRef,
     field_ids: &[i32],
     files: &[&FileStats],
     exact: bool,
+    ndv: &HashMap<i32, u64>,
 ) -> Statistics {
     let rows: u64 = files.iter().map(|f| f.record_count).sum();
     let columns = schema
@@ -150,6 +203,10 @@ pub fn scan_statistics(
                 },
                 min_value: bound(min),
                 max_value: bound(max),
+                distinct_count: match ndv.get(id) {
+                    Some(&n) if n > 0 && rows > 0 => Precision::Inexact(n.min(rows) as usize),
+                    _ => Precision::Absent,
+                },
                 ..ColumnStatistics::new_unknown()
             }
         })
@@ -160,7 +217,7 @@ pub fn scan_statistics(
         } else {
             Precision::Inexact(rows as usize)
         },
-        // Arrow output size is not known from compressed file sizes.
+        // Absent on purpose; see the module documentation.
         total_byte_size: Precision::Absent,
         column_statistics: columns,
     }
@@ -184,6 +241,86 @@ mod tests {
         }
     }
 
+    /// Table metadata with snapshots 1 and its child 2; snapshot 1 has a
+    /// statistics file with a Theta blob for field 1 (ndv 42), a blob of
+    /// another type for field 2 and a two-column blob.
+    fn metadata_with_statistics() -> TableMetadata {
+        serde_json::from_str(
+            r#"{
+              "format-version": 2,
+              "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+              "location": "s3://bucket/t",
+              "last-sequence-number": 2,
+              "last-updated-ms": 1602638573590,
+              "last-column-id": 2,
+              "current-schema-id": 0,
+              "schemas": [{"type": "struct", "schema-id": 0, "fields": [
+                {"id": 1, "name": "x", "required": true, "type": "long"},
+                {"id": 2, "name": "y", "required": true, "type": "long"}]}],
+              "default-spec-id": 0,
+              "partition-specs": [{"spec-id": 0, "fields": []}],
+              "last-partition-id": 999,
+              "default-sort-order-id": 0,
+              "sort-orders": [{"order-id": 0, "fields": []}],
+              "properties": {},
+              "current-snapshot-id": 2,
+              "snapshots": [
+                {"snapshot-id": 1, "timestamp-ms": 1602638573590, "sequence-number": 1,
+                 "summary": {"operation": "append"}, "manifest-list": "s3://bucket/t/m1.avro",
+                 "schema-id": 0},
+                {"snapshot-id": 2, "parent-snapshot-id": 1, "timestamp-ms": 1602638573591,
+                 "sequence-number": 2, "summary": {"operation": "append"},
+                 "manifest-list": "s3://bucket/t/m2.avro", "schema-id": 0}],
+              "snapshot-log": [],
+              "metadata-log": [],
+              "refs": {"main": {"snapshot-id": 2, "type": "branch"}},
+              "statistics": [{
+                "snapshot-id": 1,
+                "statistics-path": "s3://bucket/t/stats.puffin",
+                "file-size-in-bytes": 100,
+                "file-footer-size-in-bytes": 50,
+                "blob-metadata": [
+                  {"type": "apache-datasketches-theta-v1", "snapshot-id": 1,
+                   "sequence-number": 1, "fields": [1], "properties": {"ndv": "42"}},
+                  {"type": "something-else", "snapshot-id": 1,
+                   "sequence-number": 1, "fields": [2], "properties": {"ndv": "7"}},
+                  {"type": "apache-datasketches-theta-v1", "snapshot-id": 1,
+                   "sequence-number": 1, "fields": [1, 2], "properties": {"ndv": "9"}}]}]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn ndv_comes_from_the_snapshot_or_its_nearest_ancestor() {
+        let metadata = metadata_with_statistics();
+        let expected = HashMap::from([(1, 42)]);
+        assert_eq!(snapshot_ndv(&metadata, 1), expected);
+        assert_eq!(snapshot_ndv(&metadata, 2), expected);
+        assert!(snapshot_ndv(&metadata, 99).is_empty());
+    }
+
+    #[test]
+    fn ndv_is_inexact_and_at_most_the_row_count() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("name", DataType::Utf8, true),
+        ]));
+        let (a, b) = (file(10, 5, 50, 1), file(20, -3, 40, 2));
+        let ndv = HashMap::from([(1, 12), (2, 1_000)]);
+        let s = scan_statistics(&schema, &[1, 2], &[&a, &b], true, &ndv);
+        assert_eq!(
+            s.column_statistics[0].distinct_count,
+            Precision::Inexact(12)
+        );
+        assert_eq!(
+            s.column_statistics[1].distinct_count,
+            Precision::Inexact(30)
+        );
+        let none = scan_statistics(&schema, &[1, 2], &[], false, &ndv);
+        assert_eq!(none.column_statistics[0].distinct_count, Precision::Absent);
+    }
+
     #[test]
     fn sums_rows_and_nulls_and_folds_bounds() {
         let schema = Arc::new(Schema::new(vec![
@@ -192,7 +329,7 @@ mod tests {
             Field::new("extra", DataType::Int32, true),
         ]));
         let (a, b) = (file(10, 5, 50, 1), file(20, -3, 40, 2));
-        let s = scan_statistics(&schema, &[1, 2, 3], &[&a, &b], false);
+        let s = scan_statistics(&schema, &[1, 2, 3], &[&a, &b], false, &HashMap::new());
         assert_eq!(s.num_rows, Precision::Inexact(30));
         let id = &s.column_statistics[0];
         assert_eq!(id.null_count, Precision::Inexact(3));
@@ -220,7 +357,7 @@ mod tests {
         let a = file(10, 5, 50, 0);
         let mut b = file(10, 1, 9, 0);
         b.lower.clear();
-        let s = scan_statistics(&schema, &[1], &[&a, &b], true);
+        let s = scan_statistics(&schema, &[1], &[&a, &b], true, &HashMap::new());
         assert_eq!(s.column_statistics[0].min_value, Precision::Absent);
         assert_eq!(
             s.column_statistics[0].max_value,
@@ -241,7 +378,7 @@ mod tests {
             f.lower.insert(3, Datum::double(1.5));
             f.upper.insert(3, Datum::double(9.5));
         }
-        let s = scan_statistics(&schema, &[1, 2, 3], &[&a, &b], true);
+        let s = scan_statistics(&schema, &[1, 2, 3], &[&a, &b], true, &HashMap::new());
         assert_eq!(s.num_rows, Precision::Exact(30));
         let id = &s.column_statistics[0];
         assert_eq!(id.null_count, Precision::Exact(3));
@@ -271,10 +408,10 @@ mod tests {
     #[test]
     fn no_files_means_zero_rows_and_unknown_columns() {
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
-        let s = scan_statistics(&schema, &[1], &[], false);
+        let s = scan_statistics(&schema, &[1], &[], false, &HashMap::new());
         assert_eq!(s.num_rows, Precision::Inexact(0));
         assert_eq!(
-            scan_statistics(&schema, &[1], &[], true).num_rows,
+            scan_statistics(&schema, &[1], &[], true, &HashMap::new()).num_rows,
             Precision::Exact(0)
         );
         assert_eq!(s.column_statistics[0].null_count, Precision::Absent);

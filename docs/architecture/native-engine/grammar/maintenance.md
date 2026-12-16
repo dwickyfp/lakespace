@@ -13,6 +13,7 @@ maintenance_action ::= OPTIMIZE [ WHERE expr ] [ maintenance_option* ]
                        [ DRY RUN ]
                      | REMOVE ORPHAN FILES [ OLDER THAN duration ] [ DRY RUN ]
                      | REWRITE MANIFESTS
+                     | REFRESH STATISTICS
 maintenance_option ::= STRATEGY '=' ( BINPACK | SORT )
                      | TARGET_FILE_SIZE '=' integer_literal          -- bytes
 
@@ -43,6 +44,12 @@ Semantics:
   narrowed and the result lists what was kept and why.
 - `REMOVE ORPHAN FILES` deletes files in the table location that no snapshot
   references. The minimum age is never below the storage safety floor.
+- `REFRESH STATISTICS` computes a Theta sketch per column of the current
+  snapshot and registers them as the table's Iceberg statistics file (Puffin,
+  `apache-datasketches-theta-v1` blobs with an `ndv` property), as Iceberg
+  Java and Spark write them. The planner reads the `ndv` of the scanned
+  snapshot, or of its nearest ancestor with a statistics file, as an inexact
+  distinct count. It has no dry run.
 - `DRY RUN` returns what would be removed and changes nothing.
 - Destructive maintenance (`EXPIRE SNAPSHOTS`, `REMOVE ORPHAN FILES` without
   `DRY RUN`) needs the destructive-action confirmation and the `OPERATE`
