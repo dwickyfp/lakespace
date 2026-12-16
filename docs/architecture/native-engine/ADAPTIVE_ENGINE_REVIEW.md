@@ -28,12 +28,12 @@ row groups. This shaped R01 below.
 | B01 harness | partial | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). No TPC-DS, SSB or ClickBench; single runner, no repeated paired runs. | Add SSB (star joins, small dimension filters) to the same harness, then TPC-DS queries the engine supports. Keep native and Iceberg tables apart in reports. |
 | B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Keep adding a counter with each mechanism (R01 adds `decoded_cache_bypassed`, `decoded_admission_changes`). |
 | R01 cache admission | rejected (Round 11) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
-| R03 streaming decoded scan | open | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
+| R03 streaming decoded scan | measured, not merged (Round 13) | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
 | R04 narrow decimals | open; strings rejected (Round 12) | `compact` narrows integers and decimals of at most 18 digits; `widen` rebuilds `Decimal128` per batch. | Measure widening's share first (a counter of widened bytes); only then try kernels on narrow types. |
 | R05 late materialization | partial (corrected) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; static predicates still run above the scan. `ParquetSource` uses row filters only for equality predicates (`selective`). | After R01: evaluate the static predicate on its own columns first inside the decoded path, materializing payload columns only for surviving rows, under the same trial rule as dynamic filters. |
 | R06 single-flight decode | open | No in-flight coalescing; concurrent identical misses decode twice. | After R03, only if concurrent-scan measurements show duplicate decodes. |
 | R07 memory accounting | open | The decoded cache's weight is `get_array_memory_size` of the cached array; slices held by operators are not charged. | Report RSS beside the pool peak (already in the harness); act only on a measured gap. |
-| R08 decode profiling | open | Historical note in `decoded.rs` (44 ms vs 7 ms over six million rows). | Profile with the existing perf diagnostic branch on SF5 Q6 cache-off. |
+| R08 decode profiling | done (Round 14 profile) | Historical note in `decoded.rs` (44 ms vs 7 ms over six million rows). | Profile with the existing perf diagnostic branch on SF5 Q6 cache-off. |
 
 ## Statistics and optimizer
 
@@ -54,7 +54,7 @@ row groups. This shaped R01 below.
 |---|---|---|---|
 | R16 delete/schema-aware fast scan | open (confirmed) | `parquet_read.rs::eligible` requires one schema, no name mapping, no row lineage and plain top-level columns; `exec.rs` sends a range to the fast path only if `names_stable` and it has no delete files. | After R01/R03: field-id resolution first (schema-evolved tables), then position deletes. |
 | R17 external indexes | deferred | No bloom filters written (`files.rs`). | Measure page-index pruning on SSB first. |
-| R18 layout | open (confirmed) | `files.rs`: 512 MiB target, Snappy, 131,072 rows per row group, 20,000 rows per page, page statistics, offset index, no bloom filters; only codec and target size are table properties. | A layout matrix run on the Benchmarks workflow before any default change. |
+| R18 layout | open; Snappy rejected (Round 14) | `files.rs`: 512 MiB target, Snappy, 131,072 rows per row group, 20,000 rows per page, page statistics, offset index, no bloom filters; only codec and target size are table properties. | A layout matrix run on the Benchmarks workflow before any default change. |
 | R19–R21 | deferred | Clustering and compaction exist (`compaction.rs`); disk data tier exists. | After R01 shows what the memory tier keeps. |
 
 ## Distributed execution
@@ -86,13 +86,16 @@ read path items above come first.
 1. R01 (#823) and R04 for strings (#825): measured and rejected (Rounds 11
    and 12). At SF5 the 384 MiB decoded cache is filled by numeric columns;
    speed there is set by Parquet decoding.
-2. R08: profile cache-off decoding at SF5, then act on the hottest part.
-   R03 streaming decoded scan alongside (memory only).
-3. R02 statistics wiring, with a statistics step for the benchmark tables
+2. R08 profile done (Round 14): at SF5 without the caches, 18% zstd
+   decompression, 26% Parquet value decoding, 10% aggregation, 9% join
+   probing. Snappy (Round 14) and streaming (Round 13) did not pay.
+3. Next: Parquet value decoding (dictionary and RLE decoding of the
+   integer and decimal columns), measured per column type.
+4. R02 statistics wiring, with a statistics step for the benchmark tables
    recorded as such in the report.
-4. R05 predicate-first decoding in the decoded path.
-5. B01: SSB in the harness, then TPC-DS queries.
-6. M01 mutation candidate pruning.
+5. R05 predicate-first decoding in the decoded path.
+6. B01: SSB in the harness, then TPC-DS queries.
+7. M01 mutation candidate pruning.
 
 Each step is one pull request with its PERFORMANCE_HISTORY entry; a step
 that does not pay is recorded and dropped.
