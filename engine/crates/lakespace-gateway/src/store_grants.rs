@@ -330,8 +330,6 @@ impl StorePolicy {
         live: &[(Securable, String)],
     ) -> bool {
         let governance = self.with_live(live);
-        let in_scope =
-            |table: Option<&TableReference>| table.and_then(|t| Some((t.catalog()?, t.schema()?)));
         object_of(object)
             .is_some_and(|target| governance.may_ddl(role, privilege.as_str(), &target))
             || in_scope(view).is_some_and(|(d, s)| governance.may_read_views_in(role, d, s))
@@ -371,6 +369,12 @@ impl StorePolicy {
         }
         governance
     }
+}
+
+/// The database and schema of `table`, when both are named.
+fn in_scope(table: Option<&TableReference>) -> Option<(&str, &str)> {
+    let table = table?;
+    Some((table.catalog()?, table.schema()?))
 }
 
 /// The schema an object is in, which DDL also needs `USAGE` on.
