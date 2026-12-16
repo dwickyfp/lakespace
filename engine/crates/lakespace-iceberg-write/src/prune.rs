@@ -33,10 +33,8 @@ use iceberg::spec::{DataFile, Datum, NestedField, PrimitiveType, SchemaRef, Type
 /// The condition as a predicate over `schema`'s field IDs, or `None` when no
 /// part of it can skip a file.
 pub(crate) fn bind(condition: Option<&Expr>, schema: &SchemaRef) -> Option<BoundPredicate> {
-    let predicate = lakespace_iceberg::filters::to_predicate(
-        std::slice::from_ref(condition?),
-        schema.as_ref(),
-    )?;
+    let predicate =
+        lakespace_iceberg::filters::to_predicate(std::slice::from_ref(condition?), &**schema)?;
     let bound = predicate.bind(schema.clone(), true).ok()?.rewrite_not();
     (!matches!(bound, BoundPredicate::AlwaysTrue)).then_some(bound)
 }
