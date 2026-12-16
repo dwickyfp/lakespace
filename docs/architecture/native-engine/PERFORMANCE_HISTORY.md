@@ -65,15 +65,18 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Round 13: the decoded scan streams one row group at a time (2026-12-16, open)
+### Round 13: the decoded scan streams one row group at a time (2026-12-16, not merged)
 
-- **What** (adaptive-engine review R03): `decoded.rs::range_batches`
-  collected every row group of a range (up to the 4 MiB split, several row
-  groups of a small table, one 128K-row group of lineitem) before the
-  first batch went up. A range now opens its footer and chooses its row
-  groups once, then yields each row group's batches before reading the
-  next, so a partition holds one decoded row group.
-- **Measured:** pending (same-run SF1 A/B for time; gateway peak RSS).
+- **What** (adaptive-engine review R03,
+  [#827](https://github.com/dwickyfp/lakespace/pull/827), closed):
+  `decoded.rs::range_batches` collected every row group of a range before
+  the first batch went up; it would open a range once and yield each row
+  group's batches before reading the next.
+- **Measured:** same-run SF1 A/B 1.004 (run 49813716567); the cache
+  track's gateway peak RSS 935 MiB, within main's recent 954 to 1005 MiB.
+- **Conclusion:** not merged, nothing measurable. Ranges are split at
+  4 MiB, so nearly every range holds one row group and there was nothing
+  to stream. Worth revisiting only for tables with many small row groups.
 
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
