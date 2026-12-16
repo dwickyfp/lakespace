@@ -27,7 +27,10 @@ distinct contract.
 ## Run the gateway
 
 `lakespace-gateway --config <file>` serves Flight SQL with the tables and policy
-in one JSON file, kept outside Git with the deployment's other files:
+in one JSON file, kept outside Git with the deployment's other files.
+Warnings from the engine go to standard error, one line each;
+`LAKESPACE_GATEWAY_LOG` sets the level (`error`, `warn`, `info`, `debug`,
+`off`; default `warn`, since `info` adds a line for every planned scan):
 
 ```json
 {

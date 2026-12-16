@@ -8,6 +8,8 @@
 //! statements, gives running ones `drain_secs`, cancels the rest and stops.
 //! A configuration it cannot apply stops it before it listens, with exit
 //! status 2; the message names the setting, never a value from the file.
+//! Warnings go to standard error (`logger`; `LAKESPACE_GATEWAY_LOG` sets the
+//! level).
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -33,6 +35,7 @@ use tonic::transport::{Identity, Server, ServerTlsConfig};
 const THREAD_STACK: usize = 16 << 20;
 
 fn main() -> ExitCode {
+    lakespace_gateway::logger::init(std::env::var("LAKESPACE_GATEWAY_LOG").ok().as_deref());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(THREAD_STACK)
