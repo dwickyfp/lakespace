@@ -23,8 +23,9 @@
 //!
 //! Chunks are kept small: integers, and decimals of at most 18 digits as
 //! their unscaled values, are kept in the narrowest integer type their values
-//! fit (a TPC-H discount, 0.00 to 0.10, in one byte a row) and widened to the
-//! scan's type when read (`widen`).
+//! fit (a TPC-H discount, 0.00 to 0.10, in one byte a row), and strings whose
+//! values repeat as a dictionary with 8- or 16-bit keys when that is smaller;
+//! both are widened to the scan's type when read (`widen`).
 //!
 //! The cache follows the data block cache's rules (`io_cache`): a file is
 //! served only at the size its manifest records and only to a storage whose
@@ -275,6 +276,9 @@ fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
 /// digits (their unscaled values), in the narrowest integer type their
 /// values fit; anything else as decoded.
 fn compact(array: ArrayRef) -> ArrayRef {
+    if matches!(array.data_type(), DataType::Utf8 | DataType::LargeUtf8) {
+        return dictionary(array);
+    }
     let ints: ArrayRef = match array.data_type() {
         DataType::Decimal128(p, _) if *p <= 18 => Arc::new(
             array
@@ -306,6 +310,26 @@ fn compact(array: ArrayRef) -> ArrayRef {
         return ints;
     }
     cast(&as64, &narrowest).unwrap_or(ints)
+}
+
+/// `strings` as a dictionary when its values repeat enough that the
+/// dictionary is smaller: a TPC-H ship mode (seven values, about ten bytes
+/// a row as a string) in one byte a row. Building one stops as soon as its
+/// keys overflow, so a column of mostly distinct values costs little.
+fn dictionary(strings: ArrayRef) -> ArrayRef {
+    let size = strings.get_array_memory_size();
+    let value = Box::new(strings.data_type().clone());
+    for key in [DataType::Int8, DataType::Int16] {
+        let to = DataType::Dictionary(Box::new(key), value.clone());
+        if let Ok(dict) = cast(&strings, &to) {
+            return if dict.get_array_memory_size() < size {
+                dict
+            } else {
+                strings
+            };
+        }
+    }
+    strings
 }
 
 /// A kept chunk as the scan reads it ([`compact`] undone, then cast).
@@ -638,6 +662,37 @@ mod tests {
     }
 
     #[test]
+    fn repeated_strings_are_kept_as_a_dictionary_and_widen_back() {
+        let modes = ["AIR", "REG AIR", "MAIL", "SHIP", "TRUCK", "RAIL", "FOB"];
+        let values: Vec<Option<&str>> = (0..10_000)
+            .map(|i| (i % 97 != 0).then(|| modes[i % modes.len()]))
+            .collect();
+        let strings: ArrayRef = Arc::new(StringArray::from(values));
+        let kept = compact(strings.clone());
+        assert_eq!(
+            kept.data_type(),
+            &DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8))
+        );
+        assert!(kept.get_array_memory_size() * 3 < strings.get_array_memory_size());
+        assert_eq!(&widen(kept, &DataType::Utf8).unwrap(), &strings);
+
+        // A few hundred values need 16-bit keys.
+        let brands: Vec<String> = (0..10_000).map(|i| format!("Brand#{}", i % 300)).collect();
+        let strings: ArrayRef = Arc::new(StringArray::from(brands));
+        let kept = compact(strings.clone());
+        assert_eq!(
+            kept.data_type(),
+            &DataType::Dictionary(Box::new(DataType::Int16), Box::new(DataType::Utf8))
+        );
+        assert_eq!(&widen(kept, &DataType::Utf8).unwrap(), &strings);
+
+        // Mostly distinct strings stay as they are.
+        let comments: Vec<String> = (0..100_000).map(|i| format!("comment {i}")).collect();
+        let strings: ArrayRef = Arc::new(StringArray::from(comments));
+        assert_eq!(compact(strings).data_type(), &DataType::Utf8);
+    }
+
+    #[test]
     fn integers_keep_the_narrowest_type_and_widen_back() {
         for (values, narrow) in [
             (vec![Some(0_i64), Some(10), None], DataType::Int8),
@@ -659,7 +714,7 @@ mod tests {
             &widen(compact(small.clone()), &DataType::Int32).unwrap(),
             &small
         );
-        // Other types are kept as decoded.
+        // A lone string is smaller as it is.
         let text: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
         assert_eq!(compact(text.clone()).data_type(), &DataType::Utf8);
     }

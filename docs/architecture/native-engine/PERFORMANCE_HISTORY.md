@@ -65,6 +65,19 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Round 12: repeated strings kept as dictionaries in the decoded cache (2026-12-16, open)
+
+- **What** (adaptive-engine review item R04, for strings): the decoded
+  cache kept strings as decoded, about 16 bytes a row for
+  `l_shipinstruct` and 5 for `l_returnflag`. At SF5 the 384 MiB cache holds
+  only part of lineitem's columns: the last warm pass of run 49573074057
+  still decoded 26 to 30 million rows for Q6 and Q15. A string chunk is now
+  kept as a dictionary with 8-bit keys (16-bit when 8 overflow) when that
+  is smaller, so the same cache holds more row groups; it is cast back to
+  strings when read. Building the dictionary stops at the first key
+  overflow, so mostly distinct columns (comments) cost little.
+- **Measured:** pending (same-run SF1 A/B; SF5 on the Benchmarks workflow).
+
 ### TPC-H SF5: the first larger-scale baseline (2026-12-15)
 
 - **What:** the Benchmarks workflow
