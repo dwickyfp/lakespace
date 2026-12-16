@@ -727,13 +727,16 @@ ORDER_RANK = {"exact": 0, "ties_reordered": 1, "limit_boundary_tie": 2, "unorder
 def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int,
               raw: Any, scans: Callable[[], int] | None = None,
-              io: Callable[[], dict[str, int]] | None = None) -> dict[str, Any]:
+              io: Callable[[], dict[str, int]] | None = None,
+              contracts: dict[int, Contract] | None = None) -> dict[str, Any]:
     """Every query through ``run``, one cold attempt then ``warm`` warm ones.
     An error or a mismatch stops that query's attempts; every attempt is a
     raw record. With ``scans``, each query records how many scan partitions
     the Ballista executors ran for it. With ``io``, each attempt records the
     reads it made (one statement runs at a time), and the query keeps its
-    cold attempt's and last warm attempt's."""
+    cold attempt's and last warm attempt's. ``contracts``: the queries'
+    ORDER BY/LIMIT contracts, TPC-H's by default."""
+    contracts = CONTRACTS if contracts is None else contracts
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
         timings: list[float] = []
@@ -761,7 +764,7 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 entry["io_cold" if attempt == 0 else "io_warm"] = reads
                 if attempt:
                     entry["io_warm_ms"] = round(elapsed, 1)
-            verdict = compare(rows, answers[number - 1], CONTRACTS[number], positions[number - 1])
+            verdict = compare(rows, answers[number - 1], contracts[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
                                  | {k: v for k, v in verdict.items() if k != "verdict"}) + "\n")
@@ -1238,7 +1241,7 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                    args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
                    cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
-                   hits_key: str) -> None:
+                   hits_key: str, contracts: dict[int, Contract] | None = None) -> None:
     """The Iceberg track again through another gateway with the Parquet
     data cache on (``memory`` bytes, and ``disk`` bytes of disk tier when not
     0): its cold pass fills the cache, warm passes read from it. The main
@@ -1266,7 +1269,8 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
             hits = result_cache_hits(cached["metrics_listen"])
             tracks[track] = run_track(
                 on_schema(session, lake), track, lake, queries, answers, positions,
-                args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]))
+                args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]),
+                contracts=contracts)
             cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
         finally:
             session.close()
