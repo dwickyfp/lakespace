@@ -85,12 +85,43 @@ branches cut before #792 merged don't have it.
 - **Read regression check:** SF1 [49849987719](https://github.com/dwickyfp/lakespace/actions/runs/49849987719)
   measured a candidate/base latency geomean of 1.081. Q14 medians were
   58.7 versus 18.5 ms and Q13 was 67.8 versus 43.5 ms. Repeat before
-  drawing conclusions. These reads do not measure mutation speed.
-- **Write evidence:** the write-amplification fixture compares point and
-  clustered updates with and without file pruning, plus scattered changes
-  through 100% density, in both modes on v2 and v3. Check the emitted
-  file counts, bytes, time and cost of the next full scan before using
-  these results to select a mode.
+  drawing conclusions. The repeat at 672e8820a (run 50066170354)
+  measured 0.9528. These reads do not measure mutation speed.
+- **Write evidence:** run 50079748925 at 99a36e22b recorded 44 cases
+  on 200,000 rows in four files. Pruning reduced reads from four files to
+  one in all eight point and clustered comparisons across v2/v3 and both
+  modes. Updates took 83–225 ms with bounds and 129–284 ms without them.
+  For 200 scattered rows, v2 MoR wrote 10,638 bytes against 598,637 for
+  CoW. Update, next read and full compaction took 161/25/468 ms against
+  469/21/439 ms. At 50% the same comparison was 497/226/921 ms against
+  486/19/406 ms. For v3 at 50% it was 383/44/719 ms against 696/19/670 ms.
+  The read after compaction preserved row counts and sums. These single
+  observations on small files do not establish a default policy.
+
+### Adaptive baseline at 09a61eeae (2026-12-17)
+
+The SF1 and SF5 runs below used different runners. Each total sums the
+22 warm medians. All queries matched the oracle under the harness tolerances.
+
+| Run | Scale | Warm passes | Cache off | Cache on | StarRocks Iceberg | StarRocks native | DuckDB Iceberg |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [49854759611](https://github.com/dwickyfp/lakespace/actions/runs/49854759611) | SF1 | 5 | 7.69 s | 2.25 s | 12.95 s | 2.79 s | 16.77 s |
+| [49998875982](https://github.com/dwickyfp/lakespace/actions/runs/49998875982) | SF5 | 3 | 45.09 s | 27.64 s | 50.90 s | 5.96 s | 71.39 s |
+
+SF5 SSB matched 13/13, with 27.52 s off and 15.70 s on. SF5 TPC-H Q6
+took 1004.4 ms off and 1062.7 ms on. The first two warm cache passes
+each hit 468 chunks and missed 660, decoding all 29,999,795 rows. The last
+hit 733 and missed 395, decoding 19,923,635 rows. All three filtered out
+29,429,796 rows before widening payloads. Measure direct scans on misses
+separately from changing cache eviction.
+
+The Benchmarks workflow runs three independent paired trials when the
+workflow itself changes in a PR or a dispatch supplies a full baseline
+commit in `base_sha`. Each trial builds both gateways on one runner and
+uses the existing alternating cache-on comparison. Read `commits.json`
+and `ab.json` in each trial artifact. Ratios are candidate time divided
+by baseline time. Preserve all three reports, including outliers. SSB runs
+once. Ordinary nightly runs retain their existing names and cost.
 
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
