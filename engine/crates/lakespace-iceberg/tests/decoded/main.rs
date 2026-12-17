@@ -81,6 +81,10 @@ async fn decoded_ranges_match_the_reference() {
             .find(|s| s.label == label)
             .unwrap();
         let out = io_stats::get(Counter::RowsOut);
+        let cold = io_stats::get(Counter::DecodedColdGroups);
+        let partial = io_stats::get(Counter::DecodedPartialGroups);
+        let full = io_stats::get(Counter::DecodedFullGroups);
+        let widened = io_stats::get(Counter::DecodedWidenBytes);
         assert_eq!(
             rows(&ctx, "SELECT * FROM t").await,
             m.expected_rows(s),
@@ -90,6 +94,11 @@ async fn decoded_ranges_match_the_reference() {
             // No deletes: every row came through the decoded path, each
             // range's row groups once.
             assert_eq!(io_stats::get(Counter::RowsOut) - out, 300_000);
+            // Local fixture files never enter the object-store cache.
+            assert!(io_stats::get(Counter::DecodedColdGroups) > cold);
+            assert_eq!(io_stats::get(Counter::DecodedPartialGroups), partial);
+            assert_eq!(io_stats::get(Counter::DecodedFullGroups), full);
+            assert!(io_stats::get(Counter::DecodedWidenBytes) > widened);
         }
     }
 }

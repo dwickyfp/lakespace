@@ -109,10 +109,20 @@ pub enum Counter {
     StaticRowsPruned,
     StaticFilterRows,
     StaticFilterMicros,
+    /// Row groups with all, some or none of the projected chunks in cache.
+    DecodedFullGroups,
+    DecodedPartialGroups,
+    DecodedColdGroups,
+    /// Wall time per group including I/O, summed across partitions.
+    DecodedReadMicros,
+    /// Concatenating and narrowing newly read columns.
+    DecodedCompactMicros,
+    /// Logical value bytes produced by widening numeric arrays, including filter keys.
+    DecodedWidenBytes,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 39] = [
+    pub const ALL: [Counter; 45] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -152,6 +162,12 @@ impl Counter {
         Counter::StaticRowsPruned,
         Counter::StaticFilterRows,
         Counter::StaticFilterMicros,
+        Counter::DecodedFullGroups,
+        Counter::DecodedPartialGroups,
+        Counter::DecodedColdGroups,
+        Counter::DecodedReadMicros,
+        Counter::DecodedCompactMicros,
+        Counter::DecodedWidenBytes,
     ];
 
     /// The label the gateway exposes it under.
@@ -196,6 +212,12 @@ impl Counter {
             Counter::StaticRowsPruned => "static_rows_pruned",
             Counter::StaticFilterRows => "static_filter_rows",
             Counter::StaticFilterMicros => "static_filter_micros",
+            Counter::DecodedFullGroups => "decoded_full_groups",
+            Counter::DecodedPartialGroups => "decoded_partial_groups",
+            Counter::DecodedColdGroups => "decoded_cold_groups",
+            Counter::DecodedReadMicros => "decoded_read_micros",
+            Counter::DecodedCompactMicros => "decoded_compact_micros",
+            Counter::DecodedWidenBytes => "decoded_widen_bytes",
         }
     }
 }

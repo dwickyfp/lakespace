@@ -123,6 +123,32 @@ once. Ordinary nightly runs retain their existing names and cost.
   `static_rows_pruned`, `static_filter_rows`, `static_filter_micros`.
 - **Measured:** in the combined benchmark (one run for all of this batch).
 
+### Adaptive read experiments after round 15a (2026-12-17)
+
+- **R01, rejected.** [Run 50067433815](https://github.com/dwickyfp/lakespace/actions/runs/50067433815)
+  compared a8438520d (#838) with its base at SF5. With at least 90% of
+  the decoded tier occupied, the first 16 groups all incomplete and some
+  but fewer than half the projected chunks present, the partition used
+  DataFusion's direct reader. The three trials bypassed 5640, 4713 and
+  3668 ranges in the cache track. Candidate/base geomeans were 1.2581,
+  1.2019 and 1.1289. Q6 ratios were 1.432, 2.449 and 2.463. Q15 was
+  14.943, 10.027 and 5.999. The direct reader gives up existing partial
+  hits and the opportunity to fill the missing columns. Do not ship this rule.
+- **Control.** The same three paired trials on #836 (no change to the
+  read algorithm, [50064561974](https://github.com/dwickyfp/lakespace/actions/runs/50064561974))
+  gave 1.0922, 1.0275 and 1.0210. Q6 ratios were 1.023, 1.797 and 0.809.
+  Treat single runner ratios with care even when the answers match.
+- **R05, deferred.** At 0e791b8b7 (#837), a static filter with all keys
+  cached could avoid reading missing payload if it rejected every row.
+  [SF1 run 50066935278](https://github.com/dwickyfp/lakespace/actions/runs/50066935278)
+  skipped zero chunks on the main cache track. The geomean was 1.0064
+  and Q14 was 1.702. Remove the shortcut until a workload demonstrates
+  an end-to-end gain.
+- **B02.** Retain only counters for cold, partial and complete groups,
+  read time (I/O plus decode), compact time (including cache insertion)
+  and logical bytes widened (including predicate keys). Timings sum wall
+  microseconds across partitions. Widened bytes do not measure RSS.
+
 ### Round 14: new tables written with Snappy instead of zstd (2026-12-16, rejected)
 
 - **Why:** a perf profile of the gateway on TPC-H SF5 without the caches
