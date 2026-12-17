@@ -65,6 +65,22 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Partial cache hits and predicate keys (B02, R05, candidate)
+
+SF5 run 49998875982 on 09a61eeae decoded all 29,999,795 Q6 rows in
+two warm passes with 468 hits and 660 misses apiece. Chunk hits alone
+cannot tell how many row groups required decoding.
+
+The gateway now counts full, partial and cold groups separately. A partial
+hit can skip the missing chunks if the cached predicate columns rule out
+every row. Otherwise the same mask is used after decoding. Check
+`decoded_skipped_chunks` against misses, which still include skipped
+chunks. Read time includes I/O and decode. Compact time includes cache
+insertion. Both sum wall microseconds across partitions. Widen bytes count
+logical numeric output, including filter keys, not resident memory.
+The TPC-H result for this candidate is pending. A query whose predicate
+uses every projected field cannot skip payload by this rule.
+
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
 - **What** (adaptive-engine review R05): the decoded path dropped rows only

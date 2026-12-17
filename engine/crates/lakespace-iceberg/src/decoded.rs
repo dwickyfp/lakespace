@@ -295,6 +295,34 @@ impl RowFilter {
         output: &SchemaRef,
         rows: usize,
     ) -> Result<Option<BooleanArray>> {
+        self.evaluate(|i| arrays[i].clone(), output, rows)
+    }
+
+    /// Outer None means a key is missing. Some(None) means the filter
+    /// already ran or declined its trial and must not be tried twice.
+    fn cached_mask(
+        &self,
+        arrays: &[Option<ArrayRef>],
+        output: &SchemaRef,
+        rows: usize,
+    ) -> Result<Option<Option<BooleanArray>>> {
+        if self.columns.iter().any(|&i| arrays[i].is_none()) {
+            return Ok(None);
+        }
+        self.evaluate(
+            |i| arrays[i].clone().expect("all filter keys present"),
+            output,
+            rows,
+        )
+        .map(Some)
+    }
+
+    fn evaluate(
+        &self,
+        column: impl Fn(usize) -> ArrayRef,
+        output: &SchemaRef,
+        rows: usize,
+    ) -> Result<Option<BooleanArray>> {
         if self.not_worth_it() {
             return Ok(None);
         }
@@ -307,7 +335,7 @@ impl RowFilter {
         let keys = self
             .columns
             .iter()
-            .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
+            .map(|&i| widen(column(i), output.field(i).data_type()))
             .collect::<Result<Vec<_>>>()?;
         let batch = RecordBatch::try_new_with_options(
             self.keys.clone(),
@@ -379,6 +407,9 @@ fn compact(array: ArrayRef) -> ArrayRef {
 fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if array.data_type() == to {
         return Ok(array);
+    }
+    if let Some(width) = to.primitive_width() {
+        add(Counter::DecodedWidenBytes, (width * array.len()) as u64);
     }
     if let DataType::Decimal128(p, s) = to
         && array.data_type().is_integer()
@@ -534,8 +565,30 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .collect();
         missing.sort_unstable();
         missing.dedup();
+        add(
+            if hits == 0 {
+                Counter::DecodedColdGroups
+            } else if missing.is_empty() {
+                Counter::DecodedFullGroups
+            } else {
+                Counter::DecodedPartialGroups
+            },
+            1,
+        );
+        let mut early = None;
         if !missing.is_empty() {
             add(Counter::DecodedCacheMisses, missing.len() as u64);
+            if hits > 0
+                && let Some(filter) = &shared.static_rows
+            {
+                early = filter.cached_mask(&arrays, &shared.output, rows)?;
+                if matches!(&early, Some(Some(mask)) if mask.true_count() == 0) {
+                    add(Counter::StaticRowsPruned, rows as u64);
+                    add(Counter::DecodedSkippedChunks, missing.len() as u64);
+                    continue;
+                }
+            }
+            let read_started = std::time::Instant::now();
             add(Counter::RowsDecoded, rows as u64);
             let meta = match &decode_meta {
                 Some(m) => m.clone(),
@@ -569,6 +622,11 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     .try_collect()
                     .await
                     .map_err(parquet)?;
+            add(
+                Counter::DecodedReadMicros,
+                read_started.elapsed().as_micros() as u64,
+            );
+            let compact_started = std::time::Instant::now();
             for (i, &column) in missing.iter().enumerate() {
                 let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
                 let array = compact(match parts.as_slice() {
@@ -593,6 +651,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     io_cache::decoded_put(&range.path, k, array);
                 }
             }
+            add(
+                Counter::DecodedCompactMicros,
+                compact_started.elapsed().as_micros() as u64,
+            );
         }
         let mut arrays: Vec<ArrayRef> = arrays
             .into_iter()
@@ -608,7 +670,12 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             if rows == 0 {
                 break;
             }
-            if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
+            // Only the first (static) filter can have a saved mask.
+            let mask = match early.take() {
+                Some(mask) => mask,
+                None => row_filter.keep(&arrays, &shared.output, rows)?,
+            };
+            if let Some(keep) = mask {
                 let kept = keep.true_count();
                 add(row_filter.kind.counters().0, (rows - kept) as u64);
                 arrays = arrays
@@ -636,6 +703,49 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
 mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
+
+    #[test]
+    fn cached_keys_can_reject_missing_payload_without_a_second_trial() {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, lit};
+
+        let output = Arc::new(Schema::new(vec![
+            Field::new("payload", DataType::Utf8, true),
+            Field::new("key", DataType::Int64, true),
+        ]));
+        let trial = Arc::new(FilterTrial::default());
+        let filter = RowFilter::new(
+            Arc::new(BinaryExpr::new(
+                Arc::new(Column::new("key", 1)),
+                Operator::Eq,
+                lit(2_i64),
+            )),
+            &output,
+            trial.clone(),
+            FilterKind::Static,
+        )
+        .unwrap();
+        assert!(
+            filter
+                .cached_mask(&[None, None], &output, 3)
+                .unwrap()
+                .is_none()
+        );
+        for (values, expected) in [
+            (vec![Some(1), None, Some(3)], 0),
+            (vec![Some(1), None, Some(2)], 1),
+            (vec![Some(2); 3], 3),
+        ] {
+            let key = compact(Arc::new(Int64Array::from(values)));
+            let mask = filter
+                .cached_mask(&[None, Some(key)], &output, 3)
+                .unwrap()
+                .unwrap();
+            assert_eq!(mask.map_or(3, |m| m.true_count()), expected);
+        }
+        assert_eq!(trial.seen.load(Ordering::Relaxed), 9);
+    }
 
     #[test]
     fn a_filter_that_drops_too_few_rows_stops_after_its_trial() {
