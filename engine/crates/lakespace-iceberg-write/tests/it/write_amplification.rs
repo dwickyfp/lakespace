@@ -336,6 +336,19 @@ async fn update_write_amplification() {
                 let (rows_after, qty_after, read_after) = read_all(&f.c, &ident).await;
                 assert_eq!(rows_after, total);
                 assert_eq!(qty_after, base_qty + n);
+                // Charge a full rewrite separately so readers can compare different
+                // maintenance intervals without assuming an OPTIMIZE per update.
+                let start = Instant::now();
+                let compact = actions::compact(&f.c, &table).await.unwrap();
+                let compact_ms = start.elapsed().as_secs_f64() * 1e3;
+                assert_eq!(compact.state, TxnState::Done);
+                let compacted = f.c.load(&ident).await.unwrap();
+                let (compact_bytes, delete_bytes) =
+                    added_bytes(&compacted, compact.snapshot_id.unwrap()).await;
+                assert_eq!(delete_bytes, 0);
+                assert_eq!(footprint(&compacted).await.2, 0);
+                let (count, qty, read_compacted) = read_all(&f.c, &ident).await;
+                assert_eq!((count, qty), (total, base_qty + n));
                 let bytes_per_row = data_bytes as f64 / total as f64;
                 let wa = (wrote_data + wrote_deletes) as f64 / (n as f64 * bytes_per_row);
                 let case = json!({
@@ -355,6 +368,9 @@ async fn update_write_amplification() {
                     "live_delete_files_after": delete_files,
                     "full_read_ms_before": read_before.round(),
                     "full_read_ms_after": read_after.round(),
+                    "full_compaction_ms": compact_ms.round(),
+                    "full_compaction_data_bytes": compact_bytes,
+                    "full_read_ms_after_compaction": read_compacted.round(),
                 });
                 println!("{case}");
                 cases.push(case);
