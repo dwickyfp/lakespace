@@ -24,10 +24,14 @@
 
 use std::sync::Arc;
 
+use datafusion::catalog::TableProvider;
+use datafusion::common::stats::Precision;
+use datafusion::physical_plan::{StatisticsArgs, StatisticsContext};
+use datafusion::prelude::{SessionConfig, SessionContext};
 use datasketches::theta::CompactThetaSketch;
 use iceberg::Catalog;
 use iceberg::spec::FormatVersion;
-use lakespace_iceberg::catalog;
+use lakespace_iceberg::{BindOptions, LakeSpaceIcebergTableProvider, catalog};
 use lakespace_iceberg_write::actions;
 use lakespace_iceberg_write::expire::{ExpireOptions, expire_snapshots};
 use lakespace_iceberg_write::intent::{IntentStore, TxnState};
@@ -107,6 +111,34 @@ async fn statistics_refresh_matches_iceberg_java() {
         assert_eq!(ndv[0].0, "id");
         let err = (ndv[0].1 as f64 - 8_000.0).abs() / 8_000.0;
         assert!(err < 0.05, "id NDV {} is {err:.3} off", ndv[0].1);
+
+        let readers = stack.reader_profiles();
+        let provider = LakeSpaceIcebergTableProvider::bind_from_catalog(
+            polaris.as_ref(),
+            &readers,
+            LAKE_PROFILE,
+            &table,
+            &BindOptions::default(),
+        )
+        .await
+        .unwrap();
+        let ctx =
+            SessionContext::new_with_config(SessionConfig::new().with_extension(Arc::new(readers)));
+        let scan = provider
+            .scan(&ctx.state(), Some(&[2, 1]), &[], None)
+            .await
+            .unwrap();
+        let stats = StatisticsContext::new()
+            .compute(scan.as_ref(), &StatisticsArgs::new())
+            .unwrap();
+        assert_eq!(
+            stats.column_statistics[0].distinct_count,
+            Precision::Inexact(100)
+        );
+        assert_eq!(
+            stats.column_statistics[1].distinct_count,
+            Precision::Inexact(4)
+        );
 
         // Registered for the snapshot, readable as compact theta sketches.
         let sf = md.statistics_for_snapshot(snap).expect("registered");

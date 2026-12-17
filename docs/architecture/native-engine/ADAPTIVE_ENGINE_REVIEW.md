@@ -39,7 +39,7 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| R02 NDV to DataFusion | partial (#830) | The planner reads Theta NDV properties by field ID from the snapshot or a recent ancestor. Estimates are inexact and capped at the scan row count. The harness requests REFRESH STATISTICS after load. | Check correlated predicates separately. Keep compressed sizes out of DataFusion’s broadcast threshold. |
+| R02 NDV to DataFusion | partial (#830) | The planner reads Theta NDV properties by field ID from the snapshot or a recent ancestor. Blob snapshot and sequence must match the source snapshot. Conflicting estimates for a field are discarded. Estimates remain inexact and capped at the scan row count. The harness requests REFRESH STATISTICS after load. | Check correlated predicates separately. Keep compressed sizes out of DataFusion’s broadcast threshold. |
 | R09 correlated estimates | open | Q12's lineitem filter has column-to-column comparisons (`l_commitdate < l_receiptdate`), which DataFusion's interval analysis cannot estimate (default 20%); NDV does not help them. | Later; a sampled selectivity from the decoded cache is the cheapest source. |
 | R10 join selection | partial | `semi_joins.rs` (#818) moves semi/anti joins below inner joins; global threshold raise rejected (Round 10). | Use better estimates from R02/R09; no global threshold change. |
 | R11 runtime filters | partial (corrected) | `join_filters.rs` (#817) keeps dynamic filters only where the probe reaches a grouped aggregate; `FilterTrial` stops evaluating a filter that drops too few rows. | Done for local execution; revisit with R26. |
@@ -91,7 +91,7 @@ read path items above come first.
    probing. Snappy (Round 14) and streaming (Round 13) did not pay.
 3. Next: Parquet value decoding (dictionary and RLE decoding of the
    integer and decimal columns), measured per column type.
-4. Verify R02 estimates after #830.
+4. R02 after #830. The v2/v3 statistics fixture checks a reordered projection in the DataFusion scan after refresh. Quantify join estimation error and planning overhead separately.
 5. R05 predicate-first decoding on misses after #831.
 6. B01: TPC-DS after SSB (#834).
 7. M01 mutation candidate pruning.
