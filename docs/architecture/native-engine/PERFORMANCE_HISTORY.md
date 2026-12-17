@@ -82,7 +82,15 @@ branches cut before #792 merged don't have it.
   New counters `mutation_files_read` and `mutation_files_pruned`. M05
   (choosing the mode from the matched fraction) is deferred; the reasons are
   in the review.
-- **Measured:** in the combined benchmark.
+- **Read regression check:** SF1 [49849987719](https://github.com/dwickyfp/lakespace/actions/runs/49849987719)
+  measured a candidate/base latency geomean of 1.081. Q14 medians were
+  58.7 versus 18.5 ms and Q13 was 67.8 versus 43.5 ms. Repeat before
+  drawing conclusions. These reads do not measure mutation speed.
+- **Write evidence:** the write-amplification fixture compares point and
+  clustered updates with and without file pruning, plus scattered changes
+  through 100% density, in both modes on v2 and v3. Check the emitted
+  file counts, bytes, time and cost of the next full scan before using
+  these results to select a mode.
 
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
