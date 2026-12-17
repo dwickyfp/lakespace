@@ -1,0 +1,97 @@
+"""Compare within-runner TPC-H ratios across three independent runners."""
+
+import json
+import math
+import statistics
+import sys
+from pathlib import Path
+
+QUERIES = [f"Q{i}" for i in range(1, 23)]
+
+
+def distribution(values):
+    return {
+        "trials": values,
+        "median": statistics.median(values),
+        "sample_variance": statistics.variance(values),
+    }
+
+
+def report(root):
+    inputs = sorted(root.glob("tpch-*-gateway-trial-*"))
+    if len(inputs) != 3:
+        raise ValueError("expected three paired trials")
+    ratios = {query: [] for query in QUERIES}
+    trials = []
+    identity = None
+    for trial, path in enumerate(inputs, 1):
+        commits = json.loads((path / "commits.json").read_text())
+        env = json.loads((path / "environment.json").read_text())
+        summary = json.loads((path / "summary.json").read_text())
+        ab = json.loads((path / "ab.json").read_text())
+        if commits["trial"] != str(trial) or commits["candidate"] != env["commit"]:
+            raise ValueError(f"{path.name} has inconsistent provenance")
+        if (
+            summary["status"] != "pass"
+            or not summary["result_cache_hits"]
+            or any(hits != 0 for hits in summary["result_cache_hits"].values())
+        ):
+            raise ValueError(f"{path.name} failed correctness or used cached results")
+        if ab.get("error") or set(ab["queries"]) != set(QUERIES):
+            raise ValueError(f"{path.name} lacks a complete paired result")
+        dataset = env["dataset"]
+        current = {
+            "base": commits["base"],
+            "candidate": commits["candidate"],
+            "ci_run": env["ci_run"],
+            "queries_sha256": env["queries_sha256"],
+            "rounds": ab["rounds"],
+            "passes": ab["passes"],
+            "dataset": {
+                k: dataset[k]
+                for k in ("benchmark", "generator", "scale_factor", "rows")
+            },
+        }
+        if identity is not None and current != identity:
+            raise ValueError(f"{path.name} uses different inputs")
+        identity = current
+        gm = ab["geomean_ratio"]
+        if not math.isfinite(gm) or gm <= 0:
+            raise ValueError(f"{path.name} invalid geometric mean")
+        totals = {}
+        for side in ("base", "change"):
+            for query, result in ab["queries"].items():
+                samples = result[f"{side}_ms"]
+                if len(samples) != ab["rounds"] * ab["passes"] or not samples:
+                    raise ValueError(f"{path.name} {query} missing samples")
+                median = result[f"{side}_median_ms"]
+                if not all(
+                    math.isfinite(x) and x > 0 for x in samples
+                ) or not math.isclose(
+                    statistics.median(samples), median, abs_tol=0.100001
+                ):
+                    raise ValueError(f"{path.name} {query} invalid duration")
+            totals[side] = sum(q[f"{side}_median_ms"] for q in ab["queries"].values())
+        for query, result in ab["queries"].items():
+            ratio = result["ratio"]
+            if not math.isfinite(ratio) or ratio <= 0:
+                raise ValueError(f"{path.name} {query} invalid ratio")
+            ratios[query].append(ratio)
+        trials.append(
+            {
+                "host": env["host"],
+                "sum_of_medians_ms": totals,
+                "geomean_ratio": ab["geomean_ratio"],
+            }
+        )
+    return {
+        "inputs": identity,
+        "trials": trials,
+        "geomean_ratio": distribution([t["geomean_ratio"] for t in trials]),
+        "queries": {q: distribution(values) for q, values in ratios.items()},
+        "slower_in_every_trial": [q for q, values in ratios.items() if min(values) > 1],
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(report(Path(sys.argv[1])), indent=2, allow_nan=False))
