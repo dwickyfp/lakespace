@@ -786,3 +786,11 @@ here:
   -007..010) pass in lakespace-gateway's `tests/it/policy_store.rs`, which
   needs PostgreSQL 17 (`engine/scripts/policy-store-pg17.py`, CI's "Engine
   policy store (PostgreSQL 17)" job).
+
+### Distributed build compatibility
+
+The scan envelope identifies the locked Iceberg revision together with the
+DataFusion and Ballista versions. When changing that identity, drain running
+jobs and replace gateway, scheduler and executors together. Older processes
+reject the corrected identity. Roll back the whole group together and
+reconcile any pending writes before resubmitting work.
