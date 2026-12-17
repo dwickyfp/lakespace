@@ -65,6 +65,19 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### R01 direct scan under pressure (candidate)
+
+On SF5 Q6 in run 49998875982, two warm passes hit 468 of 1,128 chunks
+while still decoding all 29,999,795 rows. Test routing a partition to
+DataFusion's existing reader when the decoded tier is at least 90% full,
+the first 16 groups include hits but no complete group, and more than
+half the projected chunks are missing. This leaves cache admission and
+eviction unchanged. Projection ordinals only predict hits. Both readers
+still resolve their own columns. Equality, dynamic filters, unknown group
+counts in the sample and projections outside 2–16 columns keep the
+existing path. Record `decoded_bypass_ranges` with paired timings.
+The thresholds are experimental and have no measured benefit yet.
+
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
 - **What** (adaptive-engine review R05): the decoded path dropped rows only

@@ -69,6 +69,8 @@ pub enum Counter {
     /// Delete-free ranges read with DataFusion's Parquet reader
     /// ([`crate::parquet_read`]); every other range goes through iceberg-rust's.
     PlainRanges,
+    /// Plain ranges sent to the streaming reader under decoded cache pressure.
+    DecodedBypassRanges,
     /// Microseconds spent waiting for catalog table loads (added up when
     /// loads overlap).
     CatalogMicros,
@@ -112,7 +114,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 39] = [
+    pub const ALL: [Counter; 40] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -134,6 +136,7 @@ impl Counter {
         Counter::CacheIntegrityMisses,
         Counter::CacheEvictedFiles,
         Counter::PlainRanges,
+        Counter::DecodedBypassRanges,
         Counter::CatalogMicros,
         Counter::RowGroupsPlanned,
         Counter::RowGroupsPruned,
@@ -178,6 +181,7 @@ impl Counter {
             Counter::CacheIntegrityMisses => "cache_integrity_misses",
             Counter::CacheEvictedFiles => "cache_evicted_files",
             Counter::PlainRanges => "plain_ranges",
+            Counter::DecodedBypassRanges => "decoded_bypass_ranges",
             Counter::CatalogMicros => "catalog_micros",
             Counter::RowGroupsPlanned => "row_groups_planned",
             Counter::RowGroupsPruned => "row_groups_pruned",

@@ -487,6 +487,63 @@ pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64
     Some((Arc::from(covers.key(path)?), size))
 }
 
+/// Probe without increasing a chunk's frequency in the admission policy.
+/// The projected positions are only hints: the decoder resolves physical
+/// positions from each file's footer before it serves any values.
+pub(crate) fn prefer_direct(
+    config: &StorageConfig,
+    works: &[&crate::descriptor::ScanWork],
+    projection: &[usize],
+) -> bool {
+    let Some(cache) = decoded() else { return false };
+    let budget = settings().budget.decoded;
+    if cache.weighted_size() < budget - budget / 10 || !(2..=16).contains(&projection.len()) {
+        return false;
+    }
+    scattered_hits(cache, config, works, projection)
+}
+
+fn scattered_hits(
+    cache: &Cache<DecodedKey, ArrayRef>,
+    config: &StorageConfig,
+    works: &[&crate::descriptor::ScanWork],
+    projection: &[usize],
+) -> bool {
+    let Some(scope) = covers(config) else {
+        return false;
+    };
+    let mut groups = 0;
+    let mut hits = 0;
+    for work in works {
+        let Some((key, size)) = decoded_file(&scope, &work.data_file_path) else {
+            return false;
+        };
+        if size != work.file_size_in_bytes || work.row_group_count == 0 {
+            return false;
+        }
+        for offset in 0..work.row_group_count {
+            let Some(group) = work.first_row_group.checked_add(offset) else {
+                return false;
+            };
+            let found = projection
+                .iter()
+                .filter(|&&column| cache.contains_key(&(key.clone(), size, group, column as u32)))
+                .count();
+            if found == projection.len() {
+                return false;
+            }
+            hits += found;
+            groups += 1;
+            if groups == 16 {
+                // Leave cold scans free to populate the cache. Only bypass
+                // when the sample shows scattered hits and a majority miss.
+                return hits > 0 && hits * 2 < groups * projection.len();
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
     decoded()?.get(key)
 }
@@ -1441,6 +1498,53 @@ mod tests {
         decoded().unwrap().run_pending_tasks();
         assert!(decoded_get(&key).is_none());
         assert!(decoded_file(&lines, file).is_none());
+    }
+
+    #[test]
+    fn bypass_requires_incomplete_hits_across_a_full_sample() {
+        use crate::descriptor::ScanWork;
+        use datafusion::arrow::array::Int64Array;
+        let config = table("s3://lake/wh/bypass");
+        let mut range = ScanWork {
+            data_file_path: "s3://lake/wh/bypass/data/r.parquet".into(),
+            file_size_in_bytes: 123,
+            first_row_group: 8,
+            row_group_count: 16,
+            ..Default::default()
+        };
+        note_data_file(&range.data_file_path, 123);
+        let scope = covers(&config).unwrap();
+        let prefix = scope.key(&range.data_file_path).unwrap();
+        let cache: Cache<DecodedKey, ArrayRef> = Cache::new(128);
+        let insert = |group, column| {
+            cache.insert(
+                (Arc::from(prefix.as_str()), 123, group, column),
+                Arc::new(Int64Array::from(vec![1, 2])),
+            )
+        };
+        let bypass = |r: &ScanWork| scattered_hits(&cache, &config, &[r], &[0, 1, 2, 3]);
+        assert!(!bypass(&range));
+        for rg in 8..24 {
+            insert(rg, 0);
+        }
+        assert!(bypass(&range));
+        assert!(!scattered_hits(
+            &cache,
+            &table("s3://lake/wh/elsewhere"),
+            &[&range],
+            &[0, 1, 2, 3]
+        ));
+        range.row_group_count = 15;
+        assert!(!bypass(&range));
+        range.row_group_count = 16;
+        range.file_size_in_bytes = 124;
+        assert!(!bypass(&range));
+        range.file_size_in_bytes = 123;
+        for col in 1..4 {
+            insert(10, col);
+        }
+        assert!(!bypass(&range));
+        assert!(!scattered_hits(&cache, &config, &[&range], &[0, 4]));
     }
 
     #[test]

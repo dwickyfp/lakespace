@@ -582,7 +582,13 @@ pub fn read(
         .filter_map(|f| over_table(f, output, &table_schema))
         .collect();
     add(Counter::PlainRanges, works.len() as u64);
-    if crate::io_cache::decoded_cache_on() {
+    let bypass = predicate.is_some()
+        && !predicate.is_some_and(selective)
+        && dynamic.is_empty()
+        && crate::io_cache::prefer_direct(file_io.config(), works, &projection);
+    if bypass {
+        add(Counter::DecodedBypassRanges, works.len() as u64);
+    } else if crate::io_cache::decoded_cache_on() {
         let ranges = works
             .iter()
             .map(|w| crate::decoded::Range {
