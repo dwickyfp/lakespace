@@ -1,6 +1,8 @@
 name: Benchmarks
 
-# TPC-H above scale factor 1, so a gain measured on CI's SF1 job is checked
+# TPC-H above scale factor 1, and SSB (star joins under selective dimension
+# filters, backend/tests/benchmark/engine/ssb_gateway.py) at the same scale,
+# so a gain measured on CI's SF1 job is checked
 # on more data: tables larger than the caches, more row groups per file and
 # longer scans. Same harness as CI's engine-tpch job
 # (backend/tests/benchmark/engine/tpch_gateway.py): every engine's answers are
@@ -89,6 +91,29 @@ jobs:
           python -m tests.benchmark.engine.tpch_gateway --scale "$SCALE" --warm "$WARM"
           --duckdb-iceberg --starrocks-image "$STARROCKS_IMAGE"
           --out "$RUNNER_TEMP/tpch"
+
+      - name: SSB through Flight SQL, cold and warm; DuckDB on Parquet as reference
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
+          LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
+          LAKESPACE_BENCH_PROFILE: release
+        run: >-
+          uv run --locked --with duckdb==1.1.3
+          python -m tests.benchmark.engine.ssb_gateway --scale "$SCALE" --warm "$WARM"
+          --out "$RUNNER_TEMP/ssb"
+
+      - name: Keep the SSB report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssb-sf${{ env.SCALE }}-gateway
+          path: |
+            ${{ runner.temp }}/ssb/*.json
+            ${{ runner.temp }}/ssb/*.jsonl
+            ${{ runner.temp }}/ssb/report.md
+          if-no-files-found: warn
 
       - name: Keep the report
         if: always()

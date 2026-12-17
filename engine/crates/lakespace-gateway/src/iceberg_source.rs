@@ -1383,6 +1383,7 @@ fn action(a: &MaintenanceAction) -> Action {
             older_than: *older_than,
         },
         MaintenanceAction::RewriteManifests => Action::RewriteManifests,
+        MaintenanceAction::RefreshStatistics => Action::RefreshStatistics,
     }
 }
 
