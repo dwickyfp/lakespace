@@ -242,6 +242,15 @@ async fn stable_projection_across_three_partition_specs() {
     assert_eq!(ids, (0..1300).collect::<Vec<i64>>());
     assert!(plain() > before);
 
+    let hits = io_stats::get(Counter::DecodedCacheHits);
+    let decoded = io_stats::get(Counter::RowsDecoded);
+    assert_eq!(
+        rows(&ctx, "SELECT id FROM t").await,
+        canonical::rows(&batches)
+    );
+    assert!(io_stats::get(Counter::DecodedCacheHits) > hits);
+    assert_eq!(io_stats::get(Counter::RowsDecoded), decoded);
+
     // The oldest files still call full_name "name" and lack level.
     let before = plain();
     assert_eq!(
