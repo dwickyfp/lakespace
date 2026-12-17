@@ -155,6 +155,7 @@ impl SparkConnectGateway {
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(|t| Sha256::digest(t.as_bytes()).into())
             .ok_or_else(refused)?;
+        let mut opened = false;
         let session = {
             let mut bindings = self.bindings.lock().map_err(|_| refused())?;
             match bindings.get(caller.session_id) {
@@ -191,8 +192,7 @@ impl SparkConnectGateway {
                         .ok_or_else(refused)?;
                     let token = self.flight.sign_in_asserted(assertion)?;
                     let session = self.flight.sessions.find(&token).ok_or_else(refused)?;
-                    let sessions = &self.flight.sessions;
-                    bindings.retain(|_, b| sessions.find(&b.token).is_some());
+                    opened = true;
                     bindings.insert(
                         caller.session_id.to_owned(),
                         Binding {
@@ -205,6 +205,9 @@ impl SparkConnectGateway {
                 }
             }
         };
+        if opened {
+            self.drop_ended_bindings();
+        }
         crate::flight::refuse_syntax_only(&session)?;
         crate::flight::refuse_metrics_only(&session)?;
         if let Some(user) = caller.user
@@ -223,6 +226,34 @@ impl SparkConnectGateway {
             ));
         }
         Ok(session)
+    }
+
+    /// Forgets the bindings of gateway sessions that ended. The sessions are
+    /// looked up outside the bindings lock, so the first call of another
+    /// Spark session does not wait for them; a binding is removed only if it
+    /// still holds the token found ended.
+    fn drop_ended_bindings(&self) {
+        let bound: Vec<(String, String)> = match self.bindings.lock() {
+            Ok(bindings) => bindings
+                .iter()
+                .map(|(id, b)| (id.clone(), b.token.clone()))
+                .collect(),
+            Err(_) => return,
+        };
+        let ended: Vec<(String, String)> = bound
+            .into_iter()
+            .filter(|(_, token)| self.flight.sessions.find(token).is_none())
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        if let Ok(mut bindings) = self.bindings.lock() {
+            for (id, token) in ended {
+                if bindings.get(&id).is_some_and(|b| b.token == token) {
+                    bindings.remove(&id);
+                }
+            }
+        }
     }
 
     /// Remembers an operation of a Spark session; an ID it already has is

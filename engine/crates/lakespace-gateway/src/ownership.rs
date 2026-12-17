@@ -129,6 +129,14 @@ pub struct Named {
     pub name: Option<String>,
 }
 
+/// What a live object is, as far as reading it through a scope grant goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveKind {
+    View,
+    Stream,
+    Other,
+}
+
 /// The object catalog's live object of a name, by its object ID.
 #[async_trait]
 pub trait LiveObjects: Send + Sync {
@@ -138,6 +146,24 @@ pub trait LiveObjects: Send + Sync {
 
     async fn in_database(&self, _id: &str, _database: &str) -> Result<bool> {
         Ok(false)
+    }
+
+    /// The object ID of the live `object` and whether it is a view or a
+    /// stream: [`live`](Self::live), [`is_view`](Self::is_view) and
+    /// [`is_stream`](Self::is_stream) in one answer, which the object catalog
+    /// gives from one read.
+    async fn live_kind(&self, object: &Securable) -> Result<Option<(String, LiveKind)>> {
+        let Some(id) = self.live(object).await? else {
+            return Ok(None);
+        };
+        let kind = if self.is_view(&id).await? {
+            LiveKind::View
+        } else if self.is_stream(&id).await? {
+            LiveKind::Stream
+        } else {
+            LiveKind::Other
+        };
+        Ok(Some((id, kind)))
     }
 
     /// Whether the live object `id` is a view.
@@ -202,28 +228,43 @@ impl LiveObjects for ObjectCatalog {
     }
 
     async fn live(&self, object: &Securable) -> Result<Option<String>> {
-        let live = self.ownership_record(object).await?;
-        Ok(live
-            .filter(|o| match o.kind {
-                crate::objects::Kind::Task => matches!(object, Securable::Task(_)),
-                crate::objects::Kind::DynamicTable => matches!(object, Securable::DynamicTable(_)),
-                crate::objects::Kind::Stage => matches!(object, Securable::Stage(_)),
-                crate::objects::Kind::Pipe => matches!(object, Securable::Pipe(_)),
-                crate::objects::Kind::Function => matches!(object, Securable::Function(_)),
-                _ => !matches!(
-                    object,
-                    Securable::Task(_)
-                        | Securable::Pipe(_)
-                        | Securable::DynamicTable(_)
-                        | Securable::Stage(_)
-                        | Securable::Function(_)
-                ),
-            })
-            .map(|o| o.id))
+        Ok(self.live_record(object).await?.map(|o| o.id))
+    }
+
+    async fn live_kind(&self, object: &Securable) -> Result<Option<(String, LiveKind)>> {
+        Ok(self.live_record(object).await?.map(|o| {
+            let kind = match o.kind {
+                crate::objects::Kind::View => LiveKind::View,
+                crate::objects::Kind::Stream => LiveKind::Stream,
+                _ => LiveKind::Other,
+            };
+            (o.id, kind)
+        }))
     }
 }
 
 impl ObjectCatalog {
+    /// The live object of `object`'s name when its kind is the one
+    /// `object` names.
+    async fn live_record(&self, object: &Securable) -> Result<Option<Object>> {
+        let live = self.ownership_record(object).await?;
+        Ok(live.filter(|o| match o.kind {
+            crate::objects::Kind::Task => matches!(object, Securable::Task(_)),
+            crate::objects::Kind::DynamicTable => matches!(object, Securable::DynamicTable(_)),
+            crate::objects::Kind::Stage => matches!(object, Securable::Stage(_)),
+            crate::objects::Kind::Pipe => matches!(object, Securable::Pipe(_)),
+            crate::objects::Kind::Function => matches!(object, Securable::Function(_)),
+            _ => !matches!(
+                object,
+                Securable::Task(_)
+                    | Securable::Pipe(_)
+                    | Securable::DynamicTable(_)
+                    | Securable::Stage(_)
+                    | Securable::Function(_)
+            ),
+        }))
+    }
+
     async fn ownership_record(&self, object: &Securable) -> Result<Option<Object>> {
         match object {
             // Not catalog objects: a connection's owner is the role its

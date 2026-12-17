@@ -26,7 +26,10 @@ epoch=$(cat /proc/sys/kernel/random/uuid)
 gateway_ip=$(docker run --rm --add-host h:host-gateway alpine:3.21 sh -c "getent hosts h | cut -d' ' -f1")
 schema=$(docker run --rm --network none --entrypoint python lakespace-backend:ci -c \
   'from app.core.metadata_schema import load_migrations; print(len(load_migrations()))')
-sed -e 's/:__REQUIRED__/:ci/g' \
+# Hosted runners can already have a listener on 443. Let Docker reserve
+# the host port atomically for this CI copy. Keep the edge listener and TLS.
+sed -e 's/"443:8443"/"127.0.0.1::8443"/' \
+    -e 's/:__REQUIRED__/:ci/g' \
     -e 's/&public-host __REQUIRED__/\&public-host localhost/' \
     -e "s/LAKESPACE_PROXY_TLS_NAMES: __REQUIRED__,/LAKESPACE_PROXY_TLS_NAMES: localhost,$gateway_ip,/" \
     -e "s/&schema-version __REQUIRED__/\&schema-version '$schema'/" \
@@ -64,14 +67,17 @@ VALUES ('compose_check','checker','compose-check');
 SET session_replication_role=origin;
 SQL
 compose up -d --wait --wait-timeout 600
-curl -fsS --cacert "$work/secrets/edge_tls_cert" https://localhost/ >/dev/null
+address=$(compose port lakespace-edge 8443)
+[[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "Missing CI edge port" >&2; exit 1; }
+edge="https://localhost:${address##*:}"
+curl -fsS --cacert "$work/secrets/edge_tls_cert" "$edge/" >/dev/null
 # lakespace-server forwards the API and keeps internal routes private.
 # Without a session the web role refuses with its own JSON 401.
 status=$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$work/secrets/edge_tls_cert" \
-  https://localhost/api/v1/system/info)
+  "$edge/api/v1/system/info")
 [[ $status == 401 ]] || { echo "the API answered $status through the edge" >&2; exit 1; }
 status=$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$work/secrets/edge_tls_cert" \
-  https://localhost/api/v1/internal/llm/functions/complete)
+  "$edge/api/v1/internal/llm/functions/complete")
 [[ $status == 404 ]] || { echo "internal route answered $status through the edge" >&2; exit 1; }
 # Check the app's structured refusal too. An unrelated HTTP 404 maps to
 # the same gateway status and would otherwise make the SQL probe ambiguous.

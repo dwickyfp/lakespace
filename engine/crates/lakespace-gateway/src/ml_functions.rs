@@ -47,7 +47,8 @@ pub fn path(function: &str) -> String {
 pub struct AppMlProvider {
     client: reqwest::Client,
     base: String,
-    token: String,
+    /// Wiped from memory when the provider is dropped.
+    token: zeroize::Zeroizing<String>,
 }
 
 impl fmt::Debug for AppMlProvider {
@@ -89,7 +90,7 @@ impl AppMlProvider {
         let response = self
             .client
             .post(format!("{}{}", self.base, path(function)))
-            .header(TOKEN_HEADER, &self.token)
+            .header(TOKEN_HEADER, self.token.as_str())
             .json(body)
             .send()
             .await
@@ -337,7 +338,7 @@ mod tests {
         AppMlProvider {
             client: reqwest::Client::new(),
             base,
-            token: "secret-token".into(),
+            token: String::from("secret-token").into(),
         }
     }
 

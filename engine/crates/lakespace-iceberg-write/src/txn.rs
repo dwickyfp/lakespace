@@ -23,7 +23,7 @@ use std::time::Duration;
 use iceberg::io::FileIO;
 use iceberg::spec::MAIN_BRANCH;
 use iceberg::table::Table;
-use iceberg::{Error, Result, TableIdent};
+use iceberg::{Error, ErrorKind, Result, TableIdent};
 use lakespace_iceberg::{StorageProfiles, legacy};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -207,13 +207,13 @@ impl Coordinator {
             match self.load(ident).await {
                 Ok(t) => return Ok(t),
                 // A missing table is not transient: fail now, recover later.
-                Err(e) if e.to_string().contains("TableNotFound") => return Err(e),
+                Err(e) if e.kind() == ErrorKind::TableNotFound => return Err(e),
                 Err(e) => last = Some(e),
             }
             tokio::time::sleep(delay).await;
             delay *= 2;
         }
-        Err(last.unwrap())
+        Err(last.expect("every attempt failed and kept its error"))
     }
 
     /// Mutations and recovery may follow newer snapshots of the original
