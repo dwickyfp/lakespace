@@ -35,6 +35,20 @@ form described in [How to add an entry](#how-to-add-an-entry).
 - Single runs only. Where a run is the only one, it shows a direction, not a
   trend.
 
+### Comparing independent paired trials (B01)
+
+The Benchmarks workflow publishes `tpch-paired-report/paired.json` for
+three successful paired trials. Each ratio compares the candidate with its
+base on the same host. The report keeps host details and sums of warm query
+medians separate because hosted runners can differ. It reports the median
+and sample variance of the three ratios and lists queries slower in all
+three trials. Three observations cannot establish tail latency.
+
+Replaying SF5 run 50067433815 gave a median geometric mean ratio of 1.2019
+and sample variance 0.004197. The runners included both AWS and Azure.
+An incomplete set, mixed revisions or datasets, failed correctness checks
+or reported result-cache hits invalidate the comparison.
+
 ## Totals over time
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |

@@ -29,6 +29,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/bench.yml
+      - .github/scripts/paired_report.py
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -160,3 +161,24 @@ jobs:
         if: always()
         working-directory: engine/catalog-stack
         run: if [ -f .env ]; then docker compose down -v; fi
+
+  paired-report:
+    needs: tpch-larger
+    if: github.event_name == 'pull_request' || inputs.base_sha != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tpch-*-gateway-trial-*
+          path: trials
+      - name: Check provenance and summarize paired ratios
+        run: |
+          python3 .github/scripts/paired_report.py trials > paired.json
+          jq '{geomean_ratio, slower_in_every_trial}' paired.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tpch-paired-report
+          path: paired.json
