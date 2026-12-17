@@ -30,6 +30,7 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use iceberg::spec::{FormatVersion, Literal, PrimitiveType, Transform};
 use iceberg::{Catalog, NamespaceIdent};
+use lakespace_iceberg::io_stats::{self, Counter};
 use lakespace_iceberg::{
     BindOptions, LakeSpaceIcebergTableProvider, ReadSchema, StorageProfiles, catalog,
 };
@@ -233,6 +234,17 @@ async fn schema_and_partition_evolution_with_time_travel() {
         .await
         .unwrap();
         let s2 = append(&c, &table, evolved(100..140, |i| i * 10, "mid")).await;
+
+        // Only id is projected. Its field identity survived the other columns'
+        // evolution, so a second scan can reuse all chunks across both writes.
+        let sql = "SELECT sum(id) FROM t";
+        let cold = query(&stack, &profiles, &table, None, sql).await;
+        assert_eq!(cold.0, vec![Some((0..140_i64).sum())]);
+        let hits = io_stats::get(Counter::DecodedCacheHits);
+        let decoded = io_stats::get(Counter::RowsDecoded);
+        assert_eq!(query(&stack, &profiles, &table, None, sql).await, cold);
+        assert!(io_stats::get(Counter::DecodedCacheHits) > hits);
+        assert_eq!(io_stats::get(Counter::RowsDecoded), decoded);
 
         // Invalid changes are refused and change nothing.
         let schemas = c

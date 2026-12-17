@@ -98,6 +98,12 @@ times were 103–276 ms with pruning and 184–371 ms without it. Each
 paired update was faster with pruning. Read and compaction costs still
 depend on format and density.
 
+Integration run 50110980665 incorrectly expected a cache hit from a
+local Java fixture. Only covered object-store paths are admitted. The
+local test checks that a repeat decodes all 1,300 rows. The v2/v3
+catalog fixture checks cache reuse after schema evolution with vended
+storage credentials and an unchanged ID projection.
+
 The first multi-node job in 50066464246 failed when host port 443 was
 occupied. Run 50090088861 passed with a dynamically assigned loopback
 port. The paired report control (50086568777) measured 0.9663, 0.9909
