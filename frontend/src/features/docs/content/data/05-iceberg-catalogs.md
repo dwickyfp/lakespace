@@ -183,6 +183,7 @@ ALTER TABLE iceberg_demo.sales.orders EXPIRE SNAPSHOTS OLDER THAN 30 DAYS DRY RU
 | `ALTER TABLE t EXPIRE SNAPSHOTS OLDER THAN 30 DAYS` | Removes versions older than 30 days, and the files only they use. `RETAIN LAST n` keeps the newest `n` instead. |
 | `ALTER TABLE t REMOVE ORPHAN FILES OLDER THAN 7 DAYS` | Deletes files in the table's folder that no version uses. |
 | `ALTER TABLE t REWRITE MANIFESTS` | Rewrites the table's file lists so queries plan faster. |
+| `ALTER TABLE t REFRESH STATISTICS` | Counts the distinct values of each column of the current version, so joins and groupings are planned with better estimates. A later change to the table makes the counts older but does not discard them. |
 
 - Add `DRY RUN` to see what would be removed without removing anything.
 - `EXPIRE SNAPSHOTS` and `REMOVE ORPHAN FILES` delete history, so they ask

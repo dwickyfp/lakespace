@@ -480,6 +480,7 @@ maintenance_action ::= OPTIMIZE [ WHERE expr ] [ maintenance_option* ]
                        [ DRY RUN ]
                      | REMOVE ORPHAN FILES [ OLDER THAN duration ] [ DRY RUN ]
                      | REWRITE MANIFESTS
+                     | REFRESH STATISTICS
 
 -- source: maintenance.md#1-actions-v1
 maintenance_option ::= STRATEGY '=' ( BINPACK | SORT )

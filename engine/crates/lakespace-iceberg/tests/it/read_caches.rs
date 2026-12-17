@@ -9,9 +9,8 @@
 //!   reach `n`, and still returns `n` rows, with or without deletion vectors.
 //! - Metadata files and manifests are read from the store once per process,
 //!   and a data file's footer probe once (`io_cache`).
-//! - Delete-free ranges of a table whose column names never changed are read
-//!   with DataFusion's Parquet reader; ranges with deletes, and every range of
-//!   a table with a renamed column, are not.
+//! - Delete-free ranges can use the Parquet reader for stable projections.
+//!   A projection that includes a renamed column needs field IDs.
 //! - Each kind of read is counted (`io_stats`).
 
 use std::sync::Arc;
@@ -446,7 +445,7 @@ async fn plain_ranges_go_to_the_datafusion_reader() {
             .await
     );
 
-    // A table with a renamed column never takes it.
+    // SELECT * includes a renamed column and must resolve field IDs.
     let t = m.table("ice005_evolve");
     let expected = t.snapshots.last().unwrap().rows;
     let before = plain();

@@ -803,6 +803,7 @@ pub enum Maintenance {
         dry_run: bool,
     },
     RewriteManifests,
+    RefreshStatistics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1140,6 +1141,7 @@ impl fmt::Display for Maintenance {
                 Ok(())
             }
             Maintenance::RewriteManifests => f.write_str("REWRITE MANIFESTS"),
+            Maintenance::RefreshStatistics => f.write_str("REFRESH STATISTICS"),
         }
     }
 }

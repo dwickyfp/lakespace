@@ -432,7 +432,8 @@ pub async fn plan_scan_limited(
         && binding.data_files.is_empty()
         && tasks.iter().all(|t| t.deletes().is_empty());
     let statistics = if kept.len() == tasks.len() {
-        scan_statistics(&schema, &projected_field_ids, &kept, exact)
+        let ndv = crate::stats::snapshot_ndv(table.metadata(), binding.snapshot_id);
+        scan_statistics(&schema, &projected_field_ids, &kept, exact, &ndv)
     } else {
         datafusion::common::Statistics::new_unknown(&schema)
     };
