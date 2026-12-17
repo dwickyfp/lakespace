@@ -551,6 +551,13 @@ jobs:
         # "Engine policy store (PostgreSQL 17)" job.
         run: "cargo test --workspace --locked -- --ignored --test-threads=1 --skip policy_store:: --skip postgres_service_loss:: --skip warehouse_service_loss:: --skip offhost_copy::"
 
+      - name: Keep the mutation cost matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceberg-write-amplification
+          path: engine/target/test-evidence/write-amplification.json
+          if-no-files-found: error
+
       # A stack that never started has no .env; there is nothing to remove.
       - name: Tear down the test stack
         if: always()

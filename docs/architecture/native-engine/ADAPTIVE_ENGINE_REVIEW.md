@@ -26,11 +26,11 @@ row groups. This shaped R01 below.
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
 | B01 harness | partial: SSB added (`ssb_gateway.py`, Benchmarks workflow); TPC-DS open | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). TPC-DS and ClickBench remain open. Paired SF5 trials run on demand. | Add supported TPC-DS queries to the harness. Keep native and Iceberg tables apart in reports. |
-| B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Keep adding a counter with each mechanism (R01 adds `decoded_cache_bypassed`, `decoded_admission_changes`). |
-| R01 cache admission | rejected (Round 11) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
+| B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Track full, partial and cold groups, read and compaction time, widening bytes and mutation file counts. |
+| R01 cache admission | rejected (Round 11 and #838) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
 | R03 streaming decoded scan | measured, not merged (Round 13) | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
 | R04 narrow decimals | open; strings rejected (Round 12) | `compact` narrows integers and decimals of at most 18 digits; `widen` rebuilds `Decimal128` per batch. | Measure widening's share first (a counter of widened bytes); only then try kernels on narrow types. |
-| R05 late materialization | implemented for cached chunks (round 15a) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; the scan also evaluates static predicates before widening, after missing columns have been decoded. `ParquetSource` uses row filters only for equality predicates (`selective`). | Measure deferring payload decoding on misses, keeping residual filters. |
+| R05 late materialization | implemented for cached chunks (round 15a) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; the scan also evaluates static predicates before widening, after missing columns have been decoded. `ParquetSource` uses row filters only for equality predicates (`selective`). | The #837 trial skipped no payload chunks on SF1. Retain the counters only. |
 | R06 single-flight decode | open | No in-flight coalescing; concurrent identical misses decode twice. | After R03, only if concurrent-scan measurements show duplicate decodes. |
 | R07 memory accounting | open | The decoded cache's weight is `get_array_memory_size` of the cached array; slices held by operators are not charged. | Report RSS beside the pool peak (already in the harness); act only on a measured gap. |
 | R08 decode profiling | done (Round 14 profile) | Historical note in `decoded.rs` (44 ms vs 7 ms over six million rows). | Profile with the existing perf diagnostic branch on SF5 Q6 cache-off. |
@@ -52,7 +52,7 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| R16 delete/schema-aware fast scan | partial: untouched columns of evolved tables (round 15b); deletes open | `parquet_read.rs::eligible` requires one schema, no name mapping, no row lineage and plain top-level columns; `exec.rs` sends a range to the fast path only if `names_stable` and it has no delete files. | After R01/R03: field-id resolution first (schema-evolved tables), then position deletes. |
+| R16 delete/schema-aware fast scan | partial: untouched columns of evolved tables (round 15b); deletes open | `parquet_read.rs::eligible` requires a stable field ID, name, type and nullability across schemas, no name mapping, no row lineage and plain top-level columns; `exec.rs` sends a range to the fast path only if `names_stable` and it has no delete files. | Keep the field-ID reader for deletes until position filtering is verified. |
 | R17 external indexes | deferred | No bloom filters written (`files.rs`). | Measure page-index pruning on SSB first. |
 | R18 layout | open; Snappy rejected (Round 14) | `files.rs`: 512 MiB target, Snappy, 131,072 rows per row group, 20,000 rows per page, page statistics, offset index, no bloom filters; only codec and target size are table properties. | A layout matrix run on the Benchmarks workflow before any default change. |
 | R19–R21 | deferred | Clustering and compaction exist (`compaction.rs`); disk data tier exists. | After R01 shows what the memory tier keeps. |
@@ -69,10 +69,10 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| M01 candidate pruning | open (confirmed) | `actions.rs::rewrite_cow`/`row_delta` read every live data file; no bounds check. | First mutation item: prune files by manifest bounds of the predicate's columns (inclusive metrics), conservatively. |
-| M02 streaming mutation | open (confirmed) | `files.rs::read_live_rows -> Vec<RecordBatch>` (`try_collect`); `split` keeps matched and kept rows. | After M01. |
+| M01 candidate pruning | done (Round 15) | `prune.rs`: the bound condition of a one-table UPDATE or DELETE (`BoundRowChange::prune`), and each MERGE key's source range (`merge.rs::key_ranges`), become an Iceberg predicate through the scan's conversion (`filters.rs`); a live file is skipped only when its inclusive bounds or null counts prove no row matches. Missing bounds, other types, floating point, `NOT EQUAL`, `NOT IN` and `LIKE` keep the file. One scan planning pass per statement instead of one per file. Counters `mutation_files_read` and `mutation_files_pruned`. `UPDATE ... FROM`, `DELETE ... USING` and transaction COMMIT read every file. | Partition-value pruning is covered by the bounds of identity partitions only. |
+| M02 streaming mutation | done (Round 15) | `actions.rs::rewrite_file` streams each file through the predicate into its writer (kept rows in file order, each batch followed by its new versions); unmatched rows before the first match are held up to 64 MiB, then counted and read again, checked by position, so the predicate sees each row once. `match_file` (merge-on-read) holds no kept rows and streams new versions into one writer. | MERGE still holds its source (M04). |
 | M03/M04 distributed DML, MERGE | open (confirmed) | `merge.rs` concatenates the source (`concat_batches`) and indexes it in memory. | Separate design through the existing coordinator; not part of the read work. |
-| M05 adaptive mode | open (confirmed) | `row_level.rs::mode_for` reads the Iceberg property only. | After M01/M02 measurements. |
+| M05 adaptive mode | partial, benchmark only | `row_level.rs::mode_for` still honors explicit operation properties and defaults to CoW. Round 15 compares forced modes through compaction. Actual density becomes known during the scan, after CoW starts writing. | Compare a calibrated pre-scan decision with both forced modes on representative files. Only consider automatic selection when the operation property is absent. Use CoW on weak estimates. |
 | M06/M07 | open | `compaction.rs`: under 75% or over 180% of target, delete ratio 0.3, 5 input files. | After M05. |
 | M08 clone-safe GC | done (fail-closed) | `orphan.rs::shared_references` aborts on any unresolved member; `iceberg_source.rs` always passes the clone share lookup. Caveat: `shared: None` skips protection (only tests use it). | Keep; storage reclamation for unresolved members later. |
 
@@ -92,9 +92,10 @@ read path items above come first.
 3. Next: Parquet value decoding (dictionary and RLE decoding of the
    integer and decimal columns), measured per column type.
 4. R02 after #830. The v2/v3 statistics fixture checks a reordered projection in the DataFusion scan after refresh. Quantify join estimation error and planning overhead separately.
-5. R05 predicate-first decoding on misses after #831.
+5. R05 partial-hit trial dropped after #837.
 6. B01: TPC-DS after SSB (#834).
-7. M01 mutation candidate pruning.
+7. M01 mutation candidate pruning and M02 streaming (Round 15); M05
+   deferred (see the table above).
 
 Each step is one pull request with its PERFORMANCE_HISTORY entry; a step
 that does not pay is recorded and dropped.

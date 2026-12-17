@@ -66,6 +66,10 @@ pub struct BoundRowChange {
     pub matches: RowMatch,
     /// `None` deletes the matched rows.
     pub assign: Option<RowAssign>,
+    /// The bound `WHERE` condition over the target's columns, which the
+    /// writer may use to skip files whose statistics show that no row
+    /// satisfies it. `matches` still decides every row it reads.
+    pub prune: Option<DfExpr>,
 }
 
 impl std::fmt::Debug for BoundRowChange {
@@ -324,6 +328,8 @@ pub(super) struct Evaluator {
     /// The columns the expressions read, by name, in the order they read them.
     pub(super) input: SchemaRef,
     exprs: Vec<Arc<dyn PhysicalExpr>>,
+    /// The type-checked, simplified expressions `exprs` were compiled from.
+    pub(super) logical: Vec<DfExpr>,
 }
 
 /// Materialize the writer's storage column or the transaction's logical
@@ -501,7 +507,7 @@ impl LakeSpaceSession {
             )
         })?;
         let assigned = assignments(row.assignments, &target.columns)?;
-        let (matches, assign, scan) = if row.from.is_empty() {
+        let (matches, assign, scan, prune) = if row.from.is_empty() {
             let mut exprs = vec![
                 row.selection
                     .cloned()
@@ -527,6 +533,7 @@ impl LakeSpaceSession {
                 )));
             }
             let evaluator = self.evaluator(bound, &read)?;
+            let prune = evaluator.logical.first().cloned();
             let condition_type = evaluator.exprs[0]
                 .data_type(&evaluator.input)
                 .map_err(engine_error)?;
@@ -580,10 +587,12 @@ impl LakeSpaceSession {
                     RecordBatch::try_new(schema, columns).map_err(|e| engine_error(e.into()))
                 }) as RowAssign
             });
-            (matches, assign, scan)
+            (matches, assign, scan, prune)
         } else {
-            self.joined_change(stmt, params, &row, &target.columns, &assigned)
-                .await?
+            let (matches, assign, scan) = self
+                .joined_change(stmt, params, &row, &target.columns, &assigned)
+                .await?;
+            (matches, assign, scan, None)
         };
         self.authorize_row_change(&reference, privilege, row.kind)
             .await?;
@@ -606,6 +615,7 @@ impl LakeSpaceSession {
                     base: target.base,
                     matches,
                     assign,
+                    prune,
                 },
             )
             .await?;
@@ -698,17 +708,25 @@ impl LakeSpaceSession {
                 .with_current_time()
                 .build(),
         );
-        let compiled = exprs
+        let logical = exprs
             .into_iter()
             .map(|e| {
                 let e = simplifier.coerce(e, read).map_err(engine_error)?;
-                let e = simplifier.simplify(e).map_err(engine_error)?;
-                state.create_physical_expr(e, read).map_err(engine_error)
+                simplifier.simplify(e).map_err(engine_error)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let compiled = logical
+            .iter()
+            .map(|e| {
+                state
+                    .create_physical_expr(e.clone(), read)
+                    .map_err(engine_error)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Evaluator {
             input: Arc::new(read.as_arrow().clone()),
             exprs: compiled,
+            logical,
         })
     }
 }

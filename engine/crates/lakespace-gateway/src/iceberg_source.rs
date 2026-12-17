@@ -4761,7 +4761,11 @@ impl TableWrite for IcebergDdl {
             &writer.coordinator,
             &name,
             base,
-            PinnedRowChange { pred, update },
+            PinnedRowChange {
+                pred,
+                update,
+                prune: change.prune,
+            },
             observer,
         )
         .await;

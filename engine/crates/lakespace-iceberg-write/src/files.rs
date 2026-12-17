@@ -531,10 +531,9 @@ pub fn scoped_data_file(f: &DataFile) -> Option<String> {
     }
 }
 
-/// Rows of one live data file, after its current deletes, with their file
-/// position (`_pos`) and effective lineage (v3).
-pub async fn read_live_rows(table: &Table, data_file: &str) -> Result<Vec<RecordBatch>> {
-    let metadata = table.metadata();
+/// The columns a row-level change reads: every table column, the file
+/// position (`_pos`) and, on v3, the effective lineage.
+fn live_row_columns(metadata: &TableMetadata) -> Vec<String> {
     let mut columns: Vec<String> = metadata
         .current_schema()
         .as_struct()
@@ -547,27 +546,62 @@ pub async fn read_live_rows(table: &Table, data_file: &str) -> Result<Vec<Record
         columns.push(RESERVED_COL_NAME_ROW_ID.into());
         columns.push(RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER.into());
     }
+    columns
+}
+
+/// The scan task of every live data file of `table`'s current snapshot, by
+/// path, reading the columns of [`read_live_rows`]. One planning pass serves
+/// a whole row-level change instead of one per file.
+pub async fn live_row_tasks(table: &Table) -> Result<HashMap<String, FileScanTask>> {
+    let mut tasks = HashMap::new();
+    let planned: Vec<FileScanTask> = table
+        .scan()
+        .select(live_row_columns(table.metadata()))
+        .build()?
+        .plan_files()
+        .await?
+        .try_collect()
+        .await?;
+    for task in planned {
+        let path = task.data_file_path().to_string();
+        if tasks.insert(path.clone(), task).is_some() {
+            return Err(err(format!("{path}: planned twice")));
+        }
+    }
+    Ok(tasks)
+}
+
+/// The rows of one planned file (see [`live_row_tasks`]), batch by batch, so
+/// a caller holds one batch rather than the file.
+pub fn stream_task_rows(
+    table: &Table,
+    task: FileScanTask,
+) -> Result<futures::stream::BoxStream<'static, Result<RecordBatch>>> {
+    let reader = ArrowReaderBuilder::new(table.file_io().clone(), Runtime::try_current()?).build();
+    Ok(reader
+        .read(Box::pin(stream::iter(std::iter::once(Ok(task)))))?
+        .stream())
+}
+
+/// Rows of one live data file, after its current deletes, with their file
+/// position (`_pos`) and effective lineage (v3).
+pub async fn read_live_rows(table: &Table, data_file: &str) -> Result<Vec<RecordBatch>> {
     let tasks: Vec<FileScanTask> = table
         .scan()
-        .select(columns)
+        .select(live_row_columns(table.metadata()))
         .build()?
         .plan_files()
         .await?
         .try_filter(|t| futures::future::ready(t.data_file_path() == data_file))
         .try_collect()
         .await?;
-    if tasks.len() != 1 {
-        return Err(err(format!(
+    let [task] = <[FileScanTask; 1]>::try_from(tasks).map_err(|tasks| {
+        err(format!(
             "{data_file}: expected one scan task, got {}",
             tasks.len()
-        )));
-    }
-    let reader = ArrowReaderBuilder::new(table.file_io().clone(), Runtime::try_current()?).build();
-    reader
-        .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))?
-        .stream()
-        .try_collect()
-        .await
+        ))
+    })?;
+    stream_task_rows(table, task)?.try_collect().await
 }
 
 /// File positions of the live rows of one live data file, after every delete

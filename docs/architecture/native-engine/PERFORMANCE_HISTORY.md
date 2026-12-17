@@ -79,6 +79,30 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Adaptive integration checks (2026-12-18)
+
+SF1 within-host candidate/base ratios before integration. These runs
+cover different revisions and cannot be multiplied to infer a combined gain.
+
+| Change | Commit | CI run | Geometric mean | Largest slowdown |
+|---|---|---|---:|---|
+| #832 evolved projections | da816e841 | 50085540548 | 1.0297 | Q14 1.950 |
+| #833 gateway | 13f9e2b38 | 50090088861 | 0.9585 | Q17 1.205 |
+| #835 mutation | 8db8bb380 | 50094668457 | 0.9767 | Q5 1.116 |
+| #837 counters | bb9951591 | 50085759948 | 0.9612 | Q17 1.085 |
+| #840 statistics | 8baa7f3f7 | 50090500292 | 0.9983 | Q18 1.172 |
+
+The second 44-case write run (50094668457) repeated the reduction from
+four files to one for all eight point and clustered comparisons. Update
+times were 103–276 ms with pruning and 184–371 ms without it. Each
+paired update was faster with pruning. Read and compaction costs still
+depend on format and density.
+
+The first multi-node job in 50066464246 failed when host port 443 was
+occupied. Run 50090088861 passed with a dynamically assigned loopback
+port. The paired report control (50086568777) measured 0.9663, 0.9909
+and 1.0135 on unchanged engine code.
+
 ### Round 15b: the fast scan reads evolved tables' untouched columns (2026-12-16, open)
 
 - **What** (adaptive-engine review R16, first part): a delete-free range was
@@ -97,6 +121,39 @@ branches cut before #792 merged don't have it.
   at 1.120. The earlier run 49849884974 measured 0.9907 overall and
   1.298 for Q19. These tables never change schema. No speedup on evolved
   data can be inferred from either run.
+
+### Round 15: mutations read only candidate files and stream them (2026-12-16)
+
+- **Why:** adaptive-engine review M01 and M02. UPDATE, DELETE and MERGE
+  read every live data file of the table, planned the whole table's scan
+  again for each file, and collected each file's rows, kept and matched,
+  before writing.
+- **What:** the writer receives the statement's bound condition (one-table
+  UPDATE and DELETE) or each MERGE key's source range, converts it with the
+  scan's filter conversion, and skips a live file only when its manifest
+  bounds or null counts prove no row matches (`prune.rs`; inclusive bounds,
+  anything unknown keeps the file). One scan planning pass serves the
+  statement. A copy-on-write rewrite streams each file through the predicate
+  into its writer; rows before the first match are held up to 64 MiB, then
+  read again and checked by position. Merge-on-read keeps no unchanged rows.
+  New counters `mutation_files_read` and `mutation_files_pruned`. M05
+  (choosing the mode from the matched fraction) is deferred; the reasons are
+  in the review.
+- **Read regression check:** SF1 [49849987719](https://github.com/dwickyfp/lakespace/actions/runs/49849987719)
+  measured a candidate/base latency geomean of 1.081. Q14 medians were
+  58.7 versus 18.5 ms and Q13 was 67.8 versus 43.5 ms. Repeat before
+  drawing conclusions. The repeat at 672e8820a (run 50066170354)
+  measured 0.9528. These reads do not measure mutation speed.
+- **Write evidence:** run 50079748925 at 99a36e22b recorded 44 cases
+  on 200,000 rows in four files. Pruning reduced reads from four files to
+  one in all eight point and clustered comparisons across v2/v3 and both
+  modes. Updates took 83–225 ms with bounds and 129–284 ms without them.
+  For 200 scattered rows, v2 MoR wrote 10,638 bytes against 598,637 for
+  CoW. Update, next read and full compaction took 161/25/468 ms against
+  469/21/439 ms. At 50% the same comparison was 497/226/921 ms against
+  486/19/406 ms. For v3 at 50% it was 383/44/719 ms against 696/19/670 ms.
+  The read after compaction preserved row counts and sums. These single
+  observations on small files do not establish a default policy.
 
 ### Adaptive baseline at 09a61eeae (2026-12-17)
 

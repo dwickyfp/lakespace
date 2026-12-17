@@ -119,10 +119,14 @@ pub enum Counter {
     DecodedCompactMicros,
     /// Logical value bytes produced by widening numeric arrays, including filter keys.
     DecodedWidenBytes,
+    /// Live data files an UPDATE, DELETE or MERGE read, and those it skipped
+    /// because their statistics show that no row matches.
+    MutationFilesRead,
+    MutationFilesPruned,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 45] = [
+    pub const ALL: [Counter; 47] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -168,6 +172,8 @@ impl Counter {
         Counter::DecodedReadMicros,
         Counter::DecodedCompactMicros,
         Counter::DecodedWidenBytes,
+        Counter::MutationFilesRead,
+        Counter::MutationFilesPruned,
     ];
 
     /// The label the gateway exposes it under.
@@ -218,6 +224,8 @@ impl Counter {
             Counter::DecodedReadMicros => "decoded_read_micros",
             Counter::DecodedCompactMicros => "decoded_compact_micros",
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
+            Counter::MutationFilesRead => "mutation_files_read",
+            Counter::MutationFilesPruned => "mutation_files_pruned",
         }
     }
 }
