@@ -76,7 +76,38 @@ branches cut before #792 merged don't have it.
   added, renamed, promoted or made optional, read by the scan, still goes to
   the field-id reader. Position deletes on the fast path stay open.
 - **Measured:** TPC-H tables never evolve, so the benchmark does not show
-  it; unit tests cover add, rename, drop-and-reuse, promotion and nullability.
+  it. On a4c8f77e9, [50065895146](https://github.com/dwickyfp/lakespace/actions/runs/50065895146)
+  passed the Java fixture for a stable projection across three specs, a
+  renamed predicate with a default and a later snapshot with deletes.
+  The SF1 candidate/base geomean was 0.9562, with Q13 at 1.512 and Q19
+  at 1.120. The earlier run 49849884974 measured 0.9907 overall and
+  1.298 for Q19. These tables never change schema. No speedup on evolved
+  data can be inferred from either run.
+
+### Adaptive baseline at 09a61eeae (2026-12-17)
+
+The SF1 and SF5 runs below used different runners. Each total sums the
+22 warm medians. All queries matched the oracle under the harness tolerances.
+
+| Run | Scale | Warm passes | Cache off | Cache on | StarRocks Iceberg | StarRocks native | DuckDB Iceberg |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [49854759611](https://github.com/dwickyfp/lakespace/actions/runs/49854759611) | SF1 | 5 | 7.69 s | 2.25 s | 12.95 s | 2.79 s | 16.77 s |
+| [49998875982](https://github.com/dwickyfp/lakespace/actions/runs/49998875982) | SF5 | 3 | 45.09 s | 27.64 s | 50.90 s | 5.96 s | 71.39 s |
+
+SF5 SSB matched 13/13, with 27.52 s off and 15.70 s on. SF5 TPC-H Q6
+took 1004.4 ms off and 1062.7 ms on. The first two warm cache passes
+each hit 468 chunks and missed 660, decoding all 29,999,795 rows. The last
+hit 733 and missed 395, decoding 19,923,635 rows. All three filtered out
+29,429,796 rows before widening payloads. Measure direct scans on misses
+separately from changing cache eviction.
+
+The Benchmarks workflow runs three independent paired trials when the
+workflow itself changes in a PR or a dispatch supplies a full baseline
+commit in `base_sha`. Each trial builds both gateways on one runner and
+uses the existing alternating cache-on comparison. Read `commits.json`
+and `ab.json` in each trial artifact. Ratios are candidate time divided
+by baseline time. Preserve all three reports, including outliers. SSB runs
+once. Ordinary nightly runs retain their existing names and cost.
 
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 

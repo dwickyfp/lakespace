@@ -16,6 +16,10 @@ on:
     - cron: "17 1 * * *"
   workflow_dispatch:
     inputs:
+      base_sha:
+        description: Optional full commit SHA for three independent paired runs
+        required: false
+        type: string
       scale:
         description: TPC-H scale factor
         default: "5"
@@ -36,12 +40,17 @@ permissions:
 jobs:
   tpch-larger:
     name: TPC-H at a larger scale factor (gateway, DuckDB and StarRocks baselines)
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: ${{ fromJSON((github.event_name == 'pull_request' || inputs.base_sha) && '[1,2,3]' || '[1]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     defaults:
       run:
         working-directory: engine
     env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       # The same pinned StarRocks 4.2.0 all-in-one image as CI's engine-tpch job.
@@ -65,6 +74,17 @@ jobs:
         with:
           workspaces: engine -> target
           key: tpch-release
+
+      - name: Build the baseline gateway for paired trials
+        if: env.BASE_SHA != ''
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA"; exit 1; }
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git checkout --detach "$BASE_SHA"
+          trap 'git checkout --detach "$GITHUB_SHA"' EXIT
+          cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway
+          cp target/release/lakespace-gateway "$RUNNER_TEMP/lakespace-gateway-base"
+          echo "LAKESPACE_GATEWAY_BASE_BIN=$RUNNER_TEMP/lakespace-gateway-base" >> "$GITHUB_ENV"
 
       - name: Start the catalog stack
         working-directory: engine/catalog-stack
@@ -92,8 +112,18 @@ jobs:
           --duckdb-iceberg --starrocks-image "$STARROCKS_IMAGE"
           --out "$RUNNER_TEMP/tpch"
 
+      - name: Check and identify the paired result
+        if: env.BASE_SHA != ''
+        env:
+          TRIAL: ${{ matrix.trial }}
+        run: |
+          cd "$RUNNER_TEMP/tpch"
+          jq -e '(.queries | length) == 22 and (.geomean_ratio > 0) and (.error == null)' ab.json
+          jq -n --arg base "$BASE_SHA" --arg candidate "$GITHUB_SHA" --arg trial "$TRIAL" \
+            '{base: $base, candidate: $candidate, trial: $trial}' > commits.json
+
       - name: SSB through Flight SQL, cold and warm; DuckDB on Parquet as reference
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.trial == 1 }}
         working-directory: backend
         env:
           LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
@@ -105,7 +135,7 @@ jobs:
           --out "$RUNNER_TEMP/ssb"
 
       - name: Keep the SSB report
-        if: always()
+        if: always() && matrix.trial == 1
         uses: actions/upload-artifact@v4
         with:
           name: ssb-sf${{ env.SCALE }}-gateway
@@ -119,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tpch-sf${{ env.SCALE }}-gateway
+          name: tpch-sf${{ env.SCALE }}-gateway${{ env.BASE_SHA != '' && format('-trial-{0}', matrix.trial) || '' }}
           path: |
             ${{ runner.temp }}/tpch/*.json
             ${{ runner.temp }}/tpch/*.jsonl

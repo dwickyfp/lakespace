@@ -2,7 +2,7 @@
 
 This file reviews the external "Adaptive Engine & Iceberg Performance
 Implementation Specification" (audit baseline `ea4dc50a0`, 2026-12-15/16)
-against main at `bdafa349b` (DataFusion and Ballista `=56.0.0`). It records
+against main at `09a61eeae` (DataFusion and Ballista `=56.0.0`). It records
 the status of each item with source evidence, corrects the claims that no
 longer hold, and sets the order of delivery. Measurements live in
 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md); this file only links them.
@@ -25,12 +25,12 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| B01 harness | partial: SSB added (`ssb_gateway.py`, Benchmarks workflow); TPC-DS open | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). No TPC-DS, SSB or ClickBench; single runner, no repeated paired runs. | Add SSB (star joins, small dimension filters) to the same harness, then TPC-DS queries the engine supports. Keep native and Iceberg tables apart in reports. |
+| B01 harness | partial: SSB added (`ssb_gateway.py`, Benchmarks workflow); TPC-DS open | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). TPC-DS and ClickBench remain open. Paired SF5 trials run on demand. | Add supported TPC-DS queries to the harness. Keep native and Iceberg tables apart in reports. |
 | B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Keep adding a counter with each mechanism (R01 adds `decoded_cache_bypassed`, `decoded_admission_changes`). |
 | R01 cache admission | rejected (Round 11) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
 | R03 streaming decoded scan | measured, not merged (Round 13) | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
 | R04 narrow decimals | open; strings rejected (Round 12) | `compact` narrows integers and decimals of at most 18 digits; `widen` rebuilds `Decimal128` per batch. | Measure widening's share first (a counter of widened bytes); only then try kernels on narrow types. |
-| R05 late materialization | implemented for cached chunks (round 15a) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; static predicates still run above the scan. `ParquetSource` uses row filters only for equality predicates (`selective`). | After R01: evaluate the static predicate on its own columns first inside the decoded path, materializing payload columns only for surviving rows, under the same trial rule as dynamic filters. |
+| R05 late materialization | implemented for cached chunks (round 15a) | Since #817 the decoded path drops rows by dynamic join filters inside the scan (`RowFilter` with `FilterTrial`) and skips row groups by static and dynamic statistics; the scan also evaluates static predicates before widening, after missing columns have been decoded. `ParquetSource` uses row filters only for equality predicates (`selective`). | Measure deferring payload decoding on misses, keeping residual filters. |
 | R06 single-flight decode | open | No in-flight coalescing; concurrent identical misses decode twice. | After R03, only if concurrent-scan measurements show duplicate decodes. |
 | R07 memory accounting | open | The decoded cache's weight is `get_array_memory_size` of the cached array; slices held by operators are not charged. | Report RSS beside the pool peak (already in the harness); act only on a measured gap. |
 | R08 decode profiling | done (Round 14 profile) | Historical note in `decoded.rs` (44 ms vs 7 ms over six million rows). | Profile with the existing perf diagnostic branch on SF5 Q6 cache-off. |
@@ -39,7 +39,7 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| R02 NDV to DataFusion | open | Write side computes Theta NDV into Puffin (`lakespace-iceberg-write/src/stats.rs::refresh_statistics`); read side `lakespace-iceberg/src/stats.rs::scan_statistics` sets `distinct_count` unknown and `total_byte_size` Absent. The TPC-H harness never computes statistics, so wiring alone would not change the benchmark. | Read the snapshot's statistics file (already cached as metadata) into `distinct_count` as `Inexact`; estimate `total_byte_size` from manifest column sizes. Measure join plans on a table with statistics. |
+| R02 NDV to DataFusion | partial (#830) | The planner reads Theta NDV properties by field ID from the snapshot or a recent ancestor. Estimates are inexact and capped at the scan row count. The harness requests REFRESH STATISTICS after load. | Check correlated predicates separately. Keep compressed sizes out of DataFusion’s broadcast threshold. |
 | R09 correlated estimates | open | Q12's lineitem filter has column-to-column comparisons (`l_commitdate < l_receiptdate`), which DataFusion's interval analysis cannot estimate (default 20%); NDV does not help them. | Later; a sampled selectivity from the decoded cache is the cheapest source. |
 | R10 join selection | partial | `semi_joins.rs` (#818) moves semi/anti joins below inner joins; global threshold raise rejected (Round 10). | Use better estimates from R02/R09; no global threshold change. |
 | R11 runtime filters | partial (corrected) | `join_filters.rs` (#817) keeps dynamic filters only where the probe reaches a grouped aggregate; `FilterTrial` stops evaluating a filter that drops too few rows. | Done for local execution; revisit with R26. |
@@ -91,10 +91,9 @@ read path items above come first.
    probing. Snappy (Round 14) and streaming (Round 13) did not pay.
 3. Next: Parquet value decoding (dictionary and RLE decoding of the
    integer and decimal columns), measured per column type.
-4. R02 statistics wiring, with a statistics step for the benchmark tables
-   recorded as such in the report.
-5. R05 predicate-first decoding in the decoded path.
-6. B01: SSB in the harness, then TPC-DS queries.
+4. Verify R02 estimates after #830.
+5. R05 predicate-first decoding on misses after #831.
+6. B01: TPC-DS after SSB (#834).
 7. M01 mutation candidate pruning.
 
 Each step is one pull request with its PERFORMANCE_HISTORY entry; a step

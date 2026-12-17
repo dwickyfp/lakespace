@@ -22,7 +22,7 @@ pub const SCAN_DESCRIPTOR_VERSION: u32 = 2;
 pub const ENGINE_BUILD: &str = concat!(
     "lakespace-iceberg/",
     env!("CARGO_PKG_VERSION"),
-    " datafusion/56.0.0 ballista/56.0.0 iceberg-rust/3cef7b69"
+    " datafusion/56.0.0 ballista/56.0.0 iceberg-rust/1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
 );
 
 /// Envelope around every LakeSpace extension payload.
@@ -331,6 +331,39 @@ mod tests {
             err.contains("unsupported scan descriptor version 99"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn build_identity_matches_locked_dependencies() {
+        let lock = include_str!("../../../Cargo.lock");
+        for name in ["datafusion", "ballista", "iceberg"] {
+            let package = lock
+                .split("[[package]]")
+                .find(|entry| {
+                    entry
+                        .trim_start()
+                        .starts_with(&format!("name = \"{name}\""))
+                })
+                .expect("engine dependency in Cargo.lock");
+            let identity = if name == "iceberg" {
+                let source = package
+                    .lines()
+                    .find(|l| l.starts_with("source = "))
+                    .unwrap();
+                let (_, revision) = source.trim_end_matches('"').rsplit_once('#').unwrap();
+                format!("iceberg-rust/{revision}")
+            } else {
+                let version = package
+                    .lines()
+                    .find_map(|l| l.strip_prefix("version = "))
+                    .unwrap();
+                format!("{name}/{}", version.trim_matches('"'))
+            };
+            assert!(
+                ENGINE_BUILD.split_whitespace().any(|part| part == identity),
+                "{identity}"
+            );
+        }
     }
 
     #[test]
