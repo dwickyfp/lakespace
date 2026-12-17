@@ -92,6 +92,8 @@ struct Store {
     current: Mutex<MergeBase>,
     /// (inserted rows, staged changes) of each transaction COMMIT.
     commits: Mutex<Vec<(usize, usize)>>,
+    /// The file-skipping condition of each change, as text.
+    prunes: Mutex<Vec<Option<String>>>,
 }
 
 fn t_schema() -> SchemaRef {
@@ -175,6 +177,10 @@ impl TableWrite for Store {
     async fn change_rows(&self, table: &TableReference, change: BoundRowChange) -> Result<u64> {
         assert_eq!(table.table(), "t");
         self.changes.lock().unwrap().push(change.base.clone());
+        self.prunes
+            .lock()
+            .unwrap()
+            .push(change.prune.as_ref().map(|e| e.to_string()));
         let mut stored = self.rows.lock().unwrap();
         let written = as_written(&stored);
         let mask = change.matches.as_ref()(&written)?;
@@ -282,6 +288,7 @@ impl Store {
             changes: Mutex::default(),
             current: Mutex::new(base()),
             commits: Mutex::default(),
+            prunes: Mutex::default(),
         })
     }
 
@@ -889,6 +896,32 @@ fn update_from_and_delete_using_change_the_rows_the_join_matches() {
     assert_eq!(outcomes[2], (vec!["2".into()], Some("rows_deleted".into())));
     assert_eq!(store.rows(), ["1|ana|10"]);
     assert_eq!(store.changed(), 3);
+    // A join's condition is not a filter over the target alone.
+    assert!(store.prunes.lock().unwrap().iter().all(Option::is_none));
+}
+
+/// A one-table change hands the writer its bound condition, which the
+/// writer uses to skip files whose statistics rule every row out.
+#[test]
+fn a_one_table_change_hands_the_writer_its_condition() {
+    let store = Store::new();
+    run(
+        &store,
+        "deleter",
+        &["DELETE FROM t WHERE id >= 2 AND qty > 5"],
+    )
+    .unwrap();
+    run(&store, "updater", &["UPDATE t SET qty = 0 WHERE id = 1"]).unwrap();
+    let prunes = store.prunes.lock().unwrap().clone();
+    let [Some(delete), Some(update)] = prunes.as_slice() else {
+        panic!("expected two conditions, got {prunes:?}");
+    };
+    assert!(
+        delete.contains("id >= ") && delete.contains("qty > "),
+        "{delete}"
+    );
+    assert!(update.contains("id = "), "{update}");
+    assert_eq!(store.rows(), ["1|ana|0", "2|bo|NULL"]);
 }
 
 /// An `UPDATE` target row that matches two source rows has no single new

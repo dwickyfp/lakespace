@@ -4259,9 +4259,13 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             "the original write target is unavailable for reconciliation",
         );
     }
+    // Only a conflict known to have left the table unchanged says to run
+    // the statement again: the coordinator's markers, or a catalog that
+    // refused the commit. Any other error that mentions a conflict (a
+    // storage 409 during cleanup, say) may follow a commit that landed.
     if text.contains(lakespace_iceberg_write::producer::CONFLICT)
         || text.contains(lakespace_iceberg_write::scheduler::RETRYABLE)
-        || text.contains("conflict")
+        || e.kind() == ErrorKind::CatalogCommitConflicts
     {
         return LakeSpaceError::new(
             ErrorCode::CatalogConflict,
@@ -4757,7 +4761,11 @@ impl TableWrite for IcebergDdl {
             &writer.coordinator,
             &name,
             base,
-            PinnedRowChange { pred, update },
+            PinnedRowChange {
+                pred,
+                update,
+                prune: change.prune,
+            },
             observer,
         )
         .await;

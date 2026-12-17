@@ -214,6 +214,8 @@ services:
   # docs/roadmap/BACKEND_RUST.md). It forwards every public route in
   # engine/crates/lakespace-server/routes.json to its role, answers 404 for
   # internal and management paths, and strips X-LakeSpace-Internal-Token.
+  # Keep it unpublished: it keeps X-Forwarded-For/-Proto only from a peer on
+  # a private address (the edge on `front`) and replaces them for any other.
   # Rollback: point the edge's lakespace_server upstream back at the roles.
   lakespace-server:
     <<: *unprivileged

@@ -22,22 +22,29 @@
 //! as null and inherit the snapshot's row-id range.
 //!
 //! Rewrites run in the coordinator process (one file at a time); the
-//! distributed path is the append exec. Design references: upstream
+//! distributed path is the append exec. A change reads only the files whose
+//! manifest statistics allow a row to match its condition (`prune`), and
+//! streams each file's rows through the predicate, so it holds about one
+//! batch of a file rather than the file. Design references: upstream
 //! iceberg-rust PRs #3300 (overwrite), #2203/#2580/#2367 (DVs), #3401 (lineage).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use datafusion::arrow::array::{Array, AsArray, BooleanArray, new_null_array};
 use datafusion::arrow::compute::{filter_record_batch, not};
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::logical_expr::Expr;
 use futures::{Stream, StreamExt, stream};
 use iceberg::metadata_columns::{
     RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_COL_NAME_POS,
 };
+use iceberg::scan::FileScanTask;
 use iceberg::spec::{FormatVersion, Operation, PartitionKey};
 use iceberg::{Error, ErrorKind, Result};
+use lakespace_iceberg::io_stats::{Counter, add};
 use roaring::RoaringTreemap;
 
 use crate::changes::ChangeSet;
@@ -76,6 +83,10 @@ pub(crate) struct Dml {
     pub after: Option<AfterRewrite>,
     pub write_base: Option<crate::producer::WriteBase>,
     pub observer: Option<Arc<dyn crate::merge::BeforeMergeCommit>>,
+    /// The condition as a filter over the table's columns, implied by
+    /// `pred`: files whose statistics show that no row satisfies it are not
+    /// read. `None` reads every live file.
+    pub prune: Option<Expr>,
 }
 
 impl Dml {
@@ -88,6 +99,7 @@ impl Dml {
             after: None,
             write_base: None,
             observer: None,
+            prune: None,
         }
     }
 }
@@ -139,38 +151,271 @@ fn file_scoped_deletes(live: &[LiveEntry], data_file: &str) -> Vec<String> {
         .collect()
 }
 
-struct Split {
-    matched: Vec<RecordBatch>,
-    kept: Vec<RecordBatch>,
-    positions: RoaringTreemap,
+/// What a row-level change does to the rows its predicate selects.
+struct Changes<'a> {
+    pred: &'a RowPredicate,
+    update: Option<&'a RowUpdate>,
+    rewrite: Option<&'a RowRewrite>,
 }
 
-async fn split(txn: &Txn, entry: &LiveEntry, pred: &RowPredicate) -> Result<Split> {
-    let mut s = Split {
-        matched: vec![],
-        kept: vec![],
-        positions: RoaringTreemap::new(),
-    };
-    for b in files::read_live_rows(&txn.base, entry.file.file_path()).await? {
-        let mask = pred(&b)?;
-        if mask.null_count() > 0 {
-            return Err(err(
-                "predicate returned nulls; treat unknown as false explicitly",
-            ));
-        }
-        let matched = filter_record_batch(&b, &mask).map_err(err)?;
-        if matched.num_rows() > 0 {
-            let pos = matched
-                .column_by_name(RESERVED_COL_NAME_POS)
-                .ok_or_else(|| err("reader returned no _pos"))?
-                .as_primitive::<Int64Type>();
-            s.positions.extend(pos.values().iter().map(|p| *p as u64));
-            s.matched.push(matched);
-        }
-        s.kept
-            .push(filter_record_batch(&b, &not(&mask).map_err(err)?).map_err(err)?);
+/// The rows of `batch` the predicate selects.
+fn selected(pred: &RowPredicate, batch: &RecordBatch) -> Result<BooleanArray> {
+    let mask = pred(batch)?;
+    if mask.null_count() > 0 {
+        return Err(err(
+            "predicate returned nulls; treat unknown as false explicitly",
+        ));
     }
-    Ok(s)
+    Ok(mask)
+}
+
+/// The file positions (`_pos`) of `rows`.
+fn positions(rows: &RecordBatch) -> Result<&[i64]> {
+    let pos = rows
+        .column_by_name(RESERVED_COL_NAME_POS)
+        .ok_or_else(|| err("reader returned no _pos"))?;
+    Ok(&pos.as_primitive::<Int64Type>().values()[..])
+}
+
+/// Rows of a file a copy-on-write rewrite holds while it looks for the
+/// file's first match. Past this the rows are dropped, and read again once a
+/// match shows the file is rewritten, so memory stays bounded by about this
+/// much and one batch.
+static HOLD_BYTES: AtomicUsize = AtomicUsize::new(64 * 1024 * 1024);
+
+/// Sets how many bytes of unmatched rows a copy-on-write rewrite holds
+/// before it reads them again (64 MiB); returns the previous value. Tests
+/// lower it to take the second read.
+#[doc(hidden)]
+pub fn set_rewrite_hold_bytes(bytes: usize) -> usize {
+    HOLD_BYTES.swap(bytes, AtomicOrdering::Relaxed)
+}
+
+/// The new data files of a statement, opened at their first row.
+struct Output {
+    name: String,
+    lineage: bool,
+    writer: Option<files::TableWriter>,
+}
+
+impl Output {
+    fn new(name: String, lineage: bool) -> Self {
+        Self {
+            name,
+            lineage,
+            writer: None,
+        }
+    }
+
+    async fn write(&mut self, c: &Coordinator, txn: &Txn, rows: &RecordBatch) -> Result<()> {
+        if rows.num_rows() == 0 {
+            return Ok(());
+        }
+        if self.writer.is_none() {
+            self.writer = Some(c.local_writer(txn, &self.name, self.lineage).await?);
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.write(rows).await?;
+        }
+        Ok(())
+    }
+
+    async fn close(self) -> Result<Vec<SpecFile>> {
+        let Some(writer) = self.writer else {
+            return Ok(vec![]);
+        };
+        let spec_id = writer.spec_id();
+        Ok(writer
+            .close()
+            .await?
+            .into_iter()
+            .map(|file| SpecFile { file, spec_id })
+            .collect())
+    }
+}
+
+/// Writes the rows of `batch` that `mask` keeps and the new versions of
+/// those it selects, and records their change events.
+async fn rewrite_batch(
+    c: &Coordinator,
+    txn: &Txn,
+    events: &mut Option<ChangeSet>,
+    out: &mut Output,
+    changes: &Changes<'_>,
+    batch: &RecordBatch,
+    mask: &BooleanArray,
+) -> Result<()> {
+    let kept = filter_record_batch(batch, &not(mask).map_err(err)?).map_err(err)?;
+    out.write(c, txn, &kept).await?;
+    if mask.true_count() > 0 {
+        let matched = filter_record_batch(batch, mask).map_err(err)?;
+        let versions = rewrite_matched(
+            events,
+            std::slice::from_ref(&matched),
+            changes.update,
+            changes.rewrite,
+        )?;
+        for version in &versions {
+            out.write(c, txn, version).await?;
+        }
+    }
+    if let Some(events) = events {
+        events.flush_if_full(c, txn).await?;
+    }
+    Ok(())
+}
+
+/// Copy-on-write of one live file: its rows stream through the predicate
+/// into new files of the rows it keeps, in file order, each batch followed
+/// by the new versions of the rows it matched. Returns `None` when no row
+/// matched (the file stays), else the new files (none when every row was
+/// deleted). The predicate sees each row once.
+async fn rewrite_file(
+    c: &Coordinator,
+    txn: &Txn,
+    events: &mut Option<ChangeSet>,
+    task: FileScanTask,
+    name: String,
+    lineage: bool,
+    changes: &Changes<'_>,
+) -> Result<Option<Vec<SpecFile>>> {
+    let mut rows = files::stream_task_rows(&txn.base, task.clone())?;
+    // The rows before the first match: held, or once they outgrow
+    // HOLD_BYTES, only counted (with the last one's position).
+    let mut held: Vec<RecordBatch> = Vec::new();
+    let mut held_bytes = 0usize;
+    let mut dropped: Option<(u64, Option<i64>)> = None;
+    let (first, first_mask) = loop {
+        let Some(batch) = rows.next().await else {
+            return Ok(None);
+        };
+        let batch = batch?;
+        let mask = selected(changes.pred, &batch)?;
+        if mask.true_count() > 0 {
+            break (batch, mask);
+        }
+        let last = positions(&batch)?.last().copied();
+        if let Some((count, at)) = &mut dropped {
+            *count += batch.num_rows() as u64;
+            *at = last.or(*at);
+            continue;
+        }
+        held_bytes += batch.get_array_memory_size();
+        held.push(batch);
+        if held_bytes > HOLD_BYTES.load(AtomicOrdering::Relaxed) {
+            let count = held.iter().map(|b| b.num_rows() as u64).sum();
+            let mut at = None;
+            for b in &held {
+                at = positions(b)?.last().copied().or(at);
+            }
+            dropped = Some((count, at));
+            held = Vec::new();
+        }
+    };
+    let mut out = Output::new(name, lineage);
+    if let Some((count, at)) = dropped {
+        // None of these rows matched: copy them unchanged from a second read
+        // of the same file and deletes, checked by position.
+        let mut again = files::stream_task_rows(&txn.base, task)?;
+        let (mut left, mut seen) = (count, None);
+        while left > 0 {
+            let batch = again
+                .next()
+                .await
+                .ok_or_else(|| err("a file returned fewer rows when read again"))??;
+            let take = (batch.num_rows() as u64).min(left) as usize;
+            let part = batch.slice(0, take);
+            seen = positions(&part)?.last().copied().or(seen);
+            out.write(c, txn, &part).await?;
+            left -= take as u64;
+        }
+        if seen != at {
+            return Err(err("a file returned other rows when read again"));
+        }
+    }
+    for batch in held {
+        out.write(c, txn, &batch).await?;
+    }
+    rewrite_batch(c, txn, events, &mut out, changes, &first, &first_mask).await?;
+    while let Some(batch) = rows.next().await {
+        let batch = batch?;
+        let mask = selected(changes.pred, &batch)?;
+        rewrite_batch(c, txn, events, &mut out, changes, &batch, &mask).await?;
+    }
+    Ok(Some(out.close().await?))
+}
+
+/// Merge-on-read of one live file: the positions of the rows it matched,
+/// with their new versions written to `updated`. No kept row is held.
+async fn match_file(
+    c: &Coordinator,
+    txn: &Txn,
+    events: &mut Option<ChangeSet>,
+    task: FileScanTask,
+    updated: &mut Output,
+    changes: &Changes<'_>,
+) -> Result<RoaringTreemap> {
+    let mut found = RoaringTreemap::new();
+    let mut rows = files::stream_task_rows(&txn.base, task)?;
+    while let Some(batch) = rows.next().await {
+        let batch = batch?;
+        let mask = selected(changes.pred, &batch)?;
+        if mask.true_count() == 0 {
+            continue;
+        }
+        let matched = filter_record_batch(&batch, &mask).map_err(err)?;
+        found.extend(positions(&matched)?.iter().map(|p| *p as u64));
+        let versions = rewrite_matched(
+            events,
+            std::slice::from_ref(&matched),
+            changes.update,
+            changes.rewrite,
+        )?;
+        for version in &versions {
+            updated.write(c, txn, version).await?;
+        }
+        if let Some(events) = events {
+            events.flush_if_full(c, txn).await?;
+        }
+    }
+    Ok(found)
+}
+
+/// The live data files a change reads, by index into `data`, with their
+/// scan tasks: every file unless its statistics show that no row satisfies
+/// `prune` ([`crate::prune`]). One planning pass serves them all.
+async fn candidates(
+    txn: &Txn,
+    data: &[LiveEntry],
+    prune: Option<&Expr>,
+) -> Result<Vec<(usize, FileScanTask)>> {
+    let predicate = crate::prune::bind(prune, txn.base.metadata().current_schema());
+    let wanted: Vec<usize> = (0..data.len())
+        .filter(|&i| {
+            predicate
+                .as_ref()
+                .is_none_or(|p| crate::prune::might_match(p, &data[i].file))
+        })
+        .collect();
+    add(Counter::MutationFilesRead, wanted.len() as u64);
+    add(
+        Counter::MutationFilesPruned,
+        (data.len() - wanted.len()) as u64,
+    );
+    if wanted.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut tasks = files::live_row_tasks(&txn.base).await?;
+    wanted
+        .into_iter()
+        .map(|i| {
+            let path = data[i].file.file_path();
+            tasks
+                .remove(path)
+                .map(|task| (i, task))
+                .ok_or_else(|| err(format!("{path}: expected one scan task, got 0")))
+        })
+        .collect()
 }
 
 async fn begin(
@@ -488,23 +733,31 @@ async fn rewrite_cow(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRep
         update,
         rewrite,
         after,
+        prune,
         ..
     } = dml;
-    for (i, entry) in data.iter().enumerate() {
-        let s = split(&txn, entry, &pred).await;
-        let s = or_abort(c, &mut txn, s).await?;
-        if s.positions.is_empty() {
+    let changes = Changes {
+        pred: &pred,
+        update: update.as_ref(),
+        rewrite: rewrite.as_ref(),
+    };
+    let tasks = candidates(&txn, &data, prune.as_ref()).await;
+    for (i, task) in or_abort(c, &mut txn, tasks).await? {
+        let written = rewrite_file(
+            c,
+            &txn,
+            &mut events,
+            task,
+            format!("cow{i}"),
+            lineage,
+            &changes,
+        )
+        .await;
+        let Some(written) = or_abort(c, &mut txn, written).await? else {
             continue;
-        }
-        let mut out = s.kept;
-        let versions = rewrite_matched(&mut events, &s.matched, update.as_ref(), rewrite.as_ref());
-        out.extend(or_abort(c, &mut txn, versions).await?);
-        if out.iter().any(|b| b.num_rows() > 0) {
-            change.added_data.extend(
-                c.write_local(&txn, &format!("cow{i}"), lineage, out)
-                    .await?,
-            );
-        }
+        };
+        change.added_data.extend(written);
+        let entry = &data[i];
         let path = entry.file.file_path().to_string();
         change
             .removed_deletes
@@ -568,6 +821,10 @@ pub struct PinnedRowChange {
     pub pred: RowPredicate,
     /// The new version of each matched row; `None` deletes them.
     pub update: Option<RowUpdate>,
+    /// The statement's condition as a filter over the table's columns,
+    /// implied by `pred`: files whose statistics show that no row satisfies
+    /// it are not read or rewritten. `None` reads every live file.
+    pub prune: Option<Expr>,
 }
 
 /// Runs `change` against `base`, in the mode the table's properties select,
@@ -619,6 +876,7 @@ pub async fn change_rows_at(
             after: None,
             write_base: Some(base),
             observer,
+            prune: change.prune,
         },
         merge_on_read,
     )
@@ -683,6 +941,8 @@ pub async fn rewrite_rows_at(
             after: Some(Box::new(move || Ok(appended))),
             write_base: Some(base),
             observer,
+            // The staged changes are row functions without one condition.
+            prune: None,
         },
         merge_on_read,
     )
@@ -728,6 +988,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
         update,
         rewrite,
         after,
+        prune,
         ..
     } = dml;
     let v3 = is_v3(&txn);
@@ -747,16 +1008,21 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
     let events = ChangeSet::for_table(txn.base.metadata());
     let mut events = or_abort(c, &mut txn, events).await?;
     let mut dvs = Vec::new();
-    let mut updated = Vec::new();
-    for entry in &data {
-        let s = split(&txn, entry, &pred).await;
-        let s = or_abort(c, &mut txn, s).await?;
-        if s.positions.is_empty() {
+    let changes = Changes {
+        pred: &pred,
+        update: update.as_ref(),
+        rewrite: rewrite.as_ref(),
+    };
+    let mut updated = Output::new("mor-update".to_string(), v3);
+    let tasks = candidates(&txn, &data, prune.as_ref()).await;
+    for (i, task) in or_abort(c, &mut txn, tasks).await? {
+        let entry = &data[i];
+        let found = match_file(c, &txn, &mut events, task, &mut updated, &changes).await;
+        let found = or_abort(c, &mut txn, found).await?;
+        if found.is_empty() {
             continue;
         }
         let path = entry.file.file_path();
-        let versions = rewrite_matched(&mut events, &s.matched, update.as_ref(), rewrite.as_ref());
-        updated.extend(or_abort(c, &mut txn, versions).await?);
         if !v3 {
             // v2: the reader already applied older deletes, so these positions
             // are all new; older position-delete files stay.
@@ -779,7 +1045,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
                 &name,
                 path,
                 Some(partition),
-                &s.positions,
+                &found,
                 &opts,
             )
             .await?
@@ -791,7 +1057,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
             }
             continue;
         }
-        let mut positions = s.positions;
+        let mut positions = found;
         // One DV per data file: merge the live one and replace it.
         if let Some(old) = deletes.iter().find(|d| {
             d.file.file_format() == iceberg::spec::DataFileFormat::Puffin
@@ -818,6 +1084,8 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
             or_abort(c, &mut txn, r).await?;
         }
     }
+    let updated = updated.close().await;
+    let updated = or_abort(c, &mut txn, updated).await?;
     if dvs.is_empty() && change.added_deletes.is_empty() && inserted.is_empty() {
         c.abort(&mut txn, NO_ROWS_MATCHED).await?;
         return Err(Error::new(ErrorKind::DataInvalid, NO_ROWS_MATCHED));
@@ -838,9 +1106,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
             })
             .collect();
     }
-    if !updated.is_empty() {
-        change.added_data = c.write_local(&txn, "mor-update", v3, updated).await?;
-    }
+    change.added_data = updated;
     if !inserted.is_empty() {
         change
             .added_data

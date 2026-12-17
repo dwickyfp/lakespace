@@ -450,7 +450,7 @@ pub async fn plan_scan_limited(
     };
     encoder.finish(predicate, &mut descriptor)?;
     descriptor.names_stable = crate::parquet_read::eligible(
-        table.metadata().schemas_iter().count(),
+        table.metadata().schemas_iter().map(|s| s.as_ref()),
         snapshot_schema(table, binding)?.as_ref(),
         &descriptor.read_field_ids,
         !descriptor.name_mapping_json.is_empty(),

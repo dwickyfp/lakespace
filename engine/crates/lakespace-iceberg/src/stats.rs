@@ -75,24 +75,41 @@ pub fn snapshot_ndv(metadata: &TableMetadata, snapshot_id: i64) -> HashMap<i32, 
     let mut id = Some(snapshot_id);
     for _ in 0..NDV_ANCESTORS {
         let Some(current) = id else { break };
+        let Some(snapshot) = metadata.snapshot_by_id(current) else {
+            break;
+        };
         if let Some(file) = metadata.statistics_for_snapshot(current) {
-            return file
-                .blob_metadata
-                .iter()
-                .filter(|b| b.r#type == THETA_BLOB)
-                .filter_map(|b| match b.fields.as_slice() {
-                    [field] => b
-                        .properties
-                        .get(NDV_PROPERTY)
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .map(|ndv| (*field, ndv)),
-                    _ => None,
-                })
+            let mut estimates = HashMap::new();
+            for blob in &file.blob_metadata {
+                let [field] = blob.fields.as_slice() else {
+                    continue;
+                };
+                if blob.r#type != THETA_BLOB
+                    || blob.snapshot_id != current
+                    || blob.sequence_number != snapshot.sequence_number()
+                {
+                    continue;
+                }
+                let estimate = blob
+                    .properties
+                    .get(NDV_PROPERTY)
+                    .and_then(|v| v.parse::<u64>().ok());
+                // Conflicting sketches must not depend on their order in the file.
+                estimates
+                    .entry(*field)
+                    .and_modify(|prior| {
+                        if *prior != estimate {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(estimate);
+            }
+            return estimates
+                .into_iter()
+                .filter_map(|(field, n)| Some((field, n?)))
                 .collect();
         }
-        id = metadata
-            .snapshot_by_id(current)
-            .and_then(|s| s.parent_snapshot_id());
+        id = snapshot.parent_snapshot_id();
     }
     HashMap::new()
 }
@@ -298,6 +315,28 @@ mod tests {
         assert_eq!(snapshot_ndv(&metadata, 1), expected);
         assert_eq!(snapshot_ndv(&metadata, 2), expected);
         assert!(snapshot_ndv(&metadata, 99).is_empty());
+    }
+
+    #[test]
+    fn foreign_malformed_and_conflicting_sketches_are_unknown() {
+        for key in ["snapshot-id", "sequence-number", "properties", "conflict"] {
+            let mut json = serde_json::to_value(metadata_with_statistics()).unwrap();
+            let blobs = json["statistics"][0]["blob-metadata"]
+                .as_array_mut()
+                .unwrap();
+            match key {
+                "conflict" => {
+                    let mut other = blobs[0].clone();
+                    other["properties"]["ndv"] = "7".into();
+                    blobs.push(other);
+                }
+                "properties" => blobs[0]["properties"]["ndv"] = "invalid".into(),
+                _ => blobs[0][key] = 2.into(),
+            }
+            let metadata = serde_json::from_value(json).unwrap();
+            assert!(snapshot_ndv(&metadata, 1).is_empty(), "{key}");
+            assert!(snapshot_ndv(&metadata, 2).is_empty(), "{key}");
+        }
     }
 
     #[test]

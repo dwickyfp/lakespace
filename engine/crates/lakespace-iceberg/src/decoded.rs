@@ -380,6 +380,9 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if array.data_type() == to {
         return Ok(array);
     }
+    if let Some(width) = to.primitive_width() {
+        add(Counter::DecodedWidenBytes, (width * array.len()) as u64);
+    }
     if let DataType::Decimal128(p, s) = to
         && array.data_type().is_integer()
     {
@@ -534,8 +537,19 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .collect();
         missing.sort_unstable();
         missing.dedup();
+        add(
+            if hits == 0 {
+                Counter::DecodedColdGroups
+            } else if missing.is_empty() {
+                Counter::DecodedFullGroups
+            } else {
+                Counter::DecodedPartialGroups
+            },
+            1,
+        );
         if !missing.is_empty() {
             add(Counter::DecodedCacheMisses, missing.len() as u64);
+            let read_started = std::time::Instant::now();
             add(Counter::RowsDecoded, rows as u64);
             let meta = match &decode_meta {
                 Some(m) => m.clone(),
@@ -569,6 +583,11 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     .try_collect()
                     .await
                     .map_err(parquet)?;
+            add(
+                Counter::DecodedReadMicros,
+                read_started.elapsed().as_micros() as u64,
+            );
+            let compact_started = std::time::Instant::now();
             for (i, &column) in missing.iter().enumerate() {
                 let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
                 let array = compact(match parts.as_slice() {
@@ -593,6 +612,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     io_cache::decoded_put(&range.path, k, array);
                 }
             }
+            add(
+                Counter::DecodedCompactMicros,
+                compact_started.elapsed().as_micros() as u64,
+            );
         }
         let mut arrays: Vec<ArrayRef> = arrays
             .into_iter()

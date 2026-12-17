@@ -23,12 +23,16 @@ use std::time::Instant;
 use datafusion::arrow::array::{AsArray, BooleanArray, Int32Array};
 use datafusion::arrow::datatypes::{Int32Type, Int64Type};
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::logical_expr::{Expr, col, lit};
 use iceberg::spec::{DataContentType, FormatVersion};
 use iceberg::table::Table;
 use iceberg::{Catalog, NamespaceIdent, TableIdent};
+use lakespace_iceberg::io_stats::{Counter, get};
 use lakespace_iceberg::{StorageProfiles, catalog};
 use lakespace_iceberg_write::actions::{self, RowPredicate, RowUpdate};
+use lakespace_iceberg_write::alter::set_properties;
 use lakespace_iceberg_write::intent::{IntentStore, TxnState};
+use lakespace_iceberg_write::producer::WriteBase;
 use lakespace_iceberg_write::producer::{Change, live_files};
 use lakespace_iceberg_write::rest::RestCommitPort;
 use lakespace_iceberg_write::txn::Coordinator;
@@ -53,7 +57,7 @@ enum Shape {
     One,
     /// `n` consecutive ids (one data file).
     Clustered(i64),
-    /// Every `rows / n`-th id (every data file).
+    /// Exactly n evenly spaced ids across all files.
     Scattered(i64),
 }
 
@@ -65,14 +69,21 @@ impl Shape {
             Shape::Scattered(n) => format!("{n} rows, every file"),
         }
     }
+    fn bounds(self, total: i64) -> Option<Expr> {
+        match self {
+            Shape::One => Some(col("id").eq(lit(total / 2))),
+            Shape::Clustered(n) => Some(col("id").between(lit(1_000i64), lit(999 + n))),
+            Shape::Scattered(_) => None,
+        }
+    }
+
     fn predicate(self, total: i64) -> (RowPredicate, i64) {
         let f: Arc<dyn Fn(i64) -> bool + Send + Sync> = match self {
             Shape::One => Arc::new(move |i| i == total / 2),
             Shape::Clustered(n) => Arc::new(move |i| (1_000..1_000 + n).contains(&i)),
-            Shape::Scattered(n) => {
-                let step = total / n;
-                Arc::new(move |i| i % step == 0)
-            }
+            Shape::Scattered(n) => Arc::new(move |i| {
+                (i128::from(i) * i128::from(n)) % i128::from(total) < i128::from(n)
+            }),
         };
         let expected = (0..total).filter(|i| f(*i)).count() as i64;
         let pred: RowPredicate = Arc::new(move |b: &RecordBatch| {
@@ -243,24 +254,72 @@ async fn update_write_amplification() {
         writer,
     };
     let total = rows();
+    assert!(
+        total >= 4_400 && total % FILES == 0,
+        "need four equal files with room for the clustered case"
+    );
     let base_qty: i64 = (0..total).map(|i| i % 100).sum();
     let shapes = [
         Shape::One,
         Shape::Clustered(100),
         Shape::Scattered(100),
+        Shape::Scattered(total / 1_000),
         Shape::Scattered(total / 100),
         Shape::Scattered(total / 10),
+        Shape::Scattered(total / 2),
+        Shape::Scattered(total * 9 / 10),
+        Shape::Scattered(total),
     ];
     let mut cases = Vec::new();
     for fv in [FormatVersion::V2, FormatVersion::V3] {
         for mor in [false, true] {
-            for shape in shapes {
+            for (shape, prune) in shapes.into_iter().flat_map(|shape| {
+                std::iter::once((shape, None))
+                    .chain(shape.bounds(total).map(|expr| (shape, Some(expr))))
+            }) {
                 let (table, ident) = fresh(&f, fv, total).await;
+                let mode = if mor {
+                    "merge-on-read"
+                } else {
+                    "copy-on-write"
+                };
+                set_properties(
+                    &f.c,
+                    &table,
+                    &BTreeMap::from([("write.update.mode".to_owned(), mode.to_owned())]),
+                )
+                .await
+                .unwrap();
                 let t = f.c.load(&ident).await.unwrap();
                 let (_, data_bytes, _, _) = footprint(&t).await;
                 let (_, _, read_before) = read_all(&f.c, &ident).await;
                 let (pred, n) = shape.predicate(total);
-                let (snap, ms) = update(&f, &table, mor, pred).await;
+                let bounded = prune.is_some();
+                let (before_read, before_pruned) = (
+                    get(Counter::MutationFilesRead),
+                    get(Counter::MutationFilesPruned),
+                );
+                let start = Instant::now();
+                let (report, matched) = actions::change_rows_at(
+                    &f.c,
+                    &table,
+                    WriteBase::from_table(&t),
+                    actions::PinnedRowChange {
+                        pred,
+                        update: Some(bump()),
+                        prune,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                let read = get(Counter::MutationFilesRead) - before_read;
+                let skipped = get(Counter::MutationFilesPruned) - before_pruned;
+                assert_eq!(report.state, TxnState::Done);
+                assert_eq!(matched, n as u64);
+                assert_eq!((read, skipped), if bounded { (1, 3) } else { (4, 0) });
+                let snap = report.snapshot_id.unwrap();
                 let t = f.c.load(&ident).await.unwrap();
                 let (wrote_data, wrote_deletes) = added_bytes(&t, snap).await;
                 let (data_files, _, delete_files, _) = footprint(&t).await;
@@ -277,11 +336,27 @@ async fn update_write_amplification() {
                 let (rows_after, qty_after, read_after) = read_all(&f.c, &ident).await;
                 assert_eq!(rows_after, total);
                 assert_eq!(qty_after, base_qty + n);
+                // Charge a full rewrite separately so readers can compare different
+                // maintenance intervals without assuming an OPTIMIZE per update.
+                let start = Instant::now();
+                let compact = actions::compact(&f.c, &table).await.unwrap();
+                let compact_ms = start.elapsed().as_secs_f64() * 1e3;
+                assert_eq!(compact.state, TxnState::Done);
+                let compacted = f.c.load(&ident).await.unwrap();
+                let (compact_bytes, delete_bytes) =
+                    added_bytes(&compacted, compact.snapshot_id.unwrap()).await;
+                assert_eq!(delete_bytes, 0);
+                assert_eq!(footprint(&compacted).await.2, 0);
+                let (count, qty, read_compacted) = read_all(&f.c, &ident).await;
+                assert_eq!((count, qty), (total, base_qty + n));
                 let bytes_per_row = data_bytes as f64 / total as f64;
                 let wa = (wrote_data + wrote_deletes) as f64 / (n as f64 * bytes_per_row);
                 let case = json!({
                     "format": fv as u8,
-                    "mode": if mor { "merge-on-read" } else { "copy-on-write" },
+                    "mode": mode,
+                    "predicate_bounds": bounded,
+                    "files_read": read,
+                    "files_pruned": skipped,
                     "shape": shape.name(),
                     "rows_updated": n,
                     "data_files_rewritten": removed_files,
@@ -293,6 +368,9 @@ async fn update_write_amplification() {
                     "live_delete_files_after": delete_files,
                     "full_read_ms_before": read_before.round(),
                     "full_read_ms_after": read_after.round(),
+                    "full_compaction_ms": compact_ms.round(),
+                    "full_compaction_data_bytes": compact_bytes,
+                    "full_read_ms_after_compaction": read_compacted.round(),
                 });
                 println!("{case}");
                 cases.push(case);

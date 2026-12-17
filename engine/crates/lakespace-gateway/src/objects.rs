@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use lakespace_iceberg_write::pg_connection::Backoff;
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::tasks::TaskKind;
-use tokio::sync::Mutex;
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 
@@ -295,14 +295,52 @@ pub struct Change {
 
 /// The object catalog over one connection, made again when the engine
 /// database closes it (a restart or a reset of every connection).
+///
+/// Reads share the connection: tokio-postgres pipelines queries sent on one
+/// client at once. A transaction, or a caller that needs the client to
+/// itself, holds it exclusively, so no read runs inside its transaction.
 pub struct ObjectCatalog {
-    client: Mutex<Client>,
+    client: RwLock<Client>,
     /// libpq settings the connection is made again from. Never printed.
     config: String,
     /// When a reconnect may next be tried, and the wait after another
     /// failure.
     retry: std::sync::Mutex<Backoff>,
     schema: String,
+    /// The text of the reads every statement makes, built once.
+    sql: ReadSql,
+}
+
+/// The text of the object catalog's frequent reads in one schema.
+struct ReadSql {
+    get: String,
+    by_id: String,
+    change_counter: String,
+    schema: String,
+    list: String,
+}
+
+impl ReadSql {
+    fn new(schema: &str) -> Self {
+        let objects = format!("{schema}.engine_objects");
+        ReadSql {
+            get: format!(
+                "SELECT {COLUMNS} FROM {objects} WHERE database_name = $1 AND schema_name = $2 \
+                 AND object_name = $3 AND dropped_at IS NULL AND kind <> 'schema'"
+            ),
+            by_id: format!("SELECT {COLUMNS} FROM {objects} WHERE object_id = $1::text::uuid"),
+            change_counter: format!("SELECT n FROM {schema}.engine_object_clock"),
+            schema: format!(
+                "SELECT {COLUMNS} FROM {objects} WHERE database_name = $1 AND schema_name = $2 \
+                 AND object_name = $2 AND kind = 'schema' AND dropped_at IS NULL"
+            ),
+            list: format!(
+                "SELECT {COLUMNS} FROM {objects} WHERE database_name = $1 \
+                 AND ($2::text IS NULL OR schema_name = $2) AND dropped_at IS NULL \
+                 ORDER BY schema_name, object_name"
+            ),
+        }
+    }
 }
 
 const COLUMNS: &str = "object_id::text, database_name, schema_name, object_name, kind, \
@@ -485,10 +523,11 @@ impl ObjectCatalog {
         }
         let client = Self::dial(config).await?;
         Ok(Self {
-            client: Mutex::new(client),
+            client: RwLock::new(client),
             config: config.to_owned(),
             retry: std::sync::Mutex::new(Backoff::default()),
             schema: schema.into(),
+            sql: ReadSql::new(schema),
         })
     }
 
@@ -498,10 +537,23 @@ impl ObjectCatalog {
             .map_err(|_| unavailable())
     }
 
-    /// The connection, made again first when the engine database closed it.
-    /// A failed reconnect is not tried again until its backoff passes.
-    pub(crate) async fn client(&self) -> Result<tokio::sync::MutexGuard<'_, Client>> {
-        let mut client = self.client.lock().await;
+    /// The connection, for reads only, shared with other readers; made
+    /// again first when the engine database closed it.
+    pub(crate) async fn reader(&self) -> Result<RwLockReadGuard<'_, Client>> {
+        {
+            let client = self.client.read().await;
+            if !client.is_closed() {
+                return Ok(client);
+            }
+        }
+        Ok(RwLockWriteGuard::downgrade(self.client().await?))
+    }
+
+    /// The connection to this caller alone (transactions and writes), made
+    /// again first when the engine database closed it. A failed reconnect is
+    /// not tried again until its backoff passes.
+    pub(crate) async fn client(&self) -> Result<RwLockWriteGuard<'_, Client>> {
+        let mut client = self.client.write().await;
         if !client.is_closed() {
             return Ok(client);
         }
@@ -517,9 +569,7 @@ impl ObjectCatalog {
             Ok(fresh) => {
                 *client = fresh;
                 self.retry.lock().unwrap_or_else(|e| e.into_inner()).reset();
-                eprintln!(
-                    "lakespace: the object catalog connection to the engine database is open again"
-                );
+                log::info!("the object catalog connection to the engine database is open again");
                 Ok(client)
             }
             Err(e) => {
@@ -611,16 +661,9 @@ impl ObjectCatalog {
 
     /// The live object of `name`, if any.
     pub async fn get(&self, name: &ObjectName) -> Result<Option<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let row = client
-            .query_opt(
-                &format!(
-                    "SELECT {COLUMNS} FROM {} WHERE database_name = $1 AND schema_name = $2 \
-                     AND object_name = $3 AND dropped_at IS NULL AND kind <> 'schema'",
-                    self.objects()
-                ),
-                &[&name.database, &name.schema, &name.name],
-            )
+            .query_opt(&self.sql.get, &[&name.database, &name.schema, &name.name])
             .await
             .map_err(pg)?;
         row.as_ref().map(read).transpose()
@@ -628,15 +671,9 @@ impl ObjectCatalog {
 
     /// The object with `id`, live or dropped.
     pub async fn by_id(&self, id: &str) -> Result<Option<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let row = client
-            .query_opt(
-                &format!(
-                    "SELECT {COLUMNS} FROM {} WHERE object_id = $1::text::uuid",
-                    self.objects()
-                ),
-                &[&id],
-            )
+            .query_opt(&self.sql.by_id, &[&id])
             .await
             .map_err(pg)?;
         row.as_ref().map(read).transpose()
@@ -646,9 +683,9 @@ impl ObjectCatalog {
     /// (create, update, drop, undrop) and never otherwise. A reader that
     /// sees a value also sees every change it counts.
     pub async fn change_counter(&self) -> Result<i64> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let row = client
-            .query_one(&format!("SELECT n FROM {}", self.clock()), &[])
+            .query_one(&self.sql.change_counter, &[])
             .await
             .map_err(pg)?;
         Ok(row.get(0))
@@ -664,7 +701,7 @@ impl ObjectCatalog {
                 "an object catalog scan reads 1 to 10000 objects at a time",
             ));
         }
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
             .query(
                 &format!(
@@ -689,7 +726,7 @@ impl ObjectCatalog {
             .filter(|id| uuid::Uuid::parse_str(id).is_ok())
             .cloned()
             .collect();
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
             .query(
                 &format!(
@@ -713,16 +750,9 @@ impl ObjectCatalog {
 
     /// The live record of schema `schema` of `database`, if LakeSpace made it.
     pub async fn schema(&self, database: &str, schema: &str) -> Result<Option<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let row = client
-            .query_opt(
-                &format!(
-                    "SELECT {COLUMNS} FROM {} WHERE database_name = $1 AND schema_name = $2 \
-                     AND object_name = $2 AND kind = 'schema' AND dropped_at IS NULL",
-                    self.objects()
-                ),
-                &[&database, &schema],
-            )
+            .query_opt(&self.sql.schema, &[&database, &schema])
             .await
             .map_err(pg)?;
         row.as_ref().map(read).transpose()
@@ -731,17 +761,9 @@ impl ObjectCatalog {
     /// The live objects of a database, or of one of its schemas, by name:
     /// tables, views and schema records.
     pub async fn list(&self, database: &str, schema: Option<&str>) -> Result<Vec<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
-            .query(
-                &format!(
-                    "SELECT {COLUMNS} FROM {} WHERE database_name = $1 \
-                     AND ($2::text IS NULL OR schema_name = $2) AND dropped_at IS NULL \
-                     ORDER BY schema_name, object_name",
-                    self.objects()
-                ),
-                &[&database, &schema],
-            )
+            .query(&self.sql.list, &[&database, &schema])
             .await
             .map_err(pg)?;
         rows.iter().map(read).collect()
@@ -749,7 +771,7 @@ impl ObjectCatalog {
 
     /// The dropped objects that held `name`, the most recently dropped first.
     pub async fn dropped(&self, name: &ObjectName) -> Result<Vec<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
             .query(
                 &format!(
@@ -767,7 +789,7 @@ impl ObjectCatalog {
 
     /// The live views that read `id` directly.
     pub async fn dependents(&self, id: &str) -> Result<Vec<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
             .query(
                 &format!(
@@ -786,7 +808,7 @@ impl ObjectCatalog {
 
     /// The objects the view `id` reads, live or dropped.
     pub async fn sources(&self, id: &str) -> Result<Vec<Object>> {
-        let client = self.client().await?;
+        let client = self.reader().await?;
         let rows = client
             .query(
                 &format!(

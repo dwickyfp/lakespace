@@ -19,7 +19,9 @@
 //!   takes is not rewritten. An insert can be limited to the not-matched
 //!   source rows whose [`Merge::insert_where`] column is true.
 //!
-//! The source is held in memory; a distributed MERGE is later work.
+//! The source is held in memory; a distributed MERGE is later work. The
+//! range of the source's keys limits the target files read: a file whose
+//! statistics put every key outside it holds no matched row.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,6 +33,8 @@ use datafusion::arrow::compute::{
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::arrow::row::{OwnedRow, RowConverter, Rows, SortField};
+use datafusion::common::{Column, ScalarValue};
+use datafusion::logical_expr::{Between, Expr, lit};
 use iceberg::{Error, ErrorKind, Result};
 
 use crate::actions::{Dml, RowPredicate, RowRewrite, RowUpdate, run_dml};
@@ -141,6 +145,99 @@ impl Keys {
             .collect();
         Ok((self.converter.convert_columns(&cols).map_err(err)?, valid))
     }
+}
+
+/// The smallest and largest non-null value of `values`, for the types whose
+/// order the target's file statistics share (see [`crate::prune`]).
+fn value_range(values: &ArrayRef) -> Option<(ScalarValue, ScalarValue)> {
+    use ScalarValue as S;
+    use datafusion::arrow::compute::{
+        max, max_string, max_string_view, min, min_string, min_string_view,
+    };
+    use datafusion::arrow::datatypes::{
+        Date32Type, Decimal128Type, Int32Type, Int64Type, TimeUnit, TimestampMicrosecondType,
+        TimestampNanosecondType,
+    };
+    Some(match values.data_type() {
+        DataType::Int32 => {
+            let a = values.as_primitive::<Int32Type>();
+            (S::Int32(Some(min(a)?)), S::Int32(Some(max(a)?)))
+        }
+        DataType::Int64 => {
+            let a = values.as_primitive::<Int64Type>();
+            (S::Int64(Some(min(a)?)), S::Int64(Some(max(a)?)))
+        }
+        DataType::Date32 => {
+            let a = values.as_primitive::<Date32Type>();
+            (S::Date32(Some(min(a)?)), S::Date32(Some(max(a)?)))
+        }
+        DataType::Decimal128(p, s) => {
+            let a = values.as_primitive::<Decimal128Type>();
+            (
+                S::Decimal128(Some(min(a)?), *p, *s),
+                S::Decimal128(Some(max(a)?), *p, *s),
+            )
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, tz) => {
+            let a = values.as_primitive::<TimestampMicrosecondType>();
+            (
+                S::TimestampMicrosecond(Some(min(a)?), tz.clone()),
+                S::TimestampMicrosecond(Some(max(a)?), tz.clone()),
+            )
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
+            let a = values.as_primitive::<TimestampNanosecondType>();
+            (
+                S::TimestampNanosecond(Some(min(a)?), tz.clone()),
+                S::TimestampNanosecond(Some(max(a)?), tz.clone()),
+            )
+        }
+        DataType::Utf8 => {
+            let a = values.as_string::<i32>();
+            (
+                S::Utf8(Some(min_string(a)?.to_string())),
+                S::Utf8(Some(max_string(a)?.to_string())),
+            )
+        }
+        DataType::LargeUtf8 => {
+            let a = values.as_string::<i64>();
+            (
+                S::LargeUtf8(Some(min_string(a)?.to_string())),
+                S::LargeUtf8(Some(max_string(a)?.to_string())),
+            )
+        }
+        DataType::Utf8View => {
+            let a = values.as_string_view();
+            (
+                S::Utf8View(Some(min_string_view(a)?.to_string())),
+                S::Utf8View(Some(max_string_view(a)?.to_string())),
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// Each key column between its smallest and largest source value, as a
+/// filter over the target. A target row outside it matches no source row
+/// (keys compare as the target's values, and a NULL key matches nothing).
+/// A key of another type adds no condition; `None` when none has one.
+fn key_ranges(keys: &Keys, source: &RecordBatch) -> Result<Option<Expr>> {
+    let mut ranges = Vec::new();
+    for (name, ty) in keys.on.iter().zip(&keys.types) {
+        let values = source
+            .column_by_name(name)
+            .ok_or_else(|| err(format!("no key column '{name}'")))?;
+        let values = cast(values, ty).map_err(err)?;
+        if let Some((low, high)) = value_range(&values) {
+            ranges.push(Expr::Between(Between::new(
+                Box::new(Expr::Column(Column::new_unqualified(name))),
+                false,
+                Box::new(lit(low)),
+                Box::new(lit(high)),
+            )));
+        }
+    }
+    Ok(ranges.into_iter().reduce(Expr::and))
 }
 
 struct State {
@@ -296,6 +393,7 @@ async fn merge_with_base(
         Some(first) => concat_batches(&first.schema(), &m.source).map_err(err)?,
         None => return Err(Error::new(ErrorKind::DataInvalid, "MERGE source is empty")),
     };
+    let prune = key_ranges(&keys, &source)?;
     let (rows, valid) = keys.of(&source)?;
     let mut index: HashMap<OwnedRow, Vec<u32>> = HashMap::new();
     for (i, ok) in valid.iter().enumerate() {
@@ -467,6 +565,7 @@ async fn merge_with_base(
             after,
             write_base: Some(base),
             observer,
+            prune,
         },
         m.merge_on_read,
     )

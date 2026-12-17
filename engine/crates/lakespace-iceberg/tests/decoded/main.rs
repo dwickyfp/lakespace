@@ -24,13 +24,17 @@ const TABLE: &str = "ice001_large";
 static COUNTERS: Mutex<()> = Mutex::const_new(());
 
 async fn context(m: &Manifest, label: &str) -> SessionContext {
+    fixture_context(m, TABLE, label).await
+}
+
+async fn fixture_context(m: &Manifest, table: &str, label: &str) -> SessionContext {
     io_cache::configure(
         CacheBudget::for_memory(Some(64 << 20), None).with_decoded(None),
         3600,
     )
     .unwrap();
     assert!(io_cache::decoded_cache_on());
-    let t = m.table(TABLE);
+    let t = m.table(table);
     let snapshot = t
         .snapshots
         .iter()
@@ -41,7 +45,7 @@ async fn context(m: &Manifest, label: &str) -> SessionContext {
     let provider = LakeSpaceIcebergTableProvider::bind(
         &profiles,
         WAREHOUSE_PROFILE,
-        &format!("lakespace.{TABLE}"),
+        &format!("lakespace.{table}"),
         &t.metadata_location,
         &BindOptions {
             snapshot_id: Some(snapshot),
@@ -77,6 +81,10 @@ async fn decoded_ranges_match_the_reference() {
             .find(|s| s.label == label)
             .unwrap();
         let out = io_stats::get(Counter::RowsOut);
+        let cold = io_stats::get(Counter::DecodedColdGroups);
+        let partial = io_stats::get(Counter::DecodedPartialGroups);
+        let full = io_stats::get(Counter::DecodedFullGroups);
+        let widened = io_stats::get(Counter::DecodedWidenBytes);
         assert_eq!(
             rows(&ctx, "SELECT * FROM t").await,
             m.expected_rows(s),
@@ -86,6 +94,11 @@ async fn decoded_ranges_match_the_reference() {
             // No deletes: every row came through the decoded path, each
             // range's row groups once.
             assert_eq!(io_stats::get(Counter::RowsOut) - out, 300_000);
+            // Local fixture files never enter the object-store cache.
+            assert!(io_stats::get(Counter::DecodedColdGroups) > cold);
+            assert_eq!(io_stats::get(Counter::DecodedPartialGroups), partial);
+            assert_eq!(io_stats::get(Counter::DecodedFullGroups), full);
+            assert!(io_stats::get(Counter::DecodedWidenBytes) > widened);
         }
     }
 }
@@ -205,4 +218,66 @@ async fn a_partitioned_join_fills_the_filter_its_probe_scan_holds() {
         io_stats::get(Counter::DynamicRowsPruned) - dropped > 250_000,
         "the probe scan dropped the rows no build key matches"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Iceberg Java fixtures"]
+async fn stable_projection_across_three_partition_specs() {
+    let _turn = COUNTERS.lock().await;
+    let m = Manifest::load();
+    let ctx = fixture_context(&m, "ice005_evolve", "s3_spec2").await;
+    let plain = || io_stats::get(Counter::PlainRanges);
+    let before = plain();
+    let batches = ctx
+        .sql("SELECT id FROM t")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let mut ids: Vec<i64> = batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<datafusion::arrow::array::Int64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (0..1300).collect::<Vec<i64>>());
+    assert!(plain() > before);
+
+    let decoded = io_stats::get(Counter::RowsDecoded);
+    assert_eq!(
+        rows(&ctx, "SELECT id FROM t").await,
+        canonical::rows(&batches)
+    );
+    assert_eq!(io_stats::get(Counter::RowsDecoded) - decoded, 1300);
+
+    // The oldest files still call full_name "name" and lack level.
+    let before = plain();
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT id FROM t WHERE full_name = 'u10' AND level = 7"
+        )
+        .await
+        .len(),
+        1
+    );
+    assert_eq!(plain(), before);
+    let deleted = fixture_context(&m, "ice005_evolve", "s4_deletes_on_old_spec").await;
+    assert!(
+        rows(
+            &deleted,
+            "SELECT id FROM t WHERE id IN (0, 1, 2, 10, 11, 299)"
+        )
+        .await
+        .is_empty()
+    );
+    assert_eq!(rows(&deleted, "SELECT id FROM t").await.len(), 1294);
 }

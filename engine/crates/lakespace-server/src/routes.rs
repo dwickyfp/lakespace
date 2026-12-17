@@ -40,6 +40,57 @@ pub enum Destination {
     /// An application path that stays on the internal network: answered 404
     /// here and never forwarded.
     Private,
+    /// An application path with an encoded `/`: answered 400 and never
+    /// forwarded, because the application decodes it into a separator and
+    /// would route it differently from what this classifier saw.
+    Refused,
+}
+
+/// The destination of a request path as the client sent it (without its
+/// query string). The application server percent-decodes the path before it
+/// routes it, so the rules are applied to the decoded path, with runs of `/`
+/// collapsed; an encoded `/` in an application path is refused. The path
+/// forwarded upstream stays as the client sent it.
+pub fn route(raw: &str) -> Destination {
+    let (path, encoded_slash) = decoded(raw);
+    match classify(&path) {
+        Destination::Frontend => Destination::Frontend,
+        _ if encoded_slash => Destination::Refused,
+        destination => destination,
+    }
+}
+
+/// `raw` percent-decoded as the application server does it (an escape that
+/// is not `%` and two hex digits stays as written; bytes that are not UTF-8
+/// become U+FFFD), with runs of `/` collapsed to one; and whether a `/` was
+/// encoded.
+fn decoded(raw: &str) -> (String, bool) {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut encoded_slash = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut byte = bytes[i];
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(i + 1).and_then(|b| hex(*b)),
+                bytes.get(i + 2).and_then(|b| hex(*b)),
+            )
+        {
+            byte = (high << 4) | low;
+            encoded_slash |= byte == b'/';
+            i += 2;
+        }
+        if !(byte == b'/' && out.last() == Some(&b'/')) {
+            out.push(byte);
+        }
+        i += 1;
+    }
+    (String::from_utf8_lossy(&out).into_owned(), encoded_slash)
+}
+
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 /// The destination of `path` (the request path without its query string).
@@ -47,7 +98,7 @@ pub fn classify(path: &str) -> Destination {
     let Some(api) = path.strip_prefix("/api/") else {
         return Destination::Frontend;
     };
-    if api.starts_with("v1/internal/") {
+    if segment_prefix(api, "v1/internal") {
         return Destination::Private;
     }
     let Some(v1) = api.strip_prefix("v1/") else {
@@ -72,7 +123,7 @@ pub fn classify(path: &str) -> Destination {
 pub fn manifest_class(path: &str) -> (&'static str, &'static str) {
     match classify(path) {
         Destination::Api(upstream) => ("public", upstream.name()),
-        Destination::Frontend | Destination::Private => ("private", "none"),
+        Destination::Frontend | Destination::Private | Destination::Refused => ("private", "none"),
     }
 }
 
@@ -122,6 +173,56 @@ mod tests {
             classify("/api/v1/internal-ish"),
             Destination::Api(Upstream::Web)
         );
+    }
+
+    #[test]
+    fn internal_routes_stay_private_however_the_path_is_written() {
+        for path in [
+            "/api/v1/internal",
+            "/api/v1/internal/",
+            "/api/v1/%69nternal/llm/complete",
+            "/api/v1/%69%6E%74ernal/x",
+            "/%61pi/v1/internal/x",
+            "/api//v1//internal/x",
+            "//api/v1/internal/x",
+        ] {
+            assert_eq!(route(path), Destination::Private, "{path}");
+        }
+        assert_eq!(
+            route("/api/v1/internal-ish"),
+            Destination::Api(Upstream::Web)
+        );
+    }
+
+    #[test]
+    fn an_encoded_slash_in_an_application_path_is_refused() {
+        for path in [
+            "/api/v1/internal%2Fllm/complete",
+            "/api/v1%2finternal/x",
+            "/api/v1/query/tables/a%2Fb",
+            "/api%2Fv1/query",
+        ] {
+            assert_eq!(route(path), Destination::Refused, "{path}");
+        }
+        // The single-page app's own paths are not the application's.
+        assert_eq!(route("/explorer/databases/a%2Fb"), Destination::Frontend);
+    }
+
+    #[test]
+    fn decoding_matches_the_application_server() {
+        assert_eq!(decoded("/a%20b"), ("/a b".into(), false));
+        // Not an escape: kept as written.
+        assert_eq!(decoded("/a%2"), ("/a%2".into(), false));
+        assert_eq!(decoded("/a%zz"), ("/a%zz".into(), false));
+        assert_eq!(decoded("/%25%32%46"), ("/%2F".into(), false));
+        assert_eq!(decoded("/a%ffb"), ("/a\u{fffd}b".into(), false));
+        assert_eq!(decoded("//a///b/"), ("/a/b/".into(), false));
+        assert_eq!(decoded("/a%2F%2Fb"), ("/a/b".into(), true));
+        assert_eq!(
+            route("/api/v1/%71uery/execute"),
+            Destination::Api(Upstream::Query)
+        );
+        assert_eq!(route("/api/v1/query"), Destination::Api(Upstream::Query));
     }
 
     #[test]

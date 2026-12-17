@@ -543,12 +543,12 @@ impl Governance {
         if !self.role_exists(role) {
             return false;
         }
+        // The keys are built once, not once per role of the closure.
+        let probes = [privilege, "ALL", OWNERSHIP].map(|p| (p.to_owned(), object.clone()));
         self.closure([role.to_owned()]).iter().any(|r| {
-            self.privileges.get(r).is_some_and(|held| {
-                held.contains(&(privilege.to_owned(), object.clone()))
-                    || held.contains(&("ALL".to_owned(), object.clone()))
-                    || held.contains(&(OWNERSHIP.to_owned(), object.clone()))
-            })
+            self.privileges
+                .get(r)
+                .is_some_and(|held| probes.iter().any(|probe| held.contains(probe)))
         })
     }
 

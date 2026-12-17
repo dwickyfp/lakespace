@@ -228,7 +228,32 @@ pub struct AssertionVerifier {
     policy: Arc<dyn PolicyProvider>,
     impersonations: Arc<dyn ImpersonationGrants>,
     /// Spent `jti`s and their `exp`.
-    used: Mutex<HashMap<String, u64>>,
+    used: Mutex<Spent>,
+}
+
+/// Spent `jti`s and their `exp`. Expired ones are dropped at most once per
+/// second (`now` is in whole seconds), not on every sign-in: a busy gateway
+/// would otherwise scan every live `jti` per assertion.
+#[derive(Default)]
+struct Spent {
+    by_jti: HashMap<String, u64>,
+    pruned_at: u64,
+}
+
+impl Spent {
+    /// Spends `jti`, valid until `exp`; false if it is spent and unexpired.
+    fn spend(&mut self, jti: &str, exp: u64, now: u64) -> bool {
+        if now > self.pruned_at {
+            self.by_jti.retain(|_, e| *e > now);
+            self.pruned_at = now;
+        }
+        // An expired entry left until the next prune is not spent.
+        if self.by_jti.get(jti).is_some_and(|e| *e > now) {
+            return false;
+        }
+        self.by_jti.insert(jti.to_owned(), exp);
+        true
+    }
 }
 
 impl AssertionVerifier {
@@ -254,7 +279,7 @@ impl AssertionVerifier {
             principals,
             policy,
             impersonations,
-            used: Mutex::new(HashMap::new()),
+            used: Mutex::default(),
         })
     }
 
@@ -347,8 +372,7 @@ impl AssertionVerifier {
             let Ok(mut used) = self.used.lock() else {
                 return refuse(Refusal::Replayed, &context);
             };
-            used.retain(|_, exp| *exp > now);
-            if used.insert(c.jti.clone(), c.exp).is_some() {
+            if !used.spend(&c.jti, c.exp, now) {
                 return refuse(Refusal::Replayed, &context);
             }
         }
@@ -573,6 +597,27 @@ mod tests {
     use super::*;
 
     const VIEW: &str = "0f8e7d6c-5b4a-3928-1706-f5e4d3c2b1a0";
+
+    /// A `jti` is spent until its `exp`; expired ones are pruned at most
+    /// once per second and never count as spent.
+    #[test]
+    fn a_jti_is_spent_until_it_expires_and_pruned_once_per_second() {
+        let mut spent = Spent::default();
+        assert!(spent.spend("a", 110, 100));
+        assert!(!spent.spend("a", 110, 100), "a replay in the same second");
+        assert!(spent.spend("b", 101, 100));
+        // Same second: no prune, so the expired-by-then entry stays.
+        assert!(!spent.spend("a", 110, 100));
+        assert_eq!(spent.by_jti.len(), 2);
+        // The next second prunes "b" (exp 101 is not after 101).
+        assert!(!spent.spend("a", 110, 101), "still unexpired");
+        assert_eq!(spent.by_jti.len(), 1);
+        assert!(spent.spend("b", 105, 101), "an expired jti is not spent");
+        // Later, both have expired: an entry not pruned yet is not spent.
+        spent.pruned_at = 200;
+        assert!(spent.spend("a", 220, 120));
+        assert_eq!(spent.pruned_at, 200, "no prune for an earlier second");
+    }
 
     #[test]
     fn a_feature_view_build_names_the_owner_the_role_and_the_view() {

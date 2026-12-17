@@ -46,7 +46,8 @@ pub fn path(kind: &str) -> String {
 pub struct AppAiProvider {
     client: reqwest::Client,
     base: String,
-    token: String,
+    /// Wiped from memory when the provider is dropped.
+    token: zeroize::Zeroizing<String>,
 }
 
 impl fmt::Debug for AppAiProvider {
@@ -149,7 +150,7 @@ impl AiProvider for AppAiProvider {
         let response = self
             .client
             .post(format!("{}{}", self.base, path(request.function.kind())))
-            .header(TOKEN_HEADER, &self.token)
+            .header(TOKEN_HEADER, self.token.as_str())
             .json(&body)
             .send()
             .await
@@ -229,7 +230,7 @@ mod tests {
         let provider = AppAiProvider {
             client: reqwest::Client::new(),
             base: "http://app:8000".into(),
-            token: "service-token-value".into(),
+            token: String::from("service-token-value").into(),
         };
         let printed = format!("{provider:?}");
         assert!(printed.contains("http://app:8000"));
@@ -284,7 +285,7 @@ mod tests {
         AppAiProvider {
             client: reqwest::Client::new(),
             base,
-            token: "service-token-value".into(),
+            token: String::from("service-token-value").into(),
         }
     }
 

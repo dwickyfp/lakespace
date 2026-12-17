@@ -28,6 +28,7 @@ mod manifests;
 mod merge;
 mod merge_peak_rss;
 mod migrations;
+mod mutation_pruning;
 mod orphans;
 mod overwrite_stream;
 mod policy;

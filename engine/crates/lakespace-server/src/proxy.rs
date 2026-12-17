@@ -7,8 +7,16 @@
 //! work behind it. Hop-by-hop headers and the internal service token are
 //! removed on the way in; status, headers (cookies included) and body come
 //! back unchanged.
+//!
+//! Forwarded headers: in production the TLS edge (`lakespace-edge` in
+//! `deploy/production/compose.yaml`) is the only client, on the private
+//! `front` network, and sets `X-Forwarded-Proto` and `X-Forwarded-For`. So a
+//! peer on a loopback or private address is taken to be that edge and its
+//! forwarded headers are kept. Any other peer reached this listener directly:
+//! what it claims is dropped, `X-Forwarded-For` is its own address and
+//! `X-Forwarded-Proto` is `http`, the scheme of this listener.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,7 +28,7 @@ use http::{Method, StatusCode, Uri, Version};
 use hyper::client::conn::TrySendError;
 
 use crate::config::Config;
-use crate::routes::{Destination, Upstream, classify};
+use crate::routes::{Destination, Upstream, route};
 use crate::upstream::{Pool, affinity_key};
 
 /// The application's own internal service token. Only the engine gateway
@@ -81,8 +89,9 @@ pub async fn handle(
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let (response, upstream) = match classify(&path) {
+    let (response, upstream) = match route(&path) {
         Destination::Private => (not_found(), "none"),
+        Destination::Refused => (bad_request(), "none"),
         Destination::Frontend => (forward(&proxy, None, peer, request).await, "frontend"),
         Destination::Api(upstream) => (
             forward(&proxy, Some(upstream), peer, request).await,
@@ -242,7 +251,8 @@ fn is_repeatable(method: &Method, headers: &HeaderMap) -> bool {
 
 /// The headers sent upstream: the client's, less hop-by-hop headers and the
 /// internal token, with `Host` kept and the client added to
-/// `X-Forwarded-For`.
+/// `X-Forwarded-For`. Forwarded headers are kept only from the trusted edge
+/// (see the module documentation).
 pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> HeaderMap {
     let mut headers = without_hop_by_hop(incoming);
     headers.remove(&INTERNAL_TOKEN);
@@ -252,10 +262,27 @@ pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> Hea
     {
         headers.insert(header::HOST, value);
     }
-    let forwarded_for = match incoming
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
+    let from_edge = trusted_edge(peer.ip());
+    if !from_edge {
+        for claimed in [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+            "x-forwarded-host",
+            "x-forwarded-port",
+            "x-real-ip",
+        ] {
+            headers.remove(claimed);
+        }
+    }
+    let previous = if from_edge {
+        incoming
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+    } else {
+        None
+    };
+    let forwarded_for = match previous {
         Some(previous) => format!("{previous}, {}", peer.ip()),
         None => peer.ip().to_string(),
     };
@@ -269,6 +296,25 @@ pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> Hea
         );
     }
     headers
+}
+
+/// Whether `ip` is where the TLS edge can be: a loopback, private
+/// (RFC 1918), link-local or unique local address.
+fn trusted_edge(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => trusted_edge(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback()
+                    // fc00::/7, unique local.
+                    || (first & 0xfe00) == 0xfc00
+                    // fe80::/10, link-local.
+                    || (first & 0xffc0) == 0xfe80
+            }
+        },
+    }
 }
 
 /// `headers` without the hop-by-hop headers of RFC 9110 §7.6.1, including
@@ -318,6 +364,19 @@ fn not_found() -> Response {
             (header::CACHE_CONTROL, "no-store"),
         ],
         r#"{"detail":"Not Found"}"#,
+    )
+        .into_response()
+}
+
+/// A path this front door cannot judge the way the application routes it.
+fn bad_request() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        r#"{"detail":"The request path is not valid"}"#,
     )
         .into_response()
 }
@@ -381,6 +440,48 @@ mod tests {
         assert_eq!(headers[header::HOST], "lakespace.example");
         assert_eq!(headers["x-forwarded-for"], "203.0.113.9, 10.0.0.2");
         assert_eq!(headers["x-forwarded-proto"], "https");
+    }
+
+    #[test]
+    fn a_direct_client_cannot_claim_forwarded_headers() {
+        let mut incoming = HeaderMap::new();
+        incoming.insert("x-forwarded-for", HeaderValue::from_static("10.9.9.9"));
+        incoming.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        incoming.insert("x-forwarded-host", HeaderValue::from_static("evil"));
+        incoming.insert("forwarded", HeaderValue::from_static("for=10.9.9.9"));
+        incoming.insert("x-real-ip", HeaderValue::from_static("10.9.9.9"));
+        let uri: Uri = "/api/v1/auth/me".parse().unwrap();
+        for peer in [
+            SocketAddr::from(([203, 0, 113, 7], 5)),
+            "[2001:db8::7]:5".parse().unwrap(),
+        ] {
+            let headers = request_headers(&incoming, &uri, peer);
+            assert_eq!(headers["x-forwarded-for"], peer.ip().to_string());
+            assert_eq!(headers["x-forwarded-proto"], "http");
+            for gone in ["x-forwarded-host", "forwarded", "x-real-ip"] {
+                assert!(!headers.contains_key(gone), "{gone} from {peer}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_edge_is_on_a_private_address() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.29.241.5",
+            "192.168.1.1",
+            "169.254.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(trusted_edge(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["203.0.113.7", "8.8.8.8", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!trusted_edge(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]

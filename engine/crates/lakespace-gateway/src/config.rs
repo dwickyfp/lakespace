@@ -590,10 +590,11 @@ impl<'de> Deserialize<'de> for SecretSource {
 }
 
 impl SecretSource {
-    /// Reads the secret. Errors name the variable or file, never a value.
-    pub fn read(&self) -> Result<String, String> {
+    /// Reads the secret, trimmed, in memory that is wiped when it is
+    /// dropped. Errors name the variable or file, never a value.
+    pub fn read(&self) -> Result<zeroize::Zeroizing<String>, String> {
         let value = self.read_raw()?;
-        Ok(value.trim().to_owned())
+        Ok(zeroize::Zeroizing::new(value.trim().to_owned()))
     }
 
     pub(crate) fn read_raw(&self) -> Result<zeroize::Zeroizing<String>, String> {
@@ -2066,7 +2067,7 @@ mod tests {
         let file = dir.join("secret");
         std::fs::write(&file, "  file-held-value\n").unwrap();
         assert_eq!(
-            SecretSource::File(file.clone()).read().unwrap(),
+            SecretSource::File(file.clone()).read().unwrap().as_str(),
             "file-held-value"
         );
         std::fs::write(&file, "\n").unwrap();
