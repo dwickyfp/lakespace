@@ -65,21 +65,30 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
-### Partial cache hits and predicate keys (B02, R05, candidate)
+### Adaptive baseline at 09a61eeae (2026-12-17)
 
-SF5 run 49998875982 on 09a61eeae decoded all 29,999,795 Q6 rows in
-two warm passes with 468 hits and 660 misses apiece. Chunk hits alone
-cannot tell how many row groups required decoding.
+The SF1 and SF5 runs below used different runners. Each total sums the
+22 warm medians. All queries matched the oracle under the harness tolerances.
 
-The gateway now counts full, partial and cold groups separately. A partial
-hit can skip the missing chunks if the cached predicate columns rule out
-every row. Otherwise the same mask is used after decoding. Check
-`decoded_skipped_chunks` against misses, which still include skipped
-chunks. Read time includes I/O and decode. Compact time includes cache
-insertion. Both sum wall microseconds across partitions. Widen bytes count
-logical numeric output, including filter keys, not resident memory.
-The TPC-H result for this candidate is pending. A query whose predicate
-uses every projected field cannot skip payload by this rule.
+| Run | Scale | Warm passes | Cache off | Cache on | StarRocks Iceberg | StarRocks native | DuckDB Iceberg |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [49854759611](https://github.com/dwickyfp/lakespace/actions/runs/49854759611) | SF1 | 5 | 7.69 s | 2.25 s | 12.95 s | 2.79 s | 16.77 s |
+| [49998875982](https://github.com/dwickyfp/lakespace/actions/runs/49998875982) | SF5 | 3 | 45.09 s | 27.64 s | 50.90 s | 5.96 s | 71.39 s |
+
+SF5 SSB matched 13/13, with 27.52 s off and 15.70 s on. SF5 TPC-H Q6
+took 1004.4 ms off and 1062.7 ms on. The first two warm cache passes
+each hit 468 chunks and missed 660, decoding all 29,999,795 rows. The last
+hit 733 and missed 395, decoding 19,923,635 rows. All three filtered out
+29,429,796 rows before widening payloads. Measure direct scans on misses
+separately from changing cache eviction.
+
+The Benchmarks workflow runs three independent paired trials when the
+workflow itself changes in a PR or a dispatch supplies a full baseline
+commit in `base_sha`. Each trial builds both gateways on one runner and
+uses the existing alternating cache-on comparison. Read `commits.json`
+and `ab.json` in each trial artifact. Ratios are candidate time divided
+by baseline time. Preserve all three reports, including outliers. SSB runs
+once. Ordinary nightly runs retain their existing names and cost.
 
 ### Round 15a: the scan predicate drops rows inside the decoded scan (2026-12-16, open)
 
@@ -94,6 +103,32 @@ uses every projected field cannot skip payload by this rule.
   filter above still runs, so answers do not change. New counters
   `static_rows_pruned`, `static_filter_rows`, `static_filter_micros`.
 - **Measured:** in the combined benchmark (one run for all of this batch).
+
+### Adaptive read experiments after round 15a (2026-12-17)
+
+- **R01, rejected.** [Run 50067433815](https://github.com/dwickyfp/lakespace/actions/runs/50067433815)
+  compared a8438520d (#838) with its base at SF5. With at least 90% of
+  the decoded tier occupied, the first 16 groups all incomplete and some
+  but fewer than half the projected chunks present, the partition used
+  DataFusion's direct reader. The three trials bypassed 5640, 4713 and
+  3668 ranges in the cache track. Candidate/base geomeans were 1.2581,
+  1.2019 and 1.1289. Q6 ratios were 1.432, 2.449 and 2.463. Q15 was
+  14.943, 10.027 and 5.999. The direct reader gives up existing partial
+  hits and the opportunity to fill the missing columns. Do not ship this rule.
+- **Control.** The same three paired trials on #836 (no change to the
+  read algorithm, [50064561974](https://github.com/dwickyfp/lakespace/actions/runs/50064561974))
+  gave 1.0922, 1.0275 and 1.0210. Q6 ratios were 1.023, 1.797 and 0.809.
+  Treat single runner ratios with care even when the answers match.
+- **R05, deferred.** At 0e791b8b7 (#837), a static filter with all keys
+  cached could avoid reading missing payload if it rejected every row.
+  [SF1 run 50066935278](https://github.com/dwickyfp/lakespace/actions/runs/50066935278)
+  skipped zero chunks on the main cache track. The geomean was 1.0064
+  and Q14 was 1.702. Remove the shortcut until a workload demonstrates
+  an end-to-end gain.
+- **B02.** Retain only counters for cold, partial and complete groups,
+  read time (I/O plus decode), compact time (including cache insertion)
+  and logical bytes widened (including predicate keys). Timings sum wall
+  microseconds across partitions. Widened bytes do not measure RSS.
 
 ### Round 14: new tables written with Snappy instead of zstd (2026-12-16, rejected)
 

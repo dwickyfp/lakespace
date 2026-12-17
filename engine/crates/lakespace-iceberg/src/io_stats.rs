@@ -113,8 +113,6 @@ pub enum Counter {
     DecodedFullGroups,
     DecodedPartialGroups,
     DecodedColdGroups,
-    /// Missing chunks left unread because cached keys ruled out every row.
-    DecodedSkippedChunks,
     /// Wall time per group including I/O, summed across partitions.
     DecodedReadMicros,
     /// Concatenating and narrowing newly read columns.
@@ -124,7 +122,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 46] = [
+    pub const ALL: [Counter; 45] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -167,7 +165,6 @@ impl Counter {
         Counter::DecodedFullGroups,
         Counter::DecodedPartialGroups,
         Counter::DecodedColdGroups,
-        Counter::DecodedSkippedChunks,
         Counter::DecodedReadMicros,
         Counter::DecodedCompactMicros,
         Counter::DecodedWidenBytes,
@@ -218,7 +215,6 @@ impl Counter {
             Counter::DecodedFullGroups => "decoded_full_groups",
             Counter::DecodedPartialGroups => "decoded_partial_groups",
             Counter::DecodedColdGroups => "decoded_cold_groups",
-            Counter::DecodedSkippedChunks => "decoded_skipped_chunks",
             Counter::DecodedReadMicros => "decoded_read_micros",
             Counter::DecodedCompactMicros => "decoded_compact_micros",
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
