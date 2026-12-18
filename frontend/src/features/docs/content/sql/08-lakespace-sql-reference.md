@@ -118,7 +118,7 @@ forms, and is the easier way to add a source.
 | `USE SCHEMA <database>.<schema>`, `USE DATABASE <database>` | Chooses the current schema or database for short names. |
 | `DESCRIBE SESSION` | Shows who you are, your active role and your current database and schema. |
 | `SHOW QUERIES [LIMIT <n>]` | Lists your recent statements, newest first, with their state, error code and counts. Never their text. |
-| `DESCRIBE QUERY '<query ID>'`, `CANCEL QUERY '<query ID>'` | Shows or stops one statement. |
+| `DESCRIBE QUERY '<query ID>'`, `CANCEL QUERY '<query ID>'` | Shows or stops one statement. For direct Parquet scans, bytes read include the blocks fetched from storage. A scan served entirely from cache can return rows with zero bytes read. |
 
 ```sql
 USE SCHEMA lake.sql_demo;

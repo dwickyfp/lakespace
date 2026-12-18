@@ -23,16 +23,17 @@
 //! range of the source's keys limits the target files read: a file whose
 //! statistics put every key outside it holds no matched row.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use datafusion::arrow::array::BooleanBufferBuilder;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray, UInt32Array};
 use datafusion::arrow::compute::{
     cast, concat_batches, interleave_record_batch, take_record_batch,
 };
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::arrow::row::{OwnedRow, RowConverter, Rows, SortField};
+use datafusion::arrow::row::{RowConverter, Rows, SortField};
 use datafusion::common::{Column, ScalarValue};
 use datafusion::logical_expr::{Between, Expr, lit};
 use iceberg::{Error, ErrorKind, Result};
@@ -240,27 +241,48 @@ fn key_ranges(keys: &Keys, source: &RecordBatch) -> Result<Option<Expr>> {
     Ok(ranges.into_iter().reduce(Expr::and))
 }
 
+struct SourceMatch {
+    first: u32,
+    count: u32,
+}
+
+// Arrow Row equality and hashing both use its encoded bytes. Borrow the
+// target encoding for probes and own only one key per distinct source value.
+fn source_index(keys: &Keys, source: &RecordBatch) -> Result<HashMap<Box<[u8]>, SourceMatch>> {
+    let (rows, valid) = keys.of(source)?;
+    let mut index = HashMap::new();
+    for (i, ok) in valid.into_iter().enumerate() {
+        if ok {
+            let row = rows.row(i);
+            let entry = index.entry(Box::from(row.as_ref())).or_insert(SourceMatch {
+                first: i as u32,
+                count: 0,
+            });
+            entry.count += 1;
+        }
+    }
+    Ok(index)
+}
+
 struct State {
     keys: Keys,
     source: RecordBatch,
     choose: Option<MergeChoose>,
-    /// Source row indices per non-null key.
-    index: HashMap<OwnedRow, Vec<u32>>,
+    index: HashMap<Box<[u8]>, SourceMatch>,
     matched: Mutex<Matches>,
 }
 
-#[derive(Default)]
 struct Matches {
-    source_indices: HashSet<u32>,
+    source_indices: BooleanBufferBuilder,
     changed_targets: u64,
 }
 
 impl State {
-    fn lookup(&self, rows: &Rows, valid: &[bool], i: usize) -> Option<&Vec<u32>> {
+    fn lookup(&self, rows: &Rows, valid: &[bool], i: usize) -> Option<&SourceMatch> {
         if !valid[i] {
             return None;
         }
-        self.index.get(&rows.row(i).owned())
+        self.index.get(rows.row(i).as_ref())
     }
 
     /// The source row of each row of `target`, which all matched.
@@ -269,7 +291,7 @@ impl State {
         let idx = (0..target.num_rows())
             .map(|i| {
                 self.lookup(&rows, &valid, i)
-                    .map(|v| v[0])
+                    .map(|v| v.first)
                     .ok_or_else(|| err("matched row lost its source row"))
             })
             .collect::<Result<Vec<u32>>>()?;
@@ -389,18 +411,21 @@ async fn merge_with_base(
         types,
         converter,
     };
+    let total = m.source.iter().try_fold(0u32, |rows, batch| {
+        rows.checked_add(u32::try_from(batch.num_rows()).ok()?)
+    });
+    if total.is_none() {
+        return Err(err("MERGE source exceeds the 32-bit row index limit"));
+    }
     let source = match m.source.first() {
         Some(first) => concat_batches(&first.schema(), &m.source).map_err(err)?,
         None => return Err(Error::new(ErrorKind::DataInvalid, "MERGE source is empty")),
     };
+    drop(m.source);
     let prune = key_ranges(&keys, &source)?;
-    let (rows, valid) = keys.of(&source)?;
-    let mut index: HashMap<OwnedRow, Vec<u32>> = HashMap::new();
-    for (i, ok) in valid.iter().enumerate() {
-        if *ok {
-            index.entry(rows.row(i).owned()).or_default().push(i as u32);
-        }
-    }
+    let index = source_index(&keys, &source)?;
+    let mut source_indices = BooleanBufferBuilder::new(source.num_rows());
+    source_indices.advance(source.num_rows());
     let rewrite = m.when_matched.is_some();
     let (when_matched, choose) = match m.when_matched {
         Some(WhenMatched::Clauses { choose, clauses }) => (Some(Clauses(clauses)), Some(choose)),
@@ -428,7 +453,10 @@ async fn merge_with_base(
         source,
         choose,
         index,
-        matched: Mutex::default(),
+        matched: Mutex::new(Matches {
+            source_indices,
+            changed_targets: 0,
+        }),
     });
 
     // Matched target rows are selected for rewriting only when the
@@ -443,10 +471,10 @@ async fn merge_with_base(
             for i in 0..b.num_rows() {
                 match state.lookup(&rows, &valid, i) {
                     Some(src) => {
-                        if src.len() > 1 {
-                            return Err(State::violation(src.len()));
+                        if src.count > 1 {
+                            return Err(State::violation(src.count as usize));
                         }
-                        matched.source_indices.insert(src[0]);
+                        matched.source_indices.set_bit(src.first as usize, true);
                         hits.push(i as u32);
                         mask.push(rewrite);
                     }
@@ -540,7 +568,7 @@ async fn merge_with_base(
         Some(Box::new(move || {
             let matched = state.matched.lock().unwrap();
             let idx: Vec<u32> = (0..state.source.num_rows() as u32)
-                .filter(|i| !matched.source_indices.contains(i))
+                .filter(|i| !matched.source_indices.get_bit(*i as usize))
                 .filter(|i| insert_mask.as_ref().is_none_or(|m| m[*i as usize]))
                 .collect();
             let rows = take_record_batch(&state.source, &UInt32Array::from(idx)).map_err(err)?;
@@ -573,11 +601,49 @@ async fn merge_with_base(
     let matched = state.matched.lock().unwrap();
     let inserted = if m.insert_not_matched {
         (0..state.source.num_rows() as u32)
-            .filter(|i| !matched.source_indices.contains(i))
+            .filter(|i| !matched.source_indices.get_bit(*i as usize))
             .filter(|i| insert_mask.as_ref().is_none_or(|m| m[*i as usize]))
             .count()
     } else {
         0
     };
     Ok((report, matched.changed_targets + inserted as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::array::Int64Array;
+
+    fn inputs(ids: Int64Array) -> (Keys, RecordBatch) {
+        let keys = Keys {
+            on: vec!["id".into()],
+            types: vec![DataType::Int64],
+            converter: RowConverter::new(vec![SortField::new(DataType::Int64)]).unwrap(),
+        };
+        let batch = RecordBatch::try_from_iter([("id", Arc::new(ids) as ArrayRef)]).unwrap();
+        (keys, batch)
+    }
+
+    #[test]
+    fn nulls_never_match_and_duplicates_count_only_for_probed_keys() {
+        let (keys, source) = inputs(Int64Array::from(vec![
+            None,
+            Some(7),
+            Some(-1),
+            Some(7),
+            None,
+            Some(7),
+        ]));
+        let index = source_index(&keys, &source).unwrap();
+        assert_eq!(index.len(), 2);
+        let (_, target) = inputs(Int64Array::from(vec![Some(-1), None, Some(7), Some(8)]));
+        let (rows, _) = keys.of(&target).unwrap();
+        let single = &index[rows.row(0).as_ref()];
+        assert_eq!((single.first, single.count), (2, 1));
+        let duplicate = &index[rows.row(2).as_ref()];
+        assert_eq!((duplicate.first, duplicate.count), (1, 3));
+        assert!(!index.contains_key(rows.row(1).as_ref()));
+        assert!(!index.contains_key(rows.row(3).as_ref()));
+    }
 }

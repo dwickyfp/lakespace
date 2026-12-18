@@ -119,14 +119,20 @@ pub enum Counter {
     DecodedCompactMicros,
     /// Logical value bytes produced by widening numeric arrays, including filter keys.
     DecodedWidenBytes,
+    /// Conversion time summed over batches and partitions, excluding unchanged arrays.
+    DecodedDecimalWidenNanos,
+    DecodedOtherWidenNanos,
     /// Live data files an UPDATE, DELETE or MERGE read, and those it skipped
     /// because their statistics show that no row matches.
     MutationFilesRead,
     MutationFilesPruned,
+    DateFilterEstimates,
+    DateFilterRowsBefore,
+    DateFilterRowsAfter,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 47] = [
+    pub const ALL: [Counter; 52] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -172,8 +178,13 @@ impl Counter {
         Counter::DecodedReadMicros,
         Counter::DecodedCompactMicros,
         Counter::DecodedWidenBytes,
+        Counter::DecodedDecimalWidenNanos,
+        Counter::DecodedOtherWidenNanos,
         Counter::MutationFilesRead,
         Counter::MutationFilesPruned,
+        Counter::DateFilterEstimates,
+        Counter::DateFilterRowsBefore,
+        Counter::DateFilterRowsAfter,
     ];
 
     /// The label the gateway exposes it under.
@@ -224,8 +235,13 @@ impl Counter {
             Counter::DecodedReadMicros => "decoded_read_micros",
             Counter::DecodedCompactMicros => "decoded_compact_micros",
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
+            Counter::DecodedDecimalWidenNanos => "decoded_decimal_widen_nanos",
+            Counter::DecodedOtherWidenNanos => "decoded_other_widen_nanos",
             Counter::MutationFilesRead => "mutation_files_read",
             Counter::MutationFilesPruned => "mutation_files_pruned",
+            Counter::DateFilterEstimates => "date_filter_estimates",
+            Counter::DateFilterRowsBefore => "date_filter_rows_before",
+            Counter::DateFilterRowsAfter => "date_filter_rows_after",
         }
     }
 }
@@ -445,6 +461,7 @@ impl Storage for CountedStorage {
             .as_ref()
             .and_then(|covers| crate::io_cache::data_file(covers, path));
         Ok(Box::new(CountedRead {
+            partition: DIRECT_READ.try_with(Clone::clone).ok(),
             inner,
             scope: self.scope,
             path: path.to_string(),
@@ -506,10 +523,23 @@ impl FileRead for CachedRead {
     }
 }
 
+tokio::task_local! {
+    // FileIO can be shared between partitions. Only the reader opened
+    // within this scope retains the counter, including on later polls.
+    pub(crate) static DIRECT_READ: DirectRead;
+}
+
+#[derive(Clone)]
+pub(crate) struct DirectRead {
+    pub bytes: Arc<AtomicU64>,
+    pub file_size: u64,
+}
+
 /// A Parquet file opened for range reads. Its first read, when it reaches the
 /// file's end, is the footer probe, which the footer cache keeps; other reads
 /// go through the data block cache when it serves the file, else the store.
 struct CountedRead {
+    partition: Option<DirectRead>,
     inner: Box<dyn FileRead>,
     scope: crate::io_cache::Scope,
     path: String,
@@ -519,17 +549,27 @@ struct CountedRead {
     blocks: Option<(Arc<str>, u64)>,
 }
 
+impl CountedRead {
+    fn fetched(&self, bytes: u64) {
+        add(Counter::ParquetBytes, bytes);
+        if let Some(partition) = &self.partition {
+            partition.bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+}
+
 #[async_trait]
 impl FileRead for CountedRead {
     async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
-        // The first read is the footer probe only when it reaches the file's
-        // end: with the decoded footer cached, the first read is data, which
-        // the block cache serves.
-        let footer = self.first.swap(false, Ordering::Relaxed)
-            && self
-                .blocks
-                .as_ref()
-                .is_none_or(|(_, size)| range.end == *size);
+        // The manifest size is available on direct scans even with the block
+        // cache disabled. A cached footer can make the first request data.
+        let size = self
+            .partition
+            .as_ref()
+            .map(|p| p.file_size)
+            .or_else(|| self.blocks.as_ref().map(|(_, size)| *size));
+        let footer =
+            self.first.swap(false, Ordering::Relaxed) && size.is_none_or(|size| range.end == size);
         let key = (self.scope, self.path.clone(), range.start, range.end);
         if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
@@ -549,14 +589,14 @@ impl FileRead for CountedRead {
             add(Counter::DataDiskHits, blocks.disk_hits);
             if blocks.misses > 0 {
                 add(Counter::ParquetReads, 1);
-                add(Counter::ParquetBytes, blocks.fetched);
+                self.fetched(blocks.fetched);
             }
             return Ok(bytes);
         }
         let bytes = self.inner.read(range).await?;
         let n = bytes.len() as u64;
         add(Counter::ParquetReads, 1);
-        add(Counter::ParquetBytes, n);
+        self.fetched(n);
         if footer {
             add(Counter::FooterReads, 1);
             add(Counter::FooterBytes, n);
@@ -617,7 +657,12 @@ mod tests {
         let len = 3 * crate::io_cache::DATA_BLOCK_BYTES;
         crate::io_cache::note_data_file(&path, len);
         let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let total = Arc::new(AtomicU64::new(0));
         let open = || CountedRead {
+            partition: Some(DirectRead {
+                bytes: total.clone(),
+                file_size: len,
+            }),
             inner: Box::new(Recorded {
                 len,
                 reads: reads.clone(),
@@ -629,7 +674,15 @@ mod tests {
         };
         // The decoded footer is cached, so the first read is data.
         open().read(10..20).await.unwrap();
+        assert_eq!(
+            total.load(Ordering::Relaxed),
+            crate::io_cache::DATA_BLOCK_BYTES
+        );
         open().read(10..20).await.unwrap();
+        assert_eq!(
+            total.load(Ordering::Relaxed),
+            crate::io_cache::DATA_BLOCK_BYTES
+        );
         assert_eq!(
             reads.lock().unwrap().clone(),
             vec![0..crate::io_cache::DATA_BLOCK_BYTES],

@@ -6,7 +6,7 @@
 //! - **Parquet footers**: the footer probe of each data file (the first
 //!   range read of an opened file, its tail), and for the DataFusion reader
 //!   the decoded footer.
-//! - **Parquet data blocks**: aligned 1 MiB blocks of data files a scan
+//! - **Parquet data blocks**: aligned 256 KiB blocks of data files a scan
 //!   planned ([`read_blocks`]), in memory.
 //!
 //! Metadata also has a **disk tier** (foyer), which survives a restart and
@@ -71,7 +71,7 @@ pub const FOOTER_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DATA_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Bytes of one cached data block: blocks are aligned to the file, so any
 /// range maps to whole blocks whichever query asked for it.
-pub const DATA_BLOCK_BYTES: u64 = 1024 * 1024;
+pub const DATA_BLOCK_BYTES: u64 = 256 * 1024;
 /// Seconds an entry is served after it was cached, unless configured.
 pub const MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bytes kept on disk of metadata files, manifest lists and manifests.
@@ -257,8 +257,41 @@ fn weight(key_len: usize, value: usize) -> u32 {
     u32::try_from(key_len + value).unwrap_or(u32::MAX)
 }
 
+static METADATA: OnceLock<Cache<MetadataKey, Bytes>> = OnceLock::new();
+static FOOTERS: OnceLock<Cache<FooterKey, Bytes>> = OnceLock::new();
+static PARQUET_METADATA: OnceLock<Cache<ParquetMetadataKey, Arc<ParquetMetaData>>> =
+    OnceLock::new();
+static DATA: OnceLock<Option<Cache<BlockKey, Block>>> = OnceLock::new();
+static COLUMNS: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
+
+/// Moka's approximate entry weights. A scrape must not initialize the
+/// caches, select default settings or force maintenance on the query path.
+/// These weights exclude buffers retained by consumers after eviction.
+pub fn cache_weights() -> [(&'static str, u64); 5] {
+    [
+        ("metadata", METADATA.get().map_or(0, Cache::weighted_size)),
+        ("footers", FOOTERS.get().map_or(0, Cache::weighted_size)),
+        (
+            "decoded_footers",
+            PARQUET_METADATA.get().map_or(0, Cache::weighted_size),
+        ),
+        (
+            "data",
+            DATA.get()
+                .and_then(Option::as_ref)
+                .map_or(0, Cache::weighted_size),
+        ),
+        (
+            "decoded",
+            COLUMNS
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, Cache::weighted_size),
+        ),
+    ]
+}
+
 fn metadata() -> &'static Cache<MetadataKey, Bytes> {
-    static METADATA: OnceLock<Cache<MetadataKey, Bytes>> = OnceLock::new();
     METADATA.get_or_init(|| {
         Cache::builder()
             .name("lakespace-iceberg-metadata")
@@ -270,7 +303,6 @@ fn metadata() -> &'static Cache<MetadataKey, Bytes> {
 }
 
 fn footers() -> &'static Cache<FooterKey, Bytes> {
-    static FOOTERS: OnceLock<Cache<FooterKey, Bytes>> = OnceLock::new();
     FOOTERS.get_or_init(|| {
         Cache::builder()
             .name("lakespace-parquet-footers")
@@ -282,8 +314,7 @@ fn footers() -> &'static Cache<FooterKey, Bytes> {
 }
 
 fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>> {
-    static DECODED: OnceLock<Cache<ParquetMetadataKey, Arc<ParquetMetaData>>> = OnceLock::new();
-    DECODED.get_or_init(|| {
+    PARQUET_METADATA.get_or_init(|| {
         Cache::builder()
             .name("lakespace-parquet-metadata")
             .max_capacity(settings().budget.decoded_footers)
@@ -296,7 +327,6 @@ fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>
 }
 
 fn data() -> Option<&'static Cache<BlockKey, Block>> {
-    static DATA: OnceLock<Option<Cache<BlockKey, Block>>> = OnceLock::new();
     DATA.get_or_init(|| {
         let limit = settings().budget.data;
         (limit > 0).then(|| {
@@ -365,6 +395,7 @@ pub(crate) fn parquet_metadata_put(key: ParquetMetadataKey, metadata: Arc<Parque
 
 /// What the caches hold of one file.
 struct Held {
+    generation: u64,
     since: Instant,
     /// The data file's size as its manifest records it; blocks are kept only
     /// at this size.
@@ -409,6 +440,7 @@ fn with_held<R>(path: &str, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
         prune(&mut index);
     }
     let held = index.entry(path.to_string()).or_insert_with(|| Held {
+        generation: 0,
         since: Instant::now(),
         size: None,
         writers: 0,
@@ -447,12 +479,11 @@ fn prune(index: &mut BTreeMap<String, Held>) {
 }
 
 /// A decoded column chunk: the block key prefix of its file ([`Covers::key`]),
-/// the file's size, the row group and the column's index in the file.
-pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32);
+/// the file's size, the row group, the column index and the file generation.
+pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32, u64);
 
 fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
-    static DECODED: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
-    DECODED
+    COLUMNS
         .get_or_init(|| {
             let limit = settings().budget.decoded;
             (limit > 0).then(|| {
@@ -478,17 +509,25 @@ pub fn decoded_cache_on() -> bool {
 /// The decoded cache's key prefix and the file's size for `path`, under the
 /// same rules as the block cache ([`data_file`]): the cache is on, a scan
 /// noted the file with its manifest size, and `covers` allows it.
-pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> {
+pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64, u64)> {
     decoded()?;
-    let size = {
-        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
-        index.get(path)?.size?
-    };
-    Some((Arc::from(covers.key(path)?), size))
+    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let held = index.get(path)?;
+    Some((Arc::from(covers.key(path)?), held.size?, held.generation))
 }
 
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
     decoded()?.get(key)
+}
+
+/// A coordination recheck must not train the admission policy on a second miss.
+pub(crate) fn decoded_recheck(key: &DecodedKey) -> Option<ArrayRef> {
+    let cache = decoded()?;
+    if cache.contains_key(key) {
+        cache.get(key)
+    } else {
+        None
+    }
 }
 
 /// Keeps a decoded column chunk of `path`, unless the file's noted size has
@@ -498,7 +537,7 @@ pub(crate) fn decoded_put(path: &str, key: DecodedKey, array: ArrayRef) {
         return;
     };
     with_held(path, |held| {
-        if held.size == Some(key.1) && held.writers == 0 {
+        if held.size == Some(key.1) && held.generation == key.4 && held.writers == 0 {
             push_bounded(&mut held.stores, key.0.clone(), |k| drop_blocks(k, key.1));
             cache.insert(key, array);
         }
@@ -962,7 +1001,8 @@ fn queue_evicted(key: &BlockKey, block: Block) {
 
 /// The disk tier's key of block `n` of a file of `size` bytes.
 fn block_disk_key(key: &Arc<str>, size: u64, n: u64) -> String {
-    format!("{key}\n{size}\n{n}")
+    // Block numbers refer to different offsets after a block size change.
+    format!("block-{DATA_BLOCK_BYTES}\n{key}\n{size}\n{n}")
 }
 
 /// The path in a block key prefix (`store\npath`).
@@ -1015,6 +1055,9 @@ pub fn note_data_file(path: &str, size: u64) {
                     drop_blocks(key, old);
                 }
             }
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            held.generation = NEXT.fetch_add(1, Ordering::Relaxed);
             held.size = Some(size);
         }
     });
@@ -1407,11 +1450,16 @@ mod tests {
         assert!(decoded_cache_on(), "on by default");
         assert!(decoded_file(&lines, file).is_none(), "not noted by a scan");
         note_data_file(file, 100);
-        let (k, size) = decoded_file(&lines, file).unwrap();
-        let key = (k.clone(), size, 0, 2);
+        let (k, size, generation) = decoded_file(&lines, file).unwrap();
+        let key = (k.clone(), size, 0, 2, generation);
         decoded_put(file, key.clone(), chunk.clone());
         decoded().unwrap().run_pending_tasks();
         assert_eq!(decoded_get(&key).unwrap().len(), 3);
+        let (_, bytes) = cache_weights()
+            .into_iter()
+            .find(|(k, _)| *k == "decoded")
+            .unwrap();
+        assert!(bytes >= chunk.get_array_memory_size() as u64);
         assert!(
             decoded_file(&covers(&table("s3://lake/wh/sales/other")).unwrap(), file).is_none(),
             "another table's credential"
@@ -1419,7 +1467,7 @@ mod tests {
 
         // A scan feeding a write adds nothing.
         let writing = reading_for_write([file]);
-        let other = (k.clone(), size, 1, 2);
+        let other = (k.clone(), size, 1, 2, generation);
         decoded_put(file, other.clone(), chunk.clone());
         assert!(decoded_get(&other).is_none());
         drop(writing);
@@ -1433,14 +1481,21 @@ mod tests {
         assert!(decoded_get(&key).is_none());
 
         // Evicting the table's location drops its chunks.
-        let (k, size) = decoded_file(&lines, file).unwrap();
-        let key = (k, size, 0, 0);
-        decoded_put(file, key.clone(), chunk);
+        let (k, size, generation) = decoded_file(&lines, file).unwrap();
+        let key = (k, size, 0, 0, generation);
+        decoded_put(file, key.clone(), chunk.clone());
         assert!(decoded_get(&key).is_some());
         evict_location("s3://lake/wh/sales/lines");
         decoded().unwrap().run_pending_tasks();
         assert!(decoded_get(&key).is_none());
         assert!(decoded_file(&lines, file).is_none());
+        note_data_file(file, size);
+        decoded_put(file, key.clone(), chunk);
+        assert!(
+            decoded_get(&key).is_none(),
+            "a late fill must not repopulate a re-opened path"
+        );
+        evict_file(file);
     }
 
     #[test]
@@ -1682,6 +1737,8 @@ mod tests {
         };
         let read = |r: std::ops::Range<u64>| read_blocks(&key, path, size, r, fetch);
         let disk_key = block_disk_key(&key, size, 0);
+        assert_ne!(disk_key, format!("{key}\n{size}\n0"));
+        assert!(disk_key.starts_with(&format!("block-{DATA_BLOCK_BYTES}\n")));
         // Evicts block 0 from memory as the memory tier does for room, and
         // waits for the writer.
         let evict_block_0 = || async {

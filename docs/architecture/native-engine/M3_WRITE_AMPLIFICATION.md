@@ -152,6 +152,23 @@ cases. Forced MoR was faster for the dense v3 case but slower for v2.
 The dense fallback stays CoW. Run 50192665141 had passed the UPDATE
 matrix before a stack overflow in the Java gate. That run was superseded.
 
+Four CI matrices (50198998891, 50206306144, 50209254260 and 50206042475)
+show the range of the unset/forced-CoW cost ratio for the same workload.
+Ratios use each run’s combined time before taking the median.
+
+| Format | Matches | Median | Range |
+|---|---:|---:|---:|
+| v2 | 1 | 0.936 | 0.843–1.065 |
+| v2 | 100 | 0.889 | 0.810–0.973 |
+| v2 | 25,000 | 0.993 | 0.853–1.025 |
+| v3 | 1 | 0.923 | 0.875–1.117 |
+| v3 | 100 | 0.897 | 0.872–1.310 |
+| v3 | 25,000 | 1.020 | 0.987–1.042 |
+
+At v3 with 100 matches run 50206306144 took 1,846 ms with the unset
+mode against 1,409 ms with forced CoW. The sparse selection reduces
+bytes written but does not guarantee a lower elapsed time on every run.
+
 ### DELETE calibration
 
 The separate `delete_cases` array covers three bounded shapes, two
@@ -160,6 +177,23 @@ starts each measurement with a fresh table. The gate verifies the
 candidate count, matched rows, remaining quantity sum, physical delete
 files and results after compaction. DELETE defaults to CoW while this
 evidence is evaluated.
+
+Run 50206306144 recorded these median times for DELETE, one subsequent
+full read and full compaction combined. Each mode ran three times.
+
+| Format | Matches | CoW ms | MoR ms | Unset ms |
+|---|---:|---:|---:|---:|
+| v2 | 1 | 1,012 | 880 | 1,240 |
+| v2 | 100 | 1,060 | 1,024 | 1,135 |
+| v2 | 25,000 | 883 | 1,389 | 772 |
+| v3 | 1 | 1,442 | 1,395 | 1,385 |
+| v3 | 100 | 1,439 | 1,439 | 1,751 |
+| v3 | 25,000 | 1,160 | 1,284 | 1,631 |
+
+Both unset and explicit CoW used the same writer. Variation between
+them exceeds the observed benefit of MoR in several cases. The v2
+dense median full read increased from 24 ms to 215 ms under MoR.
+These results do not justify extending automatic selection to DELETE.
 
 ## Not measured
 
