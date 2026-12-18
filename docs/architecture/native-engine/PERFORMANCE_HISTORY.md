@@ -49,6 +49,54 @@ and sample variance 0.004197. The runners included both AWS and Azure.
 An incomplete set, mixed revisions or datasets, failed correctness checks
 or reported result-cache hits invalidate the comparison.
 
+### Concurrent cold reads (R06, 2026-12-18)
+
+Eight synchronized readers of one 131,072-row Parquet group on the
+in-memory Iceberg store produced seven distinct Arrow buffers before
+coordination. With coordination, all eight saw one buffer in ten
+consecutive local repetitions. This measures duplication, not latency
+on a remote store. All rows are compared against the source.
+
+Only identical storage scopes, immutable file generation, group and
+missing columns share a notification. The registry accepts 256 concurrent
+fills, up to 32 waiters each and projections up to 128 missing columns.
+A waiter rechecks its own cache after at most one second. Overflow,
+cancelled or failed fills and evictions can cause independent reads.
+A late result cannot refill the cache after same-size invalidation.
+
+### Cold reads and cache weights in CI
+
+Run 50193316060 passed after a Docker registry EOF on the initial
+Polaris pull. SF1 geomean ratio was 1.0282. Concurrent reuse is
+checked separately because the timing harness runs one query at a time.
+Run 50195050410 reported 401,972,216 decoded bytes and 133,674,694
+block bytes in the Q12 cache peak sample, with a gateway peak RSS of
+738.1 MiB. These figures have different clocks. The cache weights do
+not account for all resident memory.
+
+### Integration and block size trials (2026-12-18)
+
+At `d96a3a5d7`, CI 50209254260 gave a Q12 SF1 latency ratio of
+0.840 and suite geomean ratio of 0.9736. SF5 run 50209254213
+returned 0.936, 0.874 and 0.991 for Q12 and a median suite geomean
+ratio of 0.9485. Q4 lost all three trials (median 1.155). Q16 was
+variable at 0.604, 1.410 and 1.326. This comparison included R06
+and R07 and does not isolate the estimator.
+
+Separately, `976e432e5` against `1dfaf0950` in 50202445496 reduced
+aligned block size from 1 MiB to 256 KiB. Three SF5 suite geomean
+ratios were 0.8751, 0.9240 and 0.7813. Median ratios were 0.858 for
+Q12 and 0.454 for Q4. Q3 and Q17 lost every trial (medians 1.062
+and 1.084). Q12 went from 523–556 MB fetched on the earlier SF5
+estimate trial to 242–252 MB on the small-block candidate. These
+byte counts are across different runs. Test the combined changes
+against main before drawing a conclusion.
+
+The next measurement splits time spent widening compact columns into
+`decoded_decimal_widen_nanos` and `decoded_other_widen_nanos`.
+Both exclude unchanged arrays. They sum across partitions and can
+overlap, so neither is a fraction of client elapsed time.
+
 ## Totals over time
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
@@ -95,6 +143,37 @@ one-row case took 745 ms versus 836 ms, and v3 took 1,103 ms versus
 [bounded update policy](M3_WRITE_AMPLIFICATION.md) adds an unset track
 to measure selection overhead and verify the chosen writer.
 
+### Ordered date filters (R09 and R10, experiment, 2026-12-18)
+
+DataFusion can fall back to 20% for a conjunction of comparisons between
+columns, a date window and a set of categories. The experiment registers
+a statistics provider on direct Iceberg filters. It multiplies the window
+fraction of the date range by the selected fraction of categories and
+divides by the number of possible strict orderings of the date chain.
+This assumes exchangeable dates and uniform category frequencies. Neither
+assumption is guaranteed. Only an inexact fallback can change, and the
+provider does not change the predicate or the join threshold.
+
+DuckDB 1.1.3 dbgen at SF1 produced 6,001,215 line items, a 2,554-day
+receipt span, seven modes and 30,988 matching rows for the line-item
+conjuncts of Q12. With these inputs the formula gives 40,841 rows
+(q-error 1.32 versus 38.73 for 20%). Q-error is the larger of estimated
+and actual rows divided by the smaller, using a floor of one for zero.
+
+On `4258e860a` against `1dfaf0950` the provider reported 1,200,243
+before and 40,841 after for SF1. In TPC-H it adjusted only Q12.
+CI 50191998564 passed with Q12 at 74.9 vs 134.1 ms. Independent paired
+trials in 50203282664 returned 90.2/127.0, 56.8/124.2 and 62.9/119.9 ms.
+The median candidate/base ratio was 0.525 for Q12 and 0.9765 for the
+suite geomean. Q1 and Q4 were slower in all three trials.
+
+At SF5 (50191996557) the estimate went from 5,999,959 to 204,081.
+Both exceed the 131,072-row join threshold. Q12 ratios were 1.060,
+0.932 and 1.011. The median suite geomean ratio was 0.9863. Q2, Q16
+and Q20 were slower in every trial. Q2 and Q16 median regressions
+were 14% and 21.3%. The unchanged-engine control (50194587736)
+also varied, including Q16 at 0.996, 1.266 and 1.550. No SF5 latency
+gain is established. Recheck unrelated queries during integration.
 
 ### Adaptive integration checks (2026-12-18)
 

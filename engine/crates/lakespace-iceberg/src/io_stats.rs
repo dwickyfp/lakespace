@@ -119,14 +119,20 @@ pub enum Counter {
     DecodedCompactMicros,
     /// Logical value bytes produced by widening numeric arrays, including filter keys.
     DecodedWidenBytes,
+    /// Conversion time summed over batches and partitions, excluding unchanged arrays.
+    DecodedDecimalWidenNanos,
+    DecodedOtherWidenNanos,
     /// Live data files an UPDATE, DELETE or MERGE read, and those it skipped
     /// because their statistics show that no row matches.
     MutationFilesRead,
     MutationFilesPruned,
+    DateFilterEstimates,
+    DateFilterRowsBefore,
+    DateFilterRowsAfter,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 47] = [
+    pub const ALL: [Counter; 52] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -172,8 +178,13 @@ impl Counter {
         Counter::DecodedReadMicros,
         Counter::DecodedCompactMicros,
         Counter::DecodedWidenBytes,
+        Counter::DecodedDecimalWidenNanos,
+        Counter::DecodedOtherWidenNanos,
         Counter::MutationFilesRead,
         Counter::MutationFilesPruned,
+        Counter::DateFilterEstimates,
+        Counter::DateFilterRowsBefore,
+        Counter::DateFilterRowsAfter,
     ];
 
     /// The label the gateway exposes it under.
@@ -224,8 +235,13 @@ impl Counter {
             Counter::DecodedReadMicros => "decoded_read_micros",
             Counter::DecodedCompactMicros => "decoded_compact_micros",
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
+            Counter::DecodedDecimalWidenNanos => "decoded_decimal_widen_nanos",
+            Counter::DecodedOtherWidenNanos => "decoded_other_widen_nanos",
             Counter::MutationFilesRead => "mutation_files_read",
             Counter::MutationFilesPruned => "mutation_files_pruned",
+            Counter::DateFilterEstimates => "date_filter_estimates",
+            Counter::DateFilterRowsBefore => "date_filter_rows_before",
+            Counter::DateFilterRowsAfter => "date_filter_rows_after",
         }
     }
 }
