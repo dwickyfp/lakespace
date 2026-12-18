@@ -445,6 +445,7 @@ impl Storage for CountedStorage {
             .as_ref()
             .and_then(|covers| crate::io_cache::data_file(covers, path));
         Ok(Box::new(CountedRead {
+            partition: PARTITION_BYTES.try_with(Arc::clone).ok(),
             inner,
             scope: self.scope,
             path: path.to_string(),
@@ -506,10 +507,17 @@ impl FileRead for CachedRead {
     }
 }
 
+tokio::task_local! {
+    // FileIO can be shared between partitions. Only the reader opened
+    // within this scope retains the counter, including on later polls.
+    pub(crate) static PARTITION_BYTES: Arc<AtomicU64>;
+}
+
 /// A Parquet file opened for range reads. Its first read, when it reaches the
 /// file's end, is the footer probe, which the footer cache keeps; other reads
 /// go through the data block cache when it serves the file, else the store.
 struct CountedRead {
+    partition: Option<Arc<AtomicU64>>,
     inner: Box<dyn FileRead>,
     scope: crate::io_cache::Scope,
     path: String,
@@ -517,6 +525,15 @@ struct CountedRead {
     /// The data block cache's key prefix and the file's manifest size, when
     /// the block cache may serve this file.
     blocks: Option<(Arc<str>, u64)>,
+}
+
+impl CountedRead {
+    fn fetched(&self, bytes: u64) {
+        add(Counter::ParquetBytes, bytes);
+        if let Some(total) = &self.partition {
+            total.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
 }
 
 #[async_trait]
@@ -549,14 +566,14 @@ impl FileRead for CountedRead {
             add(Counter::DataDiskHits, blocks.disk_hits);
             if blocks.misses > 0 {
                 add(Counter::ParquetReads, 1);
-                add(Counter::ParquetBytes, blocks.fetched);
+                self.fetched(blocks.fetched);
             }
             return Ok(bytes);
         }
         let bytes = self.inner.read(range).await?;
         let n = bytes.len() as u64;
         add(Counter::ParquetReads, 1);
-        add(Counter::ParquetBytes, n);
+        self.fetched(n);
         if footer {
             add(Counter::FooterReads, 1);
             add(Counter::FooterBytes, n);
@@ -617,7 +634,9 @@ mod tests {
         let len = 3 * crate::io_cache::DATA_BLOCK_BYTES;
         crate::io_cache::note_data_file(&path, len);
         let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let total = Arc::new(AtomicU64::new(0));
         let open = || CountedRead {
+            partition: Some(total.clone()),
             inner: Box::new(Recorded {
                 len,
                 reads: reads.clone(),
@@ -629,7 +648,15 @@ mod tests {
         };
         // The decoded footer is cached, so the first read is data.
         open().read(10..20).await.unwrap();
+        assert_eq!(
+            total.load(Ordering::Relaxed),
+            crate::io_cache::DATA_BLOCK_BYTES
+        );
         open().read(10..20).await.unwrap();
+        assert_eq!(
+            total.load(Ordering::Relaxed),
+            crate::io_cache::DATA_BLOCK_BYTES
+        );
         assert_eq!(
             reads.lock().unwrap().clone(),
             vec![0..crate::io_cache::DATA_BLOCK_BYTES],

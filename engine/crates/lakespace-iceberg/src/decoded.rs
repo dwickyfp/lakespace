@@ -43,6 +43,7 @@ use std::sync::atomic::Ordering;
 
 use crate::parquet_read::FilterTrial;
 
+use crate::parquet_read::PartitionIo;
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
 };
@@ -72,7 +73,6 @@ use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::{StreamExt, TryStreamExt, stream};
-use iceberg::io::FileIO;
 
 use crate::io_cache;
 use crate::io_stats::{Counter, add};
@@ -88,7 +88,7 @@ pub(crate) struct Range {
 }
 
 struct Shared {
-    file_io: FileIO,
+    file_io: PartitionIo,
     /// The table's columns as the scan reads them.
     table_schema: SchemaRef,
     /// The projected columns' names and types, in output order.
@@ -108,7 +108,7 @@ struct Shared {
 /// `dynamic` are dynamic filters over `table_schema`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
-    file_io: FileIO,
+    file_io: PartitionIo,
     ranges: Vec<Range>,
     table_schema: SchemaRef,
     projection: &[usize],
@@ -506,7 +506,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 })
         })
         .collect::<Result<Vec<usize>>>()?;
-    let covers = io_cache::covers(shared.file_io.config());
+    let covers = io_cache::covers(shared.file_io.io.config());
     let file_key = covers
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));

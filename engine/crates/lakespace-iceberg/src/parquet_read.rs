@@ -270,10 +270,16 @@ fn over_table(
 #[derive(Debug, Clone)]
 struct DataPath(String);
 
+#[derive(Debug, Clone)]
+pub(crate) struct PartitionIo {
+    pub(crate) io: FileIO,
+    pub(crate) bytes: Arc<AtomicU64>,
+}
+
 /// Opens each data file through the scan's `FileIO`.
 #[derive(Debug)]
 struct FileIoReaderFactory {
-    file_io: FileIO,
+    file_io: PartitionIo,
 }
 
 impl ParquetFileReaderFactory for FileIoReaderFactory {
@@ -301,7 +307,7 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
 
 /// One data file, read through one `FileRead` opened on first use.
 pub(crate) struct FileIoReader {
-    file_io: FileIO,
+    file_io: PartitionIo,
     path: String,
     size: u64,
     hint: Option<usize>,
@@ -345,7 +351,7 @@ fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
 }
 
 impl FileIoReader {
-    pub(crate) fn new(file_io: FileIO, path: String, size: u64, hint: Option<usize>) -> Self {
+    pub(crate) fn new(file_io: PartitionIo, path: String, size: u64, hint: Option<usize>) -> Self {
         FileIoReader {
             file_io,
             path,
@@ -364,8 +370,13 @@ impl FileIoReader {
 
     async fn reader(&mut self) -> std::result::Result<&dyn FileRead, ParquetError> {
         if self.read.is_none() {
-            let input = self.file_io.new_input(&self.path).map_err(external)?;
-            self.read = Some(input.reader().await.map_err(external)?);
+            let input = self.file_io.io.new_input(&self.path).map_err(external)?;
+            self.read = Some(
+                crate::io_stats::PARTITION_BYTES
+                    .scope(self.file_io.bytes.clone(), input.reader())
+                    .await
+                    .map_err(external)?,
+            );
         }
         Ok(self.read.as_deref().expect("opened above"))
     }
@@ -432,7 +443,7 @@ impl AsyncFileReader for FileIoReader {
             let column = options.map_or(PageIndexPolicy::Skip, |o| o.column_index_policy());
             let offset = options.map_or(PageIndexPolicy::Skip, |o| o.offset_index_policy());
             let key = (
-                crate::io_cache::scope(self.file_io.config()),
+                crate::io_cache::scope(self.file_io.io.config()),
                 self.path.clone(),
                 column != PageIndexPolicy::Skip,
                 offset != PageIndexPolicy::Skip,
@@ -574,6 +585,36 @@ pub fn read(
     footer_hint: usize,
     context: Arc<TaskContext>,
 ) -> Result<(SendableRecordBatchStream, Arc<dyn ExecutionPlan>)> {
+    read_partition(
+        descriptor,
+        works,
+        predicate,
+        dynamic,
+        trial,
+        output,
+        PartitionIo {
+            io: file_io,
+            bytes: Arc::default(),
+        },
+        batch_size,
+        footer_hint,
+        context,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_partition(
+    descriptor: &ScanDescriptor,
+    works: &[&ScanWork],
+    predicate: Option<&Predicate>,
+    dynamic: &[Arc<dyn PhysicalExpr>],
+    trial: &Arc<FilterTrial>,
+    output: &SchemaRef,
+    file_io: PartitionIo,
+    batch_size: usize,
+    footer_hint: usize,
+    context: Arc<TaskContext>,
+) -> Result<(SendableRecordBatchStream, Arc<dyn ExecutionPlan>)> {
     let schema: Schema = serde_json::from_str(&descriptor.iceberg_schema_json)
         .map_err(|e| DataFusionError::Internal(format!("scan schema: {e}")))?;
     let table_schema: SchemaRef =
@@ -673,6 +714,43 @@ mod tests {
     use iceberg::expr::Reference;
 
     use super::*;
+
+    #[tokio::test]
+    async fn partitions_sharing_file_io_count_only_their_own_reads() {
+        use iceberg::io::{FileIOBuilder, LocalFsStorageFactory};
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+
+        let path =
+            std::env::temp_dir().join(format!("lakespace-counter-{}.parquet", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(&[1; 100]).unwrap();
+        let io = FileIOBuilder::new(Arc::new(crate::io_stats::CountedFactory::new(Arc::new(
+            LocalFsStorageFactory,
+        ))))
+        .build();
+        let reader = |bytes| {
+            FileIoReader::new(
+                PartitionIo {
+                    io: io.clone(),
+                    bytes,
+                },
+                path.to_string_lossy().into_owned(),
+                100,
+                None,
+            )
+        };
+        let a = Arc::new(AtomicU64::new(0));
+        let b = Arc::new(AtomicU64::new(0));
+        let (mut left, mut right) = (reader(a.clone()), reader(b.clone()));
+        let (first, second) = tokio::join!(left.get_bytes(0..10), right.get_bytes(10..30));
+        first.unwrap();
+        second.unwrap();
+        left.get_bytes(40..45).await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(a.load(Ordering::Relaxed), 15);
+        assert_eq!(b.load(Ordering::Relaxed), 20);
+    }
 
     fn schema() -> Schema {
         Schema::builder()

@@ -843,6 +843,18 @@ This is the start of the record.
 | Dynamic filters that only prune (item 3 alone) | No measurable gain; Q12 slower in one run | Run 49334712296 |
 | A metadata cache invalidated on commit (A4 as first planned) | Set aside: tables written by other engines would be read stale | #795 |
 
+### B02 executor read accounting (2026-12-18)
+
+In run 50194587573 all 228 per-attempt executor records reported zero
+bytes, even for cold scans. The partition counter only included the
+Iceberg reader. The direct Parquet path now counts storage fetches on
+each reader, including extra bytes fetched for aligned blocks, excluding
+cache hits. A reader retains its partition counter after opening. This
+avoids subtracting process totals during concurrent reads. The first
+local Clippy pass caught a private parameter in the public read API and
+a misplaced documentation comment. The corrected wrapper preserves
+the API. A concurrent local test checks separate counts on shared file IO.
+
 ## Open risks
 
 - Every number above comes from single runs on shared runners; per-query
