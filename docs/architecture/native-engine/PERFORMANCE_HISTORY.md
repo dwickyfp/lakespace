@@ -855,6 +855,15 @@ local Clippy pass caught a private parameter in the public read API and
 a misplaced documentation comment. The corrected wrapper preserves
 the API. A concurrent local test checks separate counts on shared file IO.
 
+Run 50203546628 reported nonzero reads for 205 of 228 executor samples.
+On Q1 both workers still reported zero after the second attempt with
+the data cache disabled. With no block key the reader had classified
+the first request as a footer even if it did not touch the end of the
+file. A local regression test reproduced a zero count on a second
+10-byte data request. Direct readers now carry the manifest size even
+when data blocks are disabled. Treat earlier cache-off timings as
+potentially benefiting from accidental reuse.
+
 ## Open risks
 
 - Every number above comes from single runs on shared runners; per-query

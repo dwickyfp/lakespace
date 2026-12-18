@@ -372,8 +372,14 @@ impl FileIoReader {
         if self.read.is_none() {
             let input = self.file_io.io.new_input(&self.path).map_err(external)?;
             self.read = Some(
-                crate::io_stats::PARTITION_BYTES
-                    .scope(self.file_io.bytes.clone(), input.reader())
+                crate::io_stats::DIRECT_READ
+                    .scope(
+                        crate::io_stats::DirectRead {
+                            bytes: self.file_io.bytes.clone(),
+                            file_size: self.size,
+                        },
+                        input.reader(),
+                    )
                     .await
                     .map_err(external)?,
             );
@@ -747,7 +753,14 @@ mod tests {
         first.unwrap();
         second.unwrap();
         left.get_bytes(40..45).await.unwrap();
+        let cold = Arc::new(AtomicU64::new(0));
+        reader(cold.clone()).get_bytes(0..10).await.unwrap();
         std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            cold.load(Ordering::Relaxed),
+            10,
+            "data must not enter the footer cache"
+        );
         assert_eq!(a.load(Ordering::Relaxed), 15);
         assert_eq!(b.load(Ordering::Relaxed), 20);
     }

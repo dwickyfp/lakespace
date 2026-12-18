@@ -445,7 +445,7 @@ impl Storage for CountedStorage {
             .as_ref()
             .and_then(|covers| crate::io_cache::data_file(covers, path));
         Ok(Box::new(CountedRead {
-            partition: PARTITION_BYTES.try_with(Arc::clone).ok(),
+            partition: DIRECT_READ.try_with(Clone::clone).ok(),
             inner,
             scope: self.scope,
             path: path.to_string(),
@@ -510,14 +510,20 @@ impl FileRead for CachedRead {
 tokio::task_local! {
     // FileIO can be shared between partitions. Only the reader opened
     // within this scope retains the counter, including on later polls.
-    pub(crate) static PARTITION_BYTES: Arc<AtomicU64>;
+    pub(crate) static DIRECT_READ: DirectRead;
+}
+
+#[derive(Clone)]
+pub(crate) struct DirectRead {
+    pub bytes: Arc<AtomicU64>,
+    pub file_size: u64,
 }
 
 /// A Parquet file opened for range reads. Its first read, when it reaches the
 /// file's end, is the footer probe, which the footer cache keeps; other reads
 /// go through the data block cache when it serves the file, else the store.
 struct CountedRead {
-    partition: Option<Arc<AtomicU64>>,
+    partition: Option<DirectRead>,
     inner: Box<dyn FileRead>,
     scope: crate::io_cache::Scope,
     path: String,
@@ -530,8 +536,8 @@ struct CountedRead {
 impl CountedRead {
     fn fetched(&self, bytes: u64) {
         add(Counter::ParquetBytes, bytes);
-        if let Some(total) = &self.partition {
-            total.fetch_add(bytes, Ordering::Relaxed);
+        if let Some(partition) = &self.partition {
+            partition.bytes.fetch_add(bytes, Ordering::Relaxed);
         }
     }
 }
@@ -539,14 +545,15 @@ impl CountedRead {
 #[async_trait]
 impl FileRead for CountedRead {
     async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
-        // The first read is the footer probe only when it reaches the file's
-        // end: with the decoded footer cached, the first read is data, which
-        // the block cache serves.
-        let footer = self.first.swap(false, Ordering::Relaxed)
-            && self
-                .blocks
-                .as_ref()
-                .is_none_or(|(_, size)| range.end == *size);
+        // The manifest size is available on direct scans even with the block
+        // cache disabled. A cached footer can make the first request data.
+        let size = self
+            .partition
+            .as_ref()
+            .map(|p| p.file_size)
+            .or_else(|| self.blocks.as_ref().map(|(_, size)| *size));
+        let footer =
+            self.first.swap(false, Ordering::Relaxed) && size.is_none_or(|size| range.end == size);
         let key = (self.scope, self.path.clone(), range.start, range.end);
         if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
@@ -636,7 +643,10 @@ mod tests {
         let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let total = Arc::new(AtomicU64::new(0));
         let open = || CountedRead {
-            partition: Some(total.clone()),
+            partition: Some(DirectRead {
+                bytes: total.clone(),
+                file_size: len,
+            }),
             inner: Box::new(Recorded {
                 len,
                 reads: reads.clone(),
