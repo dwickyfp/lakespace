@@ -138,3 +138,29 @@ answer only leaves that query out of the comparison; the report shows it. The re
 report lists every failure first and marks the totals of an incomplete track
 as partial. A green CI job therefore means a complete run, but read the
 artifact for the numbers.
+
+## Star joins on the gateway
+
+The Benchmarks workflow runs SSB and a four-query TPC-DS subset once per
+workflow on trial 1. To reproduce the subset, use the gateway and disposable
+catalog setup above and run from `backend/`.
+
+```sh
+uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.ssb_gateway \
+  --workload store_sales --scale 1 --warm 3 --out /tmp/tpcds
+```
+
+DuckDB generates SF1 with dsdgen. The gateway loads the same six Parquet
+tables used for the reference answers. Q3, Q52, Q55 and Q96 keep their
+original numbers in the raw attempts, failures and summary. The report
+records the SQL digest and table counts. A short load, a missing query, a
+wrong answer, an incomplete series or a gateway result-cache hit fails the
+run. The timings cover these queries only and do not represent a full
+TPC-DS result. The default workload remains SSB.
+
+The TPC-H Ballista track records each successful attempt’s scan partition
+p50, p95 and maximum elapsed time in milliseconds, plus rows, bytes read
+and partition counts per executor. See `partitions` in the raw attempts
+and query summary. Times cover scan partitions, including any retries
+reported by the executors. They exclude other stages. A zero count means
+no executor reported a completed scan.

@@ -656,3 +656,42 @@ def test_a_wrong_answer_on_either_side_stops_the_ab(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="A/B base Q1"):
         tpch.run_ab({"coordinator": {"name": "c"}}, tmp_path, "d", "d.s", ["q1"],
                     [[("ok",)]], [[0]], "/base")
+
+
+def test_subset_keeps_source_query_ids_on_attempts_and_failures() -> None:
+    from io import StringIO
+
+    raw = StringIO()
+    track = tpch.run_track(lambda _: [(1,)], "subset", "parquet", ["a", "b"],
+                           [[(1,)], [(2,)]], [[], []], 1, raw,
+                           contracts={1: Contract((), 100), 2: Contract((), 100)},
+                           query_ids=[3, 96])
+    assert [json.loads(line)["query"] for line in raw.getvalue().splitlines()] == [
+        "Q3", "Q3", "Q96"]
+    failures = tpch.gate({}, {}, {"subset": track}, ["subset"], [], 2, 2, {}, [], [3, 96])
+    assert len(failures) == 1
+    assert failures[0].startswith("subset Q96: mismatch")
+
+
+def test_cluster_partition_timings_are_per_attempt_and_exclude_paths(tmp_path) -> None:
+    from io import StringIO
+
+    event = {"rows": 2, "bytes_read": 5, "elapsed_micros": 1000, "works": [{"file": "private"}]}
+    path = tmp_path / "exec-0.jsonl"
+    path.write_text(json.dumps(event) + "\n")
+
+    def scan(_: str) -> list[tuple]:
+        for i, elapsed in enumerate([1000, 4000]):
+            with (tmp_path / f"exec-{i}.jsonl").open("a") as out:
+                print(json.dumps(event | {"elapsed_micros": elapsed}), file=out)
+        return [(1,)]
+
+    raw = StringIO()
+    q = tpch.run_track(scan, "cluster", "iceberg", ["a"], [[(1,)]], [[]], 1, raw,
+                       evidence=tmp_path, contracts={1: Contract((), 100)})["Q1"]
+    assert q["cluster_scans"] == 4
+    first, second = q["partitions"]
+    assert first == second
+    assert [first[k] for k in ("p50_ms", "p95_ms", "max_ms")] == [1, 4, 4]
+    assert first["workers"]["exec-1"] == {"scans": 1, "rows": 2, "bytes_read": 5}
+    assert "private" not in raw.getvalue() + json.dumps(q)

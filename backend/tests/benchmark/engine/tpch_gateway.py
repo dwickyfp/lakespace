@@ -364,9 +364,25 @@ def wait_for_port(port: int, process: subprocess.Popen, what: str) -> None:
     raise RuntimeError(f"{what} did not listen within 60 s")
 
 
-def scans_run(evidence: Path) -> int:
-    """Scan partitions the executors have run so far."""
-    return sum(len(path.read_text().splitlines()) for path in evidence.glob("*.jsonl"))
+def partition_metrics(evidence: Path, offsets: dict[Path, int]) -> dict[str, Any]:
+    """Aggregate new executor records without exporting file paths or task identifiers."""
+    timings: list[float] = []
+    workers: dict[str, Any] = {}
+    for path in sorted(evidence.glob("exec-*.jsonl")):
+        with path.open("rb") as handle:
+            handle.seek(offsets.get(path, 0))
+            for line in handle:
+                event = json.loads(line)
+                worker = workers.setdefault(path.stem, {"scans": 0, "rows": 0, "bytes_read": 0})
+                worker["scans"] += 1
+                worker["rows"] += event["rows"]
+                worker["bytes_read"] += event["bytes_read"]
+                timings.append(event["elapsed_micros"] / 1000)
+    metrics: dict[str, Any] = {"workers": workers, "scans": len(timings)}
+    if timings:
+        metrics.update(p50_ms=nearest_rank(timings, 0.5), p95_ms=nearest_rank(timings, 0.95),
+                       max_ms=max(timings))
+    return metrics
 
 
 def result_cache_hits(metrics: str) -> int:
@@ -726,12 +742,13 @@ ORDER_RANK = {"exact": 0, "ties_reordered": 1, "limit_boundary_tie": 2, "unorder
 
 def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int,
-              raw: Any, scans: Callable[[], int] | None = None,
+              raw: Any, evidence: Path | None = None,
               io: Callable[[], dict[str, int]] | None = None,
-              contracts: dict[int, Contract] | None = None) -> dict[str, Any]:
+              contracts: dict[int, Contract] | None = None,
+              query_ids: list[int] | None = None) -> dict[str, Any]:
     """Every query through ``run``, one cold attempt then ``warm`` warm ones.
     An error or a mismatch stops that query's attempts; every attempt is a
-    raw record. With ``scans``, each query records how many scan partitions
+    raw record. With ``evidence``, each query records how many scan partitions
     the Ballista executors ran for it. With ``io``, each attempt records the
     reads it made (one statement runs at a time), and the query keeps its
     cold attempt's and last warm attempt's. ``contracts``: the queries'
@@ -739,14 +756,18 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
     contracts = CONTRACTS if contracts is None else contracts
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
+        label = query_ids[number - 1] if query_ids is not None else number
         timings: list[float] = []
         entry: dict[str, Any] = {"outcome": "match", "order": "exact", "values": "exact"}
-        scans_before = scans() if scans else 0
+        if evidence is not None:
+            entry.update(cluster_scans=0, partitions=[])
         probe = MemoryProbe()
         probe.start()
         for attempt in range(1 + warm):
-            record = {"track": name, "source": source, "query": f"Q{number}", "attempt": attempt,
+            record = {"track": name, "source": source, "query": f"Q{label}", "attempt": attempt,
                       "cache": "COLD_BEST_EFFORT" if attempt == 0 else "WARM"}
+            if evidence is not None:
+                offsets = {p: p.stat().st_size for p in evidence.glob("exec-*.jsonl")}
             io_before = io() if io else None
             started = time.perf_counter()
             try:
@@ -764,6 +785,11 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 entry["io_cold" if attempt == 0 else "io_warm"] = reads
                 if attempt:
                     entry["io_warm_ms"] = round(elapsed, 1)
+            if evidence is not None:
+                metrics = partition_metrics(evidence, offsets)
+                entry["cluster_scans"] += metrics["scans"]
+                entry["partitions"].append(metrics)
+                record["partitions"] = metrics
             verdict = compare(rows, answers[number - 1], contracts[number], positions[number - 1])
             raw.write(json.dumps(record | {"ms": round(elapsed, 3), "rows": len(rows),
                                            "correctness": verdict["verdict"]}
@@ -777,8 +803,6 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 entry["values"] = "within_tolerance"
         entry["attempts"] = len(timings)
         entry["memory"] = probe.stop()
-        if scans:
-            entry["cluster_scans"] = scans() - scans_before
         if timings:
             entry["cold_ms"] = round(timings[0], 1)
         if len(timings) > 1:
@@ -787,14 +811,15 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                       "warm_p95_ms": round(nearest_rank(hot, 0.95), 1),
                       "warm_min_ms": round(min(hot), 1),
                       "warm_max_ms": round(max(hot), 1)}
-        track[f"Q{number}"] = entry
-        print(f"{name} Q{number}: {entry}", flush=True)
+        track[f"Q{label}"] = entry
+        print(f"{name} Q{label}: {entry}", flush=True)
     return track
 
 
 def gate(load: dict[str, Any], tables: dict[str, int], tracks: dict[str, Any],
          required: list[str], baselines: list[str], query_count: int, attempts: int,
-         cache_hits: dict[str, int], run_errors: list[str]) -> list[str]:
+         cache_hits: dict[str, int], run_errors: list[str],
+         query_ids: list[int] | None = None) -> list[str]:
     """Why the run fails; empty when it passes. A load error or short load, a
     missing track or query, a query error or mismatch, fewer attempts than
     one cold plus the warm passes, and a result-cache answer each fail the
@@ -819,7 +844,8 @@ def gate(load: dict[str, Any], tables: dict[str, int], tracks: dict[str, Any],
         if track is None:
             failures.append(f"track {name}: not run")
             continue
-        for number in range(1, query_count + 1):
+        for index in range(query_count):
+            number = query_ids[index] if query_ids is not None else index + 1
             entry = track.get(f"Q{number}")
             if entry is None:
                 failures.append(f"{name} Q{number}: not run")
@@ -1230,7 +1256,7 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
                 hits = result_cache_hits(distributed["metrics_listen"])
                 tracks[BALLISTA_TRACK] = run_track(
                     on_schema(session, lake), BALLISTA_TRACK, lake, queries, answers, positions,
-                    args.warm, raw, scans=lambda: scans_run(evidence))
+                    args.warm, raw, evidence=evidence)
                 cache_hits["ballista"] = result_cache_hits(distributed["metrics_listen"]) - hits
             finally:
                 session.close()
@@ -1241,7 +1267,8 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                    args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
                    cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
-                   hits_key: str, contracts: dict[int, Contract] | None = None) -> None:
+                   hits_key: str, contracts: dict[int, Contract] | None = None,
+                   query_ids: list[int] | None = None) -> None:
     """The Iceberg track again through another gateway with the Parquet
     data cache on (``memory`` bytes, and ``disk`` bytes of disk tier when not
     0): its cold pass fills the cache, warm passes read from it. The main
@@ -1270,7 +1297,7 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
             tracks[track] = run_track(
                 on_schema(session, lake), track, lake, queries, answers, positions,
                 args.warm, raw, io=lambda: scan_io(cached["metrics_listen"]),
-                contracts=contracts)
+                contracts=contracts, query_ids=query_ids)
             cache_hits[hits_key] = result_cache_hits(cached["metrics_listen"]) - hits
         finally:
             session.close()
@@ -1637,9 +1664,9 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
             lines += io_lines(track)
             lines += stage_lines(track)
         if cluster:
-            gateway_only = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
+            no_scan = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
-                      "query; 0 means the gateway ran it (" + (", ".join(gateway_only) or "none")
+                      "query. Zero means no scan was reported (" + (", ".join(no_scan) or "none")
                       + ")."]
     for name in required["tracks"] + required.get("baselines", []):
         if name not in summary["tracks"]:
