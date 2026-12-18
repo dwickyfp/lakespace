@@ -264,6 +264,16 @@ pub fn exposition(metrics: &Metrics, sessions: &Sessions) -> String {
     );
     sessions.pools().render(&mut body);
     body.push_str(
+        "# HELP lakespace_gateway_cache_weight_bytes Approximate weight of cached entries by memory tier, excluding buffers retained after eviction.\n\
+         # TYPE lakespace_gateway_cache_weight_bytes gauge\n",
+    );
+    for (tier, bytes) in lakespace_iceberg::io_cache::cache_weights() {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_cache_weight_bytes{{tier=\"{tier}\"}} {bytes}"
+        );
+    }
+    body.push_str(
         "# HELP lakespace_gateway_scan_io_total Reads this process made for table scans, by kind: catalog table loads, metadata files, manifest lists, manifests, Parquet opens, footer probes and their bytes, Parquet range reads and bytes, deletion vectors.\n\
          # TYPE lakespace_gateway_scan_io_total counter\n",
     );

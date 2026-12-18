@@ -166,9 +166,10 @@ def reset_peak_rss(pid: int) -> None:
         Path(f"/proc/{pid}/clear_refs").write_text("5")
 
 
-def pool_gauges(metrics: str) -> tuple[int, int, int]:
+def pool_gauges(metrics: str) -> tuple[int, int, int, dict[str, int]]:
     """A gateway's memory reserved by its workload pools, spill space in use
-    and statements refused so far, from its metrics."""
+    and statements refused so far, plus current cache weights by tier."""
+    weights: dict[str, int] = {}
     memory = spill = rejected = 0
     with urllib.request.urlopen(f"http://{metrics}/metrics", timeout=10) as response:
         for line in response.read().decode().splitlines():
@@ -178,7 +179,9 @@ def pool_gauges(metrics: str) -> tuple[int, int, int]:
                 spill += int(float(line.split()[-1]))
             elif line.startswith("lakespace_gateway_pool_rejected_total{"):
                 rejected += int(float(line.split()[-1]))
-    return memory, spill, rejected
+            elif line.startswith('lakespace_gateway_cache_weight_bytes{tier="'):
+                weights[line.split('"')[1]] = int(line.split()[-1])
+    return memory, spill, rejected, weights
 
 
 class MemoryProbe:
@@ -192,17 +195,21 @@ class MemoryProbe:
         self._thread: threading.Thread | None = None
         self.pool = self.spill = 0
         self.rejected_before = 0
+        self.cache: dict[str, dict[str, int]] = {}
         self.sampled = False
 
     def _sample(self) -> int:
         rejected = 0
-        for metrics in list(METRICS.values()):
+        for name, metrics in list(METRICS.items()):
             try:
-                memory, spill, refused = pool_gauges(metrics)
+                memory, spill, refused, weights = pool_gauges(metrics)
             except OSError:
                 continue
             self.sampled = True
             self.pool, self.spill = max(self.pool, memory), max(self.spill, spill)
+            if weights and (name not in self.cache
+                            or sum(weights.values()) > sum(self.cache[name].values())):
+                self.cache[name] = weights
             rejected += refused
         return rejected
 
@@ -211,6 +218,7 @@ class MemoryProbe:
             reset_peak_rss(pid)
         self.pool = self.spill = 0
         self.sampled = False
+        self.cache.clear()
         self.rejected_before = self._sample()
         self._stop.clear()
 
@@ -232,6 +240,8 @@ class MemoryProbe:
             found |= {"pool_peak_mib": round(self.pool / 2**20, 1),
                       "spill_peak_mib": round(self.spill / 2**20, 1),
                       "pool_rejections": rejected}
+        if self.cache:
+            found["cache_at_peak_bytes"] = dict(self.cache)
         return found
 
 

@@ -257,8 +257,41 @@ fn weight(key_len: usize, value: usize) -> u32 {
     u32::try_from(key_len + value).unwrap_or(u32::MAX)
 }
 
+static METADATA: OnceLock<Cache<MetadataKey, Bytes>> = OnceLock::new();
+static FOOTERS: OnceLock<Cache<FooterKey, Bytes>> = OnceLock::new();
+static PARQUET_METADATA: OnceLock<Cache<ParquetMetadataKey, Arc<ParquetMetaData>>> =
+    OnceLock::new();
+static DATA: OnceLock<Option<Cache<BlockKey, Block>>> = OnceLock::new();
+static COLUMNS: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
+
+/// Moka's approximate entry weights. A scrape must not initialize the
+/// caches, select default settings or force maintenance on the query path.
+/// These weights exclude buffers retained by consumers after eviction.
+pub fn cache_weights() -> [(&'static str, u64); 5] {
+    [
+        ("metadata", METADATA.get().map_or(0, Cache::weighted_size)),
+        ("footers", FOOTERS.get().map_or(0, Cache::weighted_size)),
+        (
+            "decoded_footers",
+            PARQUET_METADATA.get().map_or(0, Cache::weighted_size),
+        ),
+        (
+            "data",
+            DATA.get()
+                .and_then(Option::as_ref)
+                .map_or(0, Cache::weighted_size),
+        ),
+        (
+            "decoded",
+            COLUMNS
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, Cache::weighted_size),
+        ),
+    ]
+}
+
 fn metadata() -> &'static Cache<MetadataKey, Bytes> {
-    static METADATA: OnceLock<Cache<MetadataKey, Bytes>> = OnceLock::new();
     METADATA.get_or_init(|| {
         Cache::builder()
             .name("lakespace-iceberg-metadata")
@@ -270,7 +303,6 @@ fn metadata() -> &'static Cache<MetadataKey, Bytes> {
 }
 
 fn footers() -> &'static Cache<FooterKey, Bytes> {
-    static FOOTERS: OnceLock<Cache<FooterKey, Bytes>> = OnceLock::new();
     FOOTERS.get_or_init(|| {
         Cache::builder()
             .name("lakespace-parquet-footers")
@@ -282,8 +314,7 @@ fn footers() -> &'static Cache<FooterKey, Bytes> {
 }
 
 fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>> {
-    static DECODED: OnceLock<Cache<ParquetMetadataKey, Arc<ParquetMetaData>>> = OnceLock::new();
-    DECODED.get_or_init(|| {
+    PARQUET_METADATA.get_or_init(|| {
         Cache::builder()
             .name("lakespace-parquet-metadata")
             .max_capacity(settings().budget.decoded_footers)
@@ -296,7 +327,6 @@ fn parquet_metadata() -> &'static Cache<ParquetMetadataKey, Arc<ParquetMetaData>
 }
 
 fn data() -> Option<&'static Cache<BlockKey, Block>> {
-    static DATA: OnceLock<Option<Cache<BlockKey, Block>>> = OnceLock::new();
     DATA.get_or_init(|| {
         let limit = settings().budget.data;
         (limit > 0).then(|| {
@@ -451,8 +481,7 @@ fn prune(index: &mut BTreeMap<String, Held>) {
 pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32);
 
 fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
-    static DECODED: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
-    DECODED
+    COLUMNS
         .get_or_init(|| {
             let limit = settings().budget.decoded;
             (limit > 0).then(|| {
@@ -1412,6 +1441,11 @@ mod tests {
         decoded_put(file, key.clone(), chunk.clone());
         decoded().unwrap().run_pending_tasks();
         assert_eq!(decoded_get(&key).unwrap().len(), 3);
+        let (_, bytes) = cache_weights()
+            .into_iter()
+            .find(|(k, _)| *k == "decoded")
+            .unwrap();
+        assert!(bytes >= chunk.get_array_memory_size() as u64);
         assert!(
             decoded_file(&covers(&table("s3://lake/wh/sales/other")).unwrap(), file).is_none(),
             "another table's credential"

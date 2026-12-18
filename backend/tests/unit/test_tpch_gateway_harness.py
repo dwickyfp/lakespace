@@ -478,8 +478,9 @@ def test_memory_peaks_add_up_per_track_and_show_in_the_report(monkeypatch) -> No
     assert t.pool_cell({}) == "—"
 
     # The probe keeps the highest pool reading and counts refusals during the query.
-    readings = iter([(0, 0, 2), (64 << 20, 0, 2), (32 << 20, 16 << 20, 3)])
-    last = (0, 0, 3)
+    readings = iter([(0, 0, 2, {}), (64 << 20, 0, 2, {"data": 12, "decoded": 1}),
+                     (32 << 20, 16 << 20, 3, {"data": 4, "decoded": 10})])
+    last = (0, 0, 3, {})
     monkeypatch.setattr(t, "pool_gauges", lambda _m: next(readings, last))
     monkeypatch.setattr(t, "METRICS", {"gateway": "127.0.0.1:1"})
     monkeypatch.setattr(t, "WATCHED", {})
@@ -491,6 +492,9 @@ def test_memory_peaks_add_up_per_track_and_show_in_the_report(monkeypatch) -> No
     assert result["pool_peak_mib"] == 64.0
     assert result["spill_peak_mib"] == 16.0
     assert result["pool_rejections"] == 1
+    assert result["cache_at_peak_bytes"] == {"gateway": {"data": 4, "decoded": 10}}
+    probe.start()
+    assert "cache_at_peak_bytes" not in probe.stop()
 
 
 def test_stage_times_show_per_query_beside_the_client_time() -> None:
@@ -656,3 +660,16 @@ def test_a_wrong_answer_on_either_side_stops_the_ab(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="A/B base Q1"):
         tpch.run_ab({"coordinator": {"name": "c"}}, tmp_path, "d", "d.s", ["q1"],
                     [[("ok",)]], [[0]], "/base")
+
+
+def test_cache_weights_are_distinct_from_pool_reservations(monkeypatch) -> None:
+    from io import BytesIO
+
+    payload = b"""lakespace_gateway_pool_memory_bytes{pool="default"} 100
+lakespace_gateway_cache_weight_bytes{tier="data"} 30
+lakespace_gateway_cache_weight_bytes{tier="decoded"} 50
+lakespace_gateway_pool_spill_bytes{pool="default"} 7
+lakespace_gateway_pool_rejected_total{pool="default"} 1
+"""
+    monkeypatch.setattr(tpch.urllib.request, "urlopen", lambda url, timeout: BytesIO(payload))
+    assert tpch.pool_gauges("gateway") == (100, 7, 1, {"data": 30, "decoded": 50})
