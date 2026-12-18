@@ -127,6 +127,56 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### MERGE source batches (M04, 2026-12-18)
+
+Against #852, keep the original Arrow arrays, compute key bounds and
+build the index in batch order. Gather by global row ordinal from just
+the input batches each output uses. The first test rejected fields with
+different inferred nullability. Applying the first schema by position
+preserves the previous concatenation semantics. Integration fixtures
+split multi-row sources to exercise both writers and duplicate detection.
+
+Local macOS arm64 debug probe, three alternating fresh test processes
+per variant under `/usr/bin/time -l`. Build 64 batches of 8,192 consecutive
+Int64 keys with 16 columns sharing each batch's key buffer. Compare
+concatenating first against retaining batches, then build the key range,
+index all 524,288 distinct keys and take every row in ordered windows of
+8,192. Median peak RSS fell from 146.75 to 77.31 MiB. Both took 0.47 s.
+Sharing exaggerates the relative memory saving. This excludes I/O,
+random matching, change capture and commit. The full source and index
+must still fit in memory. Reverting the gather code needs no format change.
+
+### Paired reads and adaptive writes (#851 and #852, 2026-12-18)
+
+Six SF5 trials compared the same reader against a5b27b30f. Each trial
+checked all 22 queries on five tracks. The following rows use the median
+of three warm totals per run. Additional Parquet, small RAM and disk totals
+were 13.87 / 54.21 / 28.30 s and 13.87 / 65.63 / 28.38 s respectively.
+
+| PR head | Run | Off (s) | On (s) | StarRocks Iceberg (s) | Native (s) | DuckDB Iceberg (s) | Native / LakeSpace geomean off / on |
+|---|---|---:|---:|---:|---:|---:|---|
+| 5259772c7 | 50222005087 | 56.34 | 27.99 | 53.46 | 7.08 | 81.88 | 0.117 / 0.236 |
+| 0c3e884be | 50222671072 | 68.93 | 36.21 | 56.76 | 7.26 | 98.59 | 0.105 / 0.210 |
+
+Cache-on paired candidate/base suite geomeans were 0.8784, 0.9653,
+0.8620 and 0.8097, 0.9905, 0.8853. Q12 ratios were 0.807, 0.878,
+0.829 and 0.820, 0.805, 0.830. Keep the reader for the repeatable suite
+and Q12 gains and Q4 recovery (median 0.620). Investigate Q6 (1.296,
+four losses) and Q17 (1.261, five losses). Even the unchanged control
+50194587736 lost Q17 three times. In a separate comparison of warm
+cache-on to off on the candidates, Q6 ratios ranged from 0.796 to 1.921
+(median 0.996). Across all warm cache-on attempts the mean summed
+decimal widening time was 26 ms against 4,056 ms decoded read time.
+These counters can overlap. SF1 suite ratios were 1.018 and 0.980,
+Q12 0.820 and 0.435 in 50222005067 and 50222671126.
+
+The latter run also passed the 132-case write matrix. Including one
+subsequent read and compaction, unset versus forced CoW DELETE took
+548/620 and 528/616 ms on v2, 776/925 and 763/890 ms on v3 (one and
+100 matches). UPDATE took 537/577 and 534/583 ms on v2, 767/878 and
+745/877 ms on v3. Dense 25,000-row cases stayed on CoW. This conservative
+choice can lose to forced MoR. See [mode limits](M3_WRITE_AMPLIFICATION.md).
+
 ### M05 bounded update selection (2026-12-18)
 
 Run 50192665141 passed the matrix but aborted in the subsequent Iceberg

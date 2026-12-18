@@ -113,7 +113,15 @@ fn m(
 ) -> Merge {
     Merge {
         on: on.iter().map(|s| s.to_string()).collect(),
-        source: vec![src],
+        source: if src.num_rows() > 1 {
+            let split = src.num_rows() / 2;
+            vec![
+                src.slice(0, split),
+                src.slice(split, src.num_rows() - split),
+            ]
+        } else {
+            vec![src]
+        },
         when_matched,
         insert_not_matched: insert,
         insert_where: None,
