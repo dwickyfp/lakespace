@@ -6,7 +6,8 @@
 //! takes one UPDATE of a given shape; the gate records the bytes written
 //! (data and delete files, each file once), the files rewritten, the wall
 //! time, and the cost of a full read before and after (median of three). A second case runs ten
-//! single-row updates in a row to show delete-file growth.
+//! single-row updates in a row to show delete-file growth. A separate
+//! matrix measures bounded DELETE on fresh tables through compaction.
 //!
 //! Write amplification = bytes written / (rows updated x the table's
 //! average stored bytes per row). Correctness is asserted (row count and
@@ -503,6 +504,21 @@ async fn update_write_amplification() {
         assert_eq!(footprint(&t).await.2, 0);
     }
 
+    let mut deletes = Vec::new();
+    for fv in [FormatVersion::V2, FormatVersion::V3] {
+        for shape in &shapes[..3] {
+            let mut modes = ["copy-on-write", "merge-on-read", "unset"];
+            for trial in 1..=3 {
+                for mode in modes {
+                    let case = Box::pin(delete_case(&f, fv, total, *shape, mode, trial)).await;
+                    println!("{case}");
+                    deletes.push(case);
+                }
+                modes.rotate_left(1);
+            }
+        }
+    }
+
     std::fs::write(
         lakespace_testkit::cluster::evidence_dir().join("write-amplification.json"),
         serde_json::to_string_pretty(&json!({
@@ -510,9 +526,86 @@ async fn update_write_amplification() {
             "rows": total,
             "data_files": FILES,
             "cases": cases,
+            "delete_cases": deletes,
             "repeated_single_row_mor": repeated,
         }))
         .unwrap(),
     )
     .unwrap();
+}
+
+async fn delete_case(
+    f: &Fixture,
+    fv: FormatVersion,
+    total: i64,
+    shape: Shape,
+    mode: &str,
+    trial: usize,
+) -> serde_json::Value {
+    let (table, ident) = fresh(f, fv, total).await;
+    if mode != "unset" {
+        set_properties(
+            &f.c,
+            &table,
+            &BTreeMap::from([("write.delete.mode".to_owned(), mode.to_owned())]),
+        )
+        .await
+        .unwrap();
+    }
+    let t = f.c.load(&ident).await.unwrap();
+    let (pred, n) = shape.predicate(total);
+    let (_, _, before) = read_all(&f.c, &ident).await;
+    let reads = get(Counter::MutationFilesRead);
+    let skipped = get(Counter::MutationFilesPruned);
+    let start = Instant::now();
+    let (report, matched) = actions::change_rows_at(
+        &f.c,
+        &table,
+        WriteBase::from_table(&t),
+        actions::PinnedRowChange {
+            pred,
+            update: None,
+            prune: shape.bounds(total),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let delete_ms = start.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(report.state, TxnState::Done);
+    assert_eq!(matched, n as u64);
+    assert_eq!(get(Counter::MutationFilesRead) - reads, 1);
+    assert_eq!(get(Counter::MutationFilesPruned) - skipped, 3);
+    let t = f.c.load(&ident).await.unwrap();
+    let (data_bytes, delete_bytes) = added_bytes(&t, report.snapshot_id.unwrap()).await;
+    assert_eq!(delete_bytes > 0, mode == "merge-on-read");
+    let start_id = match shape {
+        Shape::One => total / 2,
+        Shape::Clustered(_) => 1_000,
+        Shape::Scattered(_) => unreachable!("bounded DELETE only"),
+    };
+    let removed = start_id..start_id + n;
+    let expected_qty: i64 = (0..total)
+        .filter(|id| !removed.contains(id))
+        .map(|id| id % 100)
+        .sum();
+    let (count, qty, after) = read_all(&f.c, &ident).await;
+    assert_eq!((count, qty), (total - n, expected_qty));
+    let start = Instant::now();
+    let compact = actions::compact(&f.c, &table).await.unwrap();
+    let compact_ms = start.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(compact.state, TxnState::Done);
+    let t = f.c.load(&ident).await.unwrap();
+    assert_eq!(footprint(&t).await.2, 0);
+    let (count, qty, compacted) = read_all(&f.c, &ident).await;
+    assert_eq!((count, qty), (total - n, expected_qty));
+    json!({
+        "format": fv as u8, "shape": shape.name(), "trial": trial, "mode": mode,
+        "selected_mode": if delete_bytes>0 {"merge-on-read"} else {"copy-on-write"},
+        "rows_deleted": n, "bytes_written_data": data_bytes, "bytes_written_deletes": delete_bytes,
+        "delete_ms": delete_ms.round(), "full_read_ms_before": before.round(),
+        "full_read_ms_after": after.round(), "full_compaction_ms": compact_ms.round(),
+        "full_read_ms_after_compaction": compacted.round(),
+        "delete_read_compact_ms": (delete_ms+after+compact_ms).round(),
+    })
 }
