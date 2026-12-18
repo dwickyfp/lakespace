@@ -127,6 +127,38 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Date chunk experiment (2026-12-18)
+
+Runs 50222005087 and 50222671072 recorded a mean of 219 partially
+cached groups for warm Q6 and 236 for Q12. Both read dates. In
+`decoded.rs`, use 16-bit signed epoch days for chunks entirely within
+that range. One 131,072-row chunk needs 256 KiB of values instead of
+512 KiB. Widen back to Date32 before Arrow filters or output. Preserve
+the original array for out-of-range days. The library test checks the
+smaller memory footprint, nulls, both boundaries, extremes and slices.
+The representation lives only in the process cache. Reverting it leaves
+persisted files unchanged.
+
+Run 50335134695 paired a92734430 with e0aaa2b07 on SF5. The three
+cache-on suite geomeans were 0.8869, 0.9468 and 0.8361. Q12 ratios were
+0.824, 0.803 and 0.789. Q6 varied from 0.457 to 1.533 (median 0.806),
+and Q17 from 0.949 to 1.011 (median 0.979). Q13 lost all three trials
+(median 1.108). Q2, Q11 and Q18 also lost over 5% at the median.
+Warm Q12 averaged 30 full groups against 31 in the earlier six trials.
+Full-group reuse alone does not explain latency. SF1 run 50335154485
+gave 1.0226 for the suite, 1.185 for Q6 and 1.085 for Q12. Repeat SF1
+before a decision.
+
+### Partition timing by table snapshot (2026-12-19)
+
+In 50334776186 and 50335154485 each SF1 Ballista track had 225 complete
+warm groups and 100 ambiguous or incomplete groups. Among groups with
+multiple partitions and median duration at least 20 ms (156 and 146
+groups), the median longest/median ratio was 1.066 and 1.063. For Q7
+it was 1.17 and 1.10. The pooled 45-fold ratio from 50222005067 mixes
+different inputs. Keep the current partition assignment until a controlled
+skew workload shows an improvement.
+
 ### Aligned cache block trial and MERGE calibration (2026-12-18)
 
 Run 50234084936 compared 512 KiB (79f572e61) with 256 KiB (9bb25a184)

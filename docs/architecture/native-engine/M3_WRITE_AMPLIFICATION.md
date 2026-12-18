@@ -214,6 +214,21 @@ row count, quantity sum, selected writer and compaction. Unset cases
 also observe the recorded MERGE intent. To revert automatic selection,
 restore explicit modes and keep the observer for existing intents.
 
+In 50334776186 (68fad9700) all 54 matched-delete cases passed. The
+table gives the median of three total costs in milliseconds, including
+one subsequent read and full compaction. Unset beat CoW in nine of
+twelve sparse pairs. The v3 100-row case lost 1.3% at the median.
+The v3 one-row unset trials ranged from 1,242 to 2,420 ms.
+
+| Format | Matches | CoW | MoR | Unset |
+|---|---:|---:|---:|---:|
+| v2 | 1 | 890 | 794 | 807 |
+| v2 | 100 | 1,261 | 956 | 902 |
+| v2 | 25,000 | 813 | 1,290 | 770 |
+| v3 | 1 | 1,727 | 1,321 | 1,417 |
+| v3 | 100 | 1,379 | 1,215 | 1,397 |
+| v3 | 25,000 | 1,200 | 1,231 | 1,199 |
+
 ## Not measured
 
 - **Distributed rewrites.** Rewrites run in the coordinator process, one
