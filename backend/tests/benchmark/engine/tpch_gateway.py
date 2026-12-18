@@ -378,6 +378,7 @@ def partition_metrics(evidence: Path, offsets: dict[Path, int]) -> dict[str, Any
     """Aggregate new executor records without exporting file paths or task identifiers."""
     timings: list[float] = []
     workers: dict[str, Any] = {}
+    groups: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for path in sorted(evidence.glob("exec-*.jsonl")):
         with path.open("rb") as handle:
             handle.seek(offsets.get(path, 0))
@@ -388,10 +389,34 @@ def partition_metrics(evidence: Path, offsets: dict[Path, int]) -> dict[str, Any
                 worker["rows"] += event["rows"]
                 worker["bytes_read"] += event["bytes_read"]
                 timings.append(event["elapsed_micros"] / 1000)
+                key = (event["table"], event["snapshot_id"])
+                groups.setdefault(key, []).append({
+                    "partition": event["partition"], "partitions": event["partitions"],
+                    "sample": {
+                        "ms": event["elapsed_micros"] / 1000,
+                        "rows": event["rows"],
+                        "bytes_read": event["bytes_read"],
+                        "range_bytes": sum(w["length"] for w in event["works"]),
+                        "delete_files": sum(w["delete_files"] for w in event["works"]),
+                    },
+                })
     metrics: dict[str, Any] = {"workers": workers, "scans": len(timings)}
     if timings:
         metrics.update(p50_ms=nearest_rank(timings, 0.5), p95_ms=nearest_rank(timings, 0.95),
                        max_ms=max(timings))
+    complete = []
+    for key in sorted(groups):
+        events = groups[key]
+        # A self-join or retry can report the same ordinal twice. The
+        # executor evidence has no scan node ID to disambiguate them.
+        if (any(e["partitions"] != len(events) for e in events)
+                or {e["partition"] for e in events} != set(range(len(events)))):
+            continue
+        samples = [e["sample"] for e in sorted(events, key=lambda e: e["partition"])]
+        times = [sample["ms"] for sample in samples]
+        complete.append({"samples": samples, "median_ms": statistics.median(times),
+                         "max_ms": max(times)})
+    metrics.update(scan_groups=complete, excluded_groups=len(groups) - len(complete))
     return metrics
 
 
@@ -1677,7 +1702,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
             no_scan = [q for q, e in track["queries"].items() if e.get("cluster_scans") == 0]
             lines += ["", "Cluster scans count the scan partitions the executors ran for the "
                       "query. Zero means no scan was reported (" + (", ".join(no_scan) or "none")
-                      + ")."]
+                      + "). The JSON scan_groups compare partitions within one table snapshot. "
+                      "Incomplete or repeated sets count toward excluded_groups."]
     for name in required["tracks"] + required.get("baselines", []):
         if name not in summary["tracks"]:
             lines += ["", f"## {name} track", "", "Not run."]
