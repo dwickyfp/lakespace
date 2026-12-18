@@ -1,4 +1,4 @@
-"""The Star Schema Benchmark (SSB) on the LakeSpace gateway.
+"""Star joins on the LakeSpace gateway (SSB or a TPC-DS store sales subset).
 
 SSB is one fact table (``lineorder``) joined to small dimensions (``dates``,
 ``customer``, ``supplier``, ``part``) under selective dimension filters: the
@@ -21,7 +21,7 @@ Run from ``backend/`` with the catalog stack started::
 
 Writes ``environment.json``, ``raw_results.jsonl``, ``summary.json`` and
 ``report.md`` to ``--out``. Exits 1 unless every table loads in full and both
-LakeSpace tracks answer all 13 queries, every attempt matching DuckDB.
+LakeSpace tracks match DuckDB on all 13 SSB queries or the four store sales queries.
 Timings are reported, never gated.
 """
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import platform
@@ -186,24 +187,36 @@ NAMES = ["1.1", "1.2", "1.3", "2.1", "2.2", "2.3", "3.1", "3.2", "3.3", "3.4",
          "4.1", "4.2", "4.3"]
 
 
-def generate(duckdb: Any, scale: float, directory: Path) -> tuple[Any, dict[str, int]]:
-    """The SSB Parquet files and their row counts; the DuckDB connection
-    returned answers over the same files."""
+STORE_SALES = ("date_dim", "item", "store", "time_dim", "household_demographics", "store_sales")
+STORE_QUERIES = {
+    3: Contract((("d_year", False), ("sum_agg", True), ("brand_id", False)), 100),
+    52: Contract((("d_year", False), ("ext_price", True), ("brand_id", False)), 100),
+    55: Contract((("ext_price", True), ("brand_id", False)), 100),
+    96: Contract((), 100),  # One aggregate row.
+}
+
+
+def generate(duckdb: Any, scale: float, directory: Path, *, store_sales: bool = False
+             ) -> tuple[Any, dict[str, int]]:
+    """Return an oracle over exactly the Parquet files used by the gateway."""
     directory.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect()
-    con.execute("INSTALL tpch; LOAD tpch")
-    con.execute(f"CALL dbgen(sf={scale})")
+    tables = STORE_SALES if store_sales else TABLES
     counts = {}
-    for table in TABLES:
-        path = directory / f"{table}.parquet"
-        con.execute(f"COPY ({DERIVE[table]}) TO '{path}' "
-                    "(FORMAT PARQUET, ROW_GROUP_SIZE 122880)")
-        counts[table] = con.execute(f"SELECT count(*) FROM '{path}'").fetchone()[0]
-    con.close()
+    with duckdb.connect() as con:
+        if store_sales:
+            con.execute("INSTALL tpcds; LOAD tpcds")
+            con.execute(f"CALL dsdgen(sf={scale})")
+        else:
+            con.execute("INSTALL tpch; LOAD tpch")
+            con.execute(f"CALL dbgen(sf={scale})")
+        for table in tables:
+            path = str(directory / f"{table}.parquet").replace("'", "''")
+            query = f"SELECT * FROM {table}" if store_sales else DERIVE[table]
+            con.execute(f"COPY ({query}) TO '{path}' (FORMAT PARQUET, ROW_GROUP_SIZE 122880)")
+            counts[table] = con.execute(f"SELECT count(*) FROM '{path}'").fetchone()[0]
     oracle = duckdb.connect()
-    for table in TABLES:
-        oracle.execute(
-            f"CREATE VIEW {table} AS SELECT * FROM read_parquet('{directory / table}.parquet')")
+    for table in tables:
+        oracle.read_parquet(str(directory / f"{table}.parquet")).create_view(table)
     return oracle, counts
 
 
@@ -211,15 +224,17 @@ def report(environment: dict[str, Any], summary: dict[str, Any],
            tracks: dict[str, Any]) -> str:
     """The Markdown report: per query warm medians, then totals."""
     names = ["iceberg", DATA_CACHE_TRACK, DUCKDB_TRACK]
-    lines = [f"# SSB SF{environment['dataset']['scale_factor']} on the LakeSpace gateway",
+    dataset = environment["dataset"]
+    lines = [f"# {dataset['benchmark']} SF{dataset['scale_factor']} on the LakeSpace gateway",
              "", f"Status: **{summary['status']}**. Commit `{environment['commit']}`, "
              f"CI run {environment['ci_run']}. Warm p50 in ms.", "",
              "| Query | " + " | ".join(names) + " |",
              "|---|" + "---:|" * len(names)]
-    for number, name in enumerate(NAMES, start=1):
+    for number, name in enumerate(environment["query_names"], start=1):
         cells = []
         for track in names:
-            entry = tracks.get(track, {}).get(f"Q{number}", {})
+            key = name if environment["workload"] == "store_sales" else number
+            entry = tracks.get(track, {}).get(f"Q{key}", {})
             value = entry.get("warm_p50_ms")
             cells.append("—" if value is None else f"{value:,.0f}"
                          + ("" if entry.get("outcome") == "match" else " (!)"))
@@ -238,10 +253,15 @@ def report(environment: dict[str, Any], summary: dict[str, Any],
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workload", choices=("ssb", "store_sales"), default="ssb")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--warm", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+
+    store_sales = args.workload == "store_sales"
+    if args.warm < 1 or args.scale <= 0 or (store_sales and args.scale != 1):
+        parser.error("use positive scale and warm passes, with SF1 for store_sales")
 
     import duckdb  # supplied with ``uv run --with duckdb``
 
@@ -249,19 +269,30 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     values = stack_values(Path(os.environ["LAKESPACE_INSPECT_TEST_CATALOG"]))
     started = time.perf_counter()
-    oracle, counts = generate(duckdb, args.scale, out / "parquet")
+    oracle, counts = generate(duckdb, args.scale, out / "parquet", store_sales=store_sales)
     generate_s = time.perf_counter() - started
-    queries = [sql for sql, _ in QUERIES]
+    if store_sales:
+        oracle.execute("LOAD tpcds")
+        texts = dict(oracle.execute("SELECT query_nr, query FROM tpcds_queries()").fetchall())
+        queries = [texts[n] for n in STORE_QUERIES]
+        names = [str(n) for n in STORE_QUERIES]
+        contracts = dict(enumerate(STORE_QUERIES.values(), start=1))
+        benchmark = "TPC-DS store sales subset"
+    else:
+        queries = [sql for sql, _ in QUERIES]
+        names, contracts = NAMES, CONTRACTS
+        benchmark = "SSB (derived from TPC-H dbgen)"
+    query_ids = list(STORE_QUERIES) if store_sales else None
     answers: list[list[tuple]] = []
     positions: list[list[int]] = []
     for number, sql in enumerate(queries, start=1):
         cursor = oracle.execute(sql)
         answers.append([tuple(canonical(v) for v in row) for row in cursor.fetchall()])
-        positions.append(key_positions(CONTRACTS[number], [d[0] for d in cursor.description]))
+        positions.append(key_positions(contracts[number], [d[0] for d in cursor.description]))
 
     run_id = uuid4().hex[:10]
-    database, source = f"ssb_{run_id}", "ssb_src"
-    lake, files = f"{database}.ssb", f"{source}.ssb"
+    database, source = f"{args.workload}_{run_id}", f"{args.workload}_src"
+    lake, files = f"{database}.{args.workload}", f"{source}.{args.workload}"
     config = {
         "coordinator": {"db": iceberg_config(values)["engine_db"],
                         "name": database.replace("_", "-")},
@@ -271,17 +302,17 @@ def main() -> int:
         "data_cache_bytes": 0,
         "assertion_keys": {KEY.kid: public_key()},
         "tables": [{"name": f"{files}.{t}", "parquet": str(out / "parquet" / f"{t}.parquet")}
-                   for t in TABLES],
+                   for t in counts],
         "databases": [{"name": database, "iceberg": iceberg_config(values)}],
         "users": [{"name": PRINCIPAL, "roles": [ROLE]}],
         "roles": [{
             "name": ROLE,
-            "grants": [{"table": f"{files}.{t}"} for t in TABLES]
-                      + [{"table": f"{lake}.{t}"} for t in TABLES],
+            "grants": [{"table": f"{files}.{t}"} for t in counts]
+                      + [{"table": f"{lake}.{t}"} for t in counts],
             "privileges": [{"privilege": "create", "on": database},
                            {"privilege": "create", "on": lake},
                            {"privilege": "ownership", "on": lake}]
-                          + [{"privilege": "ownership", "on": f"{lake}.{t}"} for t in TABLES],
+                          + [{"privilege": "ownership", "on": f"{lake}.{t}"} for t in counts],
         }],
     }
     load: dict[str, Any] = {}
@@ -291,7 +322,7 @@ def main() -> int:
     with (out / "raw_results.jsonl").open("w") as raw:
         try:
             run(config, out, args, lake, files, counts, queries, answers, positions, raw,
-                load, tracks, cache_hits)
+                load, tracks, cache_hits, contracts, query_ids)
         except Exception as failure:  # the report still records what ran
             errors.append(f"run aborted: {type(failure).__name__}: "
                           + (str(failure).splitlines() or [""])[0][:300])
@@ -299,10 +330,12 @@ def main() -> int:
             return [tuple(canonical(v) for v in row) for row in oracle.execute(sql).fetchall()]
 
         tracks[DUCKDB_TRACK] = run_track(duckdb_rows, DUCKDB_TRACK, "parquet", queries, answers,
-                                         positions, args.warm, raw, contracts=CONTRACTS)
+                                         positions, args.warm, raw, contracts=contracts,
+                                         query_ids=query_ids)
+    oracle.close()
     required = ["iceberg", DATA_CACHE_TRACK]
     failures = gate(load, counts, tracks, required, [], len(queries), 1 + args.warm,
-                    cache_hits, errors)
+                    cache_hits, errors, query_ids)
     environment = {
         "run_group": run_id,
         "commit": os.environ.get("GITHUB_SHA") or subprocess.run(
@@ -310,7 +343,10 @@ def main() -> int:
         "ci_run": os.environ.get("GITHUB_RUN_ID"),
         "gateway_build": os.environ.get("LAKESPACE_BENCH_PROFILE", "unknown"),
         "host": {"platform": platform.platform(), "cpus": os.cpu_count()},
-        "dataset": {"benchmark": "SSB (derived from TPC-H dbgen)", "scale_factor": args.scale,
+        "workload": args.workload,
+        "query_names": names,
+        "queries_sha256": hashlib.sha256(json.dumps(queries).encode()).hexdigest(),
+        "dataset": {"benchmark": benchmark, "scale_factor": args.scale,
                     "generator": f"duckdb {duckdb.__version__}", "rows": counts,
                     "generate_seconds": round(generate_s, 1)},
         "warm_passes": args.warm,
@@ -335,7 +371,8 @@ def main() -> int:
 def run(config: dict[str, Any], out: Path, args: argparse.Namespace, lake: str, files: str,
         counts: dict[str, int], queries: list[str], answers: list[list[tuple]],
         positions: list[list[int]], raw: Any, load: dict[str, Any], tracks: dict[str, Any],
-        cache_hits: dict[str, int]) -> None:
+        cache_hits: dict[str, int], contracts: dict[int, Contract],
+        query_ids: list[int] | None) -> None:
     """Loads the tables, runs the cache-off track on the first gateway and
     the cache-on track on a second one, and drops the tables."""
     database = lake.split(".")[0]
@@ -345,7 +382,7 @@ def run(config: dict[str, Any], out: Path, args: argparse.Namespace, lake: str, 
         try:
             list(session.query(f"CREATE SCHEMA {lake}").batches)
             loaded_all = True
-            for table in TABLES:
+            for table in counts:
                 begun = time.perf_counter()
                 try:
                     list(session.query(
@@ -363,14 +400,14 @@ def run(config: dict[str, Any], out: Path, args: argparse.Namespace, lake: str, 
                 tracks["iceberg"] = run_track(
                     on_schema(session, lake), "iceberg", lake, queries, answers, positions,
                     args.warm, raw, io=lambda: scan_io(config["metrics_listen"]),
-                    contracts=CONTRACTS)
+                    contracts=contracts, query_ids=query_ids)
                 cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
                 run_data_cache(config, out, database, lake, queries, answers, positions, args,
                                raw, tracks, cache_hits, track=DATA_CACHE_TRACK,
                                memory=DATA_CACHE_BYTES, disk=0, hits_key="data_cache",
-                               contracts=CONTRACTS)
+                               contracts=contracts, query_ids=query_ids)
         finally:
-            for table in TABLES:
+            for table in counts:
                 if "rows" in load.get(table, {}):
                     try:
                         list(session.query(f"DROP TABLE {lake}.{table}").batches)

@@ -30,6 +30,8 @@ on:
     paths:
       - .github/workflows/bench.yml
       - .github/scripts/paired_report.py
+      - backend/tests/benchmark/engine/ssb_gateway.py
+      - backend/tests/benchmark/engine/tpch_gateway.py
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -145,6 +147,30 @@ jobs:
             ${{ runner.temp }}/ssb/*.jsonl
             ${{ runner.temp }}/ssb/report.md
           if-no-files-found: warn
+
+      - name: TPC-DS store sales subset through Flight SQL at SF1
+        if: ${{ !cancelled() && matrix.trial == 1 }}
+        working-directory: backend
+        env:
+          LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
+          LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
+          LAKESPACE_BENCH_PROFILE: release
+        run: >-
+          uv run --locked --with duckdb==1.1.3
+          python -m tests.benchmark.engine.ssb_gateway --workload store_sales
+          --scale 1 --warm "$WARM" --out "$RUNNER_TEMP/tpcds"
+
+      - name: Keep the TPC-DS subset report
+        if: ${{ always() && matrix.trial == 1 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpcds-store-sales-sf1
+          path: |
+            ${{ runner.temp }}/tpcds/environment.json
+            ${{ runner.temp }}/tpcds/summary.json
+            ${{ runner.temp }}/tpcds/raw_results.jsonl
+            ${{ runner.temp }}/tpcds/report.md
+          if-no-files-found: error
 
       - name: Keep the report
         if: always()

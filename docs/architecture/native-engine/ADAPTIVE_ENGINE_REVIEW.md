@@ -25,7 +25,7 @@ row groups. This shaped R01 below.
 
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
-| B01 harness | partial: SSB added (`ssb_gateway.py`, Benchmarks workflow); TPC-DS open | `backend/tests/benchmark/engine/tpch_gateway.py` checks every engine against DuckDB, runs a same-run A/B on pull requests (SF1) and SF5 nightly (`.github/workflows/bench.yml`). TPC-DS and ClickBench remain open. Paired SF5 trials run on demand. | Add supported TPC-DS queries to the harness. Keep native and Iceberg tables apart in reports. |
+| B01 harness | partial | TPC-H runs at SF1 and SF5 with paired trials on demand. The Benchmarks workflow also runs SSB and an SF1 TPC-DS subset (Q3, Q52, Q55, Q96) through Flight SQL. Both Iceberg tracks must match DuckDB on every attempt. | Keep the subset separate from full-suite results. ClickBench and larger scales remain open. |
 | B02 observability | partial | `io_stats.rs` counters per statement (cache hits, rows decoded, pruning, dynamic filters, stage times); plan metrics via the diagnostic branch only. | Track full, partial and cold groups, read and compaction time, widening bytes and mutation file counts. |
 | R01 cache admission | rejected (Round 11 and #838) | `parquet_read.rs::read` sends every delete-free range through `decoded::read` when the cache is on; a miss decodes, compacts and inserts each chunk. | Measured in two versions and rejected: the cache's frequency-based admission beats a stable hash subset at SF5 (PERFORMANCE_HISTORY Round 11). |
 | R03 streaming decoded scan | measured, not merged (Round 13) | `decoded.rs::range_batches` returns `Result<Vec<Piece>>` for a whole range; a miss uses `try_collect` per row group. | Yield per row group through a stream (`stream::unfold` over row groups), keeping one row group decoded at a time per partition. |
@@ -63,7 +63,7 @@ row groups. This shaped R01 below.
 |---|---|---|---|
 | R22/R24 scan cost | open (confirmed) | `planner.rs::cost` = range length + 256 KiB per delete file; LPT packing; 4 MiB split target. | With R16 (delete cost) and measured decode rates. |
 | R23 local vs distributed | partial (corrected) | `lakespace-sql/src/plan/cluster.rs` routes by eligibility (no transaction, shippable operators, pinned managed inputs), not by cost; a refused cluster runs locally. | Add a size floor from planned bytes once a multi-worker benchmark exists. |
-| R25–R27 | deferred | No multi-worker benchmark in CI. | Needs a 2+ worker Benchmarks job first. |
+| R25–R27 | deferred | SF1 CI uses two Ballista executor processes on one runner. TPC-H records per-attempt scan partition times, rows and bytes per executor. | Needs a multi-host Benchmarks job first. |
 
 ## Mutation, CoW/MoR and clones
 
