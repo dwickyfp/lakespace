@@ -1,7 +1,7 @@
 //! M3-005: update write amplification, engine side, against the catalog
 //! stack. No StarRocks baseline is run (owner, 2026-11-30).
 //!
-//! For each format (v2, v3) and mode (copy-on-write, merge-on-read), a
+//! For each format (v2, v3) and mode (explicit CoW, explicit MoR, unset), a
 //! fresh table of `LAKESPACE_WA_ROWS` rows (default 200 000) in four data files
 //! takes one UPDATE of a given shape; the gate records the bytes written
 //! (data and delete files, each file once), the files rewritten, the wall
@@ -262,6 +262,7 @@ async fn update_write_amplification() {
     let shapes = [
         Shape::One,
         Shape::Clustered(100),
+        Shape::Clustered((total / FILES / 2).min(total / FILES - 1_000)),
         Shape::Scattered(100),
         Shape::Scattered(total / 1_000),
         Shape::Scattered(total / 100),
@@ -272,24 +273,21 @@ async fn update_write_amplification() {
     ];
     let mut cases = Vec::new();
     for fv in [FormatVersion::V2, FormatVersion::V3] {
-        for mor in [false, true] {
+        for mode in ["copy-on-write", "merge-on-read", "unset"] {
             for (shape, prune) in shapes.into_iter().flat_map(|shape| {
                 std::iter::once((shape, None))
                     .chain(shape.bounds(total).map(|expr| (shape, Some(expr))))
             }) {
                 let (table, ident) = fresh(&f, fv, total).await;
-                let mode = if mor {
-                    "merge-on-read"
-                } else {
-                    "copy-on-write"
-                };
-                set_properties(
-                    &f.c,
-                    &table,
-                    &BTreeMap::from([("write.update.mode".to_owned(), mode.to_owned())]),
-                )
-                .await
-                .unwrap();
+                if mode != "unset" {
+                    set_properties(
+                        &f.c,
+                        &table,
+                        &BTreeMap::from([("write.update.mode".to_owned(), mode.to_owned())]),
+                    )
+                    .await
+                    .unwrap();
+                }
                 let t = f.c.load(&ident).await.unwrap();
                 let (_, data_bytes, _, _) = footprint(&t).await;
                 let (_, _, read_before) = read_all(&f.c, &ident).await;
@@ -323,6 +321,21 @@ async fn update_write_amplification() {
                 let t = f.c.load(&ident).await.unwrap();
                 let (wrote_data, wrote_deletes) = added_bytes(&t, snap).await;
                 let (data_files, _, delete_files, _) = footprint(&t).await;
+                let delta = wrote_deletes > 0;
+                if mode != "unset" || total == 200_000 {
+                    let expected =
+                        mode == "merge-on-read" || (mode == "unset" && bounded && n <= 100);
+                    assert_eq!(
+                        delta,
+                        expected,
+                        "{fv:?} {mode} {} bounded={bounded}",
+                        shape.name()
+                    );
+                }
+                if mode == "unset" && bounded {
+                    let intent = f.c.store.get(&report.txn_id).await.unwrap();
+                    assert_eq!(intent.operation, actions::PINNED_UPDATE_ADAPTIVE);
+                }
                 let summary = &t
                     .metadata()
                     .current_snapshot()
@@ -354,6 +367,8 @@ async fn update_write_amplification() {
                 let case = json!({
                     "format": fv as u8,
                     "mode": mode,
+                    "selected_mode": if delta {"merge-on-read"} else {"copy-on-write"},
+                    "update_read_compact_ms": (ms+read_after+compact_ms).round(),
                     "predicate_bounds": bounded,
                     "files_read": read,
                     "files_pruned": skipped,
@@ -376,6 +391,76 @@ async fn update_write_amplification() {
                 cases.push(case);
             }
         }
+    }
+
+    // Neither a failed predicate nor an empty selection may publish a snapshot.
+    for fv in [FormatVersion::V2, FormatVersion::V3] {
+        let (table, ident) = fresh(&f, fv, total).await;
+        let t = f.c.load(&ident).await.unwrap();
+        for fail in [false, true] {
+            let check = actions::change_rows_at(
+                &f.c,
+                &table,
+                WriteBase::from_table(&t),
+                actions::PinnedRowChange {
+                    pred: Arc::new(move |b| {
+                        if fail {
+                            return Err(iceberg::Error::new(
+                                iceberg::ErrorKind::DataInvalid,
+                                "selection failed",
+                            ));
+                        }
+                        Ok(BooleanArray::from(vec![false; b.num_rows()]))
+                    }),
+                    update: Some(bump()),
+                    prune: Shape::One.bounds(total),
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(check.to_string().contains(if fail {
+                "selection failed"
+            } else {
+                actions::NO_ROWS_MATCHED
+            }));
+            assert_eq!(
+                f.c.load(&ident)
+                    .await
+                    .unwrap()
+                    .metadata()
+                    .current_snapshot_id(),
+                t.metadata().current_snapshot_id()
+            );
+        }
+    }
+
+    // A prior row delta disqualifies even a sparse change to a different file.
+    for fv in [FormatVersion::V2, FormatVersion::V3] {
+        let (table, ident) = fresh(&f, fv, total).await;
+        let (first, _) = Shape::Clustered(100).predicate(total);
+        update(&f, &table, true, first).await;
+        let t = f.c.load(&ident).await.unwrap();
+        let (pred, _) = Shape::One.predicate(total);
+        let (report, changed) = actions::change_rows_at(
+            &f.c,
+            &table,
+            WriteBase::from_table(&t),
+            actions::PinnedRowChange {
+                pred,
+                update: Some(bump()),
+                prune: Shape::One.bounds(total),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed, 1);
+        let t = f.c.load(&ident).await.unwrap();
+        let (_, deletes) = added_bytes(&t, report.snapshot_id.unwrap()).await;
+        assert_eq!(deletes, 0);
+        let (count, qty, _) = read_all(&f.c, &ident).await;
+        assert_eq!((count, qty), (total, base_qty + 101));
     }
 
     // Ten single-row updates in a row: delete-file growth and read cost.

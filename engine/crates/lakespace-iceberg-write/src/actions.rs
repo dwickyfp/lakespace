@@ -265,6 +265,93 @@ async fn rewrite_batch(
     Ok(())
 }
 
+type SelectedRows = stream::BoxStream<'static, Result<(RecordBatch, BooleanArray)>>;
+
+struct FileInput {
+    task: FileScanTask,
+    prepared: Option<SelectedRows>,
+}
+
+impl FileInput {
+    fn rows(self, txn: &Txn, pred: &RowPredicate) -> Result<SelectedRows> {
+        if let Some(rows) = self.prepared {
+            return Ok(rows);
+        }
+        selected_rows(txn, self.task, pred)
+    }
+}
+
+fn selected_rows(txn: &Txn, task: FileScanTask, pred: &RowPredicate) -> Result<SelectedRows> {
+    let pred = pred.clone();
+    let rows = files::stream_task_rows(&txn.base, task)?;
+    Ok(rows
+        .map(move |batch| {
+            let batch = batch?;
+            let mask = selected(&pred, &batch)?;
+            Ok((batch, mask))
+        })
+        .boxed())
+}
+
+struct MutationPlan {
+    txn: Txn,
+    data: Vec<LiveEntry>,
+    deletes: Vec<LiveEntry>,
+    tasks: Vec<(usize, FileInput)>,
+}
+
+impl MutationPlan {
+    /// Inspect at most one small candidate before opening either writer.
+    /// Both writers consume the buffered masks and any remaining stream once.
+    async fn sparse_update(&mut self, pred: &RowPredicate) -> Result<bool> {
+        let md = self.txn.base.metadata();
+        if md.properties().contains_key("write.update.mode") {
+            // A property-only change need not advance the snapshot.
+            let selected = row_level::mode_for(md, RowLevelOp::Update)?;
+            row_level::check(md, selected, &self.deletes)?;
+            return Ok(selected == RowLevelMode::MergeOnRead);
+        }
+        let [(i, input)] = self.tasks.as_mut_slice() else {
+            return Ok(false);
+        };
+        let file = &self.data[*i].file;
+        let bytes = file.file_size_in_bytes();
+        if !self.deletes.is_empty()
+            || !md.default_partition_spec().is_unpartitioned()
+            || self.data[*i].spec_id != md.default_partition_spec_id()
+            || !(128 * 1024..=512 * 1024).contains(&bytes)
+            || file.record_count() < 50_000
+            || row_level::check(md, RowLevelMode::MergeOnRead, &self.deletes).is_err()
+        {
+            return Ok(false);
+        }
+        let budget = HOLD_BYTES
+            .load(AtomicOrdering::Relaxed)
+            .min(8 * 1024 * 1024);
+        let mut rows = selected_rows(&self.txn, input.task.clone(), pred)?.fuse();
+        let mut held = Vec::new();
+        let (mut memory, mut count, mut matched) = (0usize, 0u64, 0u64);
+        let sparse = loop {
+            let Some(item) = rows.next().await else {
+                break count == file.record_count()
+                    && row_level::sparse_update(bytes, count, matched);
+            };
+            let (batch, mask) = item?;
+            memory = memory
+                .saturating_add(batch.get_array_memory_size())
+                .saturating_add(mask.get_array_memory_size());
+            count += batch.num_rows() as u64;
+            matched += mask.true_count() as u64;
+            held.push(Ok((batch, mask)));
+            if memory > budget || matched > 100 {
+                break false;
+            }
+        };
+        input.prepared = Some(stream::iter(held).chain(rows).boxed());
+        Ok(sparse)
+    }
+}
+
 /// Copy-on-write of one live file: its rows stream through the predicate
 /// into new files of the rows it keeps, in file order, each batch followed
 /// by the new versions of the rows it matched. Returns `None` when no row
@@ -274,12 +361,13 @@ async fn rewrite_file(
     c: &Coordinator,
     txn: &Txn,
     events: &mut Option<ChangeSet>,
-    task: FileScanTask,
+    input: FileInput,
     name: String,
     lineage: bool,
     changes: &Changes<'_>,
 ) -> Result<Option<Vec<SpecFile>>> {
-    let mut rows = files::stream_task_rows(&txn.base, task.clone())?;
+    let task = input.task.clone();
+    let mut rows = input.rows(txn, changes.pred)?;
     // The rows before the first match: held, or once they outgrow
     // HOLD_BYTES, only counted (with the last one's position).
     let mut held: Vec<RecordBatch> = Vec::new();
@@ -289,8 +377,7 @@ async fn rewrite_file(
         let Some(batch) = rows.next().await else {
             return Ok(None);
         };
-        let batch = batch?;
-        let mask = selected(changes.pred, &batch)?;
+        let (batch, mask) = batch?;
         if mask.true_count() > 0 {
             break (batch, mask);
         }
@@ -338,8 +425,7 @@ async fn rewrite_file(
     }
     rewrite_batch(c, txn, events, &mut out, changes, &first, &first_mask).await?;
     while let Some(batch) = rows.next().await {
-        let batch = batch?;
-        let mask = selected(changes.pred, &batch)?;
+        let (batch, mask) = batch?;
         rewrite_batch(c, txn, events, &mut out, changes, &batch, &mask).await?;
     }
     Ok(Some(out.close().await?))
@@ -351,15 +437,14 @@ async fn match_file(
     c: &Coordinator,
     txn: &Txn,
     events: &mut Option<ChangeSet>,
-    task: FileScanTask,
+    input: FileInput,
     updated: &mut Output,
     changes: &Changes<'_>,
 ) -> Result<RoaringTreemap> {
     let mut found = RoaringTreemap::new();
-    let mut rows = files::stream_task_rows(&txn.base, task)?;
+    let mut rows = input.rows(txn, changes.pred)?;
     while let Some(batch) = rows.next().await {
-        let batch = batch?;
-        let mask = selected(changes.pred, &batch)?;
+        let (batch, mask) = batch?;
         if mask.true_count() == 0 {
             continue;
         }
@@ -714,15 +799,13 @@ fn rewrite_matched(
 }
 
 /// Copy-on-write DELETE (`update` = None) or UPDATE.
-async fn rewrite_cow(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitReport> {
-    let (mut txn, data, deletes) = begin(
-        c,
-        table,
-        dml.op,
-        RowLevelMode::CopyOnWrite,
-        dml.write_base.as_ref(),
-    )
-    .await?;
+async fn rewrite_cow(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<CommitReport> {
+    let MutationPlan {
+        mut txn,
+        data,
+        deletes,
+        tasks,
+    } = plan;
     let lineage = is_v3(&txn);
     let mut change = base_change(&txn, Operation::Overwrite);
     change.write_base = dml.write_base;
@@ -733,7 +816,6 @@ async fn rewrite_cow(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRep
         update,
         rewrite,
         after,
-        prune,
         ..
     } = dml;
     let changes = Changes {
@@ -741,8 +823,7 @@ async fn rewrite_cow(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRep
         update: update.as_ref(),
         rewrite: rewrite.as_ref(),
     };
-    let tasks = candidates(&txn, &data, prune.as_ref()).await;
-    for (i, task) in or_abort(c, &mut txn, tasks).await? {
+    for (i, task) in tasks {
         let written = rewrite_file(
             c,
             &txn,
@@ -827,7 +908,7 @@ pub struct PinnedRowChange {
     pub prune: Option<Expr>,
 }
 
-/// Runs `change` against `base`, in the mode the table's properties select,
+/// Runs `change` against `base`, honoring explicit operation modes,
 /// as one transaction. A table that is no longer `base` is a conflict, and
 /// `observer` records the client statement before the commit is dispatched.
 /// Returns the report and the number of rows changed; a statement that
@@ -861,6 +942,15 @@ pub async fn change_rows_at(
     };
     let name = match (op, merge_on_read) {
         (RowLevelOp::Update, true) => PINNED_UPDATE_MOR,
+        (RowLevelOp::Update, false)
+            if change.prune.is_some()
+                && !loaded
+                    .metadata()
+                    .properties()
+                    .contains_key("write.update.mode") =>
+        {
+            PINNED_UPDATE_ADAPTIVE
+        }
         (RowLevelOp::Update, false) => PINNED_UPDATE_COW,
         (_, true) => PINNED_DELETE_MOR,
         (_, false) => PINNED_DELETE_COW,
@@ -886,6 +976,7 @@ pub async fn change_rows_at(
 
 /// The intent operations of [`change_rows_at`], which the coordinator can
 /// verify for a client statement.
+pub const PINNED_UPDATE_ADAPTIVE: &str = "update-pinned-adaptive";
 pub const PINNED_UPDATE_COW: &str = "update-pinned-cow";
 pub const PINNED_UPDATE_MOR: &str = "update-pinned-mor";
 pub const PINNED_DELETE_COW: &str = "delete-pinned-cow";
@@ -960,7 +1051,7 @@ pub async fn table_mode(c: &Coordinator, table: &str, op: RowLevelOp) -> Result<
 }
 
 pub async fn delete_cow(c: &Coordinator, table: &str, pred: RowPredicate) -> Result<CommitReport> {
-    rewrite_cow(c, table, Dml::plain("delete-cow", pred, None)).await
+    run_dml(c, table, Dml::plain("delete-cow", pred, None), false).await
 }
 
 pub async fn update_cow(
@@ -969,26 +1060,29 @@ pub async fn update_cow(
     pred: RowPredicate,
     update: RowUpdate,
 ) -> Result<CommitReport> {
-    rewrite_cow(c, table, Dml::plain("update-cow", pred, Some(update))).await
+    run_dml(
+        c,
+        table,
+        Dml::plain("update-cow", pred, Some(update)),
+        false,
+    )
+    .await
 }
 
 /// Merge-on-read DELETE (`update` = None) or UPDATE: v3 deletion vectors, or
 /// v2 position-delete files.
-async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitReport> {
-    let (mut txn, data, deletes) = begin(
-        c,
-        table,
-        dml.op,
-        RowLevelMode::MergeOnRead,
-        dml.write_base.as_ref(),
-    )
-    .await?;
+async fn row_delta(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<CommitReport> {
+    let MutationPlan {
+        mut txn,
+        data,
+        deletes,
+        tasks,
+    } = plan;
     let Dml {
         pred,
         update,
         rewrite,
         after,
-        prune,
         ..
     } = dml;
     let v3 = is_v3(&txn);
@@ -1014,8 +1108,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
         rewrite: rewrite.as_ref(),
     };
     let mut updated = Output::new("mor-update".to_string(), v3);
-    let tasks = candidates(&txn, &data, prune.as_ref()).await;
-    for (i, task) in or_abort(c, &mut txn, tasks).await? {
+    for (i, task) in tasks {
         let entry = &data[i];
         let found = match_file(c, &txn, &mut events, task, &mut updated, &changes).await;
         let found = or_abort(c, &mut txn, found).await?;
@@ -1117,7 +1210,7 @@ async fn row_delta(c: &Coordinator, table: &str, dml: Dml) -> Result<CommitRepor
 }
 
 pub async fn delete_mor(c: &Coordinator, table: &str, pred: RowPredicate) -> Result<CommitReport> {
-    row_delta(c, table, Dml::plain("delete-mor", pred, None)).await
+    run_dml(c, table, Dml::plain("delete-mor", pred, None), true).await
 }
 
 pub async fn update_mor(
@@ -1126,7 +1219,7 @@ pub async fn update_mor(
     pred: RowPredicate,
     update: RowUpdate,
 ) -> Result<CommitReport> {
-    row_delta(c, table, Dml::plain("update-mor", pred, Some(update))).await
+    run_dml(c, table, Dml::plain("update-mor", pred, Some(update)), true).await
 }
 
 async fn commit_dml(
@@ -1158,16 +1251,78 @@ async fn commit_dml(
 }
 
 /// Runs a row-level change copy-on-write or merge-on-read.
-pub(crate) async fn run_dml(
+// UPDATE, DELETE and MERGE can each suspend inside the full writer and
+// commit pipeline. Keep that state out of every caller's async frame.
+pub(crate) fn run_dml<'a>(
+    c: &'a Coordinator,
+    table: &'a str,
+    dml: Dml,
+    merge_on_read: bool,
+) -> futures::future::BoxFuture<'a, Result<CommitReport>> {
+    Box::pin(execute_dml(c, table, dml, merge_on_read))
+}
+
+async fn execute_dml(
     c: &Coordinator,
     table: &str,
     dml: Dml,
     merge_on_read: bool,
 ) -> Result<CommitReport> {
-    if merge_on_read {
-        row_delta(c, table, dml).await
+    let mode = if merge_on_read {
+        RowLevelMode::MergeOnRead
     } else {
-        rewrite_cow(c, table, dml).await
+        RowLevelMode::CopyOnWrite
+    };
+    let (mut txn, data, deletes) = begin(c, table, dml.op, mode, dml.write_base.as_ref()).await?;
+    if matches!(
+        dml.op,
+        PINNED_UPDATE_COW | PINNED_UPDATE_MOR | PINNED_DELETE_COW | PINNED_DELETE_MOR
+    ) {
+        let op = if dml.update.is_some() {
+            RowLevelOp::Update
+        } else {
+            RowLevelOp::Delete
+        };
+        let configured = row_level::mode_for(txn.base.metadata(), op);
+        if or_abort(c, &mut txn, configured).await? != mode {
+            return or_abort(
+                c,
+                &mut txn,
+                Err(err("row-level mode changed before the transaction began")),
+            )
+            .await;
+        }
+    }
+    let planned = candidates(&txn, &data, dml.prune.as_ref()).await;
+    let tasks = or_abort(c, &mut txn, planned)
+        .await?
+        .into_iter()
+        .map(|(i, task)| {
+            (
+                i,
+                FileInput {
+                    task,
+                    prepared: None,
+                },
+            )
+        })
+        .collect();
+    let mut plan = MutationPlan {
+        txn,
+        data,
+        deletes,
+        tasks,
+    };
+    let use_delta = if dml.op == PINNED_UPDATE_ADAPTIVE {
+        let choice = Box::pin(plan.sparse_update(&dml.pred)).await;
+        or_abort(c, &mut plan.txn, choice).await?
+    } else {
+        merge_on_read
+    };
+    if use_delta {
+        Box::pin(row_delta(c, plan, dml)).await
+    } else {
+        Box::pin(rewrite_cow(c, plan, dml)).await
     }
 }
 

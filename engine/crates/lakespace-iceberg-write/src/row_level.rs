@@ -14,7 +14,8 @@
 //! Equality deletes are read (rows they delete stay deleted through both
 //! paths) but never written. The mode for a statement comes from the
 //! table's `write.delete.mode`, `write.update.mode` and `write.merge.mode`
-//! properties (Iceberg's default is copy-on-write); an unknown value is
+//! properties. A pinned UPDATE without a mode can choose a row delta after
+//! observing the selected rows in one small file. An unknown value is
 //! refused rather than guessed.
 
 use iceberg::spec::{DataContentType, DataFileFormat, FormatVersion, TableMetadata};
@@ -90,4 +91,31 @@ pub fn check(metadata: &TableMetadata, mode: RowLevelMode, deletes: &[LiveEntry]
         }
     }
     Ok(())
+}
+
+/// The single-file measurements cover up to 100 changes in 50,000 rows.
+/// Charge 4 KiB of fixed metadata plus the proportional changed payload
+/// for the write, eight subsequent reads and one maintenance pass.
+pub(crate) fn sparse_update(bytes: u64, rows: u64, matched: u64) -> bool {
+    if matched == 0 || matched > 100 || rows < 50_000 {
+        return false;
+    }
+    let payload = bytes.saturating_mul(matched).div_ceil(rows);
+    payload.saturating_add(4096).saturating_mul(10) < bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_empty_dense_and_unprofitable_updates_stay_on_copy_on_write() {
+        assert!(!sparse_update(200_000, 0, 1));
+        assert!(!sparse_update(200_000, 50_000, 0));
+        assert!(!sparse_update(200_000, 50_000, 101));
+        assert!(!sparse_update(200_000, 50_000, 50_000));
+        assert!(!sparse_update(16_000, 50_000, 1));
+        assert!(sparse_update(150_000, 50_000, 1));
+        assert!(sparse_update(295_000, 50_000, 100));
+    }
 }

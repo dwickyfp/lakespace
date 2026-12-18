@@ -79,6 +79,23 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### M05 bounded update selection (2026-12-18)
+
+Run 50192665141 passed the matrix but aborted in the subsequent Iceberg
+Java write gate with a stack overflow. The original workflow skipped
+the matrix upload on failure. The follow-up boxes the mutation future
+and writer branches and keeps the matrix even if a later gate fails.
+
+In runs 50079748925, 50094668457 and 50126883266 the total of update,
+next full read and full compaction was lower for forced MoR in all 12
+point and clustered comparisons with pruning. On 50126883266 the v2
+one-row case took 745 ms versus 836 ms, and v3 took 1,103 ms versus
+1,254 ms. The 100-row cases took 733 versus 849 ms and 1,096 versus
+1,290 ms. Later reads can erase this advantage. The
+[bounded update policy](M3_WRITE_AMPLIFICATION.md) adds an unset track
+to measure selection overhead and verify the chosen writer.
+
+
 ### Adaptive integration checks (2026-12-18)
 
 SF1 within-host candidate/base ratios before integration. These runs
