@@ -86,6 +86,11 @@ UPDATE orders SET status = 'shipped' WHERE order_id = 101;
 
 LakeSpace asks you to confirm, then reports the rows updated.
 
+LakeSpace respects the table’s explicit update mode. If no mode is set,
+LakeSpace can store a small update separately and merge the changes when
+you read the table. It uses copy-on-write when it cannot reliably estimate
+the cost.
+
 > **Warning:** Always include a `WHERE` clause. Without one, every row in the
 > table changes.
 

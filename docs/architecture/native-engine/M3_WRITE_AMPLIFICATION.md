@@ -111,6 +111,26 @@ A compaction afterwards leaves no delete files on either format.
   `write.merge.mode` (M3-006). The small data files and delete files that
   merge-on-read leaves behind are for M4 compaction.
 
+## Choosing the update mode (M05)
+
+Explicit Iceberg operation properties take precedence. Only a pinned UPDATE
+with no update mode and a pruning expression can use automatic selection.
+The transaction checks the actual candidate set and refuses unsupported
+format versions before writing. It stays on CoW if there are live deletes,
+multiple candidates, a partitioned or old spec, or a file outside 128–512 KiB
+or below 50,000 rows. The observed one-file cases were about 148 kB.
+
+The writer buffers up to 8 MiB plus the current batch. It reuses the batches
+and their masks in the chosen writer. More than 100 matches, reaching the
+memory limit, or a mismatch with the manifest count stops the experiment
+and keeps CoW. A nonempty smaller selection qualifies for MoR only when
+ten times the estimated delta bytes (4 KiB overhead plus the selected share
+of compressed data) is less than one file rewrite. The factor ten models a
+write, eight reads and one compaction. This byte budget is a guard, not a
+prediction of future read frequency. Neither the property nor the table
+format changes. The recorded transaction operation lets reconciliation
+verify an uncertain commit without replaying the statement.
+
 ## Not measured
 
 - **Distributed rewrites.** Rewrites run in the coordinator process, one
