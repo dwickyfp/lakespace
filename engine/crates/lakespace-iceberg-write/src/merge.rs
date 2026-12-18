@@ -275,6 +275,7 @@ struct State {
 struct Matches {
     source_indices: BooleanBufferBuilder,
     changed_targets: u64,
+    inserted: u64,
 }
 
 impl State {
@@ -439,12 +440,7 @@ async fn merge_with_base(
                 .column_by_name(column)
                 .ok_or_else(|| err(format!("source has no column '{column}'")))?;
             let flag = cast(flag, &DataType::Boolean).map_err(err)?;
-            let flag = flag.as_boolean();
-            Some(
-                (0..flag.len())
-                    .map(|i| flag.is_valid(i) && flag.value(i))
-                    .collect::<Vec<_>>(),
-            )
+            Some(flag.as_boolean().clone())
         }
         None => None,
     };
@@ -456,6 +452,7 @@ async fn merge_with_base(
         matched: Mutex::new(Matches {
             source_indices,
             changed_targets: 0,
+            inserted: 0,
         }),
     });
 
@@ -562,21 +559,9 @@ async fn merge_with_base(
         }
         Some(Single(None)) | None => (None, None),
     };
-    let after: Option<crate::actions::AfterRewrite> = if m.insert_not_matched {
-        let state = state.clone();
-        let insert_mask = insert_mask.clone();
-        Some(Box::new(move || {
-            let matched = state.matched.lock().unwrap();
-            let idx: Vec<u32> = (0..state.source.num_rows() as u32)
-                .filter(|i| !matched.source_indices.get_bit(*i as usize))
-                .filter(|i| insert_mask.as_ref().is_none_or(|m| m[*i as usize]))
-                .collect();
-            let rows = take_record_batch(&state.source, &UInt32Array::from(idx)).map_err(err)?;
-            Ok(vec![as_target_rows(&rows, &target_schema)?])
-        }))
-    } else {
-        None
-    };
+    let after = m
+        .insert_not_matched
+        .then(|| insert_batches(state.clone(), insert_mask, target_schema));
     let op = if m.merge_on_read {
         "merge-mor"
     } else {
@@ -599,15 +584,38 @@ async fn merge_with_base(
     )
     .await?;
     let matched = state.matched.lock().unwrap();
-    let inserted = if m.insert_not_matched {
-        (0..state.source.num_rows() as u32)
-            .filter(|i| !matched.source_indices.get_bit(*i as usize))
-            .filter(|i| insert_mask.as_ref().is_none_or(|m| m[*i as usize]))
-            .count()
-    } else {
-        0
-    };
-    Ok((report, matched.changed_targets + inserted as u64))
+    Ok((report, matched.changed_targets + matched.inserted))
+}
+
+const INSERT_BATCH_ROWS: usize = 8192;
+
+fn insert_batches(
+    state: Arc<State>,
+    mask: Option<BooleanArray>,
+    target: SchemaRef,
+) -> crate::actions::AfterRewrite {
+    let rows = state.source.num_rows();
+    // Even an empty source must validate the target projection.
+    Box::new(
+        (0..rows.max(1))
+            .step_by(INSERT_BATCH_ROWS)
+            .map(move |start| {
+                let end = (start + INSERT_BATCH_ROWS).min(rows);
+                let indices = {
+                    let mut matched = state.matched.lock().unwrap();
+                    let indices = UInt32Array::from_iter_values(
+                        (start..end)
+                            .filter(|&i| !matched.source_indices.get_bit(i))
+                            .filter(|&i| mask.as_ref().is_none_or(|m| m.is_valid(i) && m.value(i)))
+                            .map(|i| i as u32),
+                    );
+                    matched.inserted += indices.len() as u64;
+                    indices
+                };
+                let batch = take_record_batch(&state.source, &indices).map_err(err)?;
+                as_target_rows(&batch, &target)
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -623,6 +631,56 @@ mod tests {
         };
         let batch = RecordBatch::try_from_iter([("id", Arc::new(ids) as ArrayRef)]).unwrap();
         (keys, batch)
+    }
+
+    #[test]
+    fn insert_windows_observe_late_matches_and_nullable_conditions() {
+        let n = 2 * INSERT_BATCH_ROWS + 3;
+        let (keys, source) = inputs(Int64Array::from_iter_values(0..n as i64));
+        let schema = source.schema();
+        let mut bits = BooleanBufferBuilder::new(n);
+        bits.advance(n);
+        let state = Arc::new(State {
+            keys,
+            source,
+            choose: None,
+            index: HashMap::new(),
+            matched: Mutex::new(Matches {
+                source_indices: bits,
+                changed_targets: 0,
+                inserted: 0,
+            }),
+        });
+        let mask = BooleanArray::from_iter((0..n).map(|i| match i {
+            0 => None,
+            1 => Some(false),
+            _ => Some(true),
+        }));
+        let batches = insert_batches(state.clone(), Some(mask), schema);
+        state
+            .matched
+            .lock()
+            .unwrap()
+            .source_indices
+            .set_bit(INSERT_BATCH_ROWS, true);
+        let mut ids = Vec::new();
+        for batch in batches {
+            let batch = batch.unwrap();
+            assert!(batch.num_rows() <= INSERT_BATCH_ROWS);
+            ids.extend_from_slice(
+                batch
+                    .column(0)
+                    .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
+                    .values(),
+            );
+        }
+        assert_eq!(
+            ids,
+            (2..n as i64)
+                .filter(|&i| i != INSERT_BATCH_ROWS as i64)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(state.matched.lock().unwrap().inserted, (n - 3) as u64);
     }
 
     #[test]

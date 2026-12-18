@@ -960,6 +960,26 @@ count per key, borrowed probe keys and marked a bitmap. Both checked
 This isolates the index. It excludes SQL planning, target IO, writing,
 spill and distributed execution. The source still needs to fit in memory.
 
+### M04 unmatched insert projection (2026-12-18)
+
+A local macOS arm64 debug test projected two million unmatched rows
+into eight Int64 columns sharing a single input array. The old projection
+at `5259772` collected all indices and took the full batch. The new
+iterator takes at most 8,192 source positions per batch. Three alternating
+runs in separate processes checked the same two million output rows.
+
+| Projection | Peak RSS bytes from /usr/bin/time -l | Test seconds |
+|---|---|---|
+| Whole | 168673280, 168624128, 168640512 | 0.22, 0.19, 0.19 |
+| Windowed | 31145984, 31129600, 31113216 | 0.20, 0.20, 0.21 |
+
+The median time increased by 0.01 s. This test isolates projection
+and excludes the index, storage writes and optional change capture.
+Both CoW and MoR stream the projected inserts into one table writer
+after matching. The source, index and change capture can still grow
+with the statement. The partitioned catalog gate checks duplicates
+across windows and a required key failure after the first window.
+
 ## Open risks
 
 - Every number above comes from single runs on shared runners; per-query

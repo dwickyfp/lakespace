@@ -68,7 +68,7 @@ pub type RowRewrite =
     Arc<dyn Fn(&RecordBatch) -> Result<(BooleanArray, RecordBatch)> + Send + Sync>;
 
 /// Rows added after the rewrite, from what the predicate saw (MERGE inserts).
-pub(crate) type AfterRewrite = Box<dyn FnOnce() -> Result<Vec<RecordBatch>> + Send>;
+pub(crate) type AfterRewrite = Box<dyn Iterator<Item = Result<RecordBatch>> + Send>;
 
 /// One row-level change: which rows, how they change, and rows to add.
 pub(crate) struct Dml {
@@ -798,6 +798,25 @@ fn rewrite_matched(
     Ok(new_versions)
 }
 
+/// Pull inserts only once matching is complete. The writer stays open
+/// across batches so the input batch size does not set the file size.
+async fn write_inserts(
+    c: &Coordinator,
+    txn: &Txn,
+    events: &mut Option<ChangeSet>,
+    after: Option<AfterRewrite>,
+) -> Result<Vec<SpecFile>> {
+    let mut output = Output::new("insert".into(), false);
+    for batch in after.into_iter().flatten() {
+        let batch = batch?;
+        if let Some(events) = events {
+            events.inserted(&batch, false)?;
+        }
+        output.write(c, txn, &batch).await?;
+    }
+    output.close().await
+}
+
 /// Copy-on-write DELETE (`update` = None) or UPDATE.
 async fn rewrite_cow(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<CommitReport> {
     let MutationPlan {
@@ -845,20 +864,10 @@ async fn rewrite_cow(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Co
             .extend(file_scoped_deletes(&deletes, &path));
         change.removed_data.insert(path);
     }
-    if let Some(after) = after {
-        let rows = or_abort(c, &mut txn, after()).await?;
-        if let Some(events) = &mut events {
-            for b in &rows {
-                let r = events.inserted(b, false);
-                or_abort(c, &mut txn, r).await?;
-            }
-        }
-        if rows.iter().any(|b| b.num_rows() > 0) {
-            change
-                .added_data
-                .extend(c.write_local(&txn, "insert", false, rows).await?);
-        }
-    }
+    let inserted = Box::pin(write_inserts(c, &txn, &mut events, after)).await;
+    change
+        .added_data
+        .extend(or_abort(c, &mut txn, inserted).await?);
     if change.removed_data.is_empty() && change.added_data.is_empty() {
         c.abort(&mut txn, NO_ROWS_MATCHED).await?;
         return Err(Error::new(ErrorKind::DataInvalid, NO_ROWS_MATCHED));
@@ -1029,7 +1038,7 @@ pub async fn rewrite_rows_at(
             pred: change.pred,
             update: None,
             rewrite: Some(change.rewrite),
-            after: Some(Box::new(move || Ok(appended))),
+            after: Some(Box::new(appended.into_iter().map(Ok))),
             write_base: Some(base),
             observer,
             // The staged changes are row functions without one condition.
@@ -1166,19 +1175,10 @@ async fn row_delta(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Comm
             positions,
         });
     }
-    let inserted = match after {
-        Some(after) => or_abort(c, &mut txn, after()).await?,
-        None => vec![],
-    };
-    let inserted: Vec<RecordBatch> = inserted.into_iter().filter(|b| b.num_rows() > 0).collect();
-    if let Some(events) = &mut events {
-        for b in &inserted {
-            let r = events.inserted(b, false);
-            or_abort(c, &mut txn, r).await?;
-        }
-    }
     let updated = updated.close().await;
     let updated = or_abort(c, &mut txn, updated).await?;
+    let inserted = Box::pin(write_inserts(c, &txn, &mut events, after)).await;
+    let inserted = or_abort(c, &mut txn, inserted).await?;
     if dvs.is_empty() && change.added_deletes.is_empty() && inserted.is_empty() {
         c.abort(&mut txn, NO_ROWS_MATCHED).await?;
         return Err(Error::new(ErrorKind::DataInvalid, NO_ROWS_MATCHED));
@@ -1200,11 +1200,7 @@ async fn row_delta(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Comm
             .collect();
     }
     change.added_data = updated;
-    if !inserted.is_empty() {
-        change
-            .added_data
-            .extend(c.write_local(&txn, "insert", false, inserted).await?);
-    }
+    change.added_data.extend(inserted);
     publish(c, &mut txn, events, &mut change).await?;
     commit_dml(c, &mut txn, change, dml.observer).await
 }
