@@ -243,13 +243,14 @@ restarts. Built (`io_cache`, foyer 0.22.6, `RUSTSEC-2024-0436` ignored in
 Built (`io_cache::read_blocks`, read through `CountedRead` in `io_stats.rs`;
 design: [DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)):
 
-- Parquet data ranges are read in aligned 1 MiB blocks, kept in memory, by
+- Parquet data ranges are read in aligned 256 KiB blocks, kept in memory, by
   default the smaller of 512 MiB and a tenth of the queries' memory
   (`data_cache_bytes` in the gateway's and a worker's configuration; 0 turns
   it off). Missing blocks next to each other are fetched in one request.
   Footer probes keep their own cache.
 - Key: store endpoint and region, path, the file's size from its manifest,
-  and the block number. No credential is in the key; the same covers check
+  and the block number. Disk keys include the block size so a restart cannot
+  interpret old offsets at the new alignment. No credential is in the key; the same covers check
   as the metadata disk tier decides which storage may be served a block.
 - Only files a scan noted with their manifest size are served or filled.
   Reads the writers make themselves (OPTIMIZE and DML file rewrites,
