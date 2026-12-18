@@ -52,7 +52,7 @@ use datafusion::arrow::compute::{
     min as arrow_min,
 };
 use datafusion::arrow::datatypes::{
-    DataType, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, SchemaRef,
+    DataType, Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, SchemaRef,
 };
 use datafusion::common::ScalarValue;
 use datafusion::common::parquet_config::RowGroupRangeAssignment;
@@ -342,8 +342,17 @@ fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
 
 /// `array` as the cache keeps it: integers, and decimals of at most 18
 /// digits (their unscaled values), in the narrowest integer type their
-/// values fit; anything else as decoded.
+/// values fit. Keep dates in signed 16-bit days when the whole chunk fits.
 fn compact(array: ArrayRef) -> ArrayRef {
+    if array.data_type() == &DataType::Date32 {
+        let days = array.as_primitive::<Date32Type>();
+        if arrow_min(days).is_some_and(|v| v < i32::from(i16::MIN))
+            || arrow_max(days).is_some_and(|v| v > i32::from(i16::MAX))
+        {
+            return array;
+        }
+        return Arc::new(days.unary::<_, Int16Type>(|v| v as i16));
+    }
     let ints: ArrayRef = match array.data_type() {
         DataType::Decimal128(p, _) if *p <= 18 => Arc::new(
             array
@@ -396,6 +405,13 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
 fn widen_numeric(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if let Some(width) = to.primitive_width() {
         add(Counter::DecodedWidenBytes, (width * array.len()) as u64);
+    }
+    if to == &DataType::Date32 && array.data_type() == &DataType::Int16 {
+        return Ok(Arc::new(
+            array
+                .as_primitive::<Int16Type>()
+                .unary::<_, Date32Type>(i32::from),
+        ));
     }
     if let DataType::Decimal128(p, s) = to
         && array.data_type().is_integer()
@@ -864,6 +880,38 @@ mod tests {
             evaluated += rows as u64;
         }
         assert_eq!(evaluated, TRIAL_ROWS);
+    }
+
+    #[test]
+    fn dates_round_trip_across_epoch_nulls_slices_and_width_boundaries() {
+        use datafusion::arrow::array::Date32Array;
+
+        for (values, ty) in [
+            (
+                vec![Some(-32768), None, Some(0), Some(32767)],
+                DataType::Int16,
+            ),
+            (vec![None, None], DataType::Int16),
+            (vec![Some(-32769), Some(10)], DataType::Date32),
+            (vec![Some(32768), Some(-10)], DataType::Date32),
+            (vec![Some(i32::MAX), Some(i32::MIN)], DataType::Date32),
+        ] {
+            let dates: ArrayRef = Arc::new(Date32Array::from(values));
+            let kept = compact(dates.clone());
+            assert_eq!(kept.data_type(), &ty);
+            assert_eq!(
+                widen(kept.clone(), &DataType::Date32).unwrap().as_ref(),
+                dates.as_ref()
+            );
+            let n = dates.len() - 1;
+            assert_eq!(
+                widen(kept.slice(1, n), &DataType::Date32).unwrap().as_ref(),
+                dates.slice(1, n).as_ref()
+            );
+        }
+        let dates: ArrayRef = Arc::new(Date32Array::from(vec![9000; 131072]));
+        let kept = compact(dates.clone());
+        assert!(kept.get_array_memory_size() < dates.get_array_memory_size());
     }
 
     #[test]

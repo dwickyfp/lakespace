@@ -127,6 +127,19 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Date chunk experiment (2026-12-18)
+
+Runs 50222005087 and 50222671072 recorded a mean of 219 partially
+cached groups for warm Q6 and 236 for Q12. Both read dates. In
+`decoded.rs`, use 16-bit signed epoch days for chunks entirely within
+that range. One 131,072-row chunk needs 256 KiB of values instead of
+512 KiB. Widen back to Date32 before Arrow filters or output. Preserve
+the original array for out-of-range days. The library test checks the
+smaller memory footprint, nulls, both boundaries, extremes and slices.
+Compare paired latency and full-group hits before adopting the change.
+The representation lives only in the process cache. Reverting it leaves
+persisted files unchanged.
+
 ### MERGE source batches (M04, 2026-12-18)
 
 Against #852, keep the original Arrow arrays, compute key bounds and
