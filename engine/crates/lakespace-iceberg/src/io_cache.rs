@@ -6,7 +6,7 @@
 //! - **Parquet footers**: the footer probe of each data file (the first
 //!   range read of an opened file, its tail), and for the DataFusion reader
 //!   the decoded footer.
-//! - **Parquet data blocks**: aligned 1 MiB blocks of data files a scan
+//! - **Parquet data blocks**: aligned 256 KiB blocks of data files a scan
 //!   planned ([`read_blocks`]), in memory.
 //!
 //! Metadata also has a **disk tier** (foyer), which survives a restart and
@@ -71,7 +71,7 @@ pub const FOOTER_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DATA_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Bytes of one cached data block: blocks are aligned to the file, so any
 /// range maps to whole blocks whichever query asked for it.
-pub const DATA_BLOCK_BYTES: u64 = 1024 * 1024;
+pub const DATA_BLOCK_BYTES: u64 = 256 * 1024;
 /// Seconds an entry is served after it was cached, unless configured.
 pub const MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bytes kept on disk of metadata files, manifest lists and manifests.
@@ -1001,7 +1001,8 @@ fn queue_evicted(key: &BlockKey, block: Block) {
 
 /// The disk tier's key of block `n` of a file of `size` bytes.
 fn block_disk_key(key: &Arc<str>, size: u64, n: u64) -> String {
-    format!("{key}\n{size}\n{n}")
+    // Block numbers refer to different offsets after a block size change.
+    format!("block-{DATA_BLOCK_BYTES}\n{key}\n{size}\n{n}")
 }
 
 /// The path in a block key prefix (`store\npath`).
@@ -1736,6 +1737,8 @@ mod tests {
         };
         let read = |r: std::ops::Range<u64>| read_blocks(&key, path, size, r, fetch);
         let disk_key = block_disk_key(&key, size, 0);
+        assert_ne!(disk_key, format!("{key}\n{size}\n0"));
+        assert!(disk_key.starts_with(&format!("block-{DATA_BLOCK_BYTES}\n")));
         // Evicts block 0 from memory as the memory tier does for room, and
         // waits for the writer.
         let evict_block_0 = || async {
