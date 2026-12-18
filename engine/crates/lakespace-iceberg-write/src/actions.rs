@@ -1251,7 +1251,18 @@ async fn commit_dml(
 }
 
 /// Runs a row-level change copy-on-write or merge-on-read.
-pub(crate) async fn run_dml(
+// UPDATE, DELETE and MERGE can each suspend inside the full writer and
+// commit pipeline. Keep that state out of every caller's async frame.
+pub(crate) fn run_dml<'a>(
+    c: &'a Coordinator,
+    table: &'a str,
+    dml: Dml,
+    merge_on_read: bool,
+) -> futures::future::BoxFuture<'a, Result<CommitReport>> {
+    Box::pin(execute_dml(c, table, dml, merge_on_read))
+}
+
+async fn execute_dml(
     c: &Coordinator,
     table: &str,
     dml: Dml,
@@ -1303,15 +1314,15 @@ pub(crate) async fn run_dml(
         tasks,
     };
     let use_delta = if dml.op == PINNED_UPDATE_ADAPTIVE {
-        let choice = plan.sparse_update(&dml.pred).await;
+        let choice = Box::pin(plan.sparse_update(&dml.pred)).await;
         or_abort(c, &mut plan.txn, choice).await?
     } else {
         merge_on_read
     };
     if use_delta {
-        row_delta(c, plan, dml).await
+        Box::pin(row_delta(c, plan, dml)).await
     } else {
-        rewrite_cow(c, plan, dml).await
+        Box::pin(rewrite_cow(c, plan, dml)).await
     }
 }
 

@@ -81,6 +81,11 @@ branches cut before #792 merged don't have it.
 
 ### M05 bounded update selection (2026-12-18)
 
+Run 50192665141 passed the matrix but aborted in the subsequent Iceberg
+Java write gate with a stack overflow. The original workflow skipped
+the matrix upload on failure. The follow-up boxes the mutation future
+and writer branches and keeps the matrix even if a later gate fails.
+
 In runs 50079748925, 50094668457 and 50126883266 the total of update,
 next full read and full compaction was lower for forced MoR in all 12
 point and clustered comparisons with pruning. On 50126883266 the v2

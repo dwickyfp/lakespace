@@ -552,6 +552,7 @@ jobs:
         run: "cargo test --workspace --locked -- --ignored --test-threads=1 --skip policy_store:: --skip postgres_service_loss:: --skip warehouse_service_loss:: --skip offhost_copy::"
 
       - name: Keep the mutation cost matrix
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: iceberg-write-amplification
