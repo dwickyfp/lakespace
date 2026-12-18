@@ -362,7 +362,9 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             crate::io_stats::Counter::RowGroupsPlanned,
             part.work.iter().map(|w| u64::from(w.row_group_count)).sum(),
         );
+        let direct_bytes = Arc::new(AtomicU64::new(0));
         let opened = {
+            let direct_bytes = direct_bytes.clone();
             let scan_metrics = scan_metrics.clone();
             let plain_plan = plain_plan.clone();
             let (profile, ident, location) = (
@@ -380,14 +382,17 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                     None
                 } else {
                     let works: Vec<&ScanWork> = direct.iter().collect();
-                    let (stream, plan) = crate::parquet_read::read(
+                    let (stream, plan) = crate::parquet_read::read_partition(
                         &descriptor,
                         &works,
                         predicate.as_ref(),
                         &dynamic,
                         &trial,
                         &output,
-                        file_io.clone(),
+                        crate::parquet_read::PartitionIo {
+                            io: file_io.clone(),
+                            bytes: direct_bytes,
+                        },
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,
                         context,
@@ -492,7 +497,9 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             bytes_read: 0,
         };
         let finish = stream::once(async move {
-            let bytes_read = scan_metrics.get().map_or(0, ScanMetrics::bytes_read);
+            let bytes_read = direct_bytes
+                .load(Ordering::Relaxed)
+                .saturating_add(scan_metrics.get().map_or(0, ScanMetrics::bytes_read));
             if let Some(plan) = plain_plan.get() {
                 let pruned = crate::parquet_read::Pruned::of(plan.as_ref());
                 pruned.count();
