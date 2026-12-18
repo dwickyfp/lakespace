@@ -40,8 +40,8 @@ row groups. This shaped R01 below.
 | Item | Status | Evidence on main | Plan |
 |---|---|---|---|
 | R02 NDV to DataFusion | partial (#830) | The planner reads Theta NDV properties by field ID from the snapshot or a recent ancestor. Blob snapshot and sequence must match the source snapshot. Conflicting estimates for a field are discarded. Estimates remain inexact and capped at the scan row count. The harness requests REFRESH STATISTICS after load. | Check correlated predicates separately. Keep compressed sizes out of DataFusion’s broadcast threshold. |
-| R09 correlated estimates | open | Q12's lineitem filter has column-to-column comparisons (`l_commitdate < l_receiptdate`), which DataFusion's interval analysis cannot estimate (default 20%); NDV does not help them. | Later; a sampled selectivity from the decoded cache is the cheapest source. |
-| R10 join selection | partial | `semi_joins.rs` (#818) moves semi/anti joins below inner joins; global threshold raise rejected (Round 10). | Use better estimates from R02/R09; no global threshold change. |
+| R09 correlated estimates | partial | A statistics provider refines fallback estimates for ordered dates with a bounded date window and category NDV. Q12 SF1 q-error fell from 38.73 to 1.32. | Histograms and skew feedback remain open. |
+| R10 join selection | partial | Q12 SF1 crosses the existing row threshold with the refined estimate. Median paired latency ratio 0.525 at SF1 and 1.011 at SF5. | Keep the existing threshold and check other joins during integration. |
 | R11 runtime filters | partial (corrected) | `join_filters.rs` (#817) keeps dynamic filters only where the probe reaches a grouped aggregate; `FilterTrial` stops evaluating a filter that drops too few rows. | Done for local execution; revisit with R26. |
 | R12 runtime feedback | deferred | None. | After R02/R09. |
 | R13 spillable joins | open | `lakespace-gateway/src/pools.rs` uses `FairSpillPool` and a temp-size cap; sorts spill, hash joins cannot (`semi_joins.rs` header). | Escalate only on a reproduced OOM; SF5 passes since #818. |

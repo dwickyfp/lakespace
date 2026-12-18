@@ -95,6 +95,37 @@ one-row case took 745 ms versus 836 ms, and v3 took 1,103 ms versus
 [bounded update policy](M3_WRITE_AMPLIFICATION.md) adds an unset track
 to measure selection overhead and verify the chosen writer.
 
+### Ordered date filters (R09 and R10, experiment, 2026-12-18)
+
+DataFusion can fall back to 20% for a conjunction of comparisons between
+columns, a date window and a set of categories. The experiment registers
+a statistics provider on direct Iceberg filters. It multiplies the window
+fraction of the date range by the selected fraction of categories and
+divides by the number of possible strict orderings of the date chain.
+This assumes exchangeable dates and uniform category frequencies. Neither
+assumption is guaranteed. Only an inexact fallback can change, and the
+provider does not change the predicate or the join threshold.
+
+DuckDB 1.1.3 dbgen at SF1 produced 6,001,215 line items, a 2,554-day
+receipt span, seven modes and 30,988 matching rows for the line-item
+conjuncts of Q12. With these inputs the formula gives 40,841 rows
+(q-error 1.32 versus 38.73 for 20%). Q-error is the larger of estimated
+and actual rows divided by the smaller, using a floor of one for zero.
+
+On `4258e860a` against `1dfaf0950` the provider reported 1,200,243
+before and 40,841 after for SF1. In TPC-H it adjusted only Q12.
+CI 50191998564 passed with Q12 at 74.9 vs 134.1 ms. Independent paired
+trials in 50203282664 returned 90.2/127.0, 56.8/124.2 and 62.9/119.9 ms.
+The median candidate/base ratio was 0.525 for Q12 and 0.9765 for the
+suite geomean. Q1 and Q4 were slower in all three trials.
+
+At SF5 (50191996557) the estimate went from 5,999,959 to 204,081.
+Both exceed the 131,072-row join threshold. Q12 ratios were 1.060,
+0.932 and 1.011. The median suite geomean ratio was 0.9863. Q2, Q16
+and Q20 were slower in every trial. Q2 and Q16 median regressions
+were 14% and 21.3%. The unchanged-engine control (50194587736)
+also varied, including Q16 at 0.996, 1.266 and 1.550. No SF5 latency
+gain is established. Recheck unrelated queries during integration.
 
 ### Adaptive integration checks (2026-12-18)
 

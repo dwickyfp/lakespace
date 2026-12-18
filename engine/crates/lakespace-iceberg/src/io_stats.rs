@@ -123,10 +123,13 @@ pub enum Counter {
     /// because their statistics show that no row matches.
     MutationFilesRead,
     MutationFilesPruned,
+    DateFilterEstimates,
+    DateFilterRowsBefore,
+    DateFilterRowsAfter,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 47] = [
+    pub const ALL: [Counter; 50] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -174,6 +177,9 @@ impl Counter {
         Counter::DecodedWidenBytes,
         Counter::MutationFilesRead,
         Counter::MutationFilesPruned,
+        Counter::DateFilterEstimates,
+        Counter::DateFilterRowsBefore,
+        Counter::DateFilterRowsAfter,
     ];
 
     /// The label the gateway exposes it under.
@@ -226,6 +232,9 @@ impl Counter {
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
             Counter::MutationFilesRead => "mutation_files_read",
             Counter::MutationFilesPruned => "mutation_files_pruned",
+            Counter::DateFilterEstimates => "date_filter_estimates",
+            Counter::DateFilterRowsBefore => "date_filter_rows_before",
+            Counter::DateFilterRowsAfter => "date_filter_rows_after",
         }
     }
 }

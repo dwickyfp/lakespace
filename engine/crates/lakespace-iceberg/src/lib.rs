@@ -21,6 +21,7 @@ pub mod legacy;
 pub mod parquet_read;
 pub mod planner;
 pub mod provider;
+pub mod selectivity;
 pub mod stats;
 pub mod storage;
 pub mod task;
