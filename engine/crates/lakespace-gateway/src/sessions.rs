@@ -441,7 +441,10 @@ impl Sessions {
                 let mut config = state.config().clone();
                 let reserve = pool.sort_spill_reservation(config.target_partitions());
                 config.options_mut().execution.sort_spill_reservation_bytes = reserve;
+                let mut statistics = state.statistics_registry().cloned().unwrap_or_default();
+                statistics.register(Arc::new(lakespace_iceberg::selectivity::OrderedDates));
                 Ok(SessionStateBuilder::new_from_existing(state)
+                    .with_statistics_registry(statistics)
                     .with_config(config)
                     .with_runtime_env(runtime)
                     .build())

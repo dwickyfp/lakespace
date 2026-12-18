@@ -79,6 +79,27 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Ordered date filters (R09 and R10, experiment, 2026-12-18)
+
+DataFusion can fall back to 20% for a conjunction of comparisons between
+columns, a date window and a set of categories. The experiment registers
+a statistics provider on direct Iceberg filters. It multiplies the window
+fraction of the date range by the selected fraction of categories and
+divides by the number of possible strict orderings of the date chain.
+This assumes exchangeable dates and uniform category frequencies. Neither
+assumption is guaranteed. Only an inexact fallback can change, and the
+provider does not change the predicate or the join threshold.
+
+DuckDB 1.1.3 dbgen at SF1 produced 6,001,215 line items, a 2,554-day
+receipt span, seven modes and 30,988 matching rows for the line-item
+conjuncts of Q12. With these inputs the formula gives 40,841 rows
+(q-error 1.32 versus 38.73 for 20%). Q-error is the larger of estimated
+and actual rows divided by the smaller, using a floor of one for zero.
+These are formula checks. Use the date filter counters to distinguish
+a real optimizer decision from an unexercised estimate, and paired
+timings for latency.
+
+
 ### Adaptive integration checks (2026-12-18)
 
 SF1 within-host candidate/base ratios before integration. These runs
