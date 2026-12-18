@@ -164,6 +164,9 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
                      | INSERT ALL BY NAME
 ```
 
+- A pinned MERGE whose only clause is `WHEN MATCHED THEN DELETE` can use
+  [bounded mode selection](../M3_WRITE_AMPLIFICATION.md) when
+  `write.merge.mode` is absent. Explicit modes take precedence.
 - `WHEN` branches are tried in order; the first branch whose condition holds
   applies.
 - If a target row matches more than one source row, the statement fails with

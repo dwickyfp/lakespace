@@ -980,6 +980,7 @@ pub async fn change_rows_at(
 
 /// The intent operations of [`change_rows_at`], which the coordinator can
 /// verify for a client statement.
+pub(crate) const PINNED_MERGE_ADAPTIVE: &str = "merge-pinned-adaptive";
 pub const PINNED_UPDATE_ADAPTIVE: &str = "update-pinned-adaptive";
 pub const PINNED_UPDATE_COW: &str = "update-pinned-cow";
 pub const PINNED_UPDATE_MOR: &str = "update-pinned-mor";
@@ -1305,12 +1306,13 @@ async fn execute_dml(
         deletes,
         tasks,
     };
-    let use_delta = if matches!(dml.op, PINNED_UPDATE_ADAPTIVE | PINNED_DELETE_ADAPTIVE) {
-        let op = if dml.update.is_some() {
-            RowLevelOp::Update
-        } else {
-            RowLevelOp::Delete
-        };
+    let adaptive = match dml.op {
+        PINNED_UPDATE_ADAPTIVE => Some(RowLevelOp::Update),
+        PINNED_DELETE_ADAPTIVE => Some(RowLevelOp::Delete),
+        PINNED_MERGE_ADAPTIVE => Some(RowLevelOp::Merge),
+        _ => None,
+    };
+    let use_delta = if let Some(op) = adaptive {
         let choice = Box::pin(plan.sparse_change(&dml.pred, op)).await;
         or_abort(c, &mut plan.txn, choice).await?
     } else {
