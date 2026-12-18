@@ -2,7 +2,7 @@
 
 This file reviews the external "Adaptive Engine & Iceberg Performance
 Implementation Specification" (audit baseline `ea4dc50a0`, 2026-12-15/16)
-against main at `09a61eeae` (DataFusion and Ballista `=56.0.0`). It records
+against main through `9bb25a184` and the M04 batch changes (DataFusion and Ballista `=56.0.0`). It records
 the status of each item with source evidence, corrects the claims that no
 longer hold, and sets the order of delivery. Measurements live in
 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md); this file only links them.
@@ -41,7 +41,7 @@ row groups. This shaped R01 below.
 |---|---|---|---|
 | R02 NDV to DataFusion | partial (#830) | The planner reads Theta NDV properties by field ID from the snapshot or a recent ancestor. Blob snapshot and sequence must match the source snapshot. Conflicting estimates for a field are discarded. Estimates remain inexact and capped at the scan row count. The harness requests REFRESH STATISTICS after load. | Check correlated predicates separately. Keep compressed sizes out of DataFusion’s broadcast threshold. |
 | R09 correlated estimates | partial | A statistics provider refines fallback estimates for ordered dates with a bounded date window and category NDV. Q12 SF1 q-error fell from 38.73 to 1.32. | Histograms and skew feedback remain open. |
-| R10 join selection | partial | Q12 SF1 crosses the existing row threshold with the refined estimate. Median paired latency ratio 0.525 at SF1 and 1.011 at SF5. | Keep the existing threshold and check other joins during integration. |
+| R10 join selection | partial | Q12 SF1 crosses the existing row threshold with the refined estimate. Median paired latency ratio 0.525 at SF1 and 1.011 at SF5. | The integrated reader improved Q12 in six SF5 pairs. Track Q6 and Q17 separately. |
 | R11 runtime filters | partial (corrected) | `join_filters.rs` (#817) keeps dynamic filters only where the probe reaches a grouped aggregate; `FilterTrial` stops evaluating a filter that drops too few rows. | Done for local execution; revisit with R26. |
 | R12 runtime feedback | deferred | None. | After R02/R09. |
 | R13 spillable joins | open | `lakespace-gateway/src/pools.rs` uses `FairSpillPool` and a temp-size cap; sorts spill, hash joins cannot (`semi_joins.rs` header). | Escalate only on a reproduced OOM; SF5 passes since #818. |
@@ -71,8 +71,8 @@ row groups. This shaped R01 below.
 |---|---|---|---|
 | M01 candidate pruning | done (Round 15) | `prune.rs`: the bound condition of a one-table UPDATE or DELETE (`BoundRowChange::prune`), and each MERGE key's source range (`merge.rs::key_ranges`), become an Iceberg predicate through the scan's conversion (`filters.rs`); a live file is skipped only when its inclusive bounds or null counts prove no row matches. Missing bounds, other types, floating point, `NOT EQUAL`, `NOT IN` and `LIKE` keep the file. One scan planning pass per statement instead of one per file. Counters `mutation_files_read` and `mutation_files_pruned`. `UPDATE ... FROM`, `DELETE ... USING` and transaction COMMIT read every file. | Partition-value pruning is covered by the bounds of identity partitions only. |
 | M02 streaming mutation | done (Round 15) | `actions.rs::rewrite_file` streams each file through the predicate into its writer (kept rows in file order, each batch followed by its new versions); unmatched rows before the first match are held up to 64 MiB, then counted and read again, checked by position, so the predicate sees each row once. `match_file` (merge-on-read) holds no kept rows and streams new versions into one writer. | MERGE still holds its source (M04). |
-| M03/M04 distributed DML, MERGE | partial | MERGE uses one encoded key, first row and match count per distinct non-null source key, plus a bitmap for matched rows. The concatenated source and index still reside in memory. | Bounded spill and distributed execution with single-commit recovery remain open. |
-| M05 adaptive mode | partial, pinned UPDATE and DELETE | Explicit modes win. For a single eligible candidate, `MutationPlan::sparse_change` counts actual matches in a bounded stream. Both writers reuse the selection. Check the unset track against both forced modes through compaction. | Unset MERGE, transactions and uncertain costs retain CoW. Measure them separately before broadening the rule. |
+| M03/M04 distributed DML, MERGE | partial | MERGE uses one encoded key, first row and match count per distinct non-null source key, plus a bitmap for matched rows. Source batches remain in memory. Global ordinals avoid concatenating them. Unmatched inserts use windows of at most 8,192 source rows. | Bounded spill and distributed execution with single-commit recovery remain open. |
+| M05 adaptive mode | partial, pinned UPDATE and DELETE | Explicit modes win. For a single eligible candidate, `MutationPlan::sparse_change` counts actual matches in a bounded stream. Both writers reuse the selection. The 132-case matrix covers both forced modes and unset through compaction. | Unset MERGE, transactions and uncertain costs retain CoW. Measure them separately before broadening the rule. |
 | M06/M07 | open | `compaction.rs`: under 75% or over 180% of target, delete ratio 0.3, 5 input files. | After M05. |
 | M08 clone-safe GC | done (fail-closed) | `orphan.rs::shared_references` aborts on any unresolved member; `iceberg_source.rs` always passes the clone share lookup. Caveat: `shared: None` skips protection (only tests use it). | Keep; storage reclamation for unresolved members later. |
 
