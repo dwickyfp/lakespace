@@ -373,13 +373,46 @@ async fn case(
         "{label}: unchanged"
     );
 
+    // A required-key error after the first insert batch was written
+    // must abort the entire transaction, including its staged files.
+    let mut bad = vec![(Some(999), Some("late"), Some(7)); 8192];
+    bad.push((None, Some("late"), Some(8)));
+    merge(c, &table, m(&["id"], source(&bad), None, true, mor))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        c.load(&ident)
+            .await
+            .unwrap()
+            .metadata()
+            .current_snapshot_id(),
+        before
+    );
+    assert_eq!(
+        rows(c, &ident).await,
+        sorted(model.clone()),
+        "{label}: late error"
+    );
+    assert_eq!(
+        c.store
+            .all()
+            .await
+            .unwrap()
+            .into_values()
+            .filter(|i| i.table == table && i.state == TxnState::Aborted)
+            .count(),
+        aborted + 1
+    );
+
     // 6. Duplicate source keys that match nothing are all inserted;
     // 7. INSERT-only leaves matched target rows unrewritten.
-    let src = vec![
-        (Some(500), Some("dup"), Some(1)),
-        (Some(500), Some("dup"), Some(2)),
-        (Some(30), Some("x"), Some(9)),
-    ];
+    let mut src = vec![(Some(500), Some("dup"), Some(1))];
+    for id in 10_000..18_192 {
+        src.push((Some(id), Some("window"), Some(10)));
+        model.push((id, Some("window".into()), Some(10)));
+    }
+    src.push((Some(500), Some("dup"), Some(2)));
+    src.push((Some(30), Some("x"), Some(9)));
     let r = merge(c, &table, m(&["id"], source(&src), None, true, mor))
         .await
         .unwrap();

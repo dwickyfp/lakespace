@@ -106,9 +106,9 @@ and `DELETE` alike:
   `LAKESPACE_FEATURE_UNSUPPORTED`.
 - The statement is bound against the table version current at its start and
   commits one snapshot, copy-on-write or merge-on-read as the table's
-  `write.update.mode` / `write.delete.mode` select. Without an explicit update
-  mode, a [small single-file update](../M3_WRITE_AMPLIFICATION.md) may use
-  merge-on-read. Other unset modes default to copy-on-write. If the table changed
+  `write.update.mode` / `write.delete.mode` select. When the operation has no
+  explicit mode, a [small single-file change](../M3_WRITE_AMPLIFICATION.md)
+  may use merge-on-read. Uncertain estimates use copy-on-write. If the table changed
   before the commit, the statement fails with `LAKESPACE_SERIALIZATION_CONFLICT`
   and writes nothing. A row whose condition is `NULL` does not match. A
   statement that matches no row commits nothing and returns 0.

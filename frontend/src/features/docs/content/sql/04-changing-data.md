@@ -119,6 +119,10 @@ DELETE FROM orders WHERE order_id = 105;
 table. To remove every row and keep the table, write `DELETE FROM` without
 `WHERE`. `TRUNCATE TABLE` is not LakeSpace SQL.
 
+LakeSpace respects the table’s explicit delete mode. If none is set,
+LakeSpace can record a small deletion separately and apply it when you
+read the table. It uses copy-on-write when the cost is uncertain.
+
 ## Merge changes from another table
 
 `MERGE INTO` compares a **target** table with a **source** table or query,

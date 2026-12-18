@@ -68,7 +68,7 @@ pub type RowRewrite =
     Arc<dyn Fn(&RecordBatch) -> Result<(BooleanArray, RecordBatch)> + Send + Sync>;
 
 /// Rows added after the rewrite, from what the predicate saw (MERGE inserts).
-pub(crate) type AfterRewrite = Box<dyn FnOnce() -> Result<Vec<RecordBatch>> + Send>;
+pub(crate) type AfterRewrite = Box<dyn Iterator<Item = Result<RecordBatch>> + Send>;
 
 /// One row-level change: which rows, how they change, and rows to add.
 pub(crate) struct Dml {
@@ -303,11 +303,11 @@ struct MutationPlan {
 impl MutationPlan {
     /// Inspect at most one small candidate before opening either writer.
     /// Both writers consume the buffered masks and any remaining stream once.
-    async fn sparse_update(&mut self, pred: &RowPredicate) -> Result<bool> {
+    async fn sparse_change(&mut self, pred: &RowPredicate, op: RowLevelOp) -> Result<bool> {
         let md = self.txn.base.metadata();
-        if md.properties().contains_key("write.update.mode") {
+        if md.properties().contains_key(op.property()) {
             // A property-only change need not advance the snapshot.
-            let selected = row_level::mode_for(md, RowLevelOp::Update)?;
+            let selected = row_level::mode_for(md, op)?;
             row_level::check(md, selected, &self.deletes)?;
             return Ok(selected == RowLevelMode::MergeOnRead);
         }
@@ -334,7 +334,7 @@ impl MutationPlan {
         let sparse = loop {
             let Some(item) = rows.next().await else {
                 break count == file.record_count()
-                    && row_level::sparse_update(bytes, count, matched);
+                    && row_level::sparse_change(bytes, count, matched);
             };
             let (batch, mask) = item?;
             memory = memory
@@ -798,6 +798,25 @@ fn rewrite_matched(
     Ok(new_versions)
 }
 
+/// Pull inserts only once matching is complete. The writer stays open
+/// across batches so the input batch size does not set the file size.
+async fn write_inserts(
+    c: &Coordinator,
+    txn: &Txn,
+    events: &mut Option<ChangeSet>,
+    after: Option<AfterRewrite>,
+) -> Result<Vec<SpecFile>> {
+    let mut output = Output::new("insert".into(), false);
+    for batch in after.into_iter().flatten() {
+        let batch = batch?;
+        if let Some(events) = events {
+            events.inserted(&batch, false)?;
+        }
+        output.write(c, txn, &batch).await?;
+    }
+    output.close().await
+}
+
 /// Copy-on-write DELETE (`update` = None) or UPDATE.
 async fn rewrite_cow(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<CommitReport> {
     let MutationPlan {
@@ -845,20 +864,10 @@ async fn rewrite_cow(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Co
             .extend(file_scoped_deletes(&deletes, &path));
         change.removed_data.insert(path);
     }
-    if let Some(after) = after {
-        let rows = or_abort(c, &mut txn, after()).await?;
-        if let Some(events) = &mut events {
-            for b in &rows {
-                let r = events.inserted(b, false);
-                or_abort(c, &mut txn, r).await?;
-            }
-        }
-        if rows.iter().any(|b| b.num_rows() > 0) {
-            change
-                .added_data
-                .extend(c.write_local(&txn, "insert", false, rows).await?);
-        }
-    }
+    let inserted = Box::pin(write_inserts(c, &txn, &mut events, after)).await;
+    change
+        .added_data
+        .extend(or_abort(c, &mut txn, inserted).await?);
     if change.removed_data.is_empty() && change.added_data.is_empty() {
         c.abort(&mut txn, NO_ROWS_MATCHED).await?;
         return Err(Error::new(ErrorKind::DataInvalid, NO_ROWS_MATCHED));
@@ -940,20 +949,15 @@ pub async fn change_rows_at(
             Ok(mask)
         })
     };
-    let name = match (op, merge_on_read) {
-        (RowLevelOp::Update, true) => PINNED_UPDATE_MOR,
-        (RowLevelOp::Update, false)
-            if change.prune.is_some()
-                && !loaded
-                    .metadata()
-                    .properties()
-                    .contains_key("write.update.mode") =>
-        {
-            PINNED_UPDATE_ADAPTIVE
-        }
-        (RowLevelOp::Update, false) => PINNED_UPDATE_COW,
-        (_, true) => PINNED_DELETE_MOR,
-        (_, false) => PINNED_DELETE_COW,
+    let adaptive =
+        change.prune.is_some() && !loaded.metadata().properties().contains_key(op.property());
+    let name = match (op, merge_on_read, adaptive) {
+        (RowLevelOp::Update, true, _) => PINNED_UPDATE_MOR,
+        (RowLevelOp::Update, false, true) => PINNED_UPDATE_ADAPTIVE,
+        (RowLevelOp::Update, false, false) => PINNED_UPDATE_COW,
+        (_, true, _) => PINNED_DELETE_MOR,
+        (_, false, true) => PINNED_DELETE_ADAPTIVE,
+        (_, false, false) => PINNED_DELETE_COW,
     };
     let report = run_dml(
         c,
@@ -979,6 +983,7 @@ pub async fn change_rows_at(
 pub const PINNED_UPDATE_ADAPTIVE: &str = "update-pinned-adaptive";
 pub const PINNED_UPDATE_COW: &str = "update-pinned-cow";
 pub const PINNED_UPDATE_MOR: &str = "update-pinned-mor";
+pub const PINNED_DELETE_ADAPTIVE: &str = "delete-pinned-adaptive";
 pub const PINNED_DELETE_COW: &str = "delete-pinned-cow";
 pub const PINNED_DELETE_MOR: &str = "delete-pinned-mor";
 
@@ -1029,7 +1034,7 @@ pub async fn rewrite_rows_at(
             pred: change.pred,
             update: None,
             rewrite: Some(change.rewrite),
-            after: Some(Box::new(move || Ok(appended))),
+            after: Some(Box::new(appended.into_iter().map(Ok))),
             write_base: Some(base),
             observer,
             // The staged changes are row functions without one condition.
@@ -1166,19 +1171,10 @@ async fn row_delta(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Comm
             positions,
         });
     }
-    let inserted = match after {
-        Some(after) => or_abort(c, &mut txn, after()).await?,
-        None => vec![],
-    };
-    let inserted: Vec<RecordBatch> = inserted.into_iter().filter(|b| b.num_rows() > 0).collect();
-    if let Some(events) = &mut events {
-        for b in &inserted {
-            let r = events.inserted(b, false);
-            or_abort(c, &mut txn, r).await?;
-        }
-    }
     let updated = updated.close().await;
     let updated = or_abort(c, &mut txn, updated).await?;
+    let inserted = Box::pin(write_inserts(c, &txn, &mut events, after)).await;
+    let inserted = or_abort(c, &mut txn, inserted).await?;
     if dvs.is_empty() && change.added_deletes.is_empty() && inserted.is_empty() {
         c.abort(&mut txn, NO_ROWS_MATCHED).await?;
         return Err(Error::new(ErrorKind::DataInvalid, NO_ROWS_MATCHED));
@@ -1200,11 +1196,7 @@ async fn row_delta(c: &Coordinator, plan: MutationPlan, dml: Dml) -> Result<Comm
             .collect();
     }
     change.added_data = updated;
-    if !inserted.is_empty() {
-        change
-            .added_data
-            .extend(c.write_local(&txn, "insert", false, inserted).await?);
-    }
+    change.added_data.extend(inserted);
     publish(c, &mut txn, events, &mut change).await?;
     commit_dml(c, &mut txn, change, dml.observer).await
 }
@@ -1313,8 +1305,13 @@ async fn execute_dml(
         deletes,
         tasks,
     };
-    let use_delta = if dml.op == PINNED_UPDATE_ADAPTIVE {
-        let choice = Box::pin(plan.sparse_update(&dml.pred)).await;
+    let use_delta = if matches!(dml.op, PINNED_UPDATE_ADAPTIVE | PINNED_DELETE_ADAPTIVE) {
+        let op = if dml.update.is_some() {
+            RowLevelOp::Update
+        } else {
+            RowLevelOp::Delete
+        };
+        let choice = Box::pin(plan.sparse_change(&dml.pred, op)).await;
         or_abort(c, &mut plan.txn, choice).await?
     } else {
         merge_on_read
