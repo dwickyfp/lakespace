@@ -485,6 +485,14 @@ async fn merge_with_base(
     // Key types come from the target table, so source keys compare as the
     // target's values.
     let t = c.load(&parse_ident(table)?).await?;
+    let adaptive = base.is_some()
+        && !m.merge_on_read
+        && !m.insert_not_matched
+        && matches!(m.when_matched, Some(WhenMatched::Delete))
+        && !t
+            .metadata()
+            .properties()
+            .contains_key(crate::row_level::RowLevelOp::Merge.property());
     let base = match base {
         Some(bound) => {
             bound.verify(&t)?;
@@ -644,7 +652,9 @@ async fn merge_with_base(
     let after = m
         .insert_not_matched
         .then(|| insert_batches(state.clone(), insert_mask, target_schema));
-    let op = if m.merge_on_read {
+    let op = if adaptive && prune.is_some() {
+        crate::actions::PINNED_MERGE_ADAPTIVE
+    } else if m.merge_on_read {
         "merge-mor"
     } else {
         "merge-cow"

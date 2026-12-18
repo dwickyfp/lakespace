@@ -127,6 +127,29 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Aligned cache block trial and MERGE calibration (2026-12-18)
+
+Run 50234084936 compared 512 KiB (79f572e61) with 256 KiB (9bb25a184)
+at SF5. All tracks passed the oracle. Cache-on candidate/base ratios
+below 1 favor larger blocks.
+
+| Query | Trial 1 | Trial 2 | Trial 3 | Median |
+|---|---:|---:|---:|---:|
+| Q6 | 0.520 | 0.564 | 1.340 | 0.564 |
+| Q12 | 0.982 | 0.971 | 0.929 | 0.971 |
+| Q17 | 0.968 | 0.723 | 1.443 | 0.968 |
+| Q4 | 1.341 | 1.955 | 1.753 | 1.753 |
+| Suite geomean | 1.0008 | 1.0182 | 1.1222 | 1.0182 |
+
+Reject the global change. Q12 improved consistently but Q4, Q7, Q8, Q9,
+Q10 and Q21 lost all three trials. Q6 and Q17 reversed in trial three.
+The 256 KiB disk key and RAM budget remain unchanged.
+
+The sparse DELETE results below motivate a separate
+[MERGE trial](M3_WRITE_AMPLIFICATION.md#matched-deletes-in-merge).
+Its costs include key matching. The DELETE numbers alone cannot
+establish whether this change pays.
+
 ### MERGE source batches (M04, 2026-12-18)
 
 Against #852, keep the original Arrow arrays, compute key bounds and

@@ -7,7 +7,7 @@
 //! (data and delete files, each file once), the files rewritten, the wall
 //! time, and the cost of a full read before and after (median of three). A second case runs ten
 //! single-row updates in a row to show delete-file growth. A separate
-//! matrix measures bounded DELETE on fresh tables through compaction.
+//! matrix measures bounded DELETE and delete-only MERGE on fresh tables through compaction.
 //!
 //! Write amplification = bytes written / (rows updated x the table's
 //! average stored bytes per row). Correctness is asserted (row count and
@@ -33,6 +33,7 @@ use lakespace_iceberg::{StorageProfiles, catalog};
 use lakespace_iceberg_write::actions::{self, RowPredicate, RowUpdate};
 use lakespace_iceberg_write::alter::set_properties;
 use lakespace_iceberg_write::intent::{IntentStore, TxnState};
+use lakespace_iceberg_write::merge::{Merge, WhenMatched, merge_at};
 use lakespace_iceberg_write::producer::WriteBase;
 use lakespace_iceberg_write::producer::{Change, live_files};
 use lakespace_iceberg_write::rest::RestCommitPort;
@@ -505,14 +506,22 @@ async fn update_write_amplification() {
     }
 
     let mut deletes = Vec::new();
+    let mut merges = Vec::new();
     for fv in [FormatVersion::V2, FormatVersion::V3] {
         for shape in &shapes[..3] {
             let mut modes = ["copy-on-write", "merge-on-read", "unset"];
             for trial in 1..=3 {
                 for mode in modes {
-                    let case = Box::pin(delete_case(&f, fv, total, *shape, mode, trial)).await;
-                    println!("{case}");
-                    deletes.push(case);
+                    for (operation, cases) in [
+                        (Removal::Delete, &mut deletes),
+                        (Removal::Merge, &mut merges),
+                    ] {
+                        let case =
+                            Box::pin(delete_case(&f, fv, total, *shape, mode, trial, operation))
+                                .await;
+                        println!("{case}");
+                        cases.push(case);
+                    }
                 }
                 modes.rotate_left(1);
             }
@@ -527,11 +536,18 @@ async fn update_write_amplification() {
             "data_files": FILES,
             "cases": cases,
             "delete_cases": deletes,
+            "merge_delete_cases": merges,
             "repeated_single_row_mor": repeated,
         }))
         .unwrap(),
     )
     .unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum Removal {
+    Delete,
+    Merge,
 }
 
 async fn delete_case(
@@ -541,13 +557,20 @@ async fn delete_case(
     shape: Shape,
     mode: &str,
     trial: usize,
+    operation: Removal,
 ) -> serde_json::Value {
+    let merge = matches!(operation, Removal::Merge);
+    let property = if merge {
+        "write.merge.mode"
+    } else {
+        "write.delete.mode"
+    };
     let (table, ident) = fresh(f, fv, total).await;
     if mode != "unset" {
         set_properties(
             &f.c,
             &table,
-            &BTreeMap::from([("write.delete.mode".to_owned(), mode.to_owned())]),
+            &BTreeMap::from([(property.to_owned(), mode.to_owned())]),
         )
         .await
         .unwrap();
@@ -557,20 +580,41 @@ async fn delete_case(
     let (_, _, before) = read_all(&f.c, &ident).await;
     let reads = get(Counter::MutationFilesRead);
     let skipped = get(Counter::MutationFilesPruned);
+    let start_id = match shape {
+        Shape::One => total / 2,
+        Shape::Clustered(_) => 1_000,
+        Shape::Scattered(_) => unreachable!("bounded DELETE only"),
+    };
+    let removed = start_id..start_id + n;
+    let source = merge.then(|| orders(removed.clone()));
     let start = Instant::now();
-    let (report, matched) = actions::change_rows_at(
-        &f.c,
-        &table,
-        WriteBase::from_table(&t),
-        actions::PinnedRowChange {
-            pred,
-            update: None,
-            prune: shape.bounds(total),
-        },
-        None,
-    )
-    .await
-    .unwrap();
+    let (report, matched) = if let Some(batch) = source {
+        let request = Merge {
+            on: vec!["id".into()],
+            source: vec![batch],
+            when_matched: Some(WhenMatched::Delete),
+            insert_not_matched: false,
+            insert_where: None,
+            merge_on_read: mode == "merge-on-read",
+        };
+        Box::pin(merge_at(&f.c, &table, WriteBase::from_table(&t), request))
+            .await
+            .unwrap()
+    } else {
+        Box::pin(actions::change_rows_at(
+            &f.c,
+            &table,
+            WriteBase::from_table(&t),
+            actions::PinnedRowChange {
+                pred,
+                update: None,
+                prune: shape.bounds(total),
+            },
+            None,
+        ))
+        .await
+        .unwrap()
+    };
     let delete_ms = start.elapsed().as_secs_f64() * 1e3;
     assert_eq!(report.state, TxnState::Done);
     assert_eq!(matched, n as u64);
@@ -584,20 +628,16 @@ async fn delete_case(
     }
     if mode == "unset" {
         let intent = f.c.store.get(&report.txn_id).await.unwrap();
-        assert_eq!(intent.operation, actions::PINNED_DELETE_ADAPTIVE);
-        assert!(
-            f.c.observe_row_change(&t.metadata().uuid().to_string(), &report.txn_id)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        let uuid = t.metadata().uuid().to_string();
+        let observed = if merge {
+            assert_eq!(intent.operation, "merge-pinned-adaptive");
+            f.c.observe_merge(&uuid, &report.txn_id).await
+        } else {
+            assert_eq!(intent.operation, actions::PINNED_DELETE_ADAPTIVE);
+            f.c.observe_row_change(&uuid, &report.txn_id).await
+        };
+        assert!(observed.unwrap().is_some());
     }
-    let start_id = match shape {
-        Shape::One => total / 2,
-        Shape::Clustered(_) => 1_000,
-        Shape::Scattered(_) => unreachable!("bounded DELETE only"),
-    };
-    let removed = start_id..start_id + n;
     let expected_qty: i64 = (0..total)
         .filter(|id| !removed.contains(id))
         .map(|id| id % 100)

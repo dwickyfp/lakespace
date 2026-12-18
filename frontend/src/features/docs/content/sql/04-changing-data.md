@@ -132,6 +132,10 @@ row by row, using the `ON` condition. For each source row:
 - `WHEN MATCHED ... THEN DELETE` removes the matching target row;
 - `WHEN NOT MATCHED ... THEN INSERT ...` adds a new row.
 
+If the only clause is `WHEN MATCHED THEN DELETE`, LakeSpace can record
+a small set of deletions separately when the table has no explicit merge
+mode. It uses copy-on-write when the cost is uncertain.
+
 A statement can have several `WHEN MATCHED` clauses, each with an optional
 condition (`WHEN MATCHED AND s.qty = 0 THEN DELETE`), and one
 `WHEN NOT MATCHED` clause, which may also have a condition. A matched row

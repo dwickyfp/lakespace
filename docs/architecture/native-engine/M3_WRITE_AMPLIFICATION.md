@@ -111,11 +111,12 @@ A compaction afterwards leaves no delete files on either format.
   `write.merge.mode` (M3-006). The small data files and delete files that
   merge-on-read leaves behind are for M4 compaction.
 
-## Choosing the UPDATE or DELETE mode (M05)
+## Choosing a mutation mode (M05)
 
-Explicit Iceberg operation properties take precedence. Only a pinned UPDATE
-or DELETE with no mode for that operation and a pruning expression can use
-automatic selection.
+Explicit Iceberg operation properties take precedence. Automatic selection requires a pinned target, no mode for that operation
+and a pruning expression. It applies to UPDATE, DELETE and MERGE with
+only one unconditional matched delete. MERGE uses `write.merge.mode`
+independently of the DELETE property.
 The transaction checks the actual candidate set and refuses unsupported
 format versions before writing. It stays on CoW if there are live deletes,
 multiple candidates, a partitioned or old spec, or a file outside 128–512 KiB
@@ -202,6 +203,16 @@ sparse trials. Dense results were mixed. The new unset track tests
 automatic selection only in the same bounded sparse envelope as UPDATE.
 It checks the actual file content type and transaction recovery. The
 decision reads only the property for the affected operation.
+
+### Matched deletes in MERGE
+
+The matrix pairs DELETE and MERGE on separate fresh tables for each
+shape and mode, rotating the mode order over three trials. MERGE builds
+its key index inside the timed interval from an already available source.
+The 54 additional cases in `merge_delete_cases` verify target pruning,
+row count, quantity sum, selected writer and compaction. Unset cases
+also observe the recorded MERGE intent. To revert automatic selection,
+restore explicit modes and keep the observer for existing intents.
 
 ## Not measured
 

@@ -585,8 +585,16 @@ impl Coordinator {
         table_uuid: &str,
         txn_id: &str,
     ) -> Result<Option<CommitReport>> {
-        self.observe_recorded(table_uuid, txn_id, &["merge-mor", "merge-cow"])
-            .await
+        self.observe_recorded(
+            table_uuid,
+            txn_id,
+            &[
+                "merge-mor",
+                "merge-cow",
+                crate::actions::PINNED_MERGE_ADAPTIVE,
+            ],
+        )
+        .await
     }
 
     /// Observes an interrupted pinned UPDATE or DELETE
@@ -756,7 +764,10 @@ impl Coordinator {
             // MERGE intents from before the target UUID was persisted can
             // reconcile a landed attempt above, but cannot prove a safe replay.
             if change.write_base.is_none()
-                && matches!(intent.operation.as_str(), "merge-cow" | "merge-mor")
+                && matches!(
+                    intent.operation.as_str(),
+                    "merge-cow" | "merge-mor" | crate::actions::PINNED_MERGE_ADAPTIVE
+                )
             {
                 return self
                     .abort_if_safe(intent, &table, "legacy MERGE has no bound target identity")
