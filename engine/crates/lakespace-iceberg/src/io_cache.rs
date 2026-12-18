@@ -6,7 +6,7 @@
 //! - **Parquet footers**: the footer probe of each data file (the first
 //!   range read of an opened file, its tail), and for the DataFusion reader
 //!   the decoded footer.
-//! - **Parquet data blocks**: aligned 256 KiB blocks of data files a scan
+//! - **Parquet data blocks**: aligned 512 KiB blocks of data files a scan
 //!   planned ([`read_blocks`]), in memory.
 //!
 //! Metadata also has a **disk tier** (foyer), which survives a restart and
@@ -71,7 +71,7 @@ pub const FOOTER_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DATA_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Bytes of one cached data block: blocks are aligned to the file, so any
 /// range maps to whole blocks whichever query asked for it.
-pub const DATA_BLOCK_BYTES: u64 = 256 * 1024;
+pub const DATA_BLOCK_BYTES: u64 = 512 * 1024;
 /// Seconds an entry is served after it was cached, unless configured.
 pub const MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bytes kept on disk of metadata files, manifest lists and manifests.
