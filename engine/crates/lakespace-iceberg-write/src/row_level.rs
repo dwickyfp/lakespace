@@ -14,7 +14,8 @@
 //! Equality deletes are read (rows they delete stay deleted through both
 //! paths) but never written. The mode for a statement comes from the
 //! table's `write.delete.mode`, `write.update.mode` and `write.merge.mode`
-//! properties. A pinned UPDATE or DELETE without a mode can choose a delta after
+//! properties. A pinned UPDATE, DELETE or delete-only MERGE without a mode
+//! can choose a delta after
 //! observing the selected rows in one small file. An unknown value is
 //! refused rather than guessed.
 
