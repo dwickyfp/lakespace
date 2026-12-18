@@ -49,6 +49,21 @@ and sample variance 0.004197. The runners included both AWS and Azure.
 An incomplete set, mixed revisions or datasets, failed correctness checks
 or reported result-cache hits invalidate the comparison.
 
+### Concurrent cold reads (R06, 2026-12-18)
+
+Eight synchronized readers of one 131,072-row Parquet group on the
+in-memory Iceberg store produced seven distinct Arrow buffers before
+coordination. With coordination, all eight saw one buffer in ten
+consecutive local repetitions. This measures duplication, not latency
+on a remote store. All rows are compared against the source.
+
+Only identical storage scopes, immutable file generation, group and
+missing columns share a notification. The registry accepts 256 concurrent
+fills, up to 32 waiters each and projections up to 128 missing columns.
+A waiter rechecks its own cache after at most one second. Overflow,
+cancelled or failed fills and evictions can cause independent reads.
+A late result cannot refill the cache after same-size invalidation.
+
 ## Totals over time
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |

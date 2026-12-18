@@ -78,6 +78,8 @@ use crate::io_cache;
 use crate::io_stats::{Counter, add};
 use crate::parquet_read::FileIoReader;
 
+mod fills;
+
 /// One delete-free range.
 #[derive(Debug, Clone)]
 pub(crate) struct Range {
@@ -511,6 +513,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));
 
+    let mut scope = None;
     let mut out = Vec::new();
     let mut decode_meta: Option<ArrowReaderMetadata> = None;
     for rg in kept {
@@ -519,16 +522,15 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             continue;
         }
         let key = |column: usize| {
-            file_key
-                .as_ref()
-                .map(|(k, size)| (k.clone(), *size, rg as u32, column as u32))
+            file_key.as_ref().map(|(k, size, generation)| {
+                (k.clone(), *size, rg as u32, column as u32, *generation)
+            })
         };
         let mut arrays: Vec<Option<ArrayRef>> = columns
             .iter()
             .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
             .collect();
-        let hits = arrays.iter().filter(|a| a.is_some()).count();
-        add(Counter::DecodedCacheHits, hits as u64);
+
         let mut missing: Vec<usize> = columns
             .iter()
             .zip(&arrays)
@@ -537,6 +539,39 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .collect();
         missing.sort_unstable();
         missing.dedup();
+        // A waiter receives no data or error from another request. After
+        // notification it probes its own eligible keys, then reads any misses.
+        let mut leader = None;
+        if let Some(&first) = missing.first()
+            && let Some(chunk) = key(first)
+            && let Some(turn) = fills::claim(
+                *scope.get_or_insert_with(|| io_cache::scope(shared.file_io.config())),
+                chunk,
+                &missing,
+            )
+        {
+            match turn {
+                fills::Turn::Read(guard) => leader = Some(guard),
+                fills::Turn::Wait(mut done) => {
+                    // A paused upstream consumer may stop polling the leader.
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), done.changed())
+                        .await;
+                }
+            }
+            for (slot, &c) in arrays.iter_mut().zip(&columns) {
+                if slot.is_none() {
+                    *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
+                }
+            }
+            missing.retain(|c| {
+                columns
+                    .iter()
+                    .zip(&arrays)
+                    .any(|(col, a)| col == c && a.is_none())
+            });
+        }
+        let hits = arrays.iter().filter(|a| a.is_some()).count();
+        add(Counter::DecodedCacheHits, hits as u64);
         add(
             if hits == 0 {
                 Counter::DecodedColdGroups
@@ -617,6 +652,7 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 compact_started.elapsed().as_micros() as u64,
             );
         }
+        drop(leader);
         let mut arrays: Vec<ArrayRef> = arrays
             .into_iter()
             .map(|a| a.expect("every column decoded or cached"))
@@ -659,6 +695,74 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
 mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_cold_scans_share_the_decoded_chunk() {
+        use datafusion::parquet::arrow::ArrowWriter;
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        use std::collections::HashSet;
+        let path = "memory://warehouse/overlap/file.parquet";
+        let file_io = FileIOBuilder::new(Arc::new(MemoryStorageFactory))
+            .with_prop(io_cache::COVERS_PROP, "memory://warehouse/overlap")
+            .build();
+        let n = 131_072;
+        let array = Int64Array::from_iter_values(0..n);
+        let batch = RecordBatch::try_from_iter([("id", Arc::new(array) as ArrayRef)]).unwrap();
+        let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        let data = writer.into_inner().unwrap();
+        let size = data.len() as u64;
+        file_io
+            .new_output(path)
+            .unwrap()
+            .write(data.into())
+            .await
+            .unwrap();
+        io_cache::note_data_file(path, size);
+        let shared = Arc::new(Shared {
+            file_io,
+            table_schema: batch.schema(),
+            output: batch.schema(),
+            pruning: None,
+            dynamic: vec![],
+            dynamic_rows: None,
+            static_rows: None,
+            batch_size: n as usize,
+            footer_hint: 65536,
+        });
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let jobs = (0..8).map(|_| {
+            let shared = shared.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                range_batches(
+                    &shared,
+                    &Range {
+                        path: path.into(),
+                        size,
+                        start: 0,
+                        length: size,
+                    },
+                )
+                .await
+                .unwrap()
+            })
+        });
+        let scans = futures::future::try_join_all(jobs).await.unwrap();
+        let mut buffers = HashSet::new();
+        for pieces in &scans {
+            assert_eq!(pieces.len(), 1);
+            let array = &pieces[0].arrays[0];
+            buffers.insert(array.to_data().buffers()[0].as_ptr());
+            assert_eq!(
+                cast(array, &DataType::Int64).unwrap().as_ref(),
+                batch.column(0).as_ref()
+            );
+        }
+        io_cache::evict_file(path);
+        assert_eq!(buffers.len(), 1);
+    }
 
     #[test]
     fn a_filter_that_drops_too_few_rows_stops_after_its_trial() {
