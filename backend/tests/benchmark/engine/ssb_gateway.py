@@ -21,7 +21,7 @@ Run from ``backend/`` with the catalog stack started::
 
 Writes ``environment.json``, ``raw_results.jsonl``, ``summary.json`` and
 ``report.md`` to ``--out``. Exits 1 unless every table loads in full and both
-LakeSpace tracks match DuckDB on all 13 SSB queries or the four store sales queries.
+LakeSpace tracks match DuckDB on every query of the selected workload.
 Timings are reported, never gated.
 """
 
@@ -196,14 +196,39 @@ STORE_QUERIES = {
 }
 
 
-def generate(duckdb: Any, scale: float, directory: Path, *, store_sales: bool = False
+# The multiplier is coprime to 10,000. Every bucket occurs exactly 100
+# times, with matches spread throughout the file instead of one sorted run.
+SCAN_DATA = """
+SELECT i AS row_id, CAST((i * 7919) % 10000 AS INTEGER) AS bucket_id,
+       CAST(i % 100000 AS DECIMAL(12,2)) AS amount,
+       DATE '1960-01-01' + CAST(i % 30000 AS INTEGER) AS ship_day,
+       CASE WHEN i % 11 <> 0 THEN 'group-' || CAST(i % 17 AS VARCHAR) END AS label,
+       'item-' || CAST(i AS VARCHAR) AS description
+FROM range(1000000) AS ids(i)
+"""
+CUTOFFS = (1, 100, 1000, 5000, 10000)
+SELECTIVITY = {
+    f"{width} {limit / 100:g}%":
+        f"SELECT count(*), sum(row_id){extra} FROM scan_rows WHERE bucket_id < {limit}"
+    for limit in CUTOFFS
+    for width, extra in (
+        ("narrow", ""),
+        ("wide", ", sum(amount), min(ship_day), max(ship_day), count(label), "
+                 "min(label), max(description)"),
+    )
+}
+
+
+def generate(duckdb: Any, scale: float, directory: Path, *, workload: str = "ssb"
              ) -> tuple[Any, dict[str, int]]:
     """Return an oracle over exactly the Parquet files used by the gateway."""
     directory.mkdir(parents=True, exist_ok=True)
-    tables = STORE_SALES if store_sales else TABLES
+    tables = {"store_sales": STORE_SALES, "ssb": TABLES, "selectivity": ("scan_rows",)}[workload]
     counts = {}
     with duckdb.connect() as con:
-        if store_sales:
+        if workload == "selectivity":
+            con.execute(f"CREATE VIEW scan_rows AS {SCAN_DATA}")
+        elif workload == "store_sales":
             con.execute("INSTALL tpcds; LOAD tpcds")
             con.execute(f"CALL dsdgen(sf={scale})")
         else:
@@ -211,7 +236,7 @@ def generate(duckdb: Any, scale: float, directory: Path, *, store_sales: bool = 
             con.execute(f"CALL dbgen(sf={scale})")
         for table in tables:
             path = str(directory / f"{table}.parquet").replace("'", "''")
-            query = f"SELECT * FROM {table}" if store_sales else DERIVE[table]
+            query = DERIVE[table] if workload == "ssb" else f"SELECT * FROM {table}"
             con.execute(f"COPY ({query}) TO '{path}' (FORMAT PARQUET, ROW_GROUP_SIZE 122880)")
             counts[table] = con.execute(f"SELECT count(*) FROM '{path}'").fetchone()[0]
     oracle = duckdb.connect()
@@ -238,7 +263,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any],
             value = entry.get("warm_p50_ms")
             cells.append("—" if value is None else f"{value:,.0f}"
                          + ("" if entry.get("outcome") == "match" else " (!)"))
-        lines.append(f"| Q{name} | " + " | ".join(cells) + " |")
+        label = name if environment["workload"] == "selectivity" else f"Q{name}"
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
     lines += ["", "| Track | Warm total s | Cold total s | Warm geomean ms | Matched |",
               "|---|---:|---:|---:|---:|"]
     for track in names:
@@ -251,17 +277,25 @@ def report(environment: dict[str, Any], summary: dict[str, Any],
     return "\n".join(lines) + "\n"
 
 
+def validate_selectivity(answers: list[list[tuple]]) -> None:
+    expected = [limit * 100 for limit in CUTOFFS for _ in range(2)]
+    if (len(answers) != len(expected)
+            or any(len(rows) != 1 or not rows[0] or rows[0][0] != n
+                   for rows, n in zip(answers, expected, strict=True))):
+        raise ValueError("unexpected number of rows selected by scan workload")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--workload", choices=("ssb", "store_sales"), default="ssb")
+    parser.add_argument("--workload", choices=("ssb", "store_sales", "selectivity"), default="ssb")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--warm", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
     store_sales = args.workload == "store_sales"
-    if args.warm < 1 or args.scale <= 0 or (store_sales and args.scale != 1):
-        parser.error("use positive scale and warm passes, with SF1 for store_sales")
+    if args.warm < 1 or args.scale <= 0 or (args.workload != "ssb" and args.scale != 1):
+        parser.error("use positive scale and warm passes, with SF1 for store_sales and selectivity")
 
     import duckdb  # supplied with ``uv run --with duckdb``
 
@@ -269,9 +303,14 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     values = stack_values(Path(os.environ["LAKESPACE_INSPECT_TEST_CATALOG"]))
     started = time.perf_counter()
-    oracle, counts = generate(duckdb, args.scale, out / "parquet", store_sales=store_sales)
+    oracle, counts = generate(duckdb, args.scale, out / "parquet", workload=args.workload)
     generate_s = time.perf_counter() - started
-    if store_sales:
+    if args.workload == "selectivity":
+        queries = list(SELECTIVITY.values())
+        names = list(SELECTIVITY)
+        contracts = {i: Contract(()) for i in range(1, len(queries) + 1)}
+        benchmark = "Scan selectivity"
+    elif store_sales:
         oracle.execute("LOAD tpcds")
         texts = dict(oracle.execute("SELECT query_nr, query FROM tpcds_queries()").fetchall())
         queries = [texts[n] for n in STORE_QUERIES]
@@ -289,6 +328,9 @@ def main() -> int:
         cursor = oracle.execute(sql)
         answers.append([tuple(canonical(v) for v in row) for row in cursor.fetchall()])
         positions.append(key_positions(contracts[number], [d[0] for d in cursor.description]))
+
+    if args.workload == "selectivity":
+        validate_selectivity(answers)
 
     run_id = uuid4().hex[:10]
     database, source = f"{args.workload}_{run_id}", f"{args.workload}_src"

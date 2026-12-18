@@ -736,3 +736,15 @@ lakespace_gateway_pool_rejected_total{pool="default"} 1
 """
     monkeypatch.setattr(tpch.urllib.request, "urlopen", lambda url, timeout: BytesIO(payload))
     assert tpch.pool_gauges("gateway") == (100, 7, 1, {"data": 30, "decoded": 50})
+
+
+def test_selectivity_requires_all_widths_and_exact_cardinalities() -> None:
+    from tests.benchmark.engine.ssb_gateway import SELECTIVITY, validate_selectivity
+
+    assert len(SELECTIVITY) == 10
+    expected = [[(n,)] for n in (100, 10000, 100000, 500000, 1000000) for _ in range(2)]
+    validate_selectivity(expected)
+    for wrong in [expected[:-1], expected + [[]], [[]] + expected[1:],
+                  [[(101,)]] + expected[1:], [[(100,), (100,)]] + expected[1:]]:
+        with pytest.raises(ValueError, match="rows selected"):
+            validate_selectivity(wrong)
