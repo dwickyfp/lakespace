@@ -64,6 +64,16 @@ A waiter rechecks its own cache after at most one second. Overflow,
 cancelled or failed fills and evictions can cause independent reads.
 A late result cannot refill the cache after same-size invalidation.
 
+### Cold reads and cache weights in CI
+
+Run 50193316060 passed after a Docker registry EOF on the initial
+Polaris pull. SF1 geomean ratio was 1.0282. Concurrent reuse is
+checked separately because the timing harness runs one query at a time.
+Run 50195050410 reported 401,972,216 decoded bytes and 133,674,694
+block bytes in the Q12 cache peak sample, with a gateway peak RSS of
+738.1 MiB. These figures have different clocks. The cache weights do
+not account for all resident memory.
+
 ## Totals over time
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
