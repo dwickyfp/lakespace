@@ -826,6 +826,23 @@ This is the start of the record.
 | Dynamic filters that only prune (item 3 alone) | No measurable gain; Q12 slower in one run | Run 49334712296 |
 | A metadata cache invalidated on commit (A4 as first planned) | Set aside: tables written by other engines would be read stale | #795 |
 
+### M04 source index experiment (2026-12-18)
+
+On macOS arm64, three alternating runs of a local Rust debug test built
+and probed an index of 500,000 distinct Int64 keys with every row matched.
+The baseline at `1dfaf0950` used owned Arrow rows, a vector per key and
+a hash set of matches. The candidate kept encoded bytes, first row and
+count per key, borrowed probe keys and marked a bitmap. Both checked
+500,000 matched positions in separate processes with the same test binary.
+
+| Index | Peak RSS bytes from /usr/bin/time -l | Test times in seconds |
+|---|---|---|
+| Original | 179929088, 179912704, 179912704 | 0.87, 0.82, 0.83 |
+| Compact | 87130112, 87130112, 87146496 | 0.54, 0.54, 0.55 |
+
+This isolates the index. It excludes SQL planning, target IO, writing,
+spill and distributed execution. The source still needs to fit in memory.
+
 ## Open risks
 
 - Every number above comes from single runs on shared runners; per-query
