@@ -365,6 +365,7 @@ pub(crate) fn parquet_metadata_put(key: ParquetMetadataKey, metadata: Arc<Parque
 
 /// What the caches hold of one file.
 struct Held {
+    generation: u64,
     since: Instant,
     /// The data file's size as its manifest records it; blocks are kept only
     /// at this size.
@@ -409,6 +410,7 @@ fn with_held<R>(path: &str, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
         prune(&mut index);
     }
     let held = index.entry(path.to_string()).or_insert_with(|| Held {
+        generation: 0,
         since: Instant::now(),
         size: None,
         writers: 0,
@@ -447,8 +449,8 @@ fn prune(index: &mut BTreeMap<String, Held>) {
 }
 
 /// A decoded column chunk: the block key prefix of its file ([`Covers::key`]),
-/// the file's size, the row group and the column's index in the file.
-pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32);
+/// the file's size, the row group, the column index and the file generation.
+pub(crate) type DecodedKey = (Arc<str>, u64, u32, u32, u64);
 
 fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
     static DECODED: OnceLock<Option<Cache<DecodedKey, ArrayRef>>> = OnceLock::new();
@@ -478,17 +480,25 @@ pub fn decoded_cache_on() -> bool {
 /// The decoded cache's key prefix and the file's size for `path`, under the
 /// same rules as the block cache ([`data_file`]): the cache is on, a scan
 /// noted the file with its manifest size, and `covers` allows it.
-pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> {
+pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64, u64)> {
     decoded()?;
-    let size = {
-        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
-        index.get(path)?.size?
-    };
-    Some((Arc::from(covers.key(path)?), size))
+    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let held = index.get(path)?;
+    Some((Arc::from(covers.key(path)?), held.size?, held.generation))
 }
 
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
     decoded()?.get(key)
+}
+
+/// A coordination recheck must not train the admission policy on a second miss.
+pub(crate) fn decoded_recheck(key: &DecodedKey) -> Option<ArrayRef> {
+    let cache = decoded()?;
+    if cache.contains_key(key) {
+        cache.get(key)
+    } else {
+        None
+    }
 }
 
 /// Keeps a decoded column chunk of `path`, unless the file's noted size has
@@ -498,7 +508,7 @@ pub(crate) fn decoded_put(path: &str, key: DecodedKey, array: ArrayRef) {
         return;
     };
     with_held(path, |held| {
-        if held.size == Some(key.1) && held.writers == 0 {
+        if held.size == Some(key.1) && held.generation == key.4 && held.writers == 0 {
             push_bounded(&mut held.stores, key.0.clone(), |k| drop_blocks(k, key.1));
             cache.insert(key, array);
         }
@@ -1015,6 +1025,9 @@ pub fn note_data_file(path: &str, size: u64) {
                     drop_blocks(key, old);
                 }
             }
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            held.generation = NEXT.fetch_add(1, Ordering::Relaxed);
             held.size = Some(size);
         }
     });
@@ -1407,8 +1420,8 @@ mod tests {
         assert!(decoded_cache_on(), "on by default");
         assert!(decoded_file(&lines, file).is_none(), "not noted by a scan");
         note_data_file(file, 100);
-        let (k, size) = decoded_file(&lines, file).unwrap();
-        let key = (k.clone(), size, 0, 2);
+        let (k, size, generation) = decoded_file(&lines, file).unwrap();
+        let key = (k.clone(), size, 0, 2, generation);
         decoded_put(file, key.clone(), chunk.clone());
         decoded().unwrap().run_pending_tasks();
         assert_eq!(decoded_get(&key).unwrap().len(), 3);
@@ -1419,7 +1432,7 @@ mod tests {
 
         // A scan feeding a write adds nothing.
         let writing = reading_for_write([file]);
-        let other = (k.clone(), size, 1, 2);
+        let other = (k.clone(), size, 1, 2, generation);
         decoded_put(file, other.clone(), chunk.clone());
         assert!(decoded_get(&other).is_none());
         drop(writing);
@@ -1433,14 +1446,21 @@ mod tests {
         assert!(decoded_get(&key).is_none());
 
         // Evicting the table's location drops its chunks.
-        let (k, size) = decoded_file(&lines, file).unwrap();
-        let key = (k, size, 0, 0);
-        decoded_put(file, key.clone(), chunk);
+        let (k, size, generation) = decoded_file(&lines, file).unwrap();
+        let key = (k, size, 0, 0, generation);
+        decoded_put(file, key.clone(), chunk.clone());
         assert!(decoded_get(&key).is_some());
         evict_location("s3://lake/wh/sales/lines");
         decoded().unwrap().run_pending_tasks();
         assert!(decoded_get(&key).is_none());
         assert!(decoded_file(&lines, file).is_none());
+        note_data_file(file, size);
+        decoded_put(file, key.clone(), chunk);
+        assert!(
+            decoded_get(&key).is_none(),
+            "a late fill must not repopulate a re-opened path"
+        );
+        evict_file(file);
     }
 
     #[test]
