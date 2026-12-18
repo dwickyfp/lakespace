@@ -680,14 +680,16 @@ def test_subset_keeps_source_query_ids_on_attempts_and_failures() -> None:
 def test_cluster_partition_timings_are_per_attempt_and_exclude_paths(tmp_path) -> None:
     from io import StringIO
 
-    event = {"rows": 2, "bytes_read": 5, "elapsed_micros": 1000, "works": [{"file": "private"}]}
+    event = {"rows": 2, "bytes_read": 5, "elapsed_micros": 1000, "table": "private",
+             "snapshot_id": 123456789, "partitions": 2,
+             "works": [{"file": "private", "length": 12, "delete_files": 1}]}
     path = tmp_path / "exec-0.jsonl"
     path.write_text(json.dumps(event) + "\n")
 
     def scan(_: str) -> list[tuple]:
         for i, elapsed in enumerate([1000, 4000]):
             with (tmp_path / f"exec-{i}.jsonl").open("a") as out:
-                print(json.dumps(event | {"elapsed_micros": elapsed}), file=out)
+                print(json.dumps(event | {"elapsed_micros": elapsed, "partition": i}), file=out)
         return [(1,)]
 
     raw = StringIO()
@@ -698,7 +700,29 @@ def test_cluster_partition_timings_are_per_attempt_and_exclude_paths(tmp_path) -
     assert first == second
     assert [first[k] for k in ("p50_ms", "p95_ms", "max_ms")] == [1, 4, 4]
     assert first["workers"]["exec-1"] == {"scans": 1, "rows": 2, "bytes_read": 5}
+    assert first["excluded_groups"] == 0
+    group, = first["scan_groups"]
+    assert group["median_ms"] == 2.5
+    assert group["max_ms"] == 4
+    assert group["samples"][1] == {"ms": 4, "rows": 2, "bytes_read": 5,
+                                    "range_bytes": 12, "delete_files": 1}
     assert "private" not in raw.getvalue() + json.dumps(q)
+    assert "123456789" not in raw.getvalue() + json.dumps(q)
+
+
+def test_partition_skew_excludes_repeated_and_incomplete_scans(tmp_path) -> None:
+    def event(snapshot: int, part: int, ms: int) -> dict:
+        return {"table": "same", "snapshot_id": snapshot, "partitions": 2,
+                "partition": part, "elapsed_micros": ms * 1000, "rows": 2,
+                "bytes_read": 5, "works": []}
+
+    records = [event(1, 0, 1), event(1, 1, 2), event(2, 0, 90), event(2, 1, 110),
+               event(3, 1, 9), event(4, 0, 6), event(4, 0, 7)]
+    (tmp_path / "exec-0.jsonl").write_text("".join(json.dumps(e) + "\n" for e in records))
+    result = tpch.partition_metrics(tmp_path, {})
+    assert result["scans"] == 7
+    assert result["excluded_groups"] == 2
+    assert [g["median_ms"] for g in result["scan_groups"]] == [1.5, 100]
 
 
 def test_cache_weights_are_distinct_from_pool_reservations(monkeypatch) -> None:
