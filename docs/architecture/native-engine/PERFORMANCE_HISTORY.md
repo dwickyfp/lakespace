@@ -49,6 +49,23 @@ and sample variance 0.004197. The runners included both AWS and Azure.
 An incomplete set, mixed revisions or datasets, failed correctness checks
 or reported result-cache hits invalidate the comparison.
 
+### Scan selectivity (B01 and R05, 2026-12-19)
+
+The Benchmarks workflow runs `ssb_gateway --workload selectivity`
+separately from SSB, TPC-H and TPC-DS. DuckDB 1.1.3 generated a million
+rows locally. Each bucket appears 100 times. The ten oracle queries
+returned exactly 100, 10,000, 100,000, 500,000 and 1,000,000 matches
+at both widths. The narrow query counts rows and sums their IDs. The
+wide query adds a decimal, dates across the epoch, a nullable repeated
+label and a high-cardinality string. Every predicate selects dispersed
+rows in the original file. Loading into Iceberg can reorder them.
+
+Read `scan-selectivity/raw_results.jsonl` for per-attempt filtering,
+widening and bytes. Check both gateway tracks against the source Parquet
+oracle, including every warm result. Later queries share the process
+cache, so their first attempt is not an isolated cold start. This
+workload does not change a production filter threshold.
+
 ### Concurrent cold reads (R06, 2026-12-18)
 
 Eight synchronized readers of one 131,072-row Parquet group on the
