@@ -131,6 +131,36 @@ prediction of future read frequency. Neither the property nor the table
 format changes. The recorded transaction operation lets reconciliation
 verify an uncertain commit without replaying the statement.
 
+### Bounded UPDATE results
+
+Run 50198998891 on `40037af9d` passed 78 UPDATE cases and the Iceberg
+Java write gate. Each cell is elapsed milliseconds for one UPDATE, the
+median of three subsequent full reads and one full compaction added
+together. All six rows below used one candidate out of four files.
+
+| Format | Matches | Explicit CoW | Explicit MoR | Unset | Selected |
+|---|---:|---:|---:|---:|---|
+| v2 | 1 | 952 | 830 | 803 | MoR |
+| v2 | 100 | 934 | 876 | 824 | MoR |
+| v2 | 25,000 | 897 | 1,348 | 912 | CoW |
+| v3 | 1 | 1,342 | 1,233 | 1,203 | MoR |
+| v3 | 100 | 1,358 | 1,210 | 1,187 | MoR |
+| v3 | 25,000 | 1,360 | 1,279 | 1,342 | CoW |
+
+The unset mode saved 10–16% against forced CoW for the four sparse
+cases. Forced MoR was faster for the dense v3 case but slower for v2.
+The dense fallback stays CoW. Run 50192665141 had passed the UPDATE
+matrix before a stack overflow in the Java gate. That run was superseded.
+
+### DELETE calibration
+
+The separate `delete_cases` array covers three bounded shapes, two
+formats and three modes. Each of three trials rotates mode order and
+starts each measurement with a fresh table. The gate verifies the
+candidate count, matched rows, remaining quantity sum, physical delete
+files and results after compaction. DELETE defaults to CoW while this
+evidence is evaluated.
+
 ## Not measured
 
 - **Distributed rewrites.** Rewrites run in the coordinator process, one
