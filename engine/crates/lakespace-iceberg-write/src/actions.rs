@@ -303,11 +303,11 @@ struct MutationPlan {
 impl MutationPlan {
     /// Inspect at most one small candidate before opening either writer.
     /// Both writers consume the buffered masks and any remaining stream once.
-    async fn sparse_update(&mut self, pred: &RowPredicate) -> Result<bool> {
+    async fn sparse_change(&mut self, pred: &RowPredicate, op: RowLevelOp) -> Result<bool> {
         let md = self.txn.base.metadata();
-        if md.properties().contains_key("write.update.mode") {
+        if md.properties().contains_key(op.property()) {
             // A property-only change need not advance the snapshot.
-            let selected = row_level::mode_for(md, RowLevelOp::Update)?;
+            let selected = row_level::mode_for(md, op)?;
             row_level::check(md, selected, &self.deletes)?;
             return Ok(selected == RowLevelMode::MergeOnRead);
         }
@@ -334,7 +334,7 @@ impl MutationPlan {
         let sparse = loop {
             let Some(item) = rows.next().await else {
                 break count == file.record_count()
-                    && row_level::sparse_update(bytes, count, matched);
+                    && row_level::sparse_change(bytes, count, matched);
             };
             let (batch, mask) = item?;
             memory = memory
@@ -949,20 +949,15 @@ pub async fn change_rows_at(
             Ok(mask)
         })
     };
-    let name = match (op, merge_on_read) {
-        (RowLevelOp::Update, true) => PINNED_UPDATE_MOR,
-        (RowLevelOp::Update, false)
-            if change.prune.is_some()
-                && !loaded
-                    .metadata()
-                    .properties()
-                    .contains_key("write.update.mode") =>
-        {
-            PINNED_UPDATE_ADAPTIVE
-        }
-        (RowLevelOp::Update, false) => PINNED_UPDATE_COW,
-        (_, true) => PINNED_DELETE_MOR,
-        (_, false) => PINNED_DELETE_COW,
+    let adaptive =
+        change.prune.is_some() && !loaded.metadata().properties().contains_key(op.property());
+    let name = match (op, merge_on_read, adaptive) {
+        (RowLevelOp::Update, true, _) => PINNED_UPDATE_MOR,
+        (RowLevelOp::Update, false, true) => PINNED_UPDATE_ADAPTIVE,
+        (RowLevelOp::Update, false, false) => PINNED_UPDATE_COW,
+        (_, true, _) => PINNED_DELETE_MOR,
+        (_, false, true) => PINNED_DELETE_ADAPTIVE,
+        (_, false, false) => PINNED_DELETE_COW,
     };
     let report = run_dml(
         c,
@@ -988,6 +983,7 @@ pub async fn change_rows_at(
 pub const PINNED_UPDATE_ADAPTIVE: &str = "update-pinned-adaptive";
 pub const PINNED_UPDATE_COW: &str = "update-pinned-cow";
 pub const PINNED_UPDATE_MOR: &str = "update-pinned-mor";
+pub const PINNED_DELETE_ADAPTIVE: &str = "delete-pinned-adaptive";
 pub const PINNED_DELETE_COW: &str = "delete-pinned-cow";
 pub const PINNED_DELETE_MOR: &str = "delete-pinned-mor";
 
@@ -1309,8 +1305,13 @@ async fn execute_dml(
         deletes,
         tasks,
     };
-    let use_delta = if dml.op == PINNED_UPDATE_ADAPTIVE {
-        let choice = Box::pin(plan.sparse_update(&dml.pred)).await;
+    let use_delta = if matches!(dml.op, PINNED_UPDATE_ADAPTIVE | PINNED_DELETE_ADAPTIVE) {
+        let op = if dml.update.is_some() {
+            RowLevelOp::Update
+        } else {
+            RowLevelOp::Delete
+        };
+        let choice = Box::pin(plan.sparse_change(&dml.pred, op)).await;
         or_abort(c, &mut plan.txn, choice).await?
     } else {
         merge_on_read

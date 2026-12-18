@@ -398,7 +398,7 @@ async fn update_write_amplification() {
     for fv in [FormatVersion::V2, FormatVersion::V3] {
         let (table, ident) = fresh(&f, fv, total).await;
         let t = f.c.load(&ident).await.unwrap();
-        for fail in [false, true] {
+        for (fail, update) in [(false, true), (true, true), (false, false), (true, false)] {
             let check = actions::change_rows_at(
                 &f.c,
                 &table,
@@ -413,7 +413,7 @@ async fn update_write_amplification() {
                         }
                         Ok(BooleanArray::from(vec![false; b.num_rows()]))
                     }),
-                    update: Some(bump()),
+                    update: update.then(bump),
                     prune: Shape::One.bounds(total),
                 },
                 None,
@@ -578,7 +578,20 @@ async fn delete_case(
     assert_eq!(get(Counter::MutationFilesPruned) - skipped, 3);
     let t = f.c.load(&ident).await.unwrap();
     let (data_bytes, delete_bytes) = added_bytes(&t, report.snapshot_id.unwrap()).await;
-    assert_eq!(delete_bytes > 0, mode == "merge-on-read");
+    if mode != "unset" || total == 200_000 {
+        let expected = mode == "merge-on-read" || (mode == "unset" && n <= 100);
+        assert_eq!(delete_bytes > 0, expected, "{fv:?} {mode} {}", shape.name());
+    }
+    if mode == "unset" {
+        let intent = f.c.store.get(&report.txn_id).await.unwrap();
+        assert_eq!(intent.operation, actions::PINNED_DELETE_ADAPTIVE);
+        assert!(
+            f.c.observe_row_change(&t.metadata().uuid().to_string(), &report.txn_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
     let start_id = match shape {
         Shape::One => total / 2,
         Shape::Clustered(_) => 1_000,

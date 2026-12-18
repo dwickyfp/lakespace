@@ -111,14 +111,15 @@ A compaction afterwards leaves no delete files on either format.
   `write.merge.mode` (M3-006). The small data files and delete files that
   merge-on-read leaves behind are for M4 compaction.
 
-## Choosing the update mode (M05)
+## Choosing the UPDATE or DELETE mode (M05)
 
 Explicit Iceberg operation properties take precedence. Only a pinned UPDATE
-with no update mode and a pruning expression can use automatic selection.
+or DELETE with no mode for that operation and a pruning expression can use
+automatic selection.
 The transaction checks the actual candidate set and refuses unsupported
 format versions before writing. It stays on CoW if there are live deletes,
 multiple candidates, a partitioned or old spec, or a file outside 128–512 KiB
-or below 50,000 rows. The observed one-file cases were about 148 kB.
+or below 50,000 rows. The observed sparse CoW rewrites were about 148 kB on v2 and 294 kB on v3.
 
 The writer buffers up to 8 MiB plus the current batch. It reuses the batches
 and their masks in the chosen writer. More than 100 matches, reaching the
@@ -175,8 +176,7 @@ The separate `delete_cases` array covers three bounded shapes, two
 formats and three modes. Each of three trials rotates mode order and
 starts each measurement with a fresh table. The gate verifies the
 candidate count, matched rows, remaining quantity sum, physical delete
-files and results after compaction. DELETE defaults to CoW while this
-evidence is evaluated.
+files and results after compaction. Both baseline runs used CoW when the DELETE property was absent.
 
 Run 50206306144 recorded these median times for DELETE, one subsequent
 full read and full compaction combined. Each mode ran three times.
@@ -193,7 +193,15 @@ full read and full compaction combined. Each mode ran three times.
 Both unset and explicit CoW used the same writer. Variation between
 them exceeds the observed benefit of MoR in several cases. The v2
 dense median full read increased from 24 ms to 215 ms under MoR.
-These results do not justify extending automatic selection to DELETE.
+That first run alone did not justify a change.
+
+The independent repeat on main (50214517430) gave 499/567 and 515/577
+ms for forced MoR/CoW on v2 with 1 and 100 matches. On v3 it gave
+739/852 and 728/854 ms. Across both runs MoR won 21 of 24 paired
+sparse trials. Dense results were mixed. The new unset track tests
+automatic selection only in the same bounded sparse envelope as UPDATE.
+It checks the actual file content type and transaction recovery. The
+decision reads only the property for the affected operation.
 
 ## Not measured
 

@@ -598,8 +598,8 @@ impl Coordinator {
         txn_id: &str,
     ) -> Result<Option<CommitReport>> {
         use crate::actions::{
-            PINNED_DELETE_COW, PINNED_DELETE_MOR, PINNED_REWRITE_COW, PINNED_REWRITE_MOR,
-            PINNED_UPDATE_ADAPTIVE, PINNED_UPDATE_COW, PINNED_UPDATE_MOR,
+            PINNED_DELETE_ADAPTIVE, PINNED_DELETE_COW, PINNED_DELETE_MOR, PINNED_REWRITE_COW,
+            PINNED_REWRITE_MOR, PINNED_UPDATE_ADAPTIVE, PINNED_UPDATE_COW, PINNED_UPDATE_MOR,
         };
         self.observe_recorded(
             table_uuid,
@@ -608,6 +608,7 @@ impl Coordinator {
                 PINNED_UPDATE_ADAPTIVE,
                 PINNED_UPDATE_COW,
                 PINNED_UPDATE_MOR,
+                PINNED_DELETE_ADAPTIVE,
                 PINNED_DELETE_COW,
                 PINNED_DELETE_MOR,
                 PINNED_REWRITE_COW,

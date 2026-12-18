@@ -72,7 +72,7 @@ row groups. This shaped R01 below.
 | M01 candidate pruning | done (Round 15) | `prune.rs`: the bound condition of a one-table UPDATE or DELETE (`BoundRowChange::prune`), and each MERGE key's source range (`merge.rs::key_ranges`), become an Iceberg predicate through the scan's conversion (`filters.rs`); a live file is skipped only when its inclusive bounds or null counts prove no row matches. Missing bounds, other types, floating point, `NOT EQUAL`, `NOT IN` and `LIKE` keep the file. One scan planning pass per statement instead of one per file. Counters `mutation_files_read` and `mutation_files_pruned`. `UPDATE ... FROM`, `DELETE ... USING` and transaction COMMIT read every file. | Partition-value pruning is covered by the bounds of identity partitions only. |
 | M02 streaming mutation | done (Round 15) | `actions.rs::rewrite_file` streams each file through the predicate into its writer (kept rows in file order, each batch followed by its new versions); unmatched rows before the first match are held up to 64 MiB, then counted and read again, checked by position, so the predicate sees each row once. `match_file` (merge-on-read) holds no kept rows and streams new versions into one writer. | MERGE still holds its source (M04). |
 | M03/M04 distributed DML, MERGE | partial | MERGE uses one encoded key, first row and match count per distinct non-null source key, plus a bitmap for matched rows. The concatenated source and index still reside in memory. | Bounded spill and distributed execution with single-commit recovery remain open. |
-| M05 adaptive mode | partial, pinned UPDATE | Explicit modes win. For a single eligible candidate, `MutationPlan::sparse_update` counts actual matches in a bounded stream. Both writers reuse the selection. Check the unset track against both forced modes through compaction. | Unset DELETE, MERGE, transactions and uncertain UPDATE costs retain CoW. Measure them separately before broadening the rule. |
+| M05 adaptive mode | partial, pinned UPDATE and DELETE | Explicit modes win. For a single eligible candidate, `MutationPlan::sparse_change` counts actual matches in a bounded stream. Both writers reuse the selection. Check the unset track against both forced modes through compaction. | Unset MERGE, transactions and uncertain costs retain CoW. Measure them separately before broadening the rule. |
 | M06/M07 | open | `compaction.rs`: under 75% or over 180% of target, delete ratio 0.3, 5 input files. | After M05. |
 | M08 clone-safe GC | done (fail-closed) | `orphan.rs::shared_references` aborts on any unresolved member; `iceberg_source.rs` always passes the clone share lookup. Caveat: `shared: None` skips protection (only tests use it). | Keep; storage reclamation for unresolved members later. |
 
@@ -95,7 +95,7 @@ read path items above come first.
 5. R05 partial-hit trial dropped after #837.
 6. B01: TPC-DS after SSB (#834).
 7. M01 mutation candidate pruning and M02 streaming (Round 15); M05
-   restricted to measured single-file UPDATE shapes.
+   restricted to measured single-file UPDATE and DELETE shapes.
 
 Each step is one pull request with its PERFORMANCE_HISTORY entry; a step
 that does not pay is recorded and dropped.

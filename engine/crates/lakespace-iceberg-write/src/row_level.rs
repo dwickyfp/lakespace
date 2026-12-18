@@ -14,7 +14,7 @@
 //! Equality deletes are read (rows they delete stay deleted through both
 //! paths) but never written. The mode for a statement comes from the
 //! table's `write.delete.mode`, `write.update.mode` and `write.merge.mode`
-//! properties. A pinned UPDATE without a mode can choose a row delta after
+//! properties. A pinned UPDATE or DELETE without a mode can choose a delta after
 //! observing the selected rows in one small file. An unknown value is
 //! refused rather than guessed.
 
@@ -34,7 +34,7 @@ pub enum RowLevelOp {
 }
 
 impl RowLevelOp {
-    fn property(self) -> &'static str {
+    pub(crate) fn property(self) -> &'static str {
         match self {
             Self::Delete => "write.delete.mode",
             Self::Update => "write.update.mode",
@@ -96,7 +96,7 @@ pub fn check(metadata: &TableMetadata, mode: RowLevelMode, deletes: &[LiveEntry]
 /// The single-file measurements cover up to 100 changes in 50,000 rows.
 /// Charge 4 KiB of fixed metadata plus the proportional changed payload
 /// for the write, eight subsequent reads and one maintenance pass.
-pub(crate) fn sparse_update(bytes: u64, rows: u64, matched: u64) -> bool {
+pub(crate) fn sparse_change(bytes: u64, rows: u64, matched: u64) -> bool {
     if matched == 0 || matched > 100 || rows < 50_000 {
         return false;
     }
@@ -109,13 +109,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_empty_dense_and_unprofitable_updates_stay_on_copy_on_write() {
-        assert!(!sparse_update(200_000, 0, 1));
-        assert!(!sparse_update(200_000, 50_000, 0));
-        assert!(!sparse_update(200_000, 50_000, 101));
-        assert!(!sparse_update(200_000, 50_000, 50_000));
-        assert!(!sparse_update(16_000, 50_000, 1));
-        assert!(sparse_update(150_000, 50_000, 1));
-        assert!(sparse_update(295_000, 50_000, 100));
+    fn unknown_empty_dense_and_unprofitable_changes_stay_on_copy_on_write() {
+        assert!(!sparse_change(200_000, 0, 1));
+        assert!(!sparse_change(200_000, 50_000, 0));
+        assert!(!sparse_change(200_000, 50_000, 101));
+        assert!(!sparse_change(200_000, 50_000, 50_000));
+        assert!(!sparse_change(16_000, 50_000, 1));
+        assert!(sparse_change(150_000, 50_000, 1));
+        assert!(sparse_change(295_000, 50_000, 100));
     }
 }
