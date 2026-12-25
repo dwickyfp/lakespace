@@ -63,6 +63,8 @@ use moka::sync::Cache;
 
 use crate::io_stats::{Counter, add};
 
+pub(crate) mod footer_fills;
+
 /// Bytes kept of metadata files, manifest lists and manifests, at most.
 pub const METADATA_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// Bytes kept of Parquet footer probes, and of decoded footers, at most.
@@ -426,6 +428,21 @@ impl FooterAccess {
         key: &ParquetMetadataKey,
     ) -> Option<Arc<ParquetMetaData>> {
         self.current(key.0, &key.1, |_| parquet_metadata().get(key))?
+    }
+
+    // The decoded reader uses default metadata options with both indexes
+    // skipped. Make the lookup and claim atomic with generation changes.
+    pub(crate) fn default_footer(
+        &self,
+        key: &ParquetMetadataKey,
+        hint: Option<usize>,
+    ) -> Option<footer_fills::Turn> {
+        self.current(key.0, &key.1, |held| {
+            parquet_metadata()
+                .get(key)
+                .map(footer_fills::Turn::Hit)
+                .or_else(|| footer_fills::claim(key.0, held.generation, hint))
+        })?
     }
 
     pub(crate) fn parquet_metadata_put(

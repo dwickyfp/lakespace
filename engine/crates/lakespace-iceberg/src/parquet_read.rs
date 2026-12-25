@@ -468,7 +468,38 @@ impl AsyncFileReader for FileIoReader {
                 column != PageIndexPolicy::Skip,
                 offset != PageIndexPolicy::Skip,
             );
-            if let Some(m) = self.footer_access.parquet_metadata_get(&key) {
+            use crate::io_cache::footer_fills::Turn;
+            // Custom metadata options need not be equivalent even when
+            // page-index flags match. Only coordinate the default reader.
+            let turn = if options.is_none() {
+                self.footer_access.default_footer(&key, self.hint)
+            } else {
+                self.footer_access.parquet_metadata_get(&key).map(Turn::Hit)
+            };
+            let mut leader = None;
+            let cached = match turn {
+                Some(Turn::Hit(m)) => Some(m),
+                Some(Turn::Read(guard)) => {
+                    leader = Some(guard);
+                    None
+                }
+                Some(Turn::Wait(mut done)) => {
+                    if let Ok(Ok(())) =
+                        tokio::time::timeout(std::time::Duration::from_secs(1), done.changed())
+                            .await
+                    {
+                        // Use only our own admitted hit, and only if this
+                        // fill published it. A replacement may have won.
+                        self.footer_access
+                            .parquet_metadata_get(&key)
+                            .filter(|m| done.borrow().ptr_eq(&Arc::downgrade(m)))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            if let Some(m) = cached {
                 add(Counter::FooterCacheHits, 1);
                 self.metadata = Some(m.clone());
                 return Ok(m);
@@ -484,6 +515,9 @@ impl AsyncFileReader for FileIoReader {
             let metadata = Arc::new(reader.load_and_finish(&mut *self, size).await?);
             self.footer_access
                 .parquet_metadata_put(key, metadata.clone());
+            if let Some(mut guard) = leader {
+                guard.published(&metadata);
+            }
             self.metadata = Some(metadata.clone());
             Ok(metadata)
         }
@@ -735,6 +769,115 @@ mod tests {
     use iceberg::expr::Reference;
 
     use super::*;
+
+    #[tokio::test]
+    async fn only_identical_current_default_footers_share_a_fill() {
+        use crate::io_cache::{evict_file, note_data_file, reading_for_write};
+        use datafusion::arrow::{
+            array::{ArrayRef, Int32Array},
+            record_batch::RecordBatch,
+        };
+        use datafusion::parquet::arrow::ArrowWriter;
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        struct Probe(Bytes, Arc<AtomicU64>);
+        #[async_trait::async_trait]
+        impl FileRead for Probe {
+            async fn read(&self, range: Range<u64>) -> iceberg::Result<Bytes> {
+                self.1.fetch_add(1, Relaxed);
+                tokio::task::yield_now().await;
+                Ok(self.0.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let batch =
+            RecordBatch::try_from_iter([("id", Arc::new(Int32Array::from(vec![1])) as ArrayRef)])
+                .unwrap();
+        let mut w = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        let data = Bytes::from(w.into_inner().unwrap());
+        let size = data.len() as u64;
+        let path = "memory://footer-fill/main.parquet";
+        let other = "memory://footer-fill/other.parquet";
+        let calls = Arc::new(AtomicU64::new(0));
+        let open = |file: &str, profile: &str, payload: Bytes| {
+            let io = FileIOBuilder::new(Arc::new(MemoryStorageFactory))
+                .with_prop("fixture", profile)
+                .build();
+            let mut r = FileIoReader::new(
+                PartitionIo {
+                    io,
+                    bytes: Arc::default(),
+                },
+                file.into(),
+                size,
+                Some(65536),
+            );
+            r.read = Some(Box::new(Probe(payload, calls.clone())));
+            r
+        };
+        note_data_file(other, size);
+        for case in [
+            "same", "file", "scope", "options", "writer", "unknown", "cancel", "error", "replace",
+        ] {
+            evict_file(path);
+            if case != "unknown" {
+                note_data_file(path, size);
+            }
+            let _writer = (case == "writer").then(|| reading_for_write([path]));
+            calls.store(0, Relaxed);
+            let mut first = open(
+                path,
+                "a",
+                if case == "error" {
+                    Bytes::from(vec![0; data.len()])
+                } else {
+                    data.clone()
+                },
+            );
+            let mut second = open(
+                if case == "file" { other } else { path },
+                if case == "scope" { "b" } else { "a" },
+                data.clone(),
+            );
+            let opts = ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional);
+            let mut lead = first.get_metadata(None);
+            let mut wait = second.get_metadata((case == "options").then_some(&opts));
+            assert!(futures::poll!(&mut lead).is_pending());
+            assert!(futures::poll!(&mut wait).is_pending());
+            let joins = matches!(case, "same" | "cancel" | "error" | "replace");
+            assert_eq!(calls.load(Relaxed), if joins { 1 } else { 2 }, "{case}");
+            if case == "replace" {
+                evict_file(path);
+                note_data_file(path, size);
+                let mut current = open(path, "a", data.clone());
+                current.get_metadata(None).await.unwrap();
+            }
+            let loaded = match case {
+                "cancel" => {
+                    drop(lead);
+                    None
+                }
+                "error" => {
+                    assert!(lead.await.is_err());
+                    None
+                }
+                _ => Some(lead.await.unwrap()),
+            };
+            let result = wait.await.unwrap();
+            assert_eq!(result.file_metadata().num_rows(), 1);
+            assert_eq!(
+                loaded.is_some_and(|m| Arc::ptr_eq(&m, &result)),
+                case == "same",
+                "{case}"
+            );
+            if case == "replace" {
+                assert_eq!(calls.load(Relaxed), 3);
+            }
+        }
+        evict_file(path);
+        evict_file(other);
+    }
 
     #[tokio::test]
     async fn single_and_merged_ranges_reject_short_reads() {
