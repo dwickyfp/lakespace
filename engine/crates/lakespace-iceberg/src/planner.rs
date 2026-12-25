@@ -388,10 +388,7 @@ pub async fn plan_scan_limited(
     let mut by_path = HashMap::new();
     for task in &tasks {
         let fields = encoder.add(task)?;
-        if by_path
-            .insert(task.data_file_path().to_string(), task)
-            .is_some()
-        {
+        if by_path.insert(task.data_file_path(), task).is_some() {
             return Err(DataFusionError::Internal(
                 "a data file was planned twice".into(),
             ));
@@ -451,7 +448,7 @@ pub async fn plan_scan_limited(
     encoder.finish(predicate, &mut descriptor)?;
     descriptor.names_stable = crate::parquet_read::eligible(
         table.metadata().schemas_iter().map(|s| s.as_ref()),
-        snapshot_schema(table, binding)?.as_ref(),
+        snap_schema.as_ref(),
         &descriptor.read_field_ids,
         !descriptor.name_mapping_json.is_empty(),
         binding.row_lineage,
@@ -461,7 +458,7 @@ pub async fn plan_scan_limited(
     let decoder = TaskDecoder::new(&descriptor)?;
     for work in descriptor.partitions.iter().flat_map(|p| &p.work) {
         let original = by_path
-            .get(&work.data_file_path)
+            .get(work.data_file_path.as_str())
             .ok_or_else(|| DataFusionError::Internal("range without a task".into()))?;
         check_round_trip(original, &decoder.task(work)?)?;
     }
