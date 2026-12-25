@@ -145,6 +145,7 @@ impl LakeSpaceSession {
             owner_role: Some(role.clone()),
             comment: options.comment,
             retention_days: options.retention_days,
+            parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
         };
