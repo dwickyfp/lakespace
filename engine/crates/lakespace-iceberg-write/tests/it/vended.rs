@@ -195,6 +195,8 @@ async fn executors_load_their_own_vended_credentials() {
     let dst = format!("{WRITE_NS}.vended_dst_{run}");
     let mut txn = c.begin(&dst, "insert").await.unwrap();
     let binding = WriteBinding::for_txn(&txn, LAKE_WRITE).unwrap();
+    let codec = iceberg::spec::TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC;
+    assert_eq!(binding.write_properties[codec], "zstd");
     ctx.register_table(
         "dst",
         Arc::new(LakeSpaceIcebergWriteTarget::new(binding).unwrap()),
@@ -239,6 +241,37 @@ async fn executors_load_their_own_vended_credentials() {
     .unwrap();
     ctx.register_table("dst_read", Arc::new(provider)).unwrap();
     assert_eq!(totals(&ctx, "dst_read").await, expected, "read back");
+
+    // The partitioned fixture explicitly requests Zstd. Check what the
+    // executors committed, using the planner's own vended table access.
+    let location = catalog::current_metadata_location(planner_catalog.as_ref(), &dst)
+        .await
+        .unwrap();
+    let table = planner.load_table(LAKE, &dst, &location).await.unwrap();
+    assert_eq!(table.metadata().properties()[codec], "zstd");
+    let tasks = lakespace_iceberg_write::files::live_row_tasks(&table)
+        .await
+        .unwrap();
+    assert!(!tasks.is_empty());
+    for path in tasks.keys() {
+        let bytes = table
+            .file_io()
+            .new_input(path)
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let reader =
+            parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(bytes).unwrap();
+        for group in reader.metadata().row_groups() {
+            for column in group.columns() {
+                assert!(matches!(
+                    column.compression(),
+                    parquet::basic::Compression::ZSTD(_)
+                ));
+            }
+        }
+    }
 
     // Each executor loaded its own credentials, at most once per table.
     let reads: Vec<u64> = executors

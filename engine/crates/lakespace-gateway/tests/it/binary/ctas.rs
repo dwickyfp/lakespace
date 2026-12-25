@@ -1,7 +1,13 @@
 use super::row_change::error_code;
 use super::transactions::client;
 use super::*;
+use arrow::array::{Array, AsArray};
+use arrow::datatypes::Int64Type;
+use datafusion::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use iceberg::spec::TableProperties;
 use iceberg::{Catalog, NamespaceIdent, TableIdent};
+use lakespace_iceberg::StorageProfiles;
+use lakespace_iceberg_write::files::{WriteOptions, live_row_tasks};
 use lakespace_sql::ErrorCode;
 use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER, WRITER};
 use lakespace_testkit::write_support::WRITE_NS;
@@ -15,6 +21,72 @@ async fn refused(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> (ErrorCo
         }
         other => panic!("{sql}: expected a LakeSpace error, got {other:?}"),
     }
+}
+
+/// Read only the committed files of this fixture's current catalog snapshot.
+async fn check_codec(
+    catalog: &dyn Catalog,
+    profiles: &StorageProfiles,
+    ident: &TableIdent,
+    requested: Option<&str>,
+    expected: &[i64],
+) {
+    let current = catalog.load_table(ident).await.unwrap();
+    let table = profiles
+        .load_table(
+            "lake",
+            &ident.to_string(),
+            current.metadata_location().unwrap(),
+        )
+        .await
+        .unwrap();
+    let md = table.metadata();
+    assert_eq!(md.uuid(), current.metadata().uuid());
+    assert_eq!(
+        md.current_snapshot_id(),
+        current.metadata().current_snapshot_id()
+    );
+    assert_eq!(md.snapshots().count(), expected.len());
+    if let Some(codec) = requested {
+        assert_eq!(
+            md.properties()
+                .get(TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC),
+            Some(&codec.to_ascii_lowercase())
+        );
+    }
+    // A catalog may supply its own default when SQL omitted the property.
+    let codec = WriteOptions::from_table(md).unwrap().compression;
+    let id = md.current_schema().field_by_name("id").unwrap().id;
+    assert_eq!(id, 1);
+    let mut values = Vec::new();
+    let tasks = live_row_tasks(&table).await.unwrap();
+    assert_eq!(tasks.len(), expected.len());
+    for path in tasks.keys() {
+        let bytes = table
+            .file_io()
+            .new_input(path)
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(bytes).unwrap();
+        for group in reader.metadata().row_groups() {
+            let column = group.column(0);
+            assert_eq!(column.column_descr().self_type().get_basic_info().id(), id);
+            assert_eq!(
+                std::mem::discriminant(&column.compression()),
+                std::mem::discriminant(&codec)
+            );
+        }
+        for batch in reader.build().unwrap() {
+            let batch = batch.unwrap();
+            let ids = batch.column(0).as_primitive::<Int64Type>();
+            assert_eq!(ids.null_count(), 0);
+            values.extend_from_slice(ids.values());
+        }
+    }
+    values.sort_unstable();
+    assert_eq!(values, expected);
 }
 
 /// NSQL-DDL-015: `CREATE TABLE ... AS SELECT` through Flight SQL commits
@@ -49,8 +121,18 @@ async fn ctas_commits_the_table_and_its_rows_together() {
         ["src", "copy", "typed", "east", "broken", "empty"].map(|t| format!("{t}_{suffix}"));
     let full = |t: &str| format!("{schema}.{t}");
     let ident = |t: &str| TableIdent::new(ns.clone(), t.to_string());
+    let codecs = [None, Some("SNAPPY"), Some("ZSTD"), Some("UNCOMPRESSED")];
+    let cases: Vec<_> = codecs
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, codec)| {
+            [false, true]
+                .map(|as_select| (format!("codec_{i}_{as_select}_{suffix}"), codec, as_select))
+        })
+        .collect();
     let owned: Vec<String> = [&src, &copy, &typed, &broken, &empty]
         .into_iter()
+        .chain(cases.iter().map(|(name, _, _)| name))
         .map(|t| full(t))
         .collect();
     let dir = dir();
@@ -107,6 +189,45 @@ async fn ctas_commits_the_table_and_its_rows_together() {
                 .count()
         }
     };
+
+    // CREATE on the schema does not authorize replacing someone else's table.
+    let (code, _) = refused(
+        &mut alice,
+        &format!("CREATE OR REPLACE TABLE {s} (id BIGINT) PARQUET_COMPRESSION = SNAPPY"),
+    )
+    .await;
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(snapshots(src.clone()).await, 1);
+
+    let profiles = StorageProfiles::new().with_profile("lake", stack.vended_profile(PLANNER, None));
+    for (name, codec, as_select) in cases {
+        let target = full(&name);
+        let property = codec
+            .map(|c| format!(" PARQUET_COMPRESSION = {c}"))
+            .unwrap_or_default();
+        let mut sql = format!("CREATE TABLE {target} (id BIGINT NOT NULL){property}");
+        if as_select {
+            sql.push_str(&format!(" AS SELECT id FROM {s} WHERE id = 1"));
+        }
+        query(&mut cy, &sql).await.unwrap();
+        if !as_select {
+            assert_eq!(snapshots(name.clone()).await, 0);
+            query(&mut cy, &format!("INSERT INTO {target} VALUES (1)"))
+                .await
+                .unwrap();
+        }
+        check_codec(catalog.as_ref(), &profiles, &ident(&name), codec, &[1]).await;
+        query(&mut cy, &format!("INSERT INTO {target} VALUES (2)"))
+            .await
+            .unwrap();
+        check_codec(catalog.as_ref(), &profiles, &ident(&name), codec, &[1, 2]).await;
+        assert_eq!(
+            query(&mut cy, &format!("SELECT id FROM {target} ORDER BY id"))
+                .await
+                .unwrap(),
+            ["1", "2"]
+        );
+    }
 
     // The query's columns, and its rows in the table's one snapshot.
     let c = full(&copy);
@@ -186,7 +307,7 @@ async fn ctas_commits_the_table_and_its_rows_together() {
     let (code, message) = refused(
         &mut cy,
         &format!(
-            "CREATE TABLE {} AS SELECT id, CAST(CASE WHEN id < 4 THEN '1' ELSE region END AS INT) AS n FROM {s}",
+            "CREATE TABLE {} PARQUET_COMPRESSION = ZSTD AS SELECT id, CAST(CASE WHEN id < 4 THEN '1' ELSE region END AS INT) AS n FROM {s}",
             full(&broken)
         ),
     )
