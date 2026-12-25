@@ -3711,6 +3711,40 @@ fn out_of_spill_space() -> LakeSpaceError {
     )
 }
 
+// Arrow 60 reports both decimal underflow and unrelated argument failures
+// with the same variant. Require the complete native Decimal128 diagnostic.
+fn below_decimal128_minimum(message: &str) -> bool {
+    use arrow::datatypes::{Decimal128Type, DecimalType};
+
+    if message.len() > 160 || !message.starts_with('-') {
+        return false;
+    }
+    let Some((value, tail)) =
+        message.split_once(" is too small to store in a Decimal128 of precision ")
+    else {
+        return false;
+    };
+    let Some((digits, _)) = tail.split_once(". Min is ") else {
+        return false;
+    };
+    let Ok(precision) = digits.parse::<u8>() else {
+        return false;
+    };
+    let scale = value
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    if !(1..=38).contains(&precision) || scale > usize::from(precision) {
+        return false;
+    }
+    let Ok(coefficient) = value.replace('.', "").parse::<i128>() else {
+        return false;
+    };
+    matches!(
+        Decimal128Type::validate_decimal_precision(coefficient, precision, scale as i8),
+        Err(ArrowError::InvalidArgumentError(expected)) if expected == message
+    )
+}
+
 fn arrow_error(a: &ArrowError) -> LakeSpaceError {
     match a {
         ArrowError::IoError(_, io) if spill_limit(io) => out_of_spill_space(),
@@ -3724,7 +3758,9 @@ fn arrow_error(a: &ArrowError) -> LakeSpaceError {
             )
         }
         // A decimal with more digits than its precision.
-        ArrowError::InvalidArgumentError(m) if m.contains("too large to store in a Decimal") => {
+        ArrowError::InvalidArgumentError(m)
+            if m.contains("too large to store in a Decimal") || below_decimal128_minimum(m) =>
+        {
             LakeSpaceError::new(
                 ErrorCode::NumericOutOfRange,
                 "a value is out of range for its type",
@@ -3800,6 +3836,82 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{closest, edit_distance};
+
+    #[tokio::test]
+    async fn decimal_cast_precision_errors_have_numeric_sqlstate() {
+        use arrow::{
+            array::{ArrayRef, Decimal128Array, Decimal256Array},
+            datatypes::i256,
+            record_batch::RecordBatch,
+        };
+        use std::sync::Arc;
+        for sign in [-1_i128, 1] {
+            let small = Decimal128Array::from(vec![sign * 100_000])
+                .with_precision_and_scale(6, 2)
+                .unwrap();
+            small.validate_decimal_precision(6).unwrap();
+            let wide = Decimal256Array::from(vec![i256::from_i128(sign * 10_i128.pow(38))])
+                .with_precision_and_scale(58, 0)
+                .unwrap();
+            wide.validate_decimal_precision(58).unwrap();
+            let ctx = datafusion::prelude::SessionContext::new();
+            let batch = RecordBatch::try_from_iter([
+                ("v", Arc::new(small) as ArrayRef),
+                ("w", Arc::new(wide) as ArrayRef),
+            ])
+            .unwrap();
+            ctx.register_batch("t", batch).unwrap();
+            for sql in [
+                "SELECT CAST(v AS DECIMAL(5,2)) FROM t",
+                "SELECT CAST(w AS DECIMAL(38,0)) FROM t",
+            ] {
+                let err = ctx.sql(sql).await.unwrap().collect().await.unwrap_err();
+                let expected = if sign < 0 { "too small" } else { "too large" };
+                assert!(
+                    matches!(err.find_root(),super::DataFusionError::ArrowError(a,_) if matches!(a.as_ref(),super::ArrowError::InvalidArgumentError(m) if m.contains(expected))),
+                    "{err:?}"
+                );
+                let mapped = super::engine_error(err);
+                assert_eq!(mapped.code, super::ErrorCode::NumericOutOfRange);
+                assert_eq!(mapped.sqlstate(), "22003");
+                assert_eq!(mapped.message, "a value is out of range for its type");
+            }
+        }
+    }
+
+    #[test]
+    fn small_arguments_are_not_generally_numeric_errors() {
+        use super::{ArrowError, ErrorCode, arrow_error};
+        let diagnostic =
+            "-1000.00 is too small to store in a Decimal128 of precision 5. Min is -999.99";
+        for m in [
+            "buffer too small".into(),
+            diagnostic.replace("999.99", "999.98"),
+            diagnostic.replace("1000", "100"),
+            diagnostic.replace("128", "256"),
+            diagnostic.replace("precision 5", "precision 0"),
+            diagnostic.replace("precision 5", "precision 39"),
+            format!("{diagnostic} extra"),
+            "x".repeat(200),
+        ] {
+            assert_eq!(
+                arrow_error(&ArrowError::InvalidArgumentError(m)).code,
+                ErrorCode::Internal
+            );
+        }
+        assert_eq!(
+            arrow_error(&ArrowError::CastError(diagnostic.into())).sqlstate(),
+            "22018"
+        );
+        assert_eq!(
+            arrow_error(&ArrowError::ComputeError(diagnostic.into())).code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            super::engine_error(super::DataFusionError::Internal(diagnostic.into())).code,
+            ErrorCode::Internal
+        );
+    }
 
     /// A statement a protocol builds without text passes the same admission
     /// validator as a parsed one: a clause LakeSpace refuses in text is refused
