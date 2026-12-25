@@ -448,6 +448,54 @@ impl Piece {
     }
 }
 
+// A static row filter has already been rebound to the projected, stable
+// fields. Only enable string bounds for one unambiguous Iceberg field.
+// DataFusion checks the footer order and masks legacy signed statistics.
+fn same_string_key(
+    keys: &SchemaRef,
+    file: &datafusion::parquet::schema::types::SchemaDescriptor,
+) -> bool {
+    use datafusion::parquet::{
+        arrow::PARQUET_FIELD_ID_META_KEY,
+        basic::{LogicalType, Repetition},
+    };
+    let [key] = keys.fields().as_ref() else {
+        return false;
+    };
+    if key.data_type() != &DataType::Utf8 {
+        return false;
+    }
+    let Some(id) = key
+        .metadata()
+        .get(PARQUET_FIELD_ID_META_KEY)
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|id| *id > 0)
+    else {
+        return false;
+    };
+    let mut matches = file.root_schema().get_fields().iter().filter(|f| {
+        let info = f.get_basic_info();
+        f.name() == key.name() || (info.has_id() && info.id() == id)
+    });
+    let Some(field) = matches.next() else {
+        return false;
+    };
+    let info = field.get_basic_info();
+    matches.next().is_none()
+        && field.name() == key.name()
+        && field.is_primitive()
+        && info.has_repetition()
+        && info.repetition()
+            == if key.is_nullable() {
+                Repetition::OPTIONAL
+            } else {
+                Repetition::REQUIRED
+            }
+        && info.has_id()
+        && info.id() == id
+        && matches!(info.logical_type_ref(), Some(LogicalType::String))
+}
+
 async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let mut footer = FileIoReader::new(
         shared.file_io.clone(),
@@ -472,13 +520,27 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let mut filter = RowGroupAccessPlanFilter::new(plan);
     if let Some(pruning) = &shared.pruning {
         let metrics = ExecutionPlanMetricsSet::new();
-        filter.prune_by_statistics(
-            &shared.table_schema,
-            &schema_descr,
-            groups,
-            pruning,
-            &ParquetFileMetrics::new(0, &range.path, &metrics),
-        );
+        let metrics = ParquetFileMetrics::new(0, &range.path, &metrics);
+        if shared
+            .static_rows
+            .as_ref()
+            .is_some_and(|r| same_string_key(&r.keys, &schema_descr))
+        {
+            filter.prune_by_statistics_with_metadata(
+                &shared.table_schema,
+                &metadata,
+                pruning,
+                &metrics,
+            );
+        } else {
+            filter.prune_by_statistics(
+                &shared.table_schema,
+                &schema_descr,
+                groups,
+                pruning,
+                &metrics,
+            );
+        }
     }
     let plan = filter.build();
     let after_static = plan.row_group_indexes().len();
@@ -923,3 +985,6 @@ mod tests {
         assert_eq!(compact(text.clone()).data_type(), &DataType::Utf8);
     }
 }
+
+#[cfg(test)]
+mod string_pruning;
