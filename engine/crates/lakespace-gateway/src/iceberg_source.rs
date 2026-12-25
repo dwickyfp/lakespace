@@ -4854,23 +4854,20 @@ impl TableWrite for IcebergDdl {
                 .map_err(|_| unavailable("load the table"))?;
             claim_consumed(writer, table, &sink.metadata().uuid().to_string(), consumes).await?
         };
-        let mut txn = match c.begin(&name, "append").await {
-            Ok(txn) => txn,
+        let mut txn = match c.begin_append_for(&name, &bound_uuid).await {
+            Ok(Some(txn)) => txn,
+            Ok(None) => {
+                consume::release(&writer.objects, &claimed).await;
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SerializationConflict,
+                    "the lineage target was replaced",
+                ));
+            }
             Err(e) => {
                 consume::release(&writer.objects, &claimed).await;
                 return Err(write_failed(&e));
             }
         };
-        if txn.base.metadata().uuid().to_string() != bound_uuid {
-            consume::release(&writer.objects, &claimed).await;
-            c.abort(&mut txn, "lineage target changed before write")
-                .await
-                .map_err(|e| write_failed(&e))?;
-            return Err(LakeSpaceError::new(
-                ErrorCode::SerializationConflict,
-                "the lineage target was replaced",
-            ));
-        }
         record_consumption(writer, &mut txn, &claimed).await?;
         let (files, count) = match write_rows(c, &mut txn, rows).await {
             Ok(written) => written,
