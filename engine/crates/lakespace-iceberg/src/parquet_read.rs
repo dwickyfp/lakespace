@@ -402,7 +402,14 @@ impl AsyncFileReader for FileIoReader {
             if let Some(m) = &self.metadata {
                 add(Counter::DecompressedBytes, uncompressed(m, &range));
             }
-            self.reader().await?.read(range).await.map_err(external)
+            let expected = range.end.saturating_sub(range.start);
+            let bytes = self.reader().await?.read(range).await.map_err(external)?;
+            if (bytes.len() as u64) < expected {
+                return Err(ParquetError::EOF(
+                    "a data file is shorter than its manifest records".into(),
+                ));
+            }
+            Ok(bytes)
         }
         .boxed()
     }
@@ -720,6 +727,44 @@ mod tests {
     use iceberg::expr::Reference;
 
     use super::*;
+
+    #[tokio::test]
+    async fn single_and_merged_ranges_reject_short_reads() {
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+
+        struct Truncated;
+        #[async_trait::async_trait]
+        impl FileRead for Truncated {
+            async fn read(&self, range: Range<u64>) -> iceberg::Result<Bytes> {
+                let end = range.end.min(99);
+                Ok(Bytes::from(vec![
+                    1;
+                    end.saturating_sub(range.start) as usize
+                ]))
+            }
+        }
+
+        let mut reader = FileIoReader::new(
+            PartitionIo {
+                io: FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build(),
+                bytes: Arc::default(),
+            },
+            "memory://warehouse/data/truncated.parquet".into(),
+            100,
+            None,
+        );
+        reader.read = Some(Box::new(Truncated));
+        assert_eq!(reader.get_bytes(90..99).await.unwrap().len(), 9);
+        assert!(reader.get_bytes(100..100).await.unwrap().is_empty());
+        assert!(matches!(
+            reader.get_byte_ranges(vec![90..95, 95..100]).await,
+            Err(ParquetError::EOF(_))
+        ));
+        assert!(matches!(
+            reader.get_bytes(90..100).await,
+            Err(ParquetError::EOF(_))
+        ));
+    }
 
     #[tokio::test]
     async fn partitions_sharing_file_io_count_only_their_own_reads() {
