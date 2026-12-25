@@ -350,7 +350,22 @@ fn compact(array: ArrayRef) -> ArrayRef {
                 .as_primitive::<Decimal128Type>()
                 .unary::<_, Int64Type>(|v| v as i64),
         ),
-        DataType::Int64 | DataType::Int32 => array.clone(),
+        DataType::Int32 => {
+            // Reduce at the stored width. Widening the entire column just
+            // to find two bounds would allocate eight bytes per row.
+            let values = array.as_primitive::<Int32Type>();
+            let low = arrow_min(values).unwrap_or_default();
+            let high = arrow_max(values).unwrap_or_default();
+            let target = if low >= i32::from(i8::MIN) && high <= i32::from(i8::MAX) {
+                DataType::Int8
+            } else if low >= i32::from(i16::MIN) && high <= i32::from(i16::MAX) {
+                DataType::Int16
+            } else {
+                return array;
+            };
+            return cast(&array, &target).unwrap_or(array);
+        }
+        DataType::Int64 => array.clone(),
         _ => return array,
     };
     let as64 = match cast(&ints, &DataType::Int64) {
@@ -956,6 +971,36 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(compact(wide.clone()).data_type(), wide.data_type());
+    }
+
+    #[test]
+    fn int32_bounds_ignore_nulls_and_values_outside_the_slice() {
+        for (values, target) in [
+            (vec![], DataType::Int8),
+            (vec![None, None], DataType::Int8),
+            (vec![Some(-128), None, Some(127)], DataType::Int8),
+            (vec![Some(-129), None], DataType::Int16),
+            (vec![Some(128)], DataType::Int16),
+            (vec![Some(-32768), None, Some(32767)], DataType::Int16),
+            (vec![Some(-32769)], DataType::Int32),
+            (vec![Some(32768)], DataType::Int32),
+            (vec![Some(i32::MIN), None, Some(i32::MAX)], DataType::Int32),
+        ] {
+            let len = values.len();
+            let padded = Int32Array::from_iter(
+                [Some(i32::MIN)]
+                    .into_iter()
+                    .chain(values)
+                    .chain([Some(i32::MAX)]),
+            );
+            let input: ArrayRef = Arc::new(padded.slice(1, len));
+            let kept = compact(input.clone());
+            assert_eq!(kept.data_type(), &target);
+            if target == DataType::Int32 {
+                assert!(Arc::ptr_eq(&kept, &input));
+            }
+            assert_eq!(&widen(kept, &DataType::Int32).unwrap(), &input);
+        }
     }
 
     #[test]

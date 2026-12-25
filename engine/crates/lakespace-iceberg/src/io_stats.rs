@@ -450,18 +450,25 @@ impl Storage for CountedStorage {
         {
             return Ok(Box::new(CachedRead(bytes)));
         }
-        let inner = self.inner.reader(path).await?;
         if kind != FileKind::Parquet {
+            let inner = self.inner.reader(path).await?;
             count_whole_read(kind);
             return Ok(inner);
         }
+        let partition = DIRECT_READ.try_with(Clone::clone).ok();
+        let footer_access = partition.as_ref().map_or_else(
+            || crate::io_cache::FooterAccess::new(self.scope, path, None),
+            |p| p.footer_access,
+        );
+        let inner = self.inner.reader(path).await?;
         add(Counter::ParquetOpens, 1);
         let blocks = self
             .disk
             .as_ref()
             .and_then(|covers| crate::io_cache::data_file(covers, path));
         Ok(Box::new(CountedRead {
-            partition: DIRECT_READ.try_with(Clone::clone).ok(),
+            partition,
+            footer_access,
             inner,
             scope: self.scope,
             path: path.to_string(),
@@ -533,12 +540,14 @@ tokio::task_local! {
 pub(crate) struct DirectRead {
     pub bytes: Arc<AtomicU64>,
     pub file_size: u64,
+    pub footer_access: crate::io_cache::FooterAccess,
 }
 
 /// A Parquet file opened for range reads. Its first read, when it reaches the
 /// file's end, is the footer probe, which the footer cache keeps; other reads
 /// go through the data block cache when it serves the file, else the store.
 struct CountedRead {
+    footer_access: crate::io_cache::FooterAccess,
     partition: Option<DirectRead>,
     inner: Box<dyn FileRead>,
     scope: crate::io_cache::Scope,
@@ -571,7 +580,7 @@ impl FileRead for CountedRead {
         let footer =
             self.first.swap(false, Ordering::Relaxed) && size.is_none_or(|size| range.end == size);
         let key = (self.scope, self.path.clone(), range.start, range.end);
-        if footer && let Some(bytes) = crate::io_cache::footer_get(&key) {
+        if footer && let Some(bytes) = self.footer_access.footer_get(&key) {
             add(Counter::FooterCacheHits, 1);
             return Ok(bytes);
         }
@@ -600,7 +609,7 @@ impl FileRead for CountedRead {
         if footer {
             add(Counter::FooterReads, 1);
             add(Counter::FooterBytes, n);
-            crate::io_cache::footer_put(key, bytes.clone());
+            self.footer_access.footer_put(key, bytes.clone());
         }
         Ok(bytes)
     }
@@ -647,8 +656,56 @@ mod tests {
         async fn read(&self, range: std::ops::Range<u64>) -> iceberg::Result<Bytes> {
             assert!(range.end <= self.len);
             self.reads.lock().unwrap().push(range.clone());
+            tokio::task::yield_now().await;
             Ok(Bytes::from(vec![1u8; (range.end - range.start) as usize]))
         }
+    }
+
+    #[tokio::test]
+    async fn raw_footer_publication_requires_the_original_registration() {
+        use crate::io_cache::{FooterAccess, evict_location, note_data_file, scope};
+        let path = "memory://warehouse/raw-generation/data.parquet";
+        let scope = scope(&StorageConfig::new());
+        let key = (scope, path.to_string(), 0, 4);
+        let access = || FooterAccess::new(scope, path, Some(4));
+        let unknown = access();
+        note_data_file(path, 4);
+        let old = access();
+        let open = || CountedRead {
+            footer_access: old,
+            partition: None,
+            inner: Box::new(Recorded {
+                len: 4,
+                reads: Arc::default(),
+            }),
+            scope,
+            path: path.into(),
+            first: AtomicBool::new(true),
+            blocks: None,
+        };
+        {
+            let reader = open();
+            let mut pending = reader.read(0..4);
+            assert!(futures::poll!(&mut pending).is_pending());
+        }
+        assert!(old.footer_get(&key).is_none());
+        let reader = open();
+        let mut pending = reader.read(0..4);
+        assert!(futures::poll!(&mut pending).is_pending());
+        assert_eq!(evict_location("memory://warehouse/raw-generation"), 1);
+        note_data_file(path, 4);
+        let current = access();
+        current.footer_put(key.clone(), Bytes::from_static(b"PAR1"));
+        pending.await.unwrap();
+        unknown.footer_put(key.clone(), Bytes::from_static(b"late"));
+        assert!(old.footer_get(&key).is_none());
+        assert_eq!(
+            current.footer_get(&key).unwrap(),
+            Bytes::from_static(b"PAR1")
+        );
+        note_data_file(path, 8);
+        note_data_file(path, 4);
+        assert!(access().footer_get(&key).is_none());
     }
 
     #[tokio::test]
@@ -658,10 +715,17 @@ mod tests {
         crate::io_cache::note_data_file(&path, len);
         let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let total = Arc::new(AtomicU64::new(0));
+        let footer_access = crate::io_cache::FooterAccess::new(
+            crate::io_cache::scope(&StorageConfig::new()),
+            &path,
+            Some(len),
+        );
         let open = || CountedRead {
+            footer_access,
             partition: Some(DirectRead {
                 bytes: total.clone(),
                 file_size: len,
+                footer_access,
             }),
             inner: Box::new(Recorded {
                 len,

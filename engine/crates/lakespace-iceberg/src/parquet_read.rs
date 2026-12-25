@@ -307,6 +307,7 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
 
 /// One data file, read through one `FileRead` opened on first use.
 pub(crate) struct FileIoReader {
+    footer_access: crate::io_cache::FooterAccess,
     file_io: PartitionIo,
     path: String,
     size: u64,
@@ -353,6 +354,11 @@ fn external(e: impl std::error::Error + Send + Sync + 'static) -> ParquetError {
 impl FileIoReader {
     pub(crate) fn new(file_io: PartitionIo, path: String, size: u64, hint: Option<usize>) -> Self {
         FileIoReader {
+            footer_access: crate::io_cache::FooterAccess::new(
+                crate::io_cache::scope(file_io.io.config()),
+                &path,
+                Some(size),
+            ),
             file_io,
             path,
             size,
@@ -377,6 +383,7 @@ impl FileIoReader {
                         crate::io_stats::DirectRead {
                             bytes: self.file_io.bytes.clone(),
                             file_size: self.size,
+                            footer_access: self.footer_access,
                         },
                         input.reader(),
                     )
@@ -456,12 +463,12 @@ impl AsyncFileReader for FileIoReader {
             let column = options.map_or(PageIndexPolicy::Skip, |o| o.column_index_policy());
             let offset = options.map_or(PageIndexPolicy::Skip, |o| o.offset_index_policy());
             let key = (
-                crate::io_cache::scope(self.file_io.io.config()),
+                self.footer_access.scope(),
                 self.path.clone(),
                 column != PageIndexPolicy::Skip,
                 offset != PageIndexPolicy::Skip,
             );
-            if let Some(m) = crate::io_cache::parquet_metadata_get(&key) {
+            if let Some(m) = self.footer_access.parquet_metadata_get(&key) {
                 add(Counter::FooterCacheHits, 1);
                 self.metadata = Some(m.clone());
                 return Ok(m);
@@ -475,7 +482,8 @@ impl AsyncFileReader for FileIoReader {
             }
             let size = self.size;
             let metadata = Arc::new(reader.load_and_finish(&mut *self, size).await?);
-            crate::io_cache::parquet_metadata_put(key, metadata.clone());
+            self.footer_access
+                .parquet_metadata_put(key, metadata.clone());
             self.metadata = Some(metadata.clone());
             Ok(metadata)
         }
@@ -808,6 +816,100 @@ mod tests {
         );
         assert_eq!(a.load(Ordering::Relaxed), 15);
         assert_eq!(b.load(Ordering::Relaxed), 20);
+    }
+
+    #[tokio::test]
+    async fn late_footer_cannot_replace_current_metadata() {
+        use crate::io_cache::{evict_file, note_data_file, reading_for_write};
+        use datafusion::arrow::{
+            array::{ArrayRef, Int32Array},
+            record_batch::RecordBatch,
+        };
+        use datafusion::parquet::arrow::{ArrowWriter, ParquetRecordBatchStreamBuilder};
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+
+        struct Delayed(Bytes);
+        #[async_trait::async_trait]
+        impl FileRead for Delayed {
+            async fn read(&self, range: Range<u64>) -> iceberg::Result<Bytes> {
+                tokio::task::yield_now().await;
+                Ok(self.0.slice(range.start as usize..range.end as usize))
+            }
+        }
+
+        let fixture = |value| {
+            let batch = RecordBatch::try_from_iter([(
+                "id",
+                Arc::new(Int32Array::from(vec![value])) as ArrayRef,
+            )])
+            .unwrap();
+            let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+            writer.write(&batch).unwrap();
+            (batch, Bytes::from(writer.into_inner().unwrap()))
+        };
+        let (_, old) = fixture(1_i32);
+        let (expected, new) = fixture(2_i32);
+        assert_eq!(old.len(), new.len());
+        let size = new.len() as u64;
+        let path = "memory://warehouse/footer-generation/data.parquet";
+        let io = FileIOBuilder::new(Arc::new(crate::io_stats::CountedFactory::new(Arc::new(
+            MemoryStorageFactory,
+        ))))
+        .build();
+        let open = || {
+            FileIoReader::new(
+                PartitionIo {
+                    io: io.clone(),
+                    bytes: Arc::default(),
+                },
+                path.into(),
+                size,
+                Some(65536),
+            )
+        };
+        note_data_file(path, size);
+        let mut reader = open();
+        reader.read = Some(Box::new(Delayed(old)));
+        let mut pending = reader.get_metadata(None);
+        assert!(futures::poll!(&mut pending).is_pending());
+        evict_file(path);
+        note_data_file(path, size);
+        assert!(open().get_metadata(None).await.is_err());
+        io.new_output(path).unwrap().write(new).await.unwrap();
+        note_data_file(path, size);
+        let current = open().get_metadata(None).await.unwrap();
+        let late = pending.await.unwrap();
+        assert!(!Arc::ptr_eq(&late, &current));
+        assert!(Arc::ptr_eq(
+            &current,
+            &open().get_metadata(None).await.unwrap()
+        ));
+        let batches = ParquetRecordBatchStreamBuilder::new(open())
+            .await
+            .unwrap()
+            .build()
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(batches, vec![expected]);
+
+        let writer = reading_for_write([path]);
+        let mut during = open();
+        drop(writer);
+        assert!(!Arc::ptr_eq(
+            &current,
+            &during.get_metadata(None).await.unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &current,
+            &open().get_metadata(None).await.unwrap()
+        ));
+        note_data_file(path, size + 1);
+        note_data_file(path, size);
+        let fresh = open().get_metadata(None).await.unwrap();
+        assert!(!Arc::ptr_eq(&current, &fresh));
+        evict_file(path);
     }
 
     fn schema() -> Schema {

@@ -361,34 +361,71 @@ pub(crate) fn metadata_put(scope: Scope, path: &str, bytes: Bytes) {
     });
 }
 
-pub(crate) fn footer_get(key: &FooterKey) -> Option<Bytes> {
-    footers().get(key)
+/// Captured before opening a Parquet reader. Generations are unique across
+/// paths, even after eviction and re-registration at the same size.
+#[derive(Clone, Copy)]
+pub(crate) struct FooterAccess {
+    scope: Scope,
+    generation: Option<u64>,
 }
 
-pub(crate) fn footer_put(key: FooterKey, bytes: Bytes) {
-    let path = key.1.clone();
-    with_held(&path, |held| {
-        push_bounded(&mut held.footers, (key.0, key.2, key.3), |(s, a, b)| {
-            footers().invalidate(&(*s, path.clone(), *a, *b))
+impl FooterAccess {
+    pub(crate) fn new(scope: Scope, path: &str, size: Option<u64>) -> Self {
+        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let generation = index.get(path).and_then(|held| {
+            let registered = held.size?;
+            (size.is_none_or(|n| n == registered) && held.writers == 0).then_some(held.generation)
         });
-        footers().insert(key, bytes);
-    });
-}
+        Self { scope, generation }
+    }
 
-/// A data file's decoded footer, for the DataFusion reader
-/// ([`crate::parquet_read`]).
-pub(crate) fn parquet_metadata_get(key: &ParquetMetadataKey) -> Option<Arc<ParquetMetaData>> {
-    parquet_metadata().get(key)
-}
+    pub(crate) fn scope(self) -> Scope {
+        self.scope
+    }
 
-pub(crate) fn parquet_metadata_put(key: ParquetMetadataKey, metadata: Arc<ParquetMetaData>) {
-    let path = key.1.clone();
-    with_held(&path, |held| {
-        push_bounded(&mut held.decoded, (key.0, key.2, key.3), |(s, a, b)| {
-            parquet_metadata().invalidate(&(*s, path.clone(), *a, *b))
+    // Never recreate an evicted entry. Check and use the generation under
+    // the eviction lock, including on hits. No storage I/O runs here.
+    fn current<T>(&self, scope: Scope, path: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
+        let generation = self.generation?;
+        let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let held = index.get_mut(path)?;
+        (self.scope == scope && held.generation == generation && held.writers == 0).then(|| f(held))
+    }
+
+    pub(crate) fn footer_get(&self, key: &FooterKey) -> Option<Bytes> {
+        self.current(key.0, &key.1, |_| footers().get(key))?
+    }
+
+    pub(crate) fn footer_put(&self, key: FooterKey, bytes: Bytes) {
+        let path = key.1.clone();
+        self.current(key.0, &path, |held| {
+            push_bounded(&mut held.footers, (key.0, key.2, key.3), |(s, a, b)| {
+                footers().invalidate(&(*s, path.clone(), *a, *b))
+            });
+            footers().insert(key, bytes);
         });
-        parquet_metadata().insert(key, metadata);
-    });
+    }
+
+    pub(crate) fn parquet_metadata_get(
+        &self,
+        key: &ParquetMetadataKey,
+    ) -> Option<Arc<ParquetMetaData>> {
+        self.current(key.0, &key.1, |_| parquet_metadata().get(key))?
+    }
+
+    pub(crate) fn parquet_metadata_put(
+        &self,
+        key: ParquetMetadataKey,
+        metadata: Arc<ParquetMetaData>,
+    ) {
+        let path = key.1.clone();
+        self.current(key.0, &path, |held| {
+            push_bounded(&mut held.decoded, (key.0, key.2, key.3), |(s, a, b)| {
+                parquet_metadata().invalidate(&(*s, path.clone(), *a, *b))
+            });
+            parquet_metadata().insert(key, metadata);
+        });
+    }
 }
 
 // ── the index of what the caches hold, by file ─────────────────────────
@@ -403,6 +440,9 @@ struct Held {
     /// Scans feeding a write that read the file now: while there are any,
     /// its blocks are served but not added.
     writers: u32,
+    /// Shared by overlapping writer guards on this index entry. Unlike
+    /// the content generation, it survives manifest size registration.
+    writer_registration: Option<Arc<()>>,
     metadata: Vec<Scope>,
     footers: Vec<(Scope, u64, u64)>,
     decoded: Vec<(Scope, bool, bool)>,
@@ -444,6 +484,7 @@ fn with_held<R>(path: &str, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
         since: Instant::now(),
         size: None,
         writers: 0,
+        writer_registration: None,
         metadata: Vec::new(),
         footers: Vec::new(),
         decoded: Vec::new(),
@@ -561,17 +602,21 @@ fn drop_blocks(key: &Arc<str>, size: u64) {
     }
 }
 
-/// Drops every cache entry of `path` listed in `held`.
-fn forget(path: &str, held: &Held) {
-    for s in &held.metadata {
-        metadata().invalidate(&(*s, path.to_string()));
-    }
+fn forget_footers(path: &str, held: &Held) {
     for (s, a, b) in &held.footers {
         footers().invalidate(&(*s, path.to_string(), *a, *b));
     }
     for (s, a, b) in &held.decoded {
         parquet_metadata().invalidate(&(*s, path.to_string(), *a, *b));
     }
+}
+
+/// Drops every cache entry of `path` listed in `held`.
+fn forget(path: &str, held: &Held) {
+    for s in &held.metadata {
+        metadata().invalidate(&(*s, path.to_string()));
+    }
+    forget_footers(path, held);
     for key in &held.stores {
         if let Some(tier) = DISK.get().and_then(Option::as_ref) {
             tier.cache.remove(&key.to_string());
@@ -1042,14 +1087,17 @@ pub fn data_cache_bytes() -> u64 {
 }
 
 /// Notes the manifest size of a data file a scan is about to read. The
-/// block and decoded caches serve only files a scan noted, at that size: a
+/// footer, block and decoded caches serve only files a scan noted, at that size: a
 /// path read again with another size drops what they had of it.
 pub fn note_data_file(path: &str, size: u64) {
-    if size == 0 || (data().is_none() && decoded().is_none()) {
+    if size == 0 {
         return;
     }
     with_held(path, |held| {
         if held.size != Some(size) {
+            forget_footers(path, held);
+            held.footers.clear();
+            held.decoded.clear();
             if let Some(old) = held.size {
                 for key in &held.stores {
                     drop_blocks(key, old);
@@ -1067,24 +1115,40 @@ pub fn note_data_file(path: &str, size: u64) {
 /// served but no block is added.
 #[derive(Debug)]
 pub struct WriteReads {
-    paths: Vec<String>,
+    registrations: Vec<(String, Arc<()>)>,
 }
 
 /// Marks `paths` as read by a scan feeding a write until the result drops.
 pub fn reading_for_write<'a>(paths: impl IntoIterator<Item = &'a str>) -> WriteReads {
-    let paths: Vec<String> = paths.into_iter().map(str::to_string).collect();
-    for path in &paths {
-        with_held(path, |held| held.writers += 1);
+    let mut guard = WriteReads {
+        registrations: Vec::new(),
+    };
+    for path in paths {
+        if let Some(registration) = with_held(path, |held| {
+            held.writers += 1;
+            held.writer_registration
+                .get_or_insert_with(|| Arc::new(()))
+                .clone()
+        }) {
+            guard.registrations.push((path.to_owned(), registration));
+        }
     }
-    WriteReads { paths }
+    guard
 }
 
 impl Drop for WriteReads {
     fn drop(&mut self) {
         let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
-        for path in &self.paths {
-            if let Some(held) = index.get_mut(path) {
-                held.writers = held.writers.saturating_sub(1);
+        for (path, registration) in &self.registrations {
+            // Eviction may have replaced this path while the scan was running.
+            if let Some(held) = index.get_mut(path)
+                && let Some(current) = &held.writer_registration
+                && Arc::ptr_eq(current, registration)
+            {
+                held.writers -= 1;
+                if held.writers == 0 {
+                    held.writer_registration = None;
+                }
             }
         }
     }
@@ -1278,10 +1342,15 @@ mod tests {
             10,
             20,
         );
-        footer_put(key.clone(), Bytes::from_static(b"PAR1"));
-        assert_eq!(footer_get(&key).unwrap(), Bytes::from_static(b"PAR1"));
-        assert!(footer_get(&(a, key.1.clone(), 0, 20)).is_none());
-        assert!(footer_get(&(b, key.1.clone(), 10, 20)).is_none());
+        note_data_file(&key.1, 20);
+        let access = FooterAccess::new(a, &key.1, Some(20));
+        access.footer_put(key.clone(), Bytes::from_static(b"PAR1"));
+        assert_eq!(
+            access.footer_get(&key).unwrap(),
+            Bytes::from_static(b"PAR1")
+        );
+        assert!(access.footer_get(&(a, key.1.clone(), 0, 20)).is_none());
+        assert!(access.footer_get(&(b, key.1.clone(), 10, 20)).is_none());
     }
 
     fn table(location: &str) -> StorageConfig {
@@ -1511,6 +1580,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_an_evicted_writer_cannot_release_its_replacement() {
+        let path = "memory://writer-life/data.parquet";
+        let key: Arc<str> = Arc::from(format!("store\n{path}"));
+        let read = || async {
+            let (bytes, stats) = read_blocks(&key, path, 4, 0..4, |_| async {
+                Ok(Bytes::from_static(b"data"))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(bytes, Bytes::from_static(b"data"));
+            stats.misses
+        };
+        note_data_file(path, 4);
+        let old = reading_for_write([path]);
+        evict_file(path);
+        note_data_file(path, 4);
+        let current = reading_for_write([path]);
+        drop(old);
+        assert_eq!(read().await, 1);
+        assert_eq!(read().await, 1, "the replacement writer is still active");
+        drop(current);
+        assert_eq!(read().await, 1);
+        assert_eq!(read().await, 0);
+        evict_file(path);
+    }
+
+    #[tokio::test]
+    async fn writer_counts_follow_the_registration_across_size_changes() {
+        let a = "memory://nested/a.parquet";
+        let b = "memory://nested/b.parquet";
+        let count = |path: &str| index().lock().unwrap()[path].writers;
+        let outer = reading_for_write([a, b]);
+        note_data_file(a, 4);
+        let inner = reading_for_write([a, a]);
+        note_data_file(a, 8);
+        assert_eq!((count(a), count(b)), (3, 1));
+        drop(outer);
+        assert_eq!((count(a), count(b)), (2, 0));
+        {
+            let cancelled = async {
+                let _guard = reading_for_write([a]);
+                std::future::pending::<()>().await;
+            };
+            tokio::pin!(cancelled);
+            assert!(futures::poll!(&mut cancelled).is_pending());
+            assert_eq!(count(a), 3);
+        }
+        assert_eq!(count(a), 2);
+        drop(inner);
+        assert_eq!(count(a), 0);
+        evict_file(a);
+        evict_file(b);
+    }
+
+    #[tokio::test]
     async fn a_scan_feeding_a_write_is_served_blocks_but_adds_none() {
         let path = "s3://lake/t/data/written.parquet";
         let key: Arc<str> = Arc::from(format!("store\n{path}").as_str());
@@ -1555,9 +1680,11 @@ mod tests {
         let sibling = "s3://lake/wh/evict/orders_old/metadata/m1.avro";
         metadata_put(a, &manifest, Bytes::from_static(b"m"));
         metadata_put(a, sibling, Bytes::from_static(b"s"));
-        footer_put((a, data_path.clone(), 0, 4), Bytes::from_static(b"PAR1"));
+
         let key: Arc<str> = Arc::from(format!("store\n{data_path}").as_str());
         note_data_file(&data_path, 10);
+        let access = FooterAccess::new(a, &data_path, Some(10));
+        access.footer_put((a, data_path.clone(), 0, 4), Bytes::from_static(b"PAR1"));
         let fetch = |_r: std::ops::Range<u64>| async { Ok(Bytes::from_static(b"0123456789")) };
         let (_, st) = read_blocks(&key, &data_path, 10, 0..10, fetch)
             .await
@@ -1572,7 +1699,7 @@ mod tests {
 
         assert_eq!(evict_location(&format!("{table}/")), 2);
         assert!(metadata_get(a, &manifest).is_none());
-        assert!(footer_get(&(a, data_path.clone(), 0, 4)).is_none());
+        assert!(access.footer_get(&(a, data_path.clone(), 0, 4)).is_none());
         let (_, st) = read_blocks(&key, &data_path, 10, 0..10, fetch)
             .await
             .unwrap()
