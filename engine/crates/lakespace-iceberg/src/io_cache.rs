@@ -249,6 +249,9 @@ pub(crate) type BlockKey = (Arc<str>, u64, u64);
 /// keeps that time through the disk tier, so its age is bounded from there.
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
+    // Registration that admitted this block to memory. Travels through the
+    // eviction queue only, never part of a persistent key or sealed value.
+    generation: u64,
     bytes: Bytes,
     written: u64,
 }
@@ -1073,7 +1076,12 @@ fn key_path(key: &str) -> &str {
 fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
     let (prefix, size, n) = key;
     let disk_key = block_disk_key(prefix, *size, *n);
-    let listed = |held: &Held| held.size == Some(*size) && held.stores.contains(prefix);
+    let listed = |held: &Held| {
+        held.generation == block.generation
+            && held.size == Some(*size)
+            && held.writers == 0
+            && held.stores.contains(prefix)
+    };
     let wanted = {
         let index = index().lock().unwrap_or_else(PoisonError::into_inner);
         index.get(key_path(prefix)).is_some_and(listed)
@@ -1084,8 +1092,10 @@ fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
     let Some(sealed) = seal(&tier.cipher, &disk_key, block.written, &block.bytes) else {
         return;
     };
-    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
-    if index.get_mut(key_path(prefix)).is_some_and(|h| listed(h)) {
+    // Sealing may race eviction. Recheck under the same lock as removal
+    // through Foyer's synchronous insert and enqueue, without awaiting I/O.
+    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    if index.get(key_path(prefix)).is_some_and(listed) {
         tier.cache.insert(disk_key, sealed);
         add(Counter::DataDiskWrites, 1);
     }
@@ -1231,7 +1241,7 @@ where
     }) == Some(true);
     let mut stats = BlockRead::default();
     // Blocks to keep in memory: read from disk, or fetched from the store.
-    let mut fetched: Vec<(u64, Block)> = Vec::new();
+    let mut fetched = Vec::new();
     if registered
         && blocks.iter().any(Option::is_none)
         && let Some(tier) = data_disk().await
@@ -1251,13 +1261,7 @@ where
             match served_at(&tier.cipher, &disk_key, entry.value(), now, max_age) {
                 Some((written, bytes)) if bytes.len() as u64 == b.min(size - n * b) => {
                     stats.disk_hits += 1;
-                    fetched.push((
-                        n,
-                        Block {
-                            bytes: bytes.clone(),
-                            written,
-                        },
-                    ));
+                    fetched.push((n, bytes.clone(), written));
                     *slot = Some(bytes);
                 }
                 _ => tier.cache.remove(&disk_key),
@@ -1295,13 +1299,7 @@ where
             let start = k as u64 * b;
             let end = (start + b).min(to - from);
             let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
-            fetched.push((
-                first + i as u64 + k as u64,
-                Block {
-                    bytes: block.clone(),
-                    written: now,
-                },
-            ));
+            fetched.push((first + i as u64 + k as u64, block.clone(), now));
             *slot = Some(block);
         }
         i = j + 1;
@@ -1310,7 +1308,12 @@ where
         access.registered(path, |held| {
             if held.size == Some(size) && held.writers == 0 {
                 push_bounded(&mut held.stores, key.clone(), |k| drop_blocks(k, size));
-                for (n, block) in fetched {
+                for (n, bytes, written) in fetched {
+                    let block = Block {
+                        generation: held.generation,
+                        bytes,
+                        written,
+                    };
                     cache.insert((key.clone(), size, n), block);
                 }
             }
@@ -1976,16 +1979,51 @@ mod tests {
         // So does dropping the file (DROP TABLE, expiry, a file delete).
         note_data_file(path, size);
         read(0..10).await.unwrap().unwrap();
+        let block = data().unwrap().get(&(key.clone(), size, 0)).unwrap();
         evict_block_0().await;
         evict_file(path);
         assert!(gone(tier, &disk_key).await);
         // A block of a dropped file that was waiting to be written is not.
-        let block = Block {
-            bytes: Bytes::from_static(b"late"),
-            written: now_secs(),
-        };
         write_evicted(tier, &(key.clone(), size, 0), &block);
         assert!(gone(tier, &disk_key).await);
+        check_delayed_eviction(tier).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn check_delayed_eviction(tier: &DiskTier) {
+        // Reproduce a size eviction waiting in the writer queue while the
+        // path is dropped and re-registered with a different file.
+        let path = "s3://lake/wh/disk/t/data/replaced.parquet";
+        let prefix: Arc<str> = Arc::from(format!("store\n{path}"));
+        let id = (prefix.clone(), 4, 0);
+        let disk_key = block_disk_key(&prefix, 4, 0);
+        let fetch = |value: u8| {
+            read_blocks(&prefix, path, 4, 0..4, move |_| async move {
+                Ok(Bytes::from(vec![value; 4]))
+            })
+        };
+        let cache = data().unwrap();
+        note_data_file(path, 4);
+        fetch(1).await.unwrap().unwrap();
+        let queued = cache.get(&id).unwrap();
+        evict_file(path);
+        note_data_file(path, 4);
+        fetch(2).await.unwrap().unwrap();
+        let current = cache.get(&id).unwrap();
+        cache.invalidate(&id);
+        write_evicted(tier, &id, &queued);
+        assert!(!tier.cache.contains(&disk_key));
+        let writer = reading_for_write([path]);
+        write_evicted(tier, &id, &current);
+        assert!(!tier.cache.contains(&disk_key));
+        drop(writer);
+        write_evicted(tier, &id, &current);
+        let (bytes, stats) = fetch(3).await.unwrap().unwrap();
+        assert_eq!(stats.disk_hits, 1);
+        assert_eq!(&bytes[..], &[2; 4]);
+        // Remove immediately, before awaiting the storage flusher.
+        evict_file(path);
+        tier.cache.storage().wait().await;
+        assert!(tier.cache.get(&disk_key).await.unwrap().is_none());
     }
 }
