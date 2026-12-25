@@ -63,6 +63,8 @@ use moka::sync::Cache;
 
 use crate::io_stats::{Counter, add};
 
+pub(crate) mod footer_fills;
+
 /// Bytes kept of metadata files, manifest lists and manifests, at most.
 pub const METADATA_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// Bytes kept of Parquet footer probes, and of decoded footers, at most.
@@ -249,6 +251,9 @@ pub(crate) type BlockKey = (Arc<str>, u64, u64);
 /// keeps that time through the disk tier, so its age is bounded from there.
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
+    // Registration that admitted this block to memory. Travels through the
+    // eviction queue only, never part of a persistent key or sealed value.
+    generation: u64,
     bytes: Bytes,
     written: u64,
 }
@@ -367,16 +372,21 @@ pub(crate) fn metadata_put(scope: Scope, path: &str, bytes: Bytes) {
 pub(crate) struct FooterAccess {
     scope: Scope,
     generation: Option<u64>,
+    writing: bool,
 }
 
 impl FooterAccess {
     pub(crate) fn new(scope: Scope, path: &str, size: Option<u64>) -> Self {
         let index = index().lock().unwrap_or_else(PoisonError::into_inner);
-        let generation = index.get(path).and_then(|held| {
-            let registered = held.size?;
-            (size.is_none_or(|n| n == registered) && held.writers == 0).then_some(held.generation)
-        });
-        Self { scope, generation }
+        let held = index
+            .get(path)
+            .filter(|h| h.size.is_some_and(|n| size.is_none_or(|s| s == n)));
+        Self {
+            scope,
+            generation: held.map(|h| h.generation),
+            // A scan feeding a write can still hit existing data blocks.
+            writing: held.is_some_and(|h| h.writers != 0),
+        }
     }
 
     pub(crate) fn scope(self) -> Scope {
@@ -385,11 +395,18 @@ impl FooterAccess {
 
     // Never recreate an evicted entry. Check and use the generation under
     // the eviction lock, including on hits. No storage I/O runs here.
-    fn current<T>(&self, scope: Scope, path: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
+    fn registered<T>(&self, path: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
         let generation = self.generation?;
         let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
         let held = index.get_mut(path)?;
-        (self.scope == scope && held.generation == generation && held.writers == 0).then(|| f(held))
+        (held.generation == generation).then(|| f(held))
+    }
+
+    fn current<T>(&self, scope: Scope, path: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
+        if self.scope != scope || self.writing {
+            return None;
+        }
+        self.registered(path, |held| (held.writers == 0).then(|| f(held)))?
     }
 
     pub(crate) fn footer_get(&self, key: &FooterKey) -> Option<Bytes> {
@@ -411,6 +428,21 @@ impl FooterAccess {
         key: &ParquetMetadataKey,
     ) -> Option<Arc<ParquetMetaData>> {
         self.current(key.0, &key.1, |_| parquet_metadata().get(key))?
+    }
+
+    // The decoded reader uses default metadata options with both indexes
+    // skipped. Make the lookup and claim atomic with generation changes.
+    pub(crate) fn default_footer(
+        &self,
+        key: &ParquetMetadataKey,
+        hint: Option<usize>,
+    ) -> Option<footer_fills::Turn> {
+        self.current(key.0, &key.1, |held| {
+            parquet_metadata()
+                .get(key)
+                .map(footer_fills::Turn::Hit)
+                .or_else(|| footer_fills::claim(key.0, held.generation, hint))
+        })?
     }
 
     pub(crate) fn parquet_metadata_put(
@@ -1061,7 +1093,12 @@ fn key_path(key: &str) -> &str {
 fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
     let (prefix, size, n) = key;
     let disk_key = block_disk_key(prefix, *size, *n);
-    let listed = |held: &Held| held.size == Some(*size) && held.stores.contains(prefix);
+    let listed = |held: &Held| {
+        held.generation == block.generation
+            && held.size == Some(*size)
+            && held.writers == 0
+            && held.stores.contains(prefix)
+    };
     let wanted = {
         let index = index().lock().unwrap_or_else(PoisonError::into_inner);
         index.get(key_path(prefix)).is_some_and(listed)
@@ -1072,8 +1109,10 @@ fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
     let Some(sealed) = seal(&tier.cipher, &disk_key, block.written, &block.bytes) else {
         return;
     };
-    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
-    if index.get_mut(key_path(prefix)).is_some_and(|h| listed(h)) {
+    // Sealing may race eviction. Recheck under the same lock as removal
+    // through Foyer's synchronous insert and enqueue, without awaiting I/O.
+    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    if index.get(key_path(prefix)).is_some_and(listed) {
         tier.cache.insert(disk_key, sealed);
         add(Counter::DataDiskWrites, 1);
     }
@@ -1184,6 +1223,7 @@ pub(crate) struct BlockRead {
 /// or its noted size changed. `None` when the range is not within the
 /// file's recorded size; the caller then reads the store directly.
 pub(crate) async fn read_blocks<F, Fut>(
+    access: FooterAccess,
     key: &Arc<str>,
     path: &str,
     size: u64,
@@ -1204,13 +1244,23 @@ where
     let max_age = settings().max_age.as_secs();
     let fresh =
         |block: Block| (now.saturating_sub(block.written) <= max_age).then_some(block.bytes);
-    let mut blocks: Vec<Option<Bytes>> = (first..=last)
-        .map(|n| cache.get(&(key.clone(), size, n)).and_then(fresh))
-        .collect();
+    // A stale reader still fetches and validates the same aligned runs, but
+    // cannot see the replacement's blocks or publish into its registration.
+    let mut blocks = vec![None; (last - first + 1) as usize];
+    let registered = access.registered(path, |held| {
+        if held.size != Some(size) {
+            return false;
+        }
+        for (n, slot) in (first..=last).zip(&mut blocks) {
+            *slot = cache.get(&(key.clone(), size, n)).and_then(fresh);
+        }
+        true
+    }) == Some(true);
     let mut stats = BlockRead::default();
     // Blocks to keep in memory: read from disk, or fetched from the store.
-    let mut fetched: Vec<(u64, Block)> = Vec::new();
-    if blocks.iter().any(Option::is_none)
+    let mut fetched = Vec::new();
+    if registered
+        && blocks.iter().any(Option::is_none)
         && let Some(tier) = data_disk().await
     {
         for (i, slot) in blocks.iter_mut().enumerate() {
@@ -1222,16 +1272,13 @@ where
             let Ok(Some(entry)) = tier.cache.get(&disk_key).await else {
                 continue;
             };
+            if access.registered(path, |_| ()).is_none() {
+                break;
+            }
             match served_at(&tier.cipher, &disk_key, entry.value(), now, max_age) {
                 Some((written, bytes)) if bytes.len() as u64 == b.min(size - n * b) => {
                     stats.disk_hits += 1;
-                    fetched.push((
-                        n,
-                        Block {
-                            bytes: bytes.clone(),
-                            written,
-                        },
-                    ));
+                    fetched.push((n, bytes.clone(), written));
                     *slot = Some(bytes);
                 }
                 _ => tier.cache.remove(&disk_key),
@@ -1269,22 +1316,21 @@ where
             let start = k as u64 * b;
             let end = (start + b).min(to - from);
             let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
-            fetched.push((
-                first + i as u64 + k as u64,
-                Block {
-                    bytes: block.clone(),
-                    written: now,
-                },
-            ));
+            fetched.push((first + i as u64 + k as u64, block.clone(), now));
             *slot = Some(block);
         }
         i = j + 1;
     }
-    if !fetched.is_empty() {
-        with_held(path, |held| {
+    if registered && !access.writing && !fetched.is_empty() {
+        access.registered(path, |held| {
             if held.size == Some(size) && held.writers == 0 {
                 push_bounded(&mut held.stores, key.clone(), |k| drop_blocks(k, size));
-                for (n, block) in fetched {
+                for (n, bytes, written) in fetched {
+                    let block = Block {
+                        generation: held.generation,
+                        bytes,
+                        written,
+                    };
                     cache.insert((key.clone(), size, n), block);
                 }
             }
@@ -1320,6 +1366,22 @@ pub struct CacheFill(pub bool);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each standalone block read models a newly opened file.
+    async fn read_blocks<F, Fut>(
+        key: &Arc<str>,
+        path: &str,
+        size: u64,
+        range: std::ops::Range<u64>,
+        fetch: F,
+    ) -> Option<iceberg::Result<(Bytes, BlockRead)>>
+    where
+        F: Fn(std::ops::Range<u64>) -> Fut,
+        Fut: std::future::Future<Output = iceberg::Result<Bytes>>,
+    {
+        let access = FooterAccess::new(scope(&StorageConfig::new()), path, Some(size));
+        super::read_blocks(access, key, path, size, range, fetch).await
+    }
 
     #[test]
     fn entries_are_kept_by_scope_path_and_range() {
@@ -1934,16 +1996,51 @@ mod tests {
         // So does dropping the file (DROP TABLE, expiry, a file delete).
         note_data_file(path, size);
         read(0..10).await.unwrap().unwrap();
+        let block = data().unwrap().get(&(key.clone(), size, 0)).unwrap();
         evict_block_0().await;
         evict_file(path);
         assert!(gone(tier, &disk_key).await);
         // A block of a dropped file that was waiting to be written is not.
-        let block = Block {
-            bytes: Bytes::from_static(b"late"),
-            written: now_secs(),
-        };
         write_evicted(tier, &(key.clone(), size, 0), &block);
         assert!(gone(tier, &disk_key).await);
+        check_delayed_eviction(tier).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn check_delayed_eviction(tier: &DiskTier) {
+        // Reproduce a size eviction waiting in the writer queue while the
+        // path is dropped and re-registered with a different file.
+        let path = "s3://lake/wh/disk/t/data/replaced.parquet";
+        let prefix: Arc<str> = Arc::from(format!("store\n{path}"));
+        let id = (prefix.clone(), 4, 0);
+        let disk_key = block_disk_key(&prefix, 4, 0);
+        let fetch = |value: u8| {
+            read_blocks(&prefix, path, 4, 0..4, move |_| async move {
+                Ok(Bytes::from(vec![value; 4]))
+            })
+        };
+        let cache = data().unwrap();
+        note_data_file(path, 4);
+        fetch(1).await.unwrap().unwrap();
+        let queued = cache.get(&id).unwrap();
+        evict_file(path);
+        note_data_file(path, 4);
+        fetch(2).await.unwrap().unwrap();
+        let current = cache.get(&id).unwrap();
+        cache.invalidate(&id);
+        write_evicted(tier, &id, &queued);
+        assert!(!tier.cache.contains(&disk_key));
+        let writer = reading_for_write([path]);
+        write_evicted(tier, &id, &current);
+        assert!(!tier.cache.contains(&disk_key));
+        drop(writer);
+        write_evicted(tier, &id, &current);
+        let (bytes, stats) = fetch(3).await.unwrap().unwrap();
+        assert_eq!(stats.disk_hits, 1);
+        assert_eq!(&bytes[..], &[2; 4]);
+        // Remove immediately, before awaiting the storage flusher.
+        evict_file(path);
+        tier.cache.storage().wait().await;
+        assert!(tier.cache.get(&disk_key).await.unwrap().is_none());
     }
 }

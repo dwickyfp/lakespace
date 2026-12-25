@@ -586,11 +586,15 @@ impl FileRead for CountedRead {
         }
         if !footer
             && let Some((key, size)) = &self.blocks
-            && let Some(read) =
-                crate::io_cache::read_blocks(key, &self.path, *size, range.clone(), |r| {
-                    self.inner.read(r)
-                })
-                .await
+            && let Some(read) = crate::io_cache::read_blocks(
+                self.footer_access,
+                key,
+                &self.path,
+                *size,
+                range.clone(),
+                |r| self.inner.read(r),
+            )
+            .await
         {
             let (bytes, blocks) = read?;
             add(Counter::DataCacheHits, blocks.hits);
@@ -658,6 +662,61 @@ mod tests {
             self.reads.lock().unwrap().push(range.clone());
             tokio::task::yield_now().await;
             Ok(Bytes::from(vec![1u8; (range.end - range.start) as usize]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_block_cannot_replace_a_new_registration() {
+        use crate::io_cache::{
+            COVERS_PROP, FooterAccess, covers, data_file, evict_file, note_data_file, scope,
+        };
+        let path = "memory://warehouse/block-generation/data.parquet";
+        let config =
+            StorageConfig::new().with_prop(COVERS_PROP, "memory://warehouse/block-generation");
+        let scope = scope(&config);
+        let covers = covers(&config).unwrap();
+        let open = |inner: Box<dyn FileRead>| CountedRead {
+            footer_access: FooterAccess::new(scope, path, Some(4)),
+            partition: None,
+            inner,
+            scope,
+            path: path.into(),
+            first: AtomicBool::new(true),
+            blocks: data_file(&covers, path),
+        };
+        let fresh = || open(Box::new(CachedRead(Bytes::from_static(b"abcd"))));
+        for resize in [false, true] {
+            evict_file(path);
+            note_data_file(path, 4);
+            let reads = Arc::default();
+            let old = open(Box::new(Recorded {
+                len: 4,
+                reads: Arc::clone(&reads),
+            }));
+            // A disk lookup can itself yield. Wait until the storage read
+            // has actually started before cancellation or replacement.
+            for attempt in 1..=2 {
+                let mut pending = old.read(0..2);
+                while reads.lock().unwrap().len() < attempt {
+                    assert!(futures::poll!(&mut pending).is_pending());
+                    tokio::task::yield_now().await;
+                }
+                if attempt == 1 {
+                    continue;
+                }
+                if resize {
+                    note_data_file(path, 8);
+                } else {
+                    evict_file(path);
+                }
+                note_data_file(path, 4);
+                assert_eq!(&fresh().read(0..2).await.unwrap()[..], b"ab");
+                assert_eq!(&pending.await.unwrap()[..], &[1, 1]);
+                assert_eq!(&fresh().read(0..2).await.unwrap()[..], b"ab");
+                assert_eq!(&old.read(0..2).await.unwrap()[..], &[1, 1]);
+                assert_eq!(*reads.lock().unwrap(), [0..4, 0..4, 0..4]);
+                assert_eq!(&fresh().read(0..2).await.unwrap()[..], b"ab");
+            }
         }
     }
 
