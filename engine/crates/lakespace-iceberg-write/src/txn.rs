@@ -249,6 +249,28 @@ impl Coordinator {
     pub async fn begin(&self, table: &str, operation: &str) -> Result<Txn> {
         let ident = parse_ident(table)?;
         let base = self.load(&ident).await?;
+        self.open(table, operation, ident, base).await
+    }
+
+    /// Open an append only on the table identified by the gateway's lineage
+    /// binding. A replacement returns None without persisting an intent.
+    /// Concurrent appends to the same table may still advance its snapshot.
+    pub async fn begin_append_for(&self, table: &str, table_uuid: &str) -> Result<Option<Txn>> {
+        let ident = parse_ident(table)?;
+        let base = self.load(&ident).await?;
+        if base.metadata().uuid().to_string() != table_uuid {
+            return Ok(None);
+        }
+        self.open(table, "append", ident, base).await.map(Some)
+    }
+
+    async fn open(
+        &self,
+        table: &str,
+        operation: &str,
+        ident: TableIdent,
+        base: Table,
+    ) -> Result<Txn> {
         let txn_id = Uuid::now_v7().to_string();
         let md = base.metadata();
         if legacy::contains(md.properties(), producer::DYNAMIC_OBJECT)
@@ -1011,5 +1033,92 @@ pub(crate) fn report(intent: &Intent, removed: usize) -> CommitReport {
         snapshot_id: intent.committed_snapshot_id,
         attempts: intent.attempts.clone(),
         orphans_removed: removed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iceberg::spec::{
+        FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
+        TableMetadataBuilder, Type,
+    };
+    use iceberg::{TableRequirement, TableUpdate};
+    use lakespace_iceberg::StorageProfile;
+
+    struct Catalog(Table);
+
+    #[async_trait::async_trait]
+    impl CommitPort for Catalog {
+        async fn load(&self, ident: &TableIdent, _: &FileIO) -> Result<Table> {
+            assert_eq!(ident, self.0.identifier());
+            Ok(self.0.clone())
+        }
+
+        async fn commit(
+            &self,
+            _: &TableIdent,
+            _: Vec<TableRequirement>,
+            _: Vec<TableUpdate>,
+        ) -> Result<CommitOutcome> {
+            panic!("opening an append must not dispatch a commit")
+        }
+    }
+
+    #[tokio::test]
+    async fn append_checks_the_bound_uuid_before_recording_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = StorageProfile::local_fs(dir.path());
+        let name = "ns.orders";
+        let schema = Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            ])
+            .build()
+            .unwrap();
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            format!("{}/orders", profile.root_uri()),
+            FormatVersion::V2,
+            Default::default(),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let uuid = metadata.uuid().to_string();
+        let table = Table::builder()
+            .identifier(parse_ident(name).unwrap())
+            .metadata(metadata)
+            .file_io(profile.file_io().unwrap())
+            .runtime(iceberg::Runtime::try_current().unwrap())
+            .build()
+            .unwrap();
+        let mut c = Coordinator {
+            port: Arc::new(Catalog(table)),
+            store: IntentStore::open(dir.path().join("intents")).unwrap(),
+            profiles: StorageProfiles::new().with_profile("local", profile),
+            profile: "local".into(),
+        };
+
+        let stale = Uuid::new_v4().to_string();
+        assert!(c.begin_append_for(name, &stale).await.unwrap().is_none());
+        assert!(c.store.all().await.unwrap().is_empty());
+
+        let txn = c.begin_append_for(name, &uuid).await.unwrap().unwrap();
+        let recorded = c.store.get(&txn.intent.txn_id).await.unwrap();
+        assert_eq!(recorded.table_uuid.as_deref(), Some(uuid.as_str()));
+        assert_eq!(recorded.state, TxnState::Open);
+        assert_eq!(recorded.operation, "append");
+        let legacy = c.begin(name, "append").await.unwrap();
+        assert_eq!(legacy.intent.table_uuid, recorded.table_uuid);
+
+        // A matching UUID cannot authorize a location outside the profile.
+        c.profiles = StorageProfiles::new()
+            .with_profile("local", StorageProfile::local_fs(dir.path().join("other")));
+        assert!(c.begin_append_for(name, &uuid).await.is_err());
+        assert_eq!(c.store.all().await.unwrap().len(), 2);
     }
 }
