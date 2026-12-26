@@ -1,0 +1,29 @@
+name: StarRocks attribution smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/starrocks-attribution.yml
+      - backend/tests/benchmark/engine/starrocks_smoke.py
+      - backend/tests/benchmark/engine/resource_acceptance.py
+      - backend/tests/unit/test_starrocks_smoke.py
+      - backend/tests/benchmark/engine/resources.py
+      - backend/tests/benchmark/engine/socket_owner.py
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+      - name: Check one StarRocks connection
+        working-directory: backend
+        env:
+          LAKESPACE_TPCH_RESOURCES: "1"
+        run: uv run --quiet --locked --with pymysql==1.1.1 python -m tests.benchmark.engine.starrocks_smoke

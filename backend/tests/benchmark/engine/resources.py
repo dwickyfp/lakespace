@@ -18,13 +18,14 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TextIO
 
-from .socket_owner import Owned, binding
+from .socket_owner import Failure, Owned, binding, reason, require
 
 Members = Callable[[], set[int]]
 
 
-def container_members(name: str, expected: str | None = None) -> Members:
+def container_members(name: str, expected: str | None = None, *, strict: bool = False) -> Members:
     """Only a locally visible, dedicated Docker cgroup v2 leaf is eligible."""
+    stage = "inspect"
     try:
         output = subprocess.check_output(
             ["docker", "inspect", "--type", "container", "--format",
@@ -33,30 +34,48 @@ def container_members(name: str, expected: str | None = None) -> Members:
         identity, pid = output.decode("ascii").split()
         if expected is not None and (identity != expected or not all(
                 c in "0123456789abcdef" for c in identity)):
-            return set
+            raise Failure("launch")
         root = int(pid)
-        prefix, path = Path(f"/proc/{root}/cgroup").read_text().strip().split("::")
+        stage = "cgroup_read"
+        record = Path(f"/proc/{root}/cgroup").read_text()
+        stage = "cgroup_parse"
+        prefix, path = record.strip().split("::")
         group = Path("/sys/fs/cgroup") / path.lstrip("/")
         if (prefix != "0" or len(identity) != 64 or ".." in group.parts
                 or group.name not in {identity, f"docker-{identity}.scope"}):
-            return set
+            raise Failure("cgroup_parse")
+        stage = "cgroup_read"
         original = group.stat() if expected is not None else None
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if strict:
+            raise Failure(reason(exc, stage)) from None
         return set
 
     def members() -> set[int]:
         if "nr_descendants 0" not in (group / "cgroup.stat").read_text().splitlines():
+            if strict:
+                raise Failure("cgroup_leaf")
             return set()
         pids = set(map(int, (group / "cgroup.procs").read_text().split()))
         if original is not None:
             if len(pids) > 128 or not os.path.samestat(original, group.stat()):
+                if strict:
+                    raise Failure("limit" if len(pids) > 128 else "cgroup_generation")
                 return set()
             for member in pids:
                 if Path(f"/proc/{member}/cgroup").read_text().strip() != f"0::{path}":
+                    if strict:
+                        raise Failure("cohort")
                     return set()
         return pids if root in pids else set()
 
-    return members
+    def checked() -> set[int]:
+        try:
+            return members()
+        except (OSError, ValueError) as exc:
+            raise Failure(reason(exc, "cgroup_read")) from None
+
+    return checked if strict else members
 
 
 def process(pid: int) -> tuple[int, int, int]:
@@ -72,6 +91,7 @@ class Run:
         self.stream = stream
         self.groups: dict[str, tuple[Members, dict[int, int]]] = {}
         self.bound: Callable[[], bool] | None = None
+        self.issues: dict[str, str] = {}
         self.broken = False
         self.size = 0
 
@@ -123,20 +143,29 @@ def register(key: str, *, child: subprocess.Popen | None = None,
     if not run:
         return
     run.groups.pop(key, None)
-    with suppress(Exception):
+    run.issues.pop(key, None)
+    stage = "registry"
+    issues = run.issues
+
+    def latch(code: str) -> None:
+        issues.setdefault(key, code)
+
+    try:
         if child is not None:
             def members() -> set[int]:
                 return {child.pid} if child.poll() is None else set()
         elif container:
             if key == "starrocks":
                 run.bound = None
-                if not isinstance(connection, Owned) or not launched:
-                    return
-                members = container_members(container, launched.decode("ascii").strip())
+                stage = "launch"
+                require(isinstance(connection, Owned), "session")
+                require(bool(launched), "launch")
+                members = container_members(container, launched.decode("ascii").strip(), strict=True)
             else:
                 members = container_members(container)
         else:
             return
+        stage = "process_read"
         starts = {pid: process(pid)[0] for pid in members()}
         if starts and members() == starts.keys():
             if key == "starrocks":
@@ -145,14 +174,25 @@ def register(key: str, *, child: subprocess.Popen | None = None,
 
                 def cohort() -> set[int]:
                     current = members()
-                    if not current or {pid: process(pid)[0] for pid in current} != starts:
-                        raise ValueError
+                    require(current == starts.keys(), "cohort")
+                    try:
+                        observed = {pid: process(pid)[0] for pid in current}
+                    except Exception:
+                        raise Failure("process_read") from None
+                    require(observed == starts, "member_generation")
                     return current
 
-                run.bound = binding(connection, cohort)
+                run.bound = binding(connection, cohort, latch)
                 if not run.bound():
                     return
             run.groups[key] = members, starts
+        else:
+            latch("cohort")
+    except Exception as exc:
+        latch(reason(exc, stage))
+    finally:
+        if key in issues:
+            issues[key] = "register." + issues[key]
 
 
 @contextmanager
@@ -166,17 +206,17 @@ def attempt(label: dict[str, object], key: str) -> Iterator[None]:
     ticks = peak = samples = 0
     previous: dict[int, int] = {}
     valid = False
+    issue = "start.registry"
 
     def sample() -> None:
         nonlocal ticks, peak, samples
-        if members() != starts.keys():
-            raise ValueError
+        require(members() == starts.keys(), "cohort")
         pages = 0
         for pid, origin in starts.items():
             start, cpu, rss = process(pid)
             before = previous.get(pid, cpu)
-            if start != origin or cpu < before or min(cpu, rss) < 0:
-                raise ValueError
+            require(start == origin, "member_generation")
+            require(cpu >= before and min(cpu, rss) >= 0, "counter")
             ticks += cpu - before
             pages += rss
             previous[pid] = cpu
@@ -184,45 +224,66 @@ def attempt(label: dict[str, object], key: str) -> Iterator[None]:
         samples += 1
 
     def poll() -> None:
-        nonlocal valid
+        nonlocal valid, issue
         try:
             while not stop.wait(0.1):
                 sample()
-        except Exception:
+        except Exception as exc:
+            issue = "poll." + reason(exc, "process_read")
             valid = False
 
     bound = run.bound if key == "starrocks" else None
-    started = False
-    with suppress(Exception):
-        members, starts = run.groups[key]
+
+    def check_boundary(phase: str) -> None:
         if key == "starrocks" and (bound is None or not bound()):
-            raise ValueError
+            code = run.issues.get(key, "")
+            if code and "." not in code:
+                run.issues[key] = f"{phase}.{code}"
+            raise Failure("registry")
+
+    started = False
+    stage = "registry"
+    try:
+        members, starts = run.groups[key]
+        check_boundary("start")
+        stage = "worker"
         stop = threading.Event()
         worker = threading.Thread(target=poll, daemon=True)
+        stage = "process_read"
         sample()
+        stage = "worker"
         valid = True
         worker.start()
         started = True
+    except Exception as exc:
+        issue = "start." + reason(exc, stage)
     try:
         yield
     finally:
         cpu_seconds = rss_bytes = None
         if started:
-            with suppress(Exception):
+            stage = "worker"
+            try:
                 stop.set()
                 worker.join(timeout=1)
-                if valid and not worker.is_alive():
+                if worker.is_alive():
+                    issue = "end.worker"
+                elif valid:
+                    stage = "process_read"
                     sample()
-                    if bound is not None and not bound():
-                        raise ValueError
+                    check_boundary("end")
                     cpu_seconds, rss_bytes = (ticks / os.sysconf("SC_CLK_TCK"),
                                               peak * os.sysconf("SC_PAGE_SIZE"))
+            except Exception as exc:
+                issue = "end." + reason(exc, stage)
         try:
             row = dict(label, scope="engine_processes", samples=samples,
                        cpu_seconds=cpu_seconds, sampled_peak_rss_bytes=rss_bytes)
             if cpu_seconds is not None:
                 row["membership"] = "docker_endpoint_boundaries" if bound else "launched_child"
                 row["member_count"] = len(starts)
+            else:
+                row["failure"] = run.issues.get(key, issue)
             line = json.dumps(row) + "\n"
             if run.stream.write(line) != len(line):
                 raise OSError("short sidecar write")

@@ -9,6 +9,10 @@ import stat
 import sys
 from pathlib import Path
 
+from .socket_owner import REASONS
+
+FAILURES = {f"{phase}.{code}" for phase in ("register", "start", "poll", "end")
+            for code in REASONS}
 PRIMARY = ("iceberg", "starrocks_native")
 TRACKS = (*PRIMARY, "starrocks_iceberg", "parquet", "iceberg_data_cache",
           "iceberg_small_cache", "iceberg_data_disk")
@@ -83,6 +87,7 @@ def validate(env, raw, side):
         require(row["source"] == sources.get(track, f"tpch_{run}.tpch"))
     samples = rows(side, TRACKS)
     coverage = {t: dict(short=0, long=0, endpoints=0, periodic=0, missing=0) for t in TRACKS}
+    failures = {t: {} for t in TRACKS}
     warm = {track: [] for track in PRIMARY}
     for key, entry in samples.items():
         track = key[0]
@@ -95,8 +100,12 @@ def validate(env, raw, side):
         summary = coverage[track]
         if cpu is None or rss is None:
             require(cpu is None and rss is None)
+            code = entry.get("failure", "unspecified")
+            require(code in FAILURES or "failure" not in entry)
+            failures[track][code] = failures[track].get(code, 0) + 1
             summary["missing"] += 1
             continue
+        require("failure" not in entry)
         docker = track.startswith("starrocks_")
         expected = "docker_endpoint_boundaries" if docker else "launched_child"
         require(entry["membership"] == expected)
@@ -121,9 +130,16 @@ def validate(env, raw, side):
             "cpu_seconds_total": sum(m[0] for m in measurements) / hz if complete else None,
             "sampled_peak_rss_bytes_max": max(m[1] for m in measurements) if complete else None,
         }
-    passed = all(not coverage[t]["missing"] and coverage[t]["short"] > 0
+    # Keep actual short durations separate from successfully attributed short queries.
+    short_gate = {}
+    for t in PRIMARY:
+        short = sum(row["ms"] < 100 for (track, _, _), row in results.items() if track == t)
+        short_gate[t] = {"attempts": short, "valid": coverage[t]["short"],
+                         "exercised": short > 0, "passed": coverage[t]["short"] > 0}
+    passed = all(not coverage[t]["missing"] and short_gate[t]["passed"]
                  and coverage[t]["long"] > 0 for t in PRIMARY)
     return {
+        "failures": failures, "required_short": short_gate,
         "numeric_coverage": passed, "tracks": coverage, "primary_warm": primary,
         "ticks_per_second": hz, "page_bytes": page, "interval_ms": 100,
         "scope": "engine_processes", "matched_caps_verified": False,

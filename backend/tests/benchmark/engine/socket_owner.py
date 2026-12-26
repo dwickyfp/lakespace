@@ -14,9 +14,29 @@ from time import monotonic
 from typing import Any
 
 
-def require(ok: bool) -> None:
+# Only fixed codes reach the sidecar. Never stringify exceptions or system values.
+REASONS = frozenset("""
+    registry launch inspect cgroup_parse cgroup_read cgroup_leaf cgroup_generation
+    cohort member_generation process_read counter session identity tuple_read
+    tuple_invalid tuple_ambiguous client_inode reverse_inode namespace_permission
+    namespace_read namespace_mismatch fd_permission fd_read fd_missing fd_ambiguous
+    fd_changed limit deadline worker internal
+""".split())
+
+
+class Failure(ValueError):
+    def __init__(self, reason: str):
+        super().__init__("unverified engine endpoint")
+        self.reason = reason if reason in REASONS else "internal"
+
+
+def reason(exc: Exception, fallback: str) -> str:
+    return exc.reason if isinstance(exc, Failure) else fallback
+
+
+def require(ok: bool, code: str = "internal") -> None:
     if not ok:
-        raise ValueError("unverified engine endpoint")
+        raise Failure(code)
 
 
 def identity(sock: socket.socket) -> tuple[int, int, int]:
@@ -68,14 +88,17 @@ class Owned:
 
     def verified_socket(self) -> socket.socket:
         conn = self._connection
-        require(conn.open and not conn.ssl and conn.thread_id() == self._session)
-        require(identity(self._owned) == self._identity)
+        require(conn.open and not conn.ssl and conn.thread_id() == self._session, "session")
+        try:
+            require(identity(self._owned) == self._identity, "identity")
+        except Exception:
+            raise Failure("identity") from None
         return self._owned
 
 
 def encoded(address: tuple[str, int], mapped: bool) -> str:
     ip, port = address
-    require(ip == "127.0.0.1" and 0 < port < 65536)
+    require(ip == "127.0.0.1" and 0 < port < 65536, "tuple_invalid")
     prefix = "0000000000000000FFFF0000" if mapped else ""
     return f"{prefix}0100007F:{port:04X}"
 
@@ -83,27 +106,29 @@ def encoded(address: tuple[str, int], mapped: bool) -> str:
 def server_inode(sock: socket.socket, deadline: float) -> int:
     """Require one established client and exactly one reversed server tuple."""
     local, peer = sock.getsockname(), sock.getpeername()
-    require(local != peer and sock.family == socket.AF_INET)
+    require(local != peer and sock.family == socket.AF_INET, "tuple_invalid")
     client = server = 0
     for table in ("tcp", "tcp6"):
         a, b = (encoded(addr, table == "tcp6") for addr in (local, peer))
         with (Path("/proc/self/net") / table).open(encoding="ascii") as rows:
-            require("inode" in next(rows))
+            require("inode" in next(rows), "tuple_invalid")
             for i, row in enumerate(rows):
-                require(i < 16384 and monotonic() < deadline and len(row) < 1024)
+                require(i < 16384 and len(row) < 1024, "limit")
+                require(monotonic() < deadline, "deadline")
                 fields = row.split()
-                require(len(fields) >= 10)
+                require(len(fields) >= 10, "tuple_invalid")
                 pair = fields[1], fields[2]
                 if pair in ((a, b), (b, a)):
                     inode = int(fields[9])
-                    require(fields[3] == "01" and inode > 0)
+                    require(fields[3] == "01" and inode > 0, "tuple_invalid")
                     if pair == (a, b):
-                        require(not client and table == "tcp")
+                        require(not client and table == "tcp", "tuple_ambiguous")
                         client = inode
                     else:
-                        require(not server)
+                        require(not server, "tuple_ambiguous")
                         server = inode
-    require(client == os.fstat(sock.fileno()).st_ino and server > 0 and server != client)
+    require(client == os.fstat(sock.fileno()).st_ino, "client_inode")
+    require(server > 0 and server != client, "reverse_inode")
     return server
 
 
@@ -112,23 +137,37 @@ def owner(sock: socket.socket, pids: set[int]) -> tuple[int, int, int]:
     inode = server_inode(sock, deadline)
     match = None
     count = 0
-    net = os.stat("/proc/self/ns/net")
-    for pid in pids:
-        require(os.path.samestat(net, os.stat(f"/proc/{pid}/ns/net")))
-        with os.scandir(f"/proc/{pid}/fd") as entries:
-            for entry in entries:
-                count += 1
-                require(count <= 32768 and monotonic() < deadline)
-                if os.readlink(entry.path) == f"socket:[{inode}]":
-                    require(match is None)
-                    match = pid, int(entry.name), inode
-    if match is None or monotonic() >= deadline:
-        raise ValueError("unverified engine endpoint")
-    require(server_inode(sock, deadline) == inode and monotonic() < deadline)
+    try:
+        net = os.stat("/proc/self/ns/net")
+        for pid in pids:
+            require(os.path.samestat(net, os.stat(f"/proc/{pid}/ns/net")), "namespace_mismatch")
+            try:
+                with os.scandir(f"/proc/{pid}/fd") as entries:
+                    for entry in entries:
+                        count += 1
+                        require(count <= 32768, "limit")
+                        require(monotonic() < deadline, "deadline")
+                        if os.readlink(entry.path) == f"socket:[{inode}]":
+                            require(match is None, "fd_ambiguous")
+                            match = pid, int(entry.name), inode
+            except PermissionError:
+                raise Failure("fd_permission") from None
+            except OSError:
+                raise Failure("fd_read") from None
+    except PermissionError:
+        raise Failure("namespace_permission") from None
+    except OSError:
+        raise Failure("namespace_read") from None
+    require(monotonic() < deadline, "deadline")
+    if match is None:
+        raise Failure("fd_missing")
+    require(server_inode(sock, deadline) == inode, "reverse_inode")
+    require(monotonic() < deadline, "deadline")
     return match
 
 
-def binding(conn: Owned, cohort: Callable[[], set[int]]) -> Callable[[], bool]:
+def binding(conn: Owned, cohort: Callable[[], set[int]],
+            failed_at: Callable[[str], None] | None = None) -> Callable[[], bool]:
     """Latch any failed boundary. No observation implies continuous ownership."""
     reference = None
     failed = False
@@ -138,17 +177,25 @@ def binding(conn: Owned, cohort: Callable[[], set[int]]) -> Callable[[], bool]:
         if failed:
             return False
         failed = True
+        stage = "cohort"
         try:
             members = cohort()
+            stage = "session"
             sock = conn.verified_socket()
+            stage = "tuple_read"
             found = owner(sock, members)
-            require(cohort() == members and conn.verified_socket() is sock)
+            stage = "cohort"
+            require(cohort() == members, "cohort")
+            stage = "session"
+            require(conn.verified_socket() is sock, "identity")
             if reference is None:
                 reference = found
-            require(found == reference)
+            require(found == reference, "fd_changed")
             failed = False
             return True
-        except Exception:
+        except Exception as exc:
+            if failed_at is not None:
+                failed_at(reason(exc, stage))
             return False
 
     return check
