@@ -101,6 +101,15 @@ pub(crate) const OPTIMIZE_OPTIONS: Table = &[
     ("TARGET_FILE_SIZE", ValueKind::Int),
 ];
 
+pub(crate) const CREATE_TABLE_PROPERTIES: Table = &[
+    COMMENT,
+    RETENTION,
+    (
+        "PARQUET_COMPRESSION",
+        ValueKind::Enum(&["SNAPPY", "ZSTD", "UNCOMPRESSED"]),
+    ),
+];
+
 /// The property table of an object kind.
 pub(crate) fn table_for(kind: ObjectKind) -> Table {
     match kind {

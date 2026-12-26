@@ -341,8 +341,9 @@ Rules:
 - **Table DDL** (NSQL-DDL-001, -002, -003, -005, -009, -010, -011, -012, -013, -014): `CREATE TABLE`
   with columns, `NOT NULL`, `COMMENT`, `PARTITION BY` (identity, `YEAR`,
   `MONTH`, `DAY`, `HOUR`, `BUCKET`, `TRUNCATE`) and the table properties
-  `COMMENT` and `RETENTION` (whole days); `ALTER TABLE ... SET | UNSET` of
-  those properties, `UNDROP TABLE [RENAME TO]` (served ahead of v1.x, in
+  `COMMENT`, `RETENTION` (whole days) and creation-only `PARQUET_COMPRESSION`
+  (`SNAPPY`, `ZSTD` or `UNCOMPRESSED`). `ALTER TABLE ... SET | UNSET` of
+  `COMMENT` and `RETENTION`, `UNDROP TABLE [RENAME TO]` (served ahead of v1.x, in
   its own schema, with `CREATE` on it), `ADD
   COLUMN` (nullable, with an optional constant `DEFAULT` that sets the
   Iceberg v3 `initial-default` and `write-default`), `DROP COLUMN`, `RENAME COLUMN`, `ALTER COLUMN ... SET

@@ -79,6 +79,14 @@ pub enum Partition {
     Truncate(u32, String),
 }
 
+/// Explicit compression for newly written Parquet files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParquetCompression {
+    Snappy,
+    Zstd,
+    Uncompressed,
+}
+
 /// A table `CREATE TABLE` defines.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewTable {
@@ -89,6 +97,8 @@ pub struct NewTable {
     pub comment: Option<String>,
     /// The time travel and undrop window, in days.
     pub retention_days: Option<u32>,
+    /// Omission leaves the catalog and writer defaults intact.
+    pub parquet_compression: Option<ParquetCompression>,
     /// The informational `PRIMARY KEY` columns, as written: not enforced,
     /// kept as the table's Iceberg identifier fields (a set, so the order
     /// is not stored). Each is `NOT NULL`.
@@ -587,7 +597,9 @@ pub(crate) fn schema_properties(properties: &[Property]) -> Result<NewSchema> {
 }
 
 /// `COMMENT` and `RETENTION`, the object properties a table takes.
-fn table_properties(properties: &[Property]) -> Result<PropertyChanges> {
+fn table_properties<'a>(
+    properties: impl IntoIterator<Item = &'a Property>,
+) -> Result<PropertyChanges> {
     let mut out = PropertyChanges::default();
     for p in properties {
         match (p.key.as_str(), &p.value) {
@@ -711,7 +723,35 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
             "create the table, then ALTER TABLE ... CLUSTER BY, or create it with its columns",
         ));
     }
-    let properties = table_properties(&t.properties)?;
+    let mut parquet_compression = None;
+    for p in t
+        .properties
+        .iter()
+        .filter(|p| p.key == "PARQUET_COMPRESSION")
+    {
+        if parquet_compression.is_some() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::PropertyConflict,
+                "duplicate PARQUET_COMPRESSION",
+            ));
+        }
+        let invalid =
+            || LakeSpaceError::new(ErrorCode::InvalidProperty, "invalid PARQUET_COMPRESSION");
+        let PropertyValue::Name(name) = &p.value else {
+            return Err(invalid());
+        };
+        parquet_compression = Some(match name.to_string().as_str() {
+            "SNAPPY" => ParquetCompression::Snappy,
+            "ZSTD" => ParquetCompression::Zstd,
+            "UNCOMPRESSED" => ParquetCompression::Uncompressed,
+            _ => return Err(invalid()),
+        });
+    }
+    let properties = table_properties(
+        t.properties
+            .iter()
+            .filter(|p| p.key != "PARQUET_COMPRESSION"),
+    )?;
     if t.columns.is_empty() && t.as_query.is_none() {
         return Err(LakeSpaceError::new(
             ErrorCode::SyntaxError,
@@ -735,6 +775,7 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         owner_role: None,
         comment: properties.comment.flatten(),
         retention_days: properties.retention_days.flatten(),
+        parquet_compression,
         primary_key,
         cluster_by: cluster_keys(&t.cluster_by)?,
     };

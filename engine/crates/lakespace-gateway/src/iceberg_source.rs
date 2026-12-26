@@ -1911,7 +1911,7 @@ fn keyed(schema: Schema, key: &[String]) -> LakeSpaceResult<Schema> {
 }
 
 fn creation(
-    writer: &Writer,
+    lake_root: &str,
     ident: &TableIdent,
     name: &str,
     definition: &NewTable,
@@ -1920,6 +1920,18 @@ fn creation(
     let schema = keyed(schema, &definition.primary_key)?;
     let spec = partition_spec(&schema, &definition.partition_by)?;
     let mut properties = vec![("format-version".to_owned(), "3".to_owned())];
+    if let Some(codec) = definition.parquet_compression {
+        use lakespace_sql::plan::ddl::ParquetCompression;
+        let value = match codec {
+            ParquetCompression::Snappy => "snappy",
+            ParquetCompression::Zstd => "zstd",
+            ParquetCompression::Uncompressed => "uncompressed",
+        };
+        properties.push((
+            iceberg::spec::TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC.to_owned(),
+            value.to_owned(),
+        ));
+    }
     if let Some(declared) = declared_property(&declared) {
         properties.push((DECLARED_TYPES.to_owned(), declared));
     }
@@ -1952,7 +1964,7 @@ fn creation(
     }
     let location = format!(
         "{}/{}/{}_{}",
-        writer.lake_root.trim_end_matches('/'),
+        lake_root.trim_end_matches('/'),
         ident.namespace().join("/"),
         ident.name(),
         uuid::Uuid::now_v7().simple()
@@ -2199,7 +2211,7 @@ impl TableDdl for IcebergDdl {
         let (writer, ident) = self.writer(table)?;
         let writer = &*writer;
         not_reserved(writer, table).await?;
-        let creation = creation(writer, &ident, ident.name(), definition)?;
+        let creation = creation(&writer.lake_root, &ident, ident.name(), definition)?;
         let object_id = crate::lineage::new_target("create_table").await?;
         match writer
             .catalog
@@ -2245,7 +2257,7 @@ impl TableDdl for IcebergDdl {
             .catalog
             .create_table(
                 ident.namespace(),
-                creation(writer, &ident, staged.name(), definition)?,
+                creation(&writer.lake_root, &ident, staged.name(), definition)?,
             )
             .await
             .map_err(|e| create_failed(table, &e))?
@@ -2319,7 +2331,7 @@ impl TableDdl for IcebergDdl {
             .catalog
             .create_table(
                 ident.namespace(),
-                creation(writer, &ident, staged.name(), definition)?,
+                creation(&writer.lake_root, &ident, staged.name(), definition)?,
             )
             .await
             .map_err(|_| unavailable("create the table"))?;
@@ -2861,6 +2873,7 @@ impl TableDdl for IcebergDdl {
             retention_days: source_record
                 .retention_days
                 .and_then(|d| u32::try_from(d).ok()),
+            parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
         };
@@ -5130,5 +5143,58 @@ fn committed(
             format!("the write to {table} did not commit"),
         )
         .with_hint("run the statement again")),
+    }
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+    use datafusion::parquet::basic::{Compression, ZstdLevel};
+    use iceberg::spec::TableProperties;
+    use lakespace_iceberg_write::files::WriteOptions;
+    use lakespace_sql::plan::ddl::ParquetCompression;
+
+    #[test]
+    fn ordinary_and_staged_creations_preserve_the_codec_choice() {
+        let ident = TableIdent::from_strs(["public", "events"]).unwrap();
+        let mut definition = NewTable {
+            columns: vec![NewColumn {
+                name: "id".into(),
+                data_type: LakeSpaceType::BigInt,
+                nullable: false,
+                comment: None,
+                default: None,
+            }],
+            partition_by: vec![],
+            owner_role: Some("builder".into()),
+            comment: Some("events".into()),
+            retention_days: Some(3),
+            parquet_compression: None,
+            primary_key: vec![],
+            cluster_by: vec![],
+        };
+        let key = TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC;
+        for name in ["events", "events_lakespace_creating_fixture"] {
+            definition.parquet_compression = None;
+            let base = creation("memory://warehouse", &ident, name, &definition).unwrap();
+            assert!(!base.properties.contains_key(key));
+            for (codec, expected) in [
+                (ParquetCompression::Snappy, Compression::SNAPPY),
+                (
+                    ParquetCompression::Zstd,
+                    Compression::ZSTD(ZstdLevel::default()),
+                ),
+                (ParquetCompression::Uncompressed, Compression::UNCOMPRESSED),
+            ] {
+                definition.parquet_compression = Some(codec);
+                let mut table = creation("memory://warehouse", &ident, name, &definition).unwrap();
+                assert_eq!(table.schema, base.schema);
+                assert_eq!(table.schema.field_by_name("id").unwrap().id, 1);
+                let opts = WriteOptions::from_properties(&table.properties).unwrap();
+                assert_eq!(opts.compression, expected);
+                assert!(table.properties.remove(key).is_some());
+                assert_eq!(table.properties, base.properties);
+            }
+        }
     }
 }

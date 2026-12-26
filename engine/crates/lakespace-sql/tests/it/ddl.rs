@@ -433,6 +433,7 @@ fn create_table_reaches_the_hook_in_its_checked_form() {
         owner_role: Some("builder".into()),
         comment: None,
         retention_days: None,
+        parquet_compression: None,
         primary_key: vec![],
         cluster_by: vec![],
     };
@@ -1809,6 +1810,7 @@ fn nsql_ddl_015_ctas_takes_its_columns_from_the_query() {
         owner_role: Some("builder".into()),
         comment: Some("copy".into()),
         retention_days: Some(3),
+        parquet_compression: None,
         primary_key: vec![],
         cluster_by: vec![],
     };
@@ -3153,4 +3155,42 @@ fn nsql_ddl_029_a_clone_point_takes_lakespace_types() {
         calls[0].contains("Instant(1767323045000), false"),
         "{calls:?}"
     );
+}
+
+#[test]
+fn parquet_compression_is_create_only_and_checked_before_the_hook() {
+    for (sql, expected) in [
+        (
+            "create table c (n int) parquet_compression = snappy",
+            "Snappy",
+        ),
+        (
+            "create table c comment = 'copy' parquet_compression = ZsTd retention = 3 days as select n from t",
+            "Zstd",
+        ),
+        (
+            "create table c parquet_compression = uncompressed as select n from t",
+            "Uncompressed",
+        ),
+    ] {
+        let (out, _, calls) = run("builder", sql);
+        out.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&format!("parquet_compression: Some({expected})")));
+        let (out, _, calls) = run("reader", sql);
+        assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+        assert!(calls.is_empty());
+    }
+    for sql in [
+        "create table c (n int) parquet_compression = gzip",
+        "create table c parquet_compression = x.zstd as select n from t",
+        "create table c (n int) parquet_compression = \"ZSTD\"",
+        "create table c (n int) parquet_compression = snappy PARQUET_COMPRESSION = zstd",
+        "create table c clone t parquet_compression = zstd",
+        "create schema c parquet_compression = zstd",
+        "alter table t set parquet_compression = zstd",
+    ] {
+        let (out, _, calls) = run("builder", sql);
+        assert!(out.is_err() && calls.is_empty(), "{sql}: {out:?} {calls:?}");
+    }
 }

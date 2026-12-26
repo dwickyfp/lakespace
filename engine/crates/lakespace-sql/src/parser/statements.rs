@@ -826,7 +826,7 @@ fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
     let (partition_by, cluster_by) = parse_table_clauses(p)?;
     t.partition_by = partition_by;
     t.cluster_by = cluster_by;
-    t.properties = parse_properties(p, table_for(ObjectKind::Table))?;
+    t.properties = parse_properties(p, properties::CREATE_TABLE_PROPERTIES)?;
     let at = p.peek_token();
     if eat(p, "AS") {
         t.as_query = Some(parse_query(p)?);

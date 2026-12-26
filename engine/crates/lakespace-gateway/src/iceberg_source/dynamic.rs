@@ -237,7 +237,7 @@ impl IcebergDdl {
         } else {
             "full"
         };
-        let physical = creation(writer, &ident, ident.name(), &new.table)?;
+        let physical = creation(&writer.lake_root, &ident, ident.name(), &new.table)?;
         let columns = new
             .table
             .columns

@@ -175,7 +175,7 @@ partition_transform ::= column_name
                       | ( YEAR | MONTH | DAY | HOUR ) '(' column_name ')'
                       | BUCKET '(' integer_literal ',' column_name ')'
                       | TRUNCATE '(' integer_literal ',' column_name ')'
--- properties: COMMENT, RETENTION
+-- properties: COMMENT, RETENTION, PARQUET_COMPRESSION
 
 table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | DROP COLUMN [ IF EXISTS ] column_name
@@ -267,12 +267,17 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
     failure removes what was written and the lineage row.
 - There is no `TRANSIENT`, `TEMPORARY` or `ICEBERG` table kind in v1.
 - Implemented now (ADR-002 "Table DDL"): the column, `NOT NULL`, `COMMENT`
-  and `PARTITION BY` forms of `CREATE TABLE` with the `COMMENT` and
-  `RETENTION` properties, the column actions of `ALTER TABLE`,
+  and `PARTITION BY` forms of `CREATE TABLE` with `COMMENT`, `RETENTION`
+  and `PARQUET_COMPRESSION`, the column actions of `ALTER TABLE`,
   `ALTER TABLE ... SET | UNSET` of `COMMENT` and `RETENTION`, and
   `DROP TABLE`, `UNDROP TABLE [RENAME TO]` in the table's own schema (a
   one-part new name stays in it, as with `ALTER TABLE ... RENAME TO`),
   `CREATE OR REPLACE TABLE`, and `CREATE TABLE ... AS query`.
+  `PARQUET_COMPRESSION` takes one unquoted value from `SNAPPY`, `ZSTD` and
+  `UNCOMPRESSED`. It sets Iceberg's `write.parquet.compression-codec` on
+  creation, before the first write. For CTAS it precedes `AS`. Omission
+  leaves catalog and writer defaults intact. Clones, dynamic tables and
+  `ALTER TABLE` do not accept this property.
   `RETENTION` takes whole days; another duration is
   `LAKESPACE_INVALID_PROPERTY`. A table without `RETENTION` can be restored for
   1 day after `DROP`. Each table is created at a location of its own, so a
