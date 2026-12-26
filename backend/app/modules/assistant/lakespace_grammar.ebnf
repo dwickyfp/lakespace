@@ -208,7 +208,7 @@ partition_transform ::= column_name
                       | ( YEAR | MONTH | DAY | HOUR ) '(' column_name ')'
                       | BUCKET '(' integer_literal ',' column_name ')'
                       | TRUNCATE '(' integer_literal ',' column_name ')'
--- properties: COMMENT, RETENTION
+-- properties: COMMENT, RETENTION, PARQUET_COMPRESSION
 
 -- source: ddl.md#3-table-v1
 table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
