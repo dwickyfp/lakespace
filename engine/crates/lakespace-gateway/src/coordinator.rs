@@ -92,12 +92,17 @@ impl Readiness {
     }
 }
 
+#[cfg(test)]
+mod root_probe;
+
 /// Statements' records, readiness and the drain.
 pub struct Coordinator {
     log: Option<Arc<QueryLog>>,
     ready: Readiness,
     writes: Option<mpsc::UnboundedSender<Write>>,
     fenced: Notify,
+    #[cfg(test)]
+    probe: root_probe::Probe,
     /// The plans of this instance's recorded queries still running, for
     /// their progress; a query's final counts go to its record.
     live: std::sync::Mutex<BTreeMap<Uuid, StatementPlan>>,
@@ -155,6 +160,8 @@ impl Coordinator {
             ready: Readiness::default(),
             writes: None,
             fenced: Notify::new(),
+            #[cfg(test)]
+            probe: Default::default(),
             live: Default::default(),
         })
     }
@@ -178,6 +185,8 @@ impl Coordinator {
             log: log.clone(),
             writes,
             fenced: Notify::new(),
+            #[cfg(test)]
+            probe: Default::default(),
             live: Default::default(),
         });
         if let (Some(log), Some(rx)) = (log, rx) {
@@ -265,6 +274,8 @@ impl Coordinator {
         if let Some(log) = &self.log {
             log.begin(b).await?;
         }
+        #[cfg(test)]
+        self.probe.begin(b.query_id);
         Ok(Open {
             coordinator: self.clone(),
             query_id: b.query_id,
@@ -287,6 +298,8 @@ impl Coordinator {
 
     fn finish(&self, query_id: Uuid, outcome: Outcome, receipts: Receipts) {
         let plan = self.live.lock().ok().and_then(|mut l| l.remove(&query_id));
+        #[cfg(test)]
+        self.probe.finish(query_id, plan.as_ref(), outcome);
         let statistics = plan.as_ref().map(|p| Statistics::from(p.progress()));
         let calls = plan.and_then(|p| p.function_calls());
         if let Some(w) = &self.writes {
@@ -441,7 +454,11 @@ const LIVE_PLANS: usize = 4096;
 /// with a record is kept: its record's end ([`Open`]) removes it.
 impl StatementObserver for Coordinator {
     fn planned(&self, query_id: &str, plan: StatementPlan) {
-        if self.log.is_none() {
+        #[cfg(test)]
+        let observing = self.probe.planned(self, query_id, &plan);
+        #[cfg(not(test))]
+        let observing = false;
+        if self.log.is_none() && !observing {
             return;
         }
         if let (Ok(id), Ok(mut live)) = (Uuid::parse_str(query_id), self.live.lock()) {
@@ -524,7 +541,7 @@ impl Drop for Open {
 mod tests {
     use super::*;
 
-    fn begin(id: Uuid) -> Begin<'static> {
+    pub(super) fn begin(id: Uuid) -> Begin<'static> {
         Begin {
             query_id: id,
             session_id: "s",

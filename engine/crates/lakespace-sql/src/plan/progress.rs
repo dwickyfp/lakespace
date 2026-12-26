@@ -71,6 +71,12 @@ impl Debug for StatementPlan {
 }
 
 impl StatementPlan {
+    /// Internal identity check for a root already held by the caller.
+    /// This compares allocations, not plan structure or execution status.
+    pub fn is_same_root(&self, root: &Arc<dyn ExecutionPlan>) -> bool {
+        Arc::ptr_eq(&self.plan, root)
+    }
+
     pub fn new(plan: Arc<dyn ExecutionPlan>, memory: Arc<TrackedMemory>) -> Self {
         StatementPlan {
             plan,
@@ -240,5 +246,24 @@ impl MemoryPool for TrackedMemory {
 
     fn memory_limit(&self) -> MemoryLimit {
         self.pool.memory_limit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::execution::memory_pool::UnboundedMemoryPool;
+    use datafusion::physical_plan::empty::EmptyExec;
+
+    #[test]
+    fn same_root_requires_the_original_allocation() {
+        let empty = || -> Arc<dyn ExecutionPlan> {
+            Arc::new(EmptyExec::new(Arc::new(arrow::datatypes::Schema::empty())))
+        };
+        let root = empty();
+        let pool = Arc::new(UnboundedMemoryPool::default());
+        let plan = StatementPlan::new(root.clone(), Arc::new(TrackedMemory::new(pool)));
+        assert!(plan.clone().is_same_root(&root));
+        assert!(!plan.is_same_root(&empty()));
     }
 }

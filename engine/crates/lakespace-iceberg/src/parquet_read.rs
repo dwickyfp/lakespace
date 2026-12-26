@@ -279,6 +279,8 @@ pub(crate) struct PartitionIo {
 /// Opens each data file through the scan's `FileIO`.
 #[derive(Debug)]
 struct FileIoReaderFactory {
+    #[cfg(test)]
+    probe: Option<Arc<q19::Probe>>,
     file_io: PartitionIo,
 }
 
@@ -296,17 +298,25 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
             .ok_or_else(|| DataFusionError::Internal("a range without its data file".into()))?
             .0
             .clone();
-        Ok(Box::new(FileIoReader::new(
+        let reader = FileIoReader::new(
             self.file_io.clone(),
             path,
             file.object_meta.size,
             metadata_size_hint,
-        )))
+        );
+        #[cfg(test)]
+        let reader = FileIoReader {
+            probe: self.probe.clone(),
+            ..reader
+        };
+        Ok(Box::new(reader))
     }
 }
 
 /// One data file, read through one `FileRead` opened on first use.
 pub(crate) struct FileIoReader {
+    #[cfg(test)]
+    probe: Option<Arc<q19::Probe>>,
     footer_access: crate::io_cache::FooterAccess,
     file_io: PartitionIo,
     path: String,
@@ -363,6 +373,8 @@ impl FileIoReader {
             path,
             size,
             hint,
+            #[cfg(test)]
+            probe: None,
             read: None,
             metadata: None,
         }
@@ -430,6 +442,12 @@ impl AsyncFileReader for FileIoReader {
                 let n = ranges.iter().map(|r| uncompressed(m, r)).sum();
                 add(Counter::DecompressedBytes, n);
             }
+            #[cfg(test)]
+            let merged = match &self.probe {
+                Some(probe) => probe.merge(&ranges, &self.path),
+                None => merge(&ranges),
+            };
+            #[cfg(not(test))]
             let merged = merge(&ranges);
             let read = self.reader().await?;
             let fetched: Vec<Bytes> = futures::stream::iter(merged.iter().cloned())
@@ -501,6 +519,10 @@ impl AsyncFileReader for FileIoReader {
             };
             if let Some(m) = cached {
                 add(Counter::FooterCacheHits, 1);
+                #[cfg(test)]
+                if let Some(p) = &self.probe {
+                    p.note(&self.path, &m);
+                }
                 self.metadata = Some(m.clone());
                 return Ok(m);
             }
@@ -518,6 +540,10 @@ impl AsyncFileReader for FileIoReader {
             if let Some(mut guard) = leader {
                 guard.published(&metadata);
             }
+            #[cfg(test)]
+            if let Some(p) = &self.probe {
+                p.note(&self.path, &metadata);
+            }
             self.metadata = Some(metadata.clone());
             Ok(metadata)
         }
@@ -527,12 +553,16 @@ impl AsyncFileReader for FileIoReader {
 
 /// `ranges` sorted and merged where they are closer than [`COALESCE_BYTES`].
 fn merge(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
+    merge_with_gap(ranges, COALESCE_BYTES)
+}
+
+fn merge_with_gap(ranges: &[Range<u64>], gap: u64) -> Vec<Range<u64>> {
     let mut sorted = ranges.to_vec();
     sorted.sort_by_key(|r| r.start);
     let mut out: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
     for r in sorted {
         match out.last_mut() {
-            Some(last) if r.start <= last.end.saturating_add(COALESCE_BYTES) => {
+            Some(last) if r.start <= last.end.saturating_add(gap) => {
                 last.end = last.end.max(r.end);
             }
             _ => out.push(r),
@@ -733,7 +763,11 @@ pub(crate) fn read_partition(
     let mut source = ParquetSource::new(table_schema.clone())
         .with_metadata_size_hint(footer_hint)
         .with_enable_page_index(true)
-        .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory { file_io }));
+        .with_parquet_file_reader_factory(Arc::new(FileIoReaderFactory {
+            file_io,
+            #[cfg(test)]
+            probe: context.session_config().get_extension::<q19::Probe>(),
+        }));
     let row_filter = predicate.is_some_and(selective);
     let filters: Vec<Arc<dyn PhysicalExpr>> = physical.into_iter().chain(dynamic).collect();
     if let Some(predicate) = conjunction_opt(filters) {
@@ -1247,3 +1281,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod q19;

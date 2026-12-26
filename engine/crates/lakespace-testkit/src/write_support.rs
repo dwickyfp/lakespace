@@ -272,3 +272,83 @@ pub fn set(region: Option<&'static str>, qty_add: i32) -> RowUpdate {
         Ok(RecordBatch::try_new(schema, cols).unwrap())
     })
 }
+
+/// Commit a single unpartitioned fixture through the vended catalog writer.
+/// Only common Iceberg/Arrow types cross the testkit boundary.
+pub async fn vended_fixture(
+    stack: &crate::catalog_stack::CatalogStack,
+    name: &str,
+    schema: Schema,
+    rows: RecordBatch,
+) -> (TableIdent, i64) {
+    use crate::catalog_stack::WRITER;
+    use lakespace_iceberg::{StorageProfiles, catalog};
+    use lakespace_iceberg_write::{intent::TxnState, producer::Change};
+    let config = stack.catalog_config(WRITER);
+    let writer = catalog::connect(&config)
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer
+        .namespace_exists(&ns)
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"))
+    {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    }
+    let ident = TableIdent::new(ns.clone(), name.into());
+    writer
+        .create_table(
+            &ns,
+            TableCreation::builder()
+                .name(name.into())
+                .schema(schema)
+                .properties(HashMap::from([
+                    ("format-version".into(), "2".into()),
+                    ("write.parquet.compression-codec".into(), "snappy".into()),
+                ]))
+                .build(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    let c = Coordinator {
+        port: Arc::new(
+            RestCommitPort::connect(&config)
+                .await
+                .unwrap_or_else(|_| panic!("vended fixture writer failed")),
+        ),
+        store: IntentStore::postgres(&stack.engine_db_config())
+            .await
+            .unwrap_or_else(|_| panic!("vended fixture writer failed")),
+        profiles: StorageProfiles::new().with_profile("write", stack.vended_profile(WRITER, None)),
+        profile: "write".into(),
+    };
+    let mut txn = c
+        .begin(&format!("{WRITE_NS}.{name}"), "append")
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    let files = c
+        .write_local(&txn, "fixture", false, vec![rows])
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    assert_eq!(files.len(), 1);
+    let report = c
+        .commit(
+            &mut txn,
+            Change {
+                added_data: files,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    assert_eq!(report.state, TxnState::Done);
+    let table = writer
+        .load_table(&ident)
+        .await
+        .unwrap_or_else(|_| panic!("vended fixture writer failed"));
+    (ident, table.metadata().current_snapshot_id().unwrap())
+}

@@ -869,3 +869,6 @@ async fn rewrite_distributed(
     }
     Ok(files)
 }
+
+#[cfg(test)]
+mod date_layout;

@@ -24,6 +24,7 @@ use tonic::transport::Channel;
 mod changes;
 mod composite_join;
 mod ctas;
+mod date_layout;
 mod distributed;
 mod dynamic_incremental_policy;
 mod internal_databases;
