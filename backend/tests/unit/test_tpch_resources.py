@@ -27,15 +27,20 @@ class Resources(unittest.TestCase):
 
     def test_boundaries_and_simultaneous_peak(self):
         state = {1: (91, 10, 7), 2: (92, 20, 2)}
-        with r.tpch(self.out, "first"), patch.object(r, "process", side_effect=lambda pid: state[pid]):
+        with (
+            r.tpch(self.out, "first"),
+            patch.object(r, "process", side_effect=lambda pid: state[pid]),
+        ):
             with patch.object(r, "container_members", return_value=lambda: set(state)):
                 r.register("sr", container="fixture")
             with r.attempt({"attempt": 0}, "sr"):
                 state = {1: (91, 13, 1), 2: (92, 22, 9)}
             state = {1: (91, 80, 1), 2: (92, 22, 9)}
-            with self.assertRaisesRegex(RuntimeError, "refused"):
-                with r.attempt({"attempt": 1}, "sr"):
-                    raise RuntimeError("refused")
+            with (
+                self.assertRaisesRegex(RuntimeError, "refused"),
+                r.attempt({"attempt": 1}, "sr"),
+            ):
+                raise RuntimeError("refused")
         cold, warm = self.rows()
         self.assertEqual(cold["cpu_seconds"], 5 / os.sysconf("SC_CLK_TCK"))
         self.assertEqual(cold["sampled_peak_rss_bytes"], 10 * os.sysconf("SC_PAGE_SIZE"))
@@ -77,10 +82,12 @@ class Resources(unittest.TestCase):
         with r.tpch(self.out, "first"), patch.object(r, "process", return_value=(1, 3, 4)):
             r.register("gateway", child=child)
             for method in ("start", "join"):
-                with patch.object(r.threading.Thread, method, side_effect=RuntimeError):
-                    with self.assertRaisesRegex(ValueError, "query"):
-                        with r.attempt({}, "gateway"):
-                            raise ValueError("query")
+                with (
+                    patch.object(r.threading.Thread, method, side_effect=RuntimeError),
+                    self.assertRaisesRegex(ValueError, "query"),
+                    r.attempt({}, "gateway"),
+                ):
+                    raise ValueError("query")
         self.assertEqual([row["cpu_seconds"] for row in self.rows()], [None, None])
 
     def test_output_failures(self):
@@ -89,9 +96,12 @@ class Resources(unittest.TestCase):
                 target = opened if method == "open" else getattr(opened.return_value, method)
                 opened.return_value.write.side_effect = len
                 target.side_effect = OSError
-                with self.assertRaisesRegex(ValueError, "query"):
-                    with r.tpch(self.out, "first"), r.attempt({}, "missing"):
-                        raise ValueError("query")
+                with (
+                    self.assertRaisesRegex(ValueError, "query"),
+                    r.tpch(self.out, "first"),
+                    r.attempt({}, "missing"),
+                ):
+                    raise ValueError("query")
                 target.assert_called_once()
 
     def test_run_scope(self):
@@ -104,12 +114,18 @@ class Resources(unittest.TestCase):
         self.assertTrue(first["complete"])
         self.assertEqual(first["bytes"], len(saved))
         self.assertEqual(first["raw_sha256"], hashlib.sha256(b"").hexdigest())
-        with patch.dict(os.environ, LAKESPACE_TPCH_RESOURCES="0"):
-            with r.tpch(self.out, "disabled") as disabled, r.attempt({}, "gateway"):
-                self.assertIsNone(disabled)
-        with patch.object(Path, "open", side_effect=OSError):
-            with r.tpch(self.out, "failed") as failed, r.attempt({}, "gateway"):
-                self.assertIsNone(failed)
+        with (
+            patch.dict(os.environ, LAKESPACE_TPCH_RESOURCES="0"),
+            r.tpch(self.out, "disabled") as disabled,
+            r.attempt({}, "gateway"),
+        ):
+            self.assertIsNone(disabled)
+        with (
+            patch.object(Path, "open", side_effect=OSError),
+            r.tpch(self.out, "failed") as failed,
+            r.attempt({}, "gateway"),
+        ):
+            self.assertIsNone(failed)
         with r.tpch(self.out, "second") as second, r.attempt({"run": 2}, "gateway"):
             pass
         self.assertTrue(second["complete"])
@@ -123,9 +139,11 @@ class Resources(unittest.TestCase):
             with r.tpch(self.out, "short") as short, r.attempt({}, "missing"):
                 pass
         self.assertFalse(short["complete"])
-        with self.assertRaises(ValueError):
-            with r.tpch(self.out, "failed") as failed:
-                raise ValueError
+        with (
+            self.assertRaises(ValueError),
+            r.tpch(self.out, "failed") as failed,
+        ):
+            raise ValueError
         self.assertFalse(failed["complete"])
 
     def test_stat_excludes_child_time(self):
