@@ -153,7 +153,10 @@ const FILES: i64 = 4;
 
 fn batch(fact: bool, file: i64) -> RecordBatch {
     use arrow::array::ArrayRef;
-    let n = if fact { KEYS } else { KEYS / 16 };
+    // At 49,152 PART rows DF56 chose CollectLeft for the semi join.
+    // Keep four files and extend the same key sequence to 262,144 rows.
+    // All added keys exceed the largest fact key. Let DF choose the plan.
+    let n = if fact { KEYS } else { 65_536 };
     let range = file * n..(file + 1) * n;
     let ids = Int64Array::from_iter_values(
         range
@@ -447,7 +450,7 @@ async fn fixture() {
     latest[0].1 = head.snapshot_id();
     rejected(&c, &gate, &mut alice, &latest, 10_000_000).await;
     for id in ids {
-        catalog.purge_table(&id).await.unwrap();
+        catalog.drop_table(&id).await.unwrap();
     }
     catalog.drop_namespace(&namespace).await.unwrap();
     server.abort();

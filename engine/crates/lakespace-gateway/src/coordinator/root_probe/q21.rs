@@ -457,7 +457,7 @@ async fn fixture() {
     early.store(true, Ordering::SeqCst);
     assert_eq!(baseline, trial(&c, &mut alice, &query, true, &pins).await);
     for id in ids {
-        catalog.purge_table(&id).await.unwrap();
+        catalog.drop_table(&id).await.unwrap();
     }
     server.abort();
     c.stop().await.unwrap();

@@ -430,7 +430,7 @@ async fn factorial() {
         );
         assert_eq!(table.metadata().uuid().to_string(), p.binding().table_uuid);
         writer
-            .purge_table(id)
+            .drop_table(id)
             .await
             .unwrap_or_else(|_| panic!("cleanup"));
     }
