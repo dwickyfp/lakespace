@@ -30,6 +30,13 @@ Run from ``backend/`` with the catalog stack started (CI's
     uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.tpch_gateway \
         --scale 1 --warm 5 --out /tmp/tpch
 
+LAKESPACE_TPCH_RESOURCES=1 opts into Linux samples. Use only this run's
+environment.json resource_sidecar with complete=true, matching byte count
+and raw_results.jsonl SHA-256. Join by track, source, query and attempt.
+CPU includes background work. Summed RSS sampled every 100 ms can miss
+spikes and count shared pages repeatedly. Unstable groups give nulls.
+Ballista is unavailable and DuckDB is excluded. Output is best effort.
+
 Writes ``environment.json``, ``raw_results.jsonl``, ``summary.json`` and
 ``report.md`` to ``--out``, also when the run fails. Exits 1 unless every
 table loads in full and both tracks run all 22 queries with one cold and
@@ -82,6 +89,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.sql_frontend.engine.assertion import AssertionKey, sign_assertion
 from app.sql_frontend.engine.gateway import GatewayClient, GatewaySession
+from tests.benchmark.engine import resources
 
 TABLES = ("region", "nation", "supplier", "customer", "part", "partsupp", "orders", "lineitem")
 KEY = AssertionKey("tpch-bench", Ed25519PrivateKey.generate())  # per run, never stored
@@ -261,6 +269,7 @@ def gateway(config: dict[str, Any], work: Path, log: str = "gateway.log",
                                stdout=subprocess.PIPE, stderr=audit, text=True)
     name = log.removesuffix(".log")
     WATCHED[name] = process.pid
+    resources.register(name, child=process)
     if config.get("metrics_listen"):
         METRICS[name] = config["metrics_listen"]
     try:
@@ -489,6 +498,7 @@ def starrocks(image: str, work: Path, secrets: list[str]) -> Iterator[Any]:
             if time.monotonic() > deadline:
                 raise RuntimeError("StarRocks had no live node within 15 minutes")
             time.sleep(5)
+        resources.register("starrocks", container=name)
         yield connection
     finally:
         if connection is not None:
@@ -789,6 +799,9 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
     cold attempt's and last warm attempt's. ``contracts``: the queries'
     ORDER BY/LIMIT contracts, TPC-H's by default."""
     contracts = CONTRACTS if contracts is None else contracts
+    engines = {key: f"gateway-{suffix}" for key, _, _, suffix in CACHE_TRACKS}
+    engine = ("starrocks" if name in BASELINE_TRACKS else
+              "gateway" if name in TRACKS else engines.get(name, "unavailable"))
     track: dict[str, Any] = {}
     for number, sql in enumerate(queries, start=1):
         label = query_ids[number - 1] if query_ids is not None else number
@@ -804,15 +817,18 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             if evidence is not None:
                 offsets = {p: p.stat().st_size for p in evidence.glob("exec-*.jsonl")}
             io_before = io() if io else None
-            started = time.perf_counter()
+            window = (contextlib.nullcontext() if name == DUCKDB_TRACK
+                      else resources.attempt(record, engine))
             try:
-                rows = run(sql)
+                with window:
+                    started = time.perf_counter()
+                    rows = run(sql)
+                    elapsed = (time.perf_counter() - started) * 1000
             except Exception as failure:  # the engine's refusal is the result
                 entry = {"outcome": "error", "error": str(failure).splitlines()[0][:300]}
                 raw.write(json.dumps(record | {"correctness": "error",
                                                "error": entry["error"]}) + "\n")
                 break
-            elapsed = (time.perf_counter() - started) * 1000
             timings.append(elapsed)
             if io and io_before is not None:
                 reads = io_delta(io_before, io())
@@ -1104,9 +1120,11 @@ def main() -> int:
     statistics: dict[str, Any] = {}
     secrets = [values[k] for k in values if k.endswith(("_SECRET", "_PASSWORD"))]
     (out / "raw_results.jsonl").write_text("")  # present even when the gateway never starts
+    sidecar = None
     try:
-        execute(config, values, args, out, lake, files, counts, queries, answers,
-                positions, load, tracks, cache_hits, baseline, statistics, secrets)
+        with resources.tpch(out, run_id) as sidecar:
+            execute(config, values, args, out, lake, files, counts, queries, answers,
+                    positions, load, tracks, cache_hits, baseline, statistics, secrets)
     except Exception as failure:  # the report still records what ran
         run_errors.append(scrub(f"run aborted: {type(failure).__name__}: "
                                 + (str(failure).splitlines() or [""])[0][:300], secrets))
@@ -1119,6 +1137,7 @@ def main() -> int:
     fixtures = hashlib.sha256("\n".join(queries).encode()).hexdigest()
     environment = {
         "run_group": run_id,
+        "resource_sidecar": sidecar,
         "commit": os.environ.get("GITHUB_SHA") or subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
         "ci_run": os.environ.get("GITHUB_RUN_ID"),
