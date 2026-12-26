@@ -480,25 +480,32 @@ def starrocks(image: str, work: Path, secrets: list[str]) -> Iterator[Any]:
     import pymysql  # supplied with ``uv run --with pymysql``
 
     name = f"lakespace-bench-starrocks-{uuid4().hex[:8]}"
-    subprocess.run(["docker", "run", "-d", "--rm", "--network", "host", "--name", name, image],
-                   check=True, capture_output=True)
+    launched = subprocess.run(
+        ["docker", "run", "-d", "--rm", "--network", "host", "--name", name, image],
+        check=True, capture_output=True,
+    ).stdout
     connection = None
     try:
         deadline = time.monotonic() + 900
         while connection is None:
+            candidate = None
             try:
-                candidate = pymysql.connect(host="127.0.0.1", port=STARROCKS_PORT, user="root",
-                                            password="", autocommit=True, read_timeout=3600)
+                candidate = resources.connect(
+                    pymysql, host="127.0.0.1", port=STARROCKS_PORT, user="root",
+                    password="", autocommit=True, read_timeout=3600,
+                )
                 if starrocks_nodes_alive(candidate):
                     connection = candidate
                     break
                 candidate.close()
             except pymysql.err.MySQLError:
-                pass
+                if isinstance(candidate, resources.Owned):
+                    with contextlib.suppress(Exception):
+                        candidate.close()
             if time.monotonic() > deadline:
                 raise RuntimeError("StarRocks had no live node within 15 minutes")
             time.sleep(5)
-        resources.register("starrocks", container=name)
+        resources.register("starrocks", container=name, launched=launched, connection=connection)
         yield connection
     finally:
         if connection is not None:
