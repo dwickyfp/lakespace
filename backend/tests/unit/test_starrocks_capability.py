@@ -73,12 +73,20 @@ class Capability(TestCase):
 
 
 class Helper(TestCase):
-    def probe(self, matches: int, extra: bool = False, start: int = 22) -> int:
+    def probe(self, matches: int, start: int = 22, *,
+              scans: tuple[tuple[int, ...] | None, ...] = ((1, 2), (1, 2))) -> int:
         ns = os.stat("/proc/self/ns/net")
         data = json.dumps([[ns.st_dev, ns.st_ino], 44, {"1": start}]).encode()
-        tasks = [SimpleNamespace(name="1"), SimpleNamespace(name="2")]
-        if extra:
-            tasks.append(SimpleNamespace(name="3"))
+        snapshots = iter(scans)
+
+        def scan(path: str) -> nullcontext:
+            if path != "/proc":
+                return nullcontext(fds)
+            tasks = next(snapshots)
+            if tasks is None:
+                raise PermissionError
+            return nullcontext([SimpleNamespace(name=str(task)) for task in tasks])
+
         fds = [SimpleNamespace(path="mock") for _ in range(matches)]
         stat = b"1 (name) S " + b"0 " * 18 + b"22"
         with ExitStack() as s:
@@ -87,17 +95,28 @@ class Helper(TestCase):
             s.enter_context(patch("os.stat", return_value=ns))
             s.enter_context(patch("os.getpid", return_value=2))
             s.enter_context(patch("builtins.open", side_effect=lambda *_: io.BytesIO(stat)))
-            s.enter_context(patch("os.scandir", side_effect=lambda path: nullcontext(
-                tasks if path == "/proc" else fds)))
+            s.enter_context(patch("os.scandir", side_effect=scan))
             link = s.enter_context(patch("os.readlink", return_value="socket:[44]"))
             if matches < 0:
                 fds.append(SimpleNamespace(path="mock"))
                 link.side_effect = PermissionError
             return c._helper()
 
+    def test_cohort_diagnostics(self) -> None:
+        cases = {
+            "permission": (None,),
+            "limit": (tuple(range(1, 131)),),
+            "extra": ((1, 2, 3),),
+            "missing": ((2,),),
+            "both": ((2, 3),),
+            "changed": ((1, 2), (1, 2, 3)),
+        }
+        for reason, scans in cases.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(c.STATUS[self.probe(1, scans=scans)], "helper_cohort_" + reason)
+
     def test_generation_and_owner(self) -> None:
         self.assertEqual(self.probe(1), 40)
-        self.assertEqual(self.probe(1, extra=True), 42)
         self.assertEqual(self.probe(1, start=23), 43)
         self.assertEqual(self.probe(-1), 44)
         self.assertEqual(self.probe(0), 46)

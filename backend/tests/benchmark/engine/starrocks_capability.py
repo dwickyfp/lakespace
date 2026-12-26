@@ -15,13 +15,18 @@ from .socket_owner import Owned, server_inode
 STATUS = {
     40: "owner_visible",
     41: "helper_namespace",
-    42: "helper_cohort",
+    42: "helper_cohort_permission",
     43: "helper_generation",
     44: "helper_fd_permission",
     45: "helper_fd_limit",
     46: "helper_fd_missing",
     47: "helper_fd_ambiguous",
     48: "helper_read",
+    49: "helper_cohort_limit",
+    50: "helper_cohort_extra",
+    51: "helper_cohort_missing",
+    52: "helper_cohort_both",
+    53: "helper_cohort_changed",
     126: "interpreter_unavailable",
     127: "interpreter_unavailable",
 }
@@ -51,9 +56,15 @@ def _helper() -> int:
                     if task.name.isdigit() and int(task.name) != os.getpid():
                         seen.add(task.name)
                         if len(seen) > 128:
-                            return stage
+                            return 49
             if not seen or seen != expected.keys():
-                return stage
+                # A second-pass mismatch follows an exact first pass. Never retry
+                # a failed comparison or inspect descriptors of unexpected tasks.
+                if check:
+                    return 53
+                if seen - expected.keys():
+                    return 52 if expected.keys() - seen else 50
+                return 51
             for pid in seen:
                 stage = 43
                 with open(f"/proc/{pid}/stat", "rb") as stream:
