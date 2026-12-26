@@ -172,6 +172,30 @@ jobs:
             ${{ runner.temp }}/tpcds/report.md
           if-no-files-found: error
 
+      - name: Narrow and wide scan selectivity through Flight SQL
+        if: ${{ !cancelled() && matrix.trial == 1 }}
+        working-directory: backend
+        env:
+          LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
+          LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
+          LAKESPACE_BENCH_PROFILE: release
+        run: >-
+          uv run --locked --with duckdb==1.1.3
+          python -m tests.benchmark.engine.ssb_gateway --workload selectivity
+          --scale 1 --warm "$WARM" --out "$RUNNER_TEMP/selectivity"
+
+      - name: Keep the scan selectivity report
+        if: ${{ always() && matrix.trial == 1 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-selectivity
+          path: |
+            ${{ runner.temp }}/selectivity/environment.json
+            ${{ runner.temp }}/selectivity/summary.json
+            ${{ runner.temp }}/selectivity/raw_results.jsonl
+            ${{ runner.temp }}/selectivity/report.md
+          if-no-files-found: error
+
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@v4
