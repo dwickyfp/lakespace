@@ -92,6 +92,7 @@ class Run:
         self.groups: dict[str, tuple[Members, dict[int, int]]] = {}
         self.bound: Callable[[], bool] | None = None
         self.issues: dict[str, str] = {}
+        self.probe: tuple[str, Members] | None = None
         self.broken = False
         self.size = 0
 
@@ -157,10 +158,12 @@ def register(key: str, *, child: subprocess.Popen | None = None,
         elif container:
             if key == "starrocks":
                 run.bound = None
+                run.probe = None
                 stage = "launch"
                 require(isinstance(connection, Owned), "session")
                 require(bool(launched), "launch")
-                members = container_members(container, launched.decode("ascii").strip(), strict=True)
+                launch_id = launched.decode("ascii").strip()
+                members = container_members(container, launch_id, strict=True)
             else:
                 members = container_members(container)
         else:
@@ -184,6 +187,9 @@ def register(key: str, *, child: subprocess.Popen | None = None,
 
                 run.bound = binding(connection, cohort, latch)
                 if not run.bound():
+                    if (issues.get(key) == "namespace_permission"
+                            and os.getenv("LAKESPACE_STARROCKS_CAPABILITY") == "1"):
+                        run.probe = launch_id, cohort
                     return
             run.groups[key] = members, starts
         else:

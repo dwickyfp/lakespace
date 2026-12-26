@@ -516,6 +516,13 @@ def starrocks(image: str, work: Path, secrets: list[str]) -> Iterator[Any]:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
+def configure_starrocks_smoke(connection: resources.Owned) -> None:
+    """Require every fixed baseline option for the isolated CI smoke."""
+    with connection.cursor() as cursor:
+        for name, value in STARROCKS_SESSION.items():
+            cursor.execute(f"SET {name} = {value}")
+
+
 def starrocks_nodes_alive(connection: Any) -> bool:
     for statement in ("SHOW BACKENDS", "SHOW COMPUTE NODES"):
         with connection.cursor() as cursor:

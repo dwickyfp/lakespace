@@ -13,15 +13,39 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-
 # Only fixed codes reach the sidecar. Never stringify exceptions or system values.
-REASONS = frozenset("""
-    registry launch inspect cgroup_parse cgroup_read cgroup_leaf cgroup_generation
-    cohort member_generation process_read counter session identity tuple_read
-    tuple_invalid tuple_ambiguous client_inode reverse_inode namespace_permission
-    namespace_read namespace_mismatch fd_permission fd_read fd_missing fd_ambiguous
-    fd_changed limit deadline worker internal
-""".split())
+REASONS = frozenset({
+    "cgroup_generation",
+    "cgroup_leaf",
+    "cgroup_parse",
+    "cgroup_read",
+    "client_inode",
+    "cohort",
+    "counter",
+    "deadline",
+    "fd_ambiguous",
+    "fd_changed",
+    "fd_missing",
+    "fd_permission",
+    "fd_read",
+    "identity",
+    "inspect",
+    "internal",
+    "launch",
+    "limit",
+    "member_generation",
+    "namespace_mismatch",
+    "namespace_permission",
+    "namespace_read",
+    "process_read",
+    "registry",
+    "reverse_inode",
+    "session",
+    "tuple_ambiguous",
+    "tuple_invalid",
+    "tuple_read",
+    "worker",
+})
 
 
 class Failure(ValueError):

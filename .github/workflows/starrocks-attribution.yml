@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/starrocks-attribution.yml
       - backend/tests/benchmark/engine/starrocks_smoke.py
+      - backend/tests/benchmark/engine/starrocks_capability.py
+      - backend/tests/unit/test_starrocks_capability.py
       - backend/tests/benchmark/engine/resource_acceptance.py
       - backend/tests/unit/test_starrocks_smoke.py
       - backend/tests/benchmark/engine/resources.py
@@ -26,4 +28,5 @@ jobs:
         working-directory: backend
         env:
           LAKESPACE_TPCH_RESOURCES: "1"
+          LAKESPACE_STARROCKS_CAPABILITY: "1"
         run: uv run --quiet --locked --with pymysql==1.1.1 python -m tests.benchmark.engine.starrocks_smoke

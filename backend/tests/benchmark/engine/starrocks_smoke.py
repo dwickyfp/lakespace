@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import tempfile
 from pathlib import Path
 
@@ -70,6 +71,7 @@ def coverage(manifest: dict[str, object], raw: bytes, data: bytes) -> dict[str, 
 
 
 def main() -> int:
+    capability = None
     phase = "dependencies"
     try:
         from . import tpch_gateway
@@ -86,15 +88,19 @@ def main() -> int:
                     if not isinstance(connection, resources.Owned):
                         raise RuntimeError
                     phase = "session"
-                    with connection.cursor() as cursor:
-                        for name, value in tpch_gateway.STARROCKS_SESSION.items():
-                            cursor.execute(f"SET {name} = {value}")
+                    tpch_gateway.configure_starrocks_smoke(connection)
                     phase = "query"
                     with resources.attempt(LABEL, "starrocks"), connection.cursor() as cursor:
                         cursor.execute("SELECT 1")
                         rows = cursor.fetchall()
                         if rows != ((1,),) or type(rows[0][0]) is not int:
                             raise RuntimeError
+                    if os.getenv("LAKESPACE_STARROCKS_CAPABILITY") == "1":
+                        from .starrocks_capability import diagnose
+
+                        run = resources._active.get()
+                        if run and run.probe:
+                            capability = diagnose(connection, *run.probe, IMAGE)
                     phase = "cleanup"
                 phase = "sidecar"
                 raw = (json.dumps(LABEL) + "\n").encode()
@@ -102,6 +108,8 @@ def main() -> int:
             result = coverage(manifest, raw, bounded(out / SIDECAR, 4096))
     except Exception:
         result = missing(phase)
+    if capability is not None:
+        result["capability_only"] = capability
     print(json.dumps(result, allow_nan=False))
     return int(result["category"] != "verified")
 
