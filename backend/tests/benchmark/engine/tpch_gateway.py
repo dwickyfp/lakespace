@@ -1002,7 +1002,17 @@ def ratio(other: float, mine: float) -> float | None:
     return round(other / mine, 3) if mine > 0 else None
 
 
-def main() -> int:
+ICEBERG_CODECS = ("SNAPPY", "ZSTD", "UNCOMPRESSED")
+
+
+def iceberg_ctas(lake: str, files: str, table: str, codec: str | None) -> str:
+    if codec is not None and codec not in ICEBERG_CODECS:
+        raise ValueError("invalid Iceberg codec")
+    option = f" PARQUET_COMPRESSION = {codec}" if codec else ""
+    return f"CREATE TABLE {lake}.{table}{option} AS SELECT * FROM {files}.{table}"
+
+
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--warm", type=int, default=5)
@@ -1016,10 +1026,20 @@ def main() -> int:
     parser.add_argument("--duckdb-iceberg", action="store_true",
                         help="also run DuckDB's iceberg extension on the same Iceberg tables "
                              "as a CI-only baseline")
+    parser.add_argument("--iceberg-codec", choices=ICEBERG_CODECS, action="append",
+                        help="request Parquet compression on Iceberg CTAS only (once)")
     args = parser.parse_args()
+    if args.iceberg_codec and len(args.iceberg_codec) > 1:
+        parser.error("--iceberg-codec may be specified only once")
+    args.iceberg_codec = args.iceberg_codec[0] if args.iceberg_codec else None
     if args.ballista < 0:
         parser.error("--ballista takes a number of executors")
 
+    return args
+
+
+def main() -> int:
+    args = parse_args()
     import duckdb  # supplied with ``uv run --with duckdb``
 
     out: Path = args.out
@@ -1123,6 +1143,8 @@ def main() -> int:
                   if args.duckdb_iceberg else None,
         "sign_off": "pending: coordinator under owner delegation",
     }
+    if args.iceberg_codec is not None:
+        environment["requested_iceberg_codec"] = args.iceberg_codec
     summary: dict[str, Any] = {
         "status": "fail" if failures else "pass", "failures": failures,
         "required": {"tracks": required, "baselines": baselines,
@@ -1168,8 +1190,8 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             for table in TABLES:
                 begun = time.perf_counter()
                 try:
-                    list(session.query(
-                        f"CREATE TABLE {lake}.{table} AS SELECT * FROM {files}.{table}").batches)
+                    sql = iceberg_ctas(lake, files, table, args.iceberg_codec)
+                    list(session.query(sql).batches)
                     loaded = rows_of(session, f"SELECT count(*) FROM {lake}.{table}")[0][0]
                     load[table] = {"seconds": round(time.perf_counter() - begun, 2),
                                    "rows": loaded, "expected": counts[table]}

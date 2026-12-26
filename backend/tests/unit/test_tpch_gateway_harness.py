@@ -373,6 +373,29 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
     return code, json.loads((out / "summary.json").read_text())
 
 
+@pytest.mark.parametrize("codec", [None, "SNAPPY", "ZSTD", "UNCOMPRESSED"])
+def test_iceberg_creation_codec(monkeypatch, codec):
+    extra = [] if codec is None else ["--iceberg-codec", codec]
+    monkeypatch.setattr(sys, "argv", ["tpch", "--out", "unused", *extra])
+    args = tpch.parse_args()
+    assert args.iceberg_codec == codec
+    sql = tpch.iceberg_ctas("db.tpch", "src.tpch", "orders", args.iceberg_codec)
+    option = "" if codec is None else f" PARQUET_COMPRESSION = {codec}"
+    assert sql == f"CREATE TABLE db.tpch.orders{option} AS SELECT * FROM src.tpch.orders"
+
+
+@pytest.mark.parametrize("extra", [
+    ["--iceberg-codec", "GZIP"],
+    ["--iceberg-codec", "ZSTD; DROP TABLE orders"],
+    ["--iceberg-codec", "SNAPPY", "--iceberg-codec", "ZSTD"],
+])
+def test_invalid_codec_stops_before_setup(monkeypatch, extra):
+    monkeypatch.setattr(sys, "argv", ["tpch", "--out", "unused", *extra])
+    with pytest.raises(SystemExit) as error:
+        tpch.main()
+    assert error.value.code == 2
+
+
 def test_main_passes_a_complete_run(tmp_path, monkeypatch) -> None:
     code, summary = run_main(tmp_path, monkeypatch, {})
     assert code == 0 and summary["status"] == "pass"
