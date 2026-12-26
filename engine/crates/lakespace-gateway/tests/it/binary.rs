@@ -22,6 +22,7 @@ use tonic::Code;
 use tonic::transport::Channel;
 
 mod changes;
+mod composite_join;
 mod ctas;
 mod distributed;
 mod dynamic_incremental_policy;
