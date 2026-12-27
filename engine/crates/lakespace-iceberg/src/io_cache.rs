@@ -589,6 +589,28 @@ pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64
     Some((Arc::from(covers.key(path)?), held.size?, held.generation))
 }
 
+#[cfg(all(test, feature = "test-cache-observation"))]
+pub(crate) fn test_generation(path: &str) -> Option<u64> {
+    Some(index().lock().ok()?.get(path)?.generation)
+}
+
+#[cfg(feature = "test-cache-observation")]
+pub(crate) fn observed_current(generation: u64, size: u64, key: &str) -> bool {
+    let held = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((_, path)) = key.split_once('\n') else {
+        return false;
+    };
+    if path.contains('\n') || !held.get(path).is_some_and(|h| h.generation == generation) {
+        return false;
+    }
+    let mut matches = held.values().filter(|h| h.generation == generation);
+    generation != 0
+        && matches
+            .next()
+            .is_some_and(|h| h.size == Some(size) && h.writers == 0)
+        && matches.next().is_none()
+}
+
 pub(crate) fn decoded_get(key: &DecodedKey) -> Option<ArrayRef> {
     decoded()?.get(key)
 }
@@ -1235,6 +1257,8 @@ where
     Fut: std::future::Future<Output = iceberg::Result<Bytes>>,
 {
     let cache = data()?;
+    #[cfg(feature = "test-cache-observation")]
+    crate::cache_observation::block(key, access.generation, access.scope, size, access.writing);
     if range.start >= range.end || range.end > size {
         return None;
     }
@@ -1310,6 +1334,8 @@ where
                 "a data file is shorter than its manifest records",
             )));
         }
+        #[cfg(feature = "test-cache-observation")]
+        crate::cache_observation::aligned(access.generation, size, from, to);
         stats.misses += (j - i + 1) as u64;
         stats.fetched += to - from;
         for (k, slot) in blocks[i..=j].iter_mut().enumerate() {

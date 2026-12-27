@@ -10,6 +10,9 @@ publish.workspace = true
 # whole stack again.
 autotests = false
 
+[features]
+test-q9-observation = ["lakespace-iceberg/test-cache-observation"]
+
 [dependencies]
 chrono = { workspace = true }
 # The Ready action checks a session time zone name as sessions do.

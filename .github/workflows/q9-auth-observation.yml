@@ -1,0 +1,110 @@
+name: Q9 authenticated observation
+on:
+  push:
+    branches: [bench/q9-auth-observation]
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.repository == 'dwickyfp/lakespace' && github.ref == 'refs/heads/bench/q9-auth-observation' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: engine
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check runner capacity and install pinned toolchain
+        run: |
+          test "$(df -B1 --output=avail . | tail -1)" -ge 20000000000
+          awk '/MemAvailable:/ {exit !($2 >= 5242880)}' /proc/meminfo
+          rustup toolchain install
+      - name: Check default build and run serial observation controls
+        run: |
+          cargo check --locked --lib -p lakespace-gateway
+          controls() {
+            expected="$1"
+            shift
+            cargo test --locked --lib "$@" --test-threads=1 | tee "$RUNNER_TEMP/controls"
+            grep -q "^test result: ok. $expected passed; 0 failed;" "$RUNNER_TEMP/controls"
+          }
+          controls 1 -p lakespace-sql -- --exact plan::progress::tests::same_root_requires_the_original_allocation
+          controls 6 -p lakespace-iceberg --features test-cache-observation -- cache_observation::tests::
+          controls 4 -p lakespace-gateway --features test-q9-observation -- coordinator::root_probe::
+      - name: Start disposable vended catalog
+        working-directory: engine/catalog-stack
+        run: |
+          test "$(df -B1 --output=avail . | tail -1)" -ge 9600000000
+          ./init-env.sh
+          docker compose up -d --wait
+          ./bootstrap.sh
+      - name: Require one authenticated test and twelve numeric records
+        timeout-minutes: 8
+        env:
+          LAKESPACE_ENGINE_CATALOG_STACK_DIR: ${{ github.workspace }}/engine/catalog-stack
+        run: |
+          umask 077
+          export Q9_LOG="$RUNNER_TEMP/q9.log"
+          test "$(df -B1 --output=avail . | tail -1)" -ge 7000000000
+          cargo test --locked --lib -p lakespace-gateway --features test-q9-observation -- \
+            --ignored --exact coordinator::root_probe::q9::mixed --test-threads=1 --show-output \
+            >"$Q9_LOG" 2>&1 || {
+              code=$?
+              grep -oE 'panicked at [a-zA-Z0-9_./-]+\.rs:[0-9]+:[0-9]+' "$Q9_LOG" || true
+              exit "$code"
+            }
+          python3 -I - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          def require(ok):
+              if not ok:
+                  raise SystemExit("Invalid Q9 observation receipt")
+
+          keys = set((
+              "q tables scans joins counters observed attempt groups "
+              "partitions ranges planned rows bytes kept completed read_bytes blocks reads "
+              "footer_bytes footers widened_bytes unique_bytes unique_blocks unique_runs "
+              "table projected missing decoded_buffer_bytes completed_reads transferred"
+          ).split())
+
+          def numeric(x):
+              if isinstance(x, dict):
+                  return x.keys() <= keys and all(numeric(v) for v in x.values())
+              if isinstance(x, list):
+                  return all(numeric(v) for v in x)
+              return type(x) is int and 0 <= x < 2**64
+
+          lines = Path(os.environ["Q9_LOG"]).read_text().splitlines()
+          require(sum(s.startswith("test result: ok. 1 passed; 0 failed;") for s in lines) == 1)
+          records = [json.loads(s[9:]) for s in lines if s.startswith("Q9_MIXED ")]
+          require(len(records) == 12)
+          for i, record in enumerate(records, 1):
+              require(set(record) == {"attempt", "evidence"} and type(record["attempt"]) is int)
+              require(record["attempt"] == i)
+              evidence = record["evidence"]
+              require(evidence["q"] == (9, 9, 12, 9, 3, 9)[(i-1) % 6])
+              require(len(evidence["counters"]) == 16)
+              observed = evidence["observed"]
+              if i <= 6:
+                  require(observed is None)
+                  evidence = dict(evidence, observed=0)
+              else:
+                  require(observed["attempt"] == i and observed["groups"])
+              require(numeric(evidence))
+          for record in records:
+              print("Q9_MIXED", json.dumps(record, separators=(",", ":")))
+          PY
+      - name: Tear down disposable catalog
+        if: always()
+        working-directory: engine/catalog-stack
+        run: if [ -f .env ]; then docker compose down -v; fi

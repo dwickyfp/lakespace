@@ -7,6 +7,8 @@
 //!
 //! Not wired into the LakeSpace product path yet (see `engine/AGENTS.md`).
 
+#[cfg(feature = "test-cache-observation")]
+pub mod cache_observation;
 pub mod catalog;
 pub mod codec;
 pub mod declared;

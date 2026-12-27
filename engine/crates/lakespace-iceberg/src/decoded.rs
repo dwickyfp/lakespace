@@ -410,6 +410,8 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
 
 fn widen_numeric(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if let Some(width) = to.primitive_width() {
+        #[cfg(feature = "test-cache-observation")]
+        crate::cache_observation::widened((width * array.len()) as u64);
         add(Counter::DecodedWidenBytes, (width * array.len()) as u64);
     }
     if let DataType::Decimal128(p, s) = to
@@ -602,6 +604,13 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));
 
+    #[cfg(feature = "test-cache-observation")]
+    crate::cache_observation::range(
+        file_key.as_ref(),
+        || io_cache::scope(shared.file_io.io.config()),
+        in_range,
+        kept.len(),
+    );
     let mut scope = None;
     let mut out = Vec::new();
     let mut decode_meta: Option<ArrowReaderMetadata> = None;
@@ -659,6 +668,8 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                     .any(|(col, a)| col == c && a.is_none())
             });
         }
+        #[cfg(feature = "test-cache-observation")]
+        crate::cache_observation::group(&columns, &missing, file_key.as_ref().map(|k| k.2));
         let hits = arrays.iter().filter(|a| a.is_some()).count();
         add(Counter::DecodedCacheHits, hits as u64);
         add(
@@ -714,6 +725,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             let compact_started = std::time::Instant::now();
             for (i, &column) in missing.iter().enumerate() {
                 let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
+                #[cfg(feature = "test-cache-observation")]
+                crate::cache_observation::decoded(|| {
+                    parts.iter().map(|a| a.get_buffer_memory_size()).sum()
+                });
                 let array = compact(match parts.as_slice() {
                     [one] => datafusion::arrow::array::make_array(one.to_data()),
                     _ => concat(&parts)?,

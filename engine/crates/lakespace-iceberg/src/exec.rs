@@ -382,6 +382,10 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                     None
                 } else {
                     let works: Vec<&ScanWork> = direct.iter().collect();
+                    #[cfg(feature = "test-cache-observation")]
+                    let observation = context
+                        .session_config()
+                        .get_extension::<crate::cache_observation::Observe>();
                     let (stream, plan) = crate::parquet_read::read_partition(
                         &descriptor,
                         &works,
@@ -397,6 +401,18 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         FOOTER_PREFETCH_BYTES,
                         context,
                     )?;
+                    #[cfg(feature = "test-cache-observation")]
+                    let stream = match observation {
+                        Some(obs) => crate::cache_observation::checked(
+                            obs,
+                            &descriptor,
+                            partition,
+                            &direct,
+                            fills,
+                            stream,
+                        ),
+                        None => stream,
+                    };
                     let _ = plain_plan.set(plan);
                     Some(stream)
                 };

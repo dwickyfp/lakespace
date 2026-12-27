@@ -592,11 +592,23 @@ impl FileRead for CountedRead {
                 &self.path,
                 *size,
                 range.clone(),
+                #[cfg(not(feature = "test-cache-observation"))]
                 |r| self.inner.read(r),
+                #[cfg(feature = "test-cache-observation")]
+                |r| async move {
+                    let bytes = self.inner.read(r).await?;
+                    crate::cache_observation::completed(bytes.len());
+                    Ok(bytes)
+                },
             )
             .await
         {
             let (bytes, blocks) = read?;
+            #[cfg(feature = "test-cache-observation")]
+            crate::cache_observation::counted(
+                blocks.misses,
+                self.footer_access.scope() == self.scope,
+            );
             add(Counter::DataCacheHits, blocks.hits);
             add(Counter::DataCacheMisses, blocks.misses);
             add(Counter::DataDiskHits, blocks.disk_hits);
@@ -606,11 +618,17 @@ impl FileRead for CountedRead {
             }
             return Ok(bytes);
         }
+        #[cfg(feature = "test-cache-observation")]
+        if !footer {
+            crate::cache_observation::unaligned();
+        }
         let bytes = self.inner.read(range).await?;
         let n = bytes.len() as u64;
         add(Counter::ParquetReads, 1);
         self.fetched(n);
         if footer {
+            #[cfg(feature = "test-cache-observation")]
+            crate::cache_observation::footer(n, self.footer_access.scope() == self.scope);
             add(Counter::FooterReads, 1);
             add(Counter::FooterBytes, n);
             self.footer_access.footer_put(key, bytes.clone());

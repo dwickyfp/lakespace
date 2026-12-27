@@ -10,6 +10,9 @@ publish.workspace = true
 # whole stack again.
 autotests = false
 
+[features]
+test-cache-observation = []
+
 [dependencies]
 datafusion = { workspace = true }
 datafusion-proto = { workspace = true }
