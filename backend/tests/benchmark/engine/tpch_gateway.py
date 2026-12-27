@@ -1326,6 +1326,8 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                     loaded_all = False
                 print(f"load {table}: {load[table]}", flush=True)
             if loaded_all:
+                if experiment:
+                    experiment["pre_refresh"] = layout_identities(values, experiment["schemas"])
                 statistics.update(refresh_statistics(session, lake))
                 print(f"statistics: {statistics}", flush=True)
             if loaded_all and experiment:
@@ -1725,6 +1727,15 @@ def check_layout(exp: dict[str, Any], number: int, rows: list[tuple], answers: l
     return layout.cross_engine(exp["oracle"][number - 1], typed, verdict)
 
 
+def layout_identities(values: dict[str, str], schemas: dict[str, str]) -> dict:
+    result = {}
+    for side, schema in schemas.items():
+        identities: dict[str, Any] = {}
+        polaris_tables(values, schema.split(".")[1], identities=identities)
+        result.update({f"{side}.{name}": pin for name, pin in identities.items()})
+    return result
+
+
 def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySession,
                exp: dict[str, Any], stats: dict[str, Any], out: Path, queries: list[str],
                answers: list[list[tuple]], positions: list[list[int]], warm: int) -> None:
@@ -1733,14 +1744,31 @@ def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySe
     if any(s.get("pending") != [] for s in exp["statistics"].values()):
         raise ValueError("layout statistics incomplete")
 
+    def observe() -> dict:
+        current = layout_identities(values, schemas)
+        exp["last_refresh_observation"] = current
+        return current
+
+    settled = layout.wait_for_statistics(exp["pre_refresh"], observe, STATISTICS_TIMEOUT_S)
+    del exp["last_refresh_observation"]
     exp["footers"] = {}
 
-    def pins(inspect: bool = False) -> dict[str, Any]:
+    def pins(phase: str, inspect: bool = False) -> dict[str, Any]:
         result = {}
         for side, schema in schemas.items():
             md: dict[str, Any] = {}
-            tables = polaris_tables(values, schema.split(".")[1], lineitem=md)
+            identities: dict[str, Any] = {}
+            tables = polaris_tables(values, schema.split(".")[1], lineitem=md,
+                                    identities=identities)
+            # Record identity drift even if the new snapshot would fail geometry().
+            for name, pin in identities.items():
+                table = f"{side}.{name}"
+                if pin != settled[table]:
+                    exp.setdefault("identity_drift", {})[table] = {
+                        "phase": phase, "before": settled[table], "after": pin,
+                    }
             result[side] = {
+                "identity": identities,
                 "metadata_sha256": {k: hashlib.sha256(v["metadata"].encode()).hexdigest()
                                     for k, v in tables.items()},
                 "lineitem": layout.geometry(md, side, exp["windows"]),
@@ -1751,11 +1779,12 @@ def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySe
                     result[side]["lineitem"]["file_bytes"])
         return result
 
-    exp["pins"] = pins(inspect=True)
+    exp["pins"] = pins("before footer checks", inspect=True)
     if len({f["schema_sha256"] for files in exp["footers"].values() for f in files}) != 1:
         raise ValueError("physical schema drift")
-    if pins() != exp["pins"]:
-        raise ValueError("layout metadata changed during footer checks")
+    if exp.get("identity_drift"):
+        raise ValueError("layout metadata changed before footer checks")
+    layout.check_pins(exp, "footer checks", pins("footer checks"))
     exp["warm_p50_ms"] = {}
     exp["before_readers"] = layout.guard(out)
     with contextlib.ExitStack() as stack:
@@ -1821,8 +1850,7 @@ def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySe
                         times[side].append(elapsed)
             exp["warm_p50_ms"][f"Q{number}"] = {
                 side: nearest_rank(samples, 0.5) for side, samples in times.items()}
-    if pins() != exp["pins"]:
-        raise ValueError("layout metadata changed during measurement")
+    layout.check_pins(exp, "measurement", pins("measurement"))
 
 
 def starrocks_queries(queries: list[str]) -> list[str]:
@@ -1931,6 +1959,7 @@ def http_json(url: str, token: str | None = None, form: dict[str, str] | None = 
 
 
 def polaris_tables(values: dict[str, str], schema: str, *,
+                   identities: dict[str, Any] | None = None,
                    lineitem: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """Each table's current metadata file and the storage settings Polaris
     vends for it, read once through the REST catalog as the planner
@@ -1949,6 +1978,8 @@ def polaris_tables(values: dict[str, str], schema: str, *,
     for table in TABLES:
         loaded = http_json(f"{base}/namespaces/{schema}/tables/{table}", token,
                            headers={"X-Iceberg-Access-Delegation": "vended-credentials"})
+        if identities is not None:
+            identities[table] = layout.identity(loaded["metadata-location"], loaded["metadata"])
         if lineitem is not None and table == "lineitem":
             lineitem.update(loaded["metadata"])
         storage = dict(loaded.get("config") or {})

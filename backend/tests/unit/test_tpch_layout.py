@@ -185,3 +185,55 @@ def test_limit_needs_independent_boundary_membership():
         typed = layout.typed_result(actual, [])
         check = bench.check_layout(exp, 3, actual, expected, [0], typed)
         assert (check["contract"]["verdict"] == "match") == (replacement == legal)
+
+
+class PinTest(unittest.TestCase):
+    def pin(self, stats=None, snapshot=71):
+        md = {
+            "table-uuid": "private-uuid", "current-snapshot-id": snapshot,
+            "last-sequence-number": 10, "current-schema-id": 1,
+            "schemas": [{"schema-id": 1, "fields": []}],
+            "snapshots": [{"snapshot-id": snapshot, "manifest-list": "private-manifest"}],
+            "statistics": [{"snapshot-id": 70, "statistics-path": "private-old"}],
+        }
+        if stats:
+            md["statistics"].append({"snapshot-id": snapshot, "statistics-path": stats})
+        return layout.identity("private-location", md)
+
+    def test_both_pin_gates_retain_redacted_evidence(self):
+        pin = self.pin("private-stats")
+        for phase in ("footer checks", "measurement"):
+            for key in pin:
+                before = {"date": {"identity": {"orders": pin}}}
+                exp = {"pins": before}
+                layout.check_pins(exp, phase, before)
+                after = {"date": {"identity": {"orders": pin | {key: "0" * 64}}}}
+                with self.assertRaises(ValueError):
+                    layout.check_pins(exp, phase, after)
+                self.assertEqual(exp["pin_failure"]["changed"], {"date": ["orders"]})
+                self.assertEqual(exp["pin_failure"]["after"], after)
+                self.assertNotIn("private", json.dumps(exp))
+
+    def test_publication_requires_fresh_current_stats_and_stability(self):
+        before = {"order": self.pin(), "date": self.pin("old")}
+        partial = before | {"order": self.pin("fresh")}
+        ready = partial | {"date": self.pin("new")}
+        read = Mock(side_effect=[before, partial, ready, ready])
+        with patch.object(layout.time, "sleep"):
+            self.assertEqual(layout.wait_for_statistics(before, read, 30), ready)
+        self.assertEqual(read.call_count, 4)
+        for changed in (before, ready | {"order": self.pin("fresh", 72)},
+                        ready | {"date": self.pin("again")}):
+            with patch.object(layout.time, "sleep"), self.assertRaises(ValueError):
+                layout.wait_for_statistics(before, Mock(side_effect=[ready, changed]), 30)
+
+    def test_no_publication_and_denied_read_fail_closed(self):
+        before = {"date": self.pin()}
+        with (
+            patch.object(layout.time, "monotonic", side_effect=[0, 0, 0, 5]),
+            patch.object(layout.time, "sleep"),
+            self.assertRaises(TimeoutError),
+        ):
+            layout.wait_for_statistics(before, lambda: before, 5)
+        with self.assertRaises(PermissionError):
+            layout.wait_for_statistics(before, Mock(side_effect=PermissionError), 5)

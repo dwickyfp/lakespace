@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +92,72 @@ def delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
     if min(result.values()) < 0:
         raise ValueError("scan counter reset")
     return result
+
+
+def identity(location: str, md: dict[str, Any]) -> dict[str, str | None]:
+    """Allowlist catalog identity only. Never retain storage config or raw locations."""
+    def hashed(value: Any) -> str:
+        if value is None or value == "":
+            raise ValueError("missing layout identity")
+        payload = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    if not location:
+        raise ValueError("missing metadata location")
+    tip = md["current-snapshot-id"]
+    snapshot, = [s for s in md["snapshots"] if s["snapshot-id"] == tip]
+    schema, = [s for s in md["schemas"] if s["schema-id"] == md["current-schema-id"]]
+    stats = [s["statistics-path"] for s in md.get("statistics", []) if s["snapshot-id"] == tip]
+    if len(stats) > 1:
+        raise ValueError("ambiguous current statistics")
+    return {
+        "metadata_uri": hashlib.sha256(location.encode()).hexdigest(),
+        "uuid": hashed(md["table-uuid"]), "schema": hashed(schema),
+        "snapshot": hashed(tip), "sequence": hashed(md["last-sequence-number"]),
+        "manifest_list": hashed(snapshot["manifest-list"]),
+        "statistics": hashed(stats[0]) if stats else None,
+    }
+
+
+def check_pins(exp: dict[str, Any], phase: str, current: dict[str, Any]) -> None:
+    before = exp["pins"]
+    if current != before:
+        exp["pin_failure"] = {
+            "phase": phase,
+            "after": current,
+            "changed": {
+                side: [name for name, pin in arm["identity"].items()
+                       if current[side]["identity"][name] != pin
+                       or (name == "lineitem" and current[side]["lineitem"] != arm["lineitem"])]
+                for side, arm in before.items()
+            },
+        }
+        raise ValueError(f"layout metadata changed during {phase}")
+
+
+def wait_for_statistics(before: dict, read: Callable[[], dict], timeout: float) -> dict:
+    """SetStatistics publishes a fresh Puffin path, even for an already analyzed snapshot."""
+    deadline = time.monotonic() + timeout
+    if not before:
+        raise ValueError("no layout tables")
+    published = {}
+    while time.monotonic() < deadline:
+        current = read()
+        stable = len(published) == len(before)
+        if current.keys() != before.keys():
+            raise ValueError("layout table set changed")
+        for table, pin in before.items():
+            now = current[table]
+            if any(now[k] != pin[k] for k in pin if k not in ("metadata_uri", "statistics")):
+                raise ValueError(f"layout identity changed during refresh: {table}")
+            if table in published and published[table] != now:
+                raise ValueError(f"layout metadata changed after publication: {table}")
+            if now["statistics"] and now["statistics"] != pin["statistics"]:
+                published[table] = now
+        if stable and time.monotonic() < deadline:
+            return current
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
+    raise TimeoutError("layout statistics publication timed out")
 
 
 def geometry(md: dict[str, Any], side: str, windows: list[tuple[int, int, int]]) -> dict[str, Any]:
