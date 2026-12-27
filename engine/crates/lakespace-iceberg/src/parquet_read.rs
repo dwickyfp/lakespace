@@ -380,6 +380,12 @@ impl FileIoReader {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_decoded_test(mut self, probe: Option<&DecodedProbe>) -> Self {
+        self.probe = probe.map(|p| p.0.clone());
+        self
+    }
+
     /// A reader of a file whose footer is already decoded.
     pub(crate) fn with_metadata(mut self, metadata: Arc<ParquetMetaData>) -> Self {
         self.metadata = Some(metadata);
@@ -736,6 +742,8 @@ pub(crate) fn read_partition(
         let ranges = works
             .iter()
             .map(|w| crate::decoded::Range {
+                #[cfg(test)]
+                probe: context.session_config().get_extension::<DecodedProbe>(),
                 path: w.data_file_path.clone(),
                 size: w.file_size_in_bytes,
                 start: w.start,
@@ -1284,3 +1292,8 @@ mod tests {
 
 #[cfg(test)]
 mod q19;
+
+// A distinct extension cannot select a gap in the stock reader.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct DecodedProbe(Arc<q19::Probe>);

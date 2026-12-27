@@ -328,7 +328,7 @@ fn counters() -> [u64; 5] {
 
 async fn factorial() {
     use crate::io_cache::{self, CacheBudget};
-    // The only ignored lib test in this process. Refuse to replace any existing settings.
+    // The decoded probe configures only exact child processes. Never replace settings here.
     let mut budget = CacheBudget::for_memory(Some(0), None);
     budget.footers = 0;
     budget.decoded_footers = 0;
@@ -503,3 +503,5 @@ async fn dropping_a_split_fetch_drops_every_outstanding_read() {
     drop(read);
     assert_eq!(active.load(Relaxed), 0);
 }
+
+mod decoded_gap;

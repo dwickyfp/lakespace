@@ -83,6 +83,8 @@ mod fills;
 /// One delete-free range.
 #[derive(Debug, Clone)]
 pub(crate) struct Range {
+    #[cfg(test)]
+    pub probe: Option<Arc<crate::parquet_read::DecodedProbe>>,
     pub path: String,
     pub size: u64,
     pub start: u64,
@@ -697,6 +699,9 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
                 Some(shared.footer_hint),
             )
             .with_metadata(metadata.clone());
+            // Only the missing-column read. The footer reader never sees the extension.
+            #[cfg(test)]
+            let reader = reader.for_decoded_test(range.probe.as_deref());
             let decoded: Vec<RecordBatch> =
                 ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
                     .with_row_groups(vec![rg])
@@ -831,6 +836,7 @@ mod tests {
                 range_batches(
                     &shared,
                     &Range {
+                        probe: None,
                         path: path.into(),
                         size,
                         start: 0,

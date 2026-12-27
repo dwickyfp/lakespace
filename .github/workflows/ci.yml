@@ -551,16 +551,6 @@ jobs:
         # "Engine policy store (PostgreSQL 17)" job.
         run: "cargo test --workspace --locked -- --ignored --test-threads=1 --skip policy_store:: --skip postgres_service_loss:: --skip warehouse_service_loss:: --skip offhost_copy::"
 
-      - name: Representative SF5 Iceberg layout and provider reads (PR 869 only)
-        if: >-
-          github.event_name == 'pull_request' && github.event.pull_request.number == 869 &&
-          github.repository == 'dwickyfp/lakespace' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.head_ref == 'eca/performance-validation'
-        timeout-minutes: 8
-        working-directory: backend
-        run: uv run --locked --with duckdb==1.1.3 python ../engine/scripts/date-layout-sf5.py
-
       - name: Keep the mutation cost matrix
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

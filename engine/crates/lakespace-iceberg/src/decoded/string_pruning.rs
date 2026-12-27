@@ -170,6 +170,7 @@ async fn only_static_string_bounds_skip_before_decoding() {
     let io = FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build();
     io.new_output(path).unwrap().write(data).await.unwrap();
     let range = Range {
+        probe: None,
         path: path.into(),
         size,
         start: 0,
