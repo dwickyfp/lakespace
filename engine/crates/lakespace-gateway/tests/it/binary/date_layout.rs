@@ -1,3 +1,5 @@
+mod reader;
+
 use super::*;
 use iceberg::{Catalog, NamespaceIdent};
 use lakespace_iceberg::catalog;
@@ -18,6 +20,8 @@ async fn fetch(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> RecordBatc
 struct Layout {
     codecs: std::collections::BTreeSet<String>,
     groups: Vec<i64>,
+    geometry: Vec<Vec<i64>>,
+    physical_schema: Option<Schema>,
     pages: usize,
     outside_1994: usize,
     excluded_rows: usize,
@@ -58,8 +62,16 @@ async fn inspect(catalog: &impl Catalog, name: &str, expected: usize, arm: &str)
         let options = ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Required);
         let builder =
             ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options).unwrap();
+        let physical = Schema::new(builder.schema().fields().clone());
+        if let Some(previous) = &layout.physical_schema {
+            assert_eq!(previous, &physical);
+        }
+        layout.physical_schema = Some(physical);
         let col = builder.schema().index_of("l_shipdate").unwrap();
         let meta = builder.metadata();
+        layout
+            .geometry
+            .push(meta.row_groups().iter().map(|g| g.num_rows()).collect());
         let mut bounds = Vec::new();
         for (i, group) in meta.row_groups().iter().enumerate() {
             layout.groups.push(group.num_rows());
@@ -123,7 +135,7 @@ async fn inspect(catalog: &impl Catalog, name: &str, expected: usize, arm: &str)
     assert_eq!(total, expected);
     writeln!(std::io::stderr().lock(), "date_layout {}", json!({
         "arm": arm, "rows": total, "files": paths.len(), "file_bytes": file_bytes,
-        "groups": layout.groups.len(), "shipdate_pages": layout.pages,
+        "file_group_rows": layout.geometry, "groups": layout.groups.len(), "shipdate_pages": layout.pages,
         "pages_outside_1994": layout.outside_1994, "eligible_excluded_rows": layout.excluded_rows,
         "inversions": layout.inversions, "codecs": layout.codecs,
     })).unwrap();
@@ -165,7 +177,7 @@ async fn verify(
             let indices = UInt32Array::from_iter_values(ids.values().iter().map(|&id| {
                 let id = usize::try_from(id).unwrap();
                 assert!(!std::mem::replace(&mut seen[id], true));
-                (id % 1024) as u32
+                (id % seed.num_rows()) as u32
             }));
             for j in 1..batch.num_columns() {
                 let expected =
@@ -185,16 +197,19 @@ async fn date_layout_authenticated_ab() {
         Ok(v) if v == "1" => 256,
         _ => panic!("set LAKESPACE_DATE_LAYOUT_LARGE=1 or leave it unset"),
     };
-    run_layout(factor).await;
+    run_layout(factor, None).await;
+    if let Some(input) = std::env::var_os("LAKESPACE_DATE_LAYOUT_SF5") {
+        run_layout(256, Some(Path::new(&input))).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs engine/catalog-stack"]
 async fn date_layout_authenticated_large_262144() {
-    run_layout(256).await;
+    run_layout(256, None).await;
 }
 
-async fn run_layout(factor: usize) {
+async fn run_layout(factor: usize, input: Option<&Path>) {
     use futures::FutureExt;
     use std::panic::AssertUnwindSafe;
 
@@ -217,7 +232,7 @@ async fn run_layout(factor: usize) {
     let base = format!("{schema}.base_{suffix}");
     let sorted = format!("{schema}.sorted_{suffix}");
     let dir = dir();
-    let settings = json!({
+    let mut settings = json!({
         "listen":"127.0.0.1:0",
         "metrics_listen":"127.0.0.1:0",
         "coordinator":{"db":stack.engine_db_config(),"name":format!("tx_{suffix}"),"heartbeat_secs":1},
@@ -227,6 +242,16 @@ async fn run_layout(factor: usize) {
         "roles":[{"name":"builder","grants":[{"table":small},{"table":src},{"table":base},{"table":sorted}],
             "privileges":[{"privilege":"create","on":schema},{"privilege":"ownership","on":small},{"privilege":"ownership","on":src},
                           {"privilege":"ownership","on":base},{"privilege":"ownership","on":sorted}]}]
+    });
+    let sample = input.map(|p| {
+        let file = dir.join("sample.parquet");
+        let sample = reader::load(p, &file);
+        settings["tables"] = json!([{"name":"tpch_src.tpch.lineitem","parquet":file}]);
+        settings["roles"][0]["grants"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"table":"tpch_src.tpch.lineitem"}));
+        sample
     });
     let path = dir.join("gateway.json");
     std::fs::write(&path, settings.to_string()).unwrap();
@@ -278,52 +303,73 @@ async fn run_layout(factor: usize) {
         .await
         .unwrap();
 
-        // Spread dates across both year boundaries with repeated keys and overlapping predicates.
-        let date = |n: usize| {
-            let (year, month, day) = match n {
-                0..=49 => (1994, 1, n),
-                50..=59 => (1995, 1, n - 50),
-                _ => (1995, 4, n - 60),
-            };
-            chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap() + chrono::Days::new(day as u64)
-        };
-        for start in (0..1024usize).step_by(128) {
-            let values = (start..start + 128)
-                .map(|i| {
-                    let s = i * 37 % 101;
-                    let mode = ["MAIL", "SHIP", "AIR", "AIR REG", "TRUCK", "FOB", "RAIL"][i % 7];
-                    let instruction = if i % 4 == 0 {
-                        "DELIVER IN PERSON"
-                    } else {
-                        "NONE"
-                    };
-                    format!(
-                        "({i}, DATE '{}', DATE '{}', DATE '{}', '{mode}', '{instruction}', {}.{:02}, 0.{:02}, {})",
-                        date(s),
-                        date(s + 1 + i % 5),
-                        date(s + 3 + i % 7),
-                        100 + i / 100,
-                        i % 100,
-                        i % 11,
-                        1 + i % 50
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            query(&mut writer, &format!("INSERT INTO {small} VALUES {values}"))
+        let (seed, n) = if let Some(sample) = &sample {
+            // Sort both inputs with the same writer. The baseline key restores
+            // file order, independent of partition scheduling on the source.
+            query(&mut writer, &format!("ALTER TABLE {base} CLUSTER BY (id)"))
                 .await
                 .unwrap();
-        }
-        let seed = fetch(&mut writer, &format!("SELECT * FROM {small} ORDER BY id")).await;
-        assert_eq!(seed.num_rows(), 1024);
-        let expanded = format!(
-            "INSERT INTO {src} SELECT a.id + b.id * 1024, a.l_shipdate, a.l_commitdate,
-             a.l_receiptdate, a.l_shipmode, a.l_shipinstruct, a.l_extendedprice,
-             a.l_discount, a.l_quantity FROM {small} a CROSS JOIN
-             (SELECT id FROM {small} WHERE id < {factor}) b"
-        );
-        query(&mut writer, &expanded).await.unwrap();
-        let n = 1024 * factor;
+            let load = format!("INSERT INTO {src} SELECT * FROM tpch_src.tpch.lineitem");
+            query(&mut writer, &load).await.unwrap();
+            let seed = fetch(&mut writer, &format!("SELECT * FROM {src} ORDER BY id")).await;
+            assert_eq!(seed.num_rows(), sample.rows.num_rows());
+            assert_eq!(seed.num_columns(), sample.rows.num_columns());
+            for (actual, expected) in seed.columns().iter().zip(sample.rows.columns()) {
+                if expected.data_type() != &DataType::Utf8 {
+                    assert_eq!(actual.data_type(), expected.data_type());
+                }
+                let actual = arrow::compute::cast(actual, expected.data_type()).unwrap();
+                assert!(actual.as_ref() == expected.as_ref(), "Flight input differed from the pinned sample");
+            }
+            (seed, sample.rows.num_rows())
+        } else {
+            // Spread dates across both year boundaries with repeated keys and overlapping predicates.
+            let date = |n: usize| {
+                let (year, month, day) = match n {
+                    0..=49 => (1994, 1, n),
+                    50..=59 => (1995, 1, n - 50),
+                    _ => (1995, 4, n - 60),
+                };
+                chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap() + chrono::Days::new(day as u64)
+            };
+            for start in (0..1024usize).step_by(128) {
+                let values = (start..start + 128)
+                    .map(|i| {
+                        let s = i * 37 % 101;
+                        let mode = ["MAIL", "SHIP", "AIR", "AIR REG", "TRUCK", "FOB", "RAIL"][i % 7];
+                        let instruction = if i % 4 == 0 {
+                            "DELIVER IN PERSON"
+                        } else {
+                            "NONE"
+                        };
+                        format!(
+                            "({i}, DATE '{}', DATE '{}', DATE '{}', '{mode}', '{instruction}', {}.{:02}, 0.{:02}, {})",
+                            date(s),
+                            date(s + 1 + i % 5),
+                            date(s + 3 + i % 7),
+                            100 + i / 100,
+                            i % 100,
+                            i % 11,
+                            1 + i % 50
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                query(&mut writer, &format!("INSERT INTO {small} VALUES {values}"))
+                    .await
+                    .unwrap();
+            }
+            let seed = fetch(&mut writer, &format!("SELECT * FROM {small} ORDER BY id")).await;
+            assert_eq!(seed.num_rows(), 1024);
+            let expanded = format!(
+                "INSERT INTO {src} SELECT a.id + b.id * 1024, a.l_shipdate, a.l_commitdate,
+                 a.l_receiptdate, a.l_shipmode, a.l_shipinstruct, a.l_extendedprice,
+                 a.l_discount, a.l_quantity FROM {small} a CROSS JOIN
+                 (SELECT id FROM {small} WHERE id < {factor}) b"
+            );
+            query(&mut writer, &expanded).await.unwrap();
+            (seed, 1024 * factor)
+        };
         verify(&mut writer, &src, &seed, n).await;
         let source = ident(&src);
         let pin = || async {
@@ -343,6 +389,11 @@ async fn run_layout(factor: usize) {
         let before = inspect(reader.as_ref(), &base, n, "base").await;
         let after = inspect(reader.as_ref(), &sorted, n, "sorted").await;
         assert_eq!(before.codecs, after.codecs);
+        if sample.is_some() {
+            assert_eq!(before.geometry, vec![vec![131072, n as i64 - 131072]]);
+            assert_eq!(before.geometry, after.geometry);
+            assert_eq!(before.physical_schema,after.physical_schema);
+        }
         assert_eq!(after.inversions, 0);
         if factor > 1 {
             assert!(before.inversions > 0);
@@ -394,9 +445,27 @@ async fn run_layout(factor: usize) {
                 if factor == 1 { "107637.76" } else { "27555266.56" },
             ),
         ];
-        for (label, expr, filter, ty, expected) in checks {
+        for (i, (label, expr, filter, ty, expected)) in checks.into_iter().enumerate() {
             for (layout, t) in [("base", &base), ("sorted", &sorted)] {
                 let sql = format!("SELECT {expr} AS result_value FROM {t} WHERE {filter}");
+                if let Some(sample) = &sample {
+                    let current = catalog.load_table(&ident(t)).await.unwrap();
+                    let snapshot = (
+                        current.metadata().uuid(),
+                        current.metadata().current_snapshot_id().unwrap(),
+                    );
+                    reader::Trial {
+                        label, arm: layout, table: t, sql: &sql,
+                        expected: &sample.expected[i], ty: &ty, n,
+                    }.measure(&settings, &dir).await;
+                    let end = catalog.load_table(&ident(t)).await.unwrap();
+                    assert_eq!(snapshot, (
+                        end.metadata().uuid(),
+                        end.metadata().current_snapshot_id().unwrap(),
+                    ));
+                    assert_eq!(pin().await, frozen);
+                    continue;
+                }
                 let start = scan();
                 let result = fetch(&mut writer, &sql).await;
                 let end = scan();
