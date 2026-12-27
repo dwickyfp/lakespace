@@ -23,6 +23,12 @@ base, it also runs a same-run A/B (``run_ab``, written to ``ab.json``): both
 gateways up side by side with the cache-on track's settings, each query's
 warm passes alternating between them.
 
+The SF5 experiment uses ``--date-layout`` or a manual Benchmarks dispatch on
+``bench/sf5-date-layout`` with scale 5, warm 4 and no base SHA. Both arms
+use ZSTD and the standard cache budget. LINEITEM is sorted independently
+per order-key window. All existing tracks read the order-key control or
+the original Parquet. See layout.json and layout_{load,results}.jsonl.
+
 Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
 
@@ -90,6 +96,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from app.sql_frontend.engine.assertion import AssertionKey, sign_assertion
 from app.sql_frontend.engine.gateway import GatewayClient, GatewaySession
 from tests.benchmark.engine import resources
+from tests.benchmark.engine import tpch_layout as layout
 
 TABLES = ("region", "nation", "supplier", "customer", "part", "partsupp", "orders", "lineitem")
 KEY = AssertionKey("tpch-bench", Ed25519PrivateKey.generate())  # per run, never stored
@@ -790,7 +797,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
               raw: Any, evidence: Path | None = None,
               io: Callable[[], dict[str, int]] | None = None,
               contracts: dict[int, Contract] | None = None,
-              query_ids: list[int] | None = None) -> dict[str, Any]:
+              query_ids: list[int] | None = None,
+              after_query: Callable[[int], None] | None = None) -> dict[str, Any]:
     """Every query through ``run``, one cold attempt then ``warm`` warm ones.
     An error or a mismatch stops that query's attempts; every attempt is a
     raw record. With ``evidence``, each query records how many scan partitions
@@ -829,6 +837,8 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
                 raw.write(json.dumps(record | {"correctness": "error",
                                                "error": entry["error"]}) + "\n")
                 break
+            if after_query:
+                after_query(number)
             timings.append(elapsed)
             if io and io_before is not None:
                 reads = io_delta(io_before, io())
@@ -1044,6 +1054,10 @@ def parse_args() -> argparse.Namespace:
                              "as a CI-only baseline")
     parser.add_argument("--iceberg-codec", choices=ICEBERG_CODECS, action="append",
                         help="request Parquet compression on Iceberg CTAS only (once)")
+    parser.add_argument("--date-layout", action="store_true",
+                        default=layout.dispatched(dict(os.environ)),
+                        help="SF5 per-INSERT ordering A/B (also manual Benchmarks on "
+                             "bench/sf5-date-layout with --warm 4)")
     args = parser.parse_args()
     if args.iceberg_codec and len(args.iceberg_codec) > 1:
         parser.error("--iceberg-codec may be specified only once")
@@ -1051,6 +1065,18 @@ def parse_args() -> argparse.Namespace:
     if args.ballista < 0:
         parser.error("--ballista takes a number of executors")
 
+    if args.date_layout:
+        if os.environ.get("GITHUB_ACTIONS") and not layout.dispatched(dict(os.environ)):
+            parser.error("date layout requires manual dispatch on its experiment branch")
+        if (args.scale != 5 or args.warm != 4 or args.ballista or not args.duckdb_iceberg
+                or args.iceberg_codec not in (None, "ZSTD")
+                or os.environ.get("LAKESPACE_GATEWAY_BASE_BIN")
+                or os.environ.get("LAKESPACE_BENCH_PROFILE") != "release"
+                or not re.fullmatch(r"starrocks/allin1-ubuntu@sha256:[0-9a-f]{64}",
+                                    args.starrocks_image or "")):
+            parser.error("date layout needs release SF5, warm=4, pinned StarRocks, no base or "
+                         "Ballista, ZSTD and --duckdb-iceberg")
+        args.iceberg_codec = "ZSTD"
     return args
 
 
@@ -1061,22 +1087,68 @@ def main() -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     values = stack_values(Path(os.environ["LAKESPACE_INSPECT_TEST_CATALOG"]))
+    experiment: dict[str, Any] = {}
+    if args.date_layout:
+        if any(out.glob("layout*.json*")):
+            raise ValueError("date layout requires fresh output")
+        (out / "layout.json").write_text(json.dumps({"status": "incomplete"}))
+        if duckdb.__version__ != "1.1.3":
+            raise ValueError("date layout requires DuckDB 1.1.3")
+        experiment = {"admission": layout.guard(out, 12_000_000_000), "oracle": [],
+                      "scope": "per INSERT, order key vs ship date, no compaction",
+                      "data_cache_bytes": DATA_CACHE_BYTES, "failures": [], "_boundary": [],
+                      "cross_engine_tolerance": {"absolute": ABS_TOL, "relative": REL_TOL},
+                      "resources": {"gateway_pool_bytes_each": 2 << 30,
+                                    "gateway_spill_limit_bytes_each": 16 << 30,
+                                    "decoded_bytes_each": 384 << 20, "block_bytes_each": 128 << 20,
+                                    "metadata_and_footers_bytes_each": 512 << 20,
+                                    "source": "built-in gateway defaults at validation head",
+                                    "active_statements": 1, "layout_readers": 2,
+                                    "idle_writer": 1, "native": "separate, no Docker limit set",
+                                    "guard": "admission samples only, not a hard quota"}}
     data = out / "parquet"
     started = time.perf_counter()
     oracle, counts, queries = generate(duckdb, args.scale, data)
     generate_s = time.perf_counter() - started
     run_errors = contract_drift(queries)
+    if experiment:
+        if run_errors or counts["lineitem"] != layout.ROWS:
+            raise ValueError("SF5 fixture drift")
+        size = sum(p.stat().st_size for p in data.glob("*.parquet"))
+        experiment["before_load"] = layout.guard(out, max(4 * size, 6_000_000_000))
+        experiment["windows"] = layout.plan(oracle)
+        counts_text = json.dumps([n for _, _, n in experiment["windows"]], separators=(",", ":"))
+        observed = hashlib.sha256(counts_text.encode()).hexdigest()
+        reference = "441adb99047c1e94eed10821533272769167e2e2038c24056dcaeec2056067be"
+        experiment["window_counts"] = {"duckdb_1_1_3_sha256": observed,
+                                       "external_1_4_4_sha256": reference,
+                                       "compact_json_match": observed == reference}
+        if observed != reference:
+            experiment["failures"].append("window counts differ from external compact JSON digest")
+            (out / "layout.json").write_text(json.dumps(experiment | {"status": "fail"}))
+            raise ValueError(f"SF5 window count vector changed: {observed}")
+        experiment["source"] = source_digests(data)
+        experiment["source_groups"] = layout.source_groups(oracle, data / "lineitem.parquet")
     answers: list[list[tuple]] = []
     positions: list[list[int]] = []
     for number, sql in enumerate(queries, start=1):
         cursor = oracle.execute(sql)
-        answers.append([tuple(canonical(v) for v in row) for row in cursor.fetchall()])
+        original = cursor.fetchall()
+        if experiment:
+            schema = [[str(d[0]), str(d[1])] for d in cursor.description]
+            experiment["oracle"].append(layout.typed_result(original, schema))
+        answers.append([tuple(canonical(v) for v in row) for row in original])
         contract = CONTRACTS.get(number, Contract(()))
         try:
             positions.append(key_positions(contract, [d[0] for d in cursor.description]))
         except ValueError as problem:
             run_errors.append(f"Q{number}: {problem}")
             positions.append([])
+        if experiment:
+            if run_errors:
+                raise ValueError("unresolved DuckDB contract")
+            experiment["_boundary"].append(verify_limit(
+                oracle, sql, contract, answers[-1], positions[-1]))
 
     run_id = uuid4().hex[:10]
     database, source = f"tpch_{run_id}", "tpch_src"
@@ -1109,6 +1181,16 @@ def main() -> int:
         }],
     }
 
+    if experiment:
+        oracle.close()
+        other = f"{database}.tpch_date_{run_id}"
+        experiment["schemas"] = {"order": lake, "date": other}
+        role = config["roles"][0]
+        role["grants"].extend({"table": f"{other}.{t}"} for t in TABLES)
+        role["privileges"].extend([{"privilege": "create", "on": other},
+                                   {"privilege": "ownership", "on": other}])
+        role["privileges"].extend({"privilege": "ownership", "on": f"{other}.{t}"}
+                                  for t in TABLES)
     required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
                 + ([BALLISTA_TRACK] if args.ballista else []))
     baselines = ((list(BASELINE_TRACKS) if args.starrocks_image else [])
@@ -1124,7 +1206,7 @@ def main() -> int:
     try:
         with resources.tpch(out, run_id) as sidecar:
             execute(config, values, args, out, lake, files, counts, queries, answers,
-                    positions, load, tracks, cache_hits, baseline, statistics, secrets)
+                    positions, load, tracks, cache_hits, baseline, statistics, secrets, experiment)
     except Exception as failure:  # the report still records what ran
         run_errors.append(scrub(f"run aborted: {type(failure).__name__}: "
                                 + (str(failure).splitlines() or [""])[0][:300], secrets))
@@ -1132,8 +1214,17 @@ def main() -> int:
     if ab and "error" in ab:
         run_errors.append(f"A/B: {ab['error']}")
 
+    if experiment:
+        if not experiment.get("complete"):
+            run_errors.append("SF5 layout comparison incomplete")
+        run_errors.extend(experiment["failures"])
     failures = gate(load, counts, tracks, required, baselines, len(queries), 1 + args.warm,
                     cache_hits, run_errors)
+    if experiment:
+        experiment.pop("_boundary")
+        experiment["failures"] = failures
+        experiment["complete"] = bool(experiment.get("complete")) and not failures
+        experiment["status"] = "fail" if failures else "pass"
     fixtures = hashlib.sha256("\n".join(queries).encode()).hexdigest()
     environment = {
         "run_group": run_id,
@@ -1162,6 +1253,9 @@ def main() -> int:
                   if args.duckdb_iceberg else None,
         "sign_off": "pending: coordinator under owner delegation",
     }
+    if experiment:
+        environment["lineitem_layout"] = experiment["scope"]
+        environment["client"] = "Flight SQL, separate layout sessions, serial statements"
     if args.iceberg_codec is not None:
         environment["requested_iceberg_codec"] = args.iceberg_codec
     summary: dict[str, Any] = {
@@ -1186,6 +1280,8 @@ def main() -> int:
     if step_summary:
         with open(step_summary, "a") as handle:
             handle.write(report(environment, summary))
+    if experiment:
+        (out / "layout.json").write_text(json.dumps(experiment, indent=2))
     return 1 if failures else 0
 
 
@@ -1193,7 +1289,7 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             lake: str, files: str, counts: dict[str, int], queries: list[str],
             answers: list[list[tuple]], positions: list[list[int]], load: dict[str, Any],
             tracks: dict[str, Any], cache_hits: dict[str, int], baseline: dict[str, Any],
-            statistics: dict[str, Any], secrets: list[str]) -> None:
+            statistics: dict[str, Any], secrets: list[str], experiment: dict[str, Any]) -> None:
     """Loads the tables, refreshes their statistics and runs every track, one
     engine at a time, filling ``load``, ``statistics``, ``tracks``,
     ``cache_hits`` and ``baseline`` as it goes so a failure part way still
@@ -1209,19 +1305,32 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             for table in TABLES:
                 begun = time.perf_counter()
                 try:
-                    sql = iceberg_ctas(lake, files, table, args.iceberg_codec)
-                    list(session.query(sql).batches)
+                    if experiment and table == "lineitem":
+                        if not loaded_all:
+                            raise ValueError("incomplete dimensions")
+                        load_layout(session, experiment, files, out)
+                    else:
+                        sql = iceberg_ctas(lake, files, table, args.iceberg_codec)
+                        list(session.query(sql).batches)
                     loaded = rows_of(session, f"SELECT count(*) FROM {lake}.{table}")[0][0]
                     load[table] = {"seconds": round(time.perf_counter() - begun, 2),
                                    "rows": loaded, "expected": counts[table]}
+                    if experiment and table == "lineitem":
+                        load[table]["seconds"] = experiment["insert_s"]["order"]
+                        load[table]["timing"] = "order arm INSERTs only, see layout.json"
                     loaded_all &= loaded == counts[table]
                 except Exception as failure:
+                    if experiment:
+                        raise
                     load[table] = {"error": str(failure).splitlines()[0][:300]}
                     loaded_all = False
                 print(f"load {table}: {load[table]}", flush=True)
             if loaded_all:
                 statistics.update(refresh_statistics(session, lake))
                 print(f"statistics: {statistics}", flush=True)
+            if loaded_all and experiment:
+                run_layout(config, values, session, experiment, statistics, out,
+                           engine_queries, answers, positions, args.warm)
             hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
                 tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
@@ -1250,9 +1359,30 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                 run_duckdb(values, lake, queries, answers, positions, args.warm, raw, counts,
                            tracks, baseline, secrets)
             if loaded_all and args.starrocks_image:
+                if experiment:
+                    layout.guard(out, 4_000_000_000)
                 run_starrocks(args, values, out, lake, starrocks_queries(queries), answers,
-                              positions, raw, counts, tracks, baseline, secrets)
+                              positions, raw, counts, tracks, baseline, secrets, experiment)
+                if experiment:
+                    native = tracks["starrocks_native"]
+                    experiment["failures"].extend(gate(
+                        baseline["load"]["native"], counts, tracks, ["starrocks_native"], [],
+                        len(queries), 1 + args.warm, {}, []))
+                    if baseline["environment"]["session"] != STARROCKS_SESSION:
+                        experiment["failures"].append("StarRocks cache policy unconfirmed")
+                    if source_digests(out / "parquet") != experiment["source"]:
+                        raise ValueError("source changed during experiment")
+                    experiment["native_warm_p50_ms"] = {
+                        q: row.get("warm_p50_ms") for q, row in native.items()}
+                    layout.complete(out, experiment)
+                    experiment["complete"] = not experiment["failures"]
         finally:
+            if experiment.get("cloned"):
+                other = experiment["schemas"]["date"]
+                try:
+                    list(session.query(f"DROP SCHEMA {other} CASCADE").batches)
+                except Exception:
+                    experiment["failures"].append("could not drop date schema")
             for table in TABLES:
                 if "rows" in load.get(table, {}):
                     try:
@@ -1446,6 +1576,255 @@ def run_ab(config: dict[str, Any], out: Path, database: str, lake: str, queries:
     return result
 
 
+def source_digests(data: Path) -> dict[str, str]:
+    result = {}
+    for table in TABLES:
+        with (data / f"{table}.parquet").open("rb") as stream:
+            result[table] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return result
+
+
+def load_layout(session: GatewaySession, exp: dict[str, Any], files: str, out: Path) -> None:
+    # LINEITEM comes last. Share the seven immutable inputs without duplicating their files.
+    schemas = exp["schemas"]
+    started = time.perf_counter()
+    rows_of(session, f"CREATE SCHEMA {schemas['date']} CLONE {schemas['order']}")
+    exp["cloned"] = True
+    exp["clone_s"] = time.perf_counter() - started
+    exp["insert_s"] = dict.fromkeys(schemas, 0.0)
+    load_start = time.perf_counter()
+    exp["ddl_s"] = {}
+    for side, schema in schemas.items():
+        started = time.perf_counter()
+        rows_of(session, iceberg_ctas(schema, files, "lineitem", "ZSTD") + " WHERE FALSE")
+        rows_of(session, f"ALTER TABLE {schema}.lineitem CLUSTER BY ({layout.KEYS[side]})")
+        exp["ddl_s"][side] = time.perf_counter() - started
+    with (out / "layout_load.jsonl").open("w", buffering=1) as raw:
+        for i, (low, high, expected) in enumerate(exp["windows"]):
+            for side in layout.sides(i, 0):
+                admission = layout.guard(out)
+                sql = layout.insert(schemas[side], files, low, high)
+                started = time.perf_counter()
+                inserted = session.update(sql)
+                elapsed = time.perf_counter() - started
+                if inserted != expected:
+                    raise ValueError(f"{side} INSERT {i}: expected {expected} rows")
+                exp["insert_s"][side] += elapsed
+                raw.write(json.dumps({"side": side, "window": i, "rows": expected,
+                                      "seconds": elapsed, **admission}) + "\n")
+            if i in (4, 24, 74, 149):
+                wall = time.perf_counter() - load_start
+                estimate = wall * len(exp["windows"]) / (i + 1)
+                exp.setdefault("load_progress", []).append({
+                    "statements": 2 * (i + 1), "elapsed_s": wall,
+                    "projected_s": estimate, "inserts_per_second": 2 * (i + 1) / wall})
+                print(f"SF5 {2 * (i + 1)}/300 INSERTs, estimated total {estimate:.1f}s",
+                      flush=True)
+    for schema in schemas.values():
+        if rows_of(session, f"SELECT COUNT(*) FROM {schema}.lineitem") != [(layout.ROWS,)]:
+            raise ValueError(f"incomplete load in {schema}")
+
+
+def physical_files(table: dict[str, Any], values: dict[str, str], side: str,
+                   windows: list[tuple[int, int, int]], sizes: list[int]) -> list[dict[str, Any]]:
+    """Use the same DuckDB extensions as the existing baseline, with one scoped secret.
+    This table only has append snapshots. Directory listing is never a fallback.
+    """
+    import duckdb
+    import pyarrow.fs as fs
+    import pyarrow.parquet as pq
+
+    storage = table["storage"]
+    url = values["LAKESPACE_CATALOG_S3_ENDPOINT"].rstrip("/")
+    endpoint = urllib.parse.urlsplit(url)
+    root = table["metadata"].rsplit("/metadata/", 1)[0] + "/"
+    if (storage.get("s3.endpoint", url).rstrip("/") != url
+            or endpoint.hostname not in ("127.0.0.1", "localhost")
+            or not root.startswith(f"s3://{values['LAKE_BUCKET']}/warehouse/")
+            or "/metadata/" not in table["metadata"]):
+        raise ValueError("unexpected catalog scope")
+    keys = ("s3.access-key-id", "s3.secret-access-key", "s3.session-token")
+    if not all(storage.get(k) for k in keys):
+        raise ValueError("incomplete vended LINEITEM credentials")
+    access, secret, token = (storage[k] for k in keys)
+    region = storage.get("client.region", "us-east-1")
+    options = {"KEY_ID": access, "SECRET": secret, "SESSION_TOKEN": token,
+               "REGION": region, "ENDPOINT": endpoint.netloc, "URL_STYLE": "path",
+               "SCOPE": root}
+    body = ", ".join(f"{k} {duckdb_text(v)}" for k, v in options.items())
+    with duckdb.connect() as con:
+        for ext in ("httpfs", "iceberg"):
+            con.execute(f"INSTALL {ext}")
+            con.execute(f"LOAD {ext}")
+        try:
+            tls = "true" if endpoint.scheme == "https" else "false"
+            con.execute(f"CREATE SECRET layout_reader (TYPE S3, USE_SSL {tls}, {body})")
+            paths = con.execute("SELECT file_path, record_count FROM iceberg_metadata("
+                                f"{duckdb_text(table['metadata'])})").fetchall()
+        except Exception:
+            raise RuntimeError("pinned iceberg_metadata file list unavailable") from None
+    if len(paths) != len(windows) or len({path for path, _ in paths}) != len(paths):
+        raise ValueError("incomplete or duplicate manifest files")
+    files = []
+    try:
+        store = fs.S3FileSystem(access_key=access, secret_key=secret, session_token=token,
+                                region=region, endpoint_override=endpoint.netloc,
+                                scheme=endpoint.scheme)
+        for path, rows in paths:
+            if (not path.startswith(root) or "/../" in path or not path.endswith(".parquet")
+                    or any(c in path for c in "?#%")):
+                raise ValueError("file outside pinned table")
+            with store.open_input_file(path.removeprefix("s3://")) as stream:
+                meta = pq.read_metadata(stream)
+                size = stream.size()
+            if meta.num_rows != rows:
+                raise ValueError("manifest row count mismatch")
+            schema = str(meta.schema.to_arrow_schema().remove_metadata())
+            files.append(layout.footer_record(meta, size, side) | {
+                "path_sha256": hashlib.sha256(path.encode()).hexdigest(),
+                "schema_sha256": hashlib.sha256(schema.encode()).hexdigest()})
+    except Exception as failure:
+        raise RuntimeError(f"{side} footer verification failed at file {len(files)} "
+                           f"({type(failure).__name__})") from None
+    return layout.match_files(files, windows, sizes)
+
+
+def verify_limit(oracle: Any, query: str, contract: Contract, expected: list[tuple],
+                 keys: list[int]) -> list[tuple]:
+    """Supplement the unchanged 22 queries with a bounded DuckDB boundary check."""
+    if not contract.limit or len(expected) < contract.limit:
+        return []
+    n = contract.limit + 256
+    expanded, replacements = re.subn(r"(?i)\blimit\s+\d+\s*;?\s*$", f"LIMIT {n}", query)
+    if replacements != 1:
+        raise ValueError("expected a simple final LIMIT")
+    rows = [tuple(canonical(v) for v in row) for row in oracle.execute(expanded).fetchall()]
+    boundary = tuple(expected[-1][i] for i in keys)
+    if len(rows) == n and tuple(rows[-1][i] for i in keys) == boundary:
+        raise ValueError("LIMIT boundary tie exceeds verification budget")
+    return [row for row in rows if tuple(row[i] for i in keys) == boundary]
+
+
+def check_layout(exp: dict[str, Any], number: int, rows: list[tuple], answers: list[tuple],
+                 keys: list[int], typed: dict[str, Any]) -> dict[str, Any]:
+    verdict = compare(rows, answers, CONTRACTS[number], keys)
+    if verdict.get("order") == "limit_boundary_tie":
+        # The normal contract allows substitutions at the cut. Require each
+        # substituted row to actually occur in DuckDB's expanded tied group.
+        candidates = list(exp["_boundary"][number - 1])
+        boundary = tuple(answers[-1][i] for i in keys)
+        for index in reversed(range(len(answers))):
+            if tuple(answers[index][i] for i in keys) != boundary:
+                break
+            match = next((i for i, row in enumerate(candidates)
+                          if row_equality(rows[index], row) is not None), None)
+            if match is None:
+                verdict = {"verdict": "mismatch", "detail": "unauthorized LIMIT substitution"}
+                break
+            candidates.pop(match)
+    return layout.cross_engine(exp["oracle"][number - 1], typed, verdict)
+
+
+def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySession,
+               exp: dict[str, Any], stats: dict[str, Any], out: Path, queries: list[str],
+               answers: list[list[tuple]], positions: list[list[int]], warm: int) -> None:
+    schemas = exp["schemas"]
+    exp["statistics"] = {"order": stats, "date": refresh_statistics(writer, schemas["date"])}
+    if any(s.get("pending") != [] for s in exp["statistics"].values()):
+        raise ValueError("layout statistics incomplete")
+
+    exp["footers"] = {}
+
+    def pins(inspect: bool = False) -> dict[str, Any]:
+        result = {}
+        for side, schema in schemas.items():
+            md: dict[str, Any] = {}
+            tables = polaris_tables(values, schema.split(".")[1], lineitem=md)
+            result[side] = {
+                "metadata_sha256": {k: hashlib.sha256(v["metadata"].encode()).hexdigest()
+                                    for k, v in tables.items()},
+                "lineitem": layout.geometry(md, side, exp["windows"]),
+            }
+            if inspect:
+                exp["footers"][side] = physical_files(
+                    tables["lineitem"], values, side, exp["windows"],
+                    result[side]["lineitem"]["file_bytes"])
+        return result
+
+    exp["pins"] = pins(inspect=True)
+    if len({f["schema_sha256"] for files in exp["footers"].values() for f in files}) != 1:
+        raise ValueError("physical schema drift")
+    if pins() != exp["pins"]:
+        raise ValueError("layout metadata changed during footer checks")
+    exp["warm_p50_ms"] = {}
+    exp["before_readers"] = layout.guard(out)
+    with contextlib.ExitStack() as stack:
+        raw = stack.enter_context((out / "layout_results.jsonl").open("w", buffering=1))
+        readers = {}
+        for side, schema in schemas.items():
+            coordinator = config["coordinator"]
+            metrics = f"127.0.0.1:{free_port()}"
+            settings = config | {
+                "coordinator": coordinator | {"name": f"{coordinator['name']}-{side}"},
+                "metrics_listen": metrics, "data_cache_bytes": DATA_CACHE_BYTES,
+            }
+            address = stack.enter_context(gateway(settings, out, f"gateway-layout-{side}.log"))
+            client = GatewayClient("grpc://" + address, timeout_seconds=1800)
+            stack.callback(client.close)
+            session = open_session(client, schema.split(".")[0])
+            stack.callback(session.close)
+            on_schema(session, schema)
+            readers[side] = session, metrics, result_cache_hits(metrics)
+
+        # Adjacent pairs, alternating first arm over both queries and repeats.
+        # Each isolated cache sees exactly Q1 x 5, Q2 x 5, ... as on the native track.
+        for number, sql in enumerate(queries, 1):
+            times: dict[str, list[float]] = {side: [] for side in readers}
+            first = None
+            for attempt in range(warm + 1):
+                for side in layout.sides(number, attempt):
+                    session, metrics, _ = readers[side]
+                    record = {"track": f"layout_{side}", "source": schemas[side],
+                              "query": f"Q{number}", "attempt": attempt,
+                              "cache": "WARM" if attempt else "COLD_BEST_EFFORT"}
+                    admission = layout.guard(out)
+                    before = scan_io(metrics)
+                    original: list[tuple] = []
+                    probe = MemoryProbe()
+                    probe.start()
+                    try:
+                        started = time.perf_counter()
+                        result = session.query(sql)
+                        for batch in result.batches:
+                            columns = [col.to_pylist() for col in batch.columns]
+                            original.extend(zip(*columns, strict=True))
+                        rows = [tuple(canonical(v) for v in row) for row in original]
+                        elapsed = (time.perf_counter() - started) * 1000
+                    finally:
+                        memory = probe.stop()
+                    io = layout.delta(before, scan_io(metrics))
+                    schema = [[f.name, str(f.type), f.nullable] for f in result.schema]
+                    typed = layout.typed_result(original, schema)
+                    check = check_layout(exp, number, rows, answers[number - 1],
+                                         positions[number - 1], typed)
+                    raw.write(json.dumps(record | admission | {
+                        "ms": elapsed, "io": io, "typed": typed, "oracle": check,
+                        "same_engine_exact": first is None or first == typed,
+                        "memory_all_gateways": memory,
+                    }) + "\n")
+                    layout.accept(first, typed, check, f"{side} Q{number} attempt {attempt}")
+                    if result_cache_hits(metrics) != readers[side][2]:
+                        raise ValueError(f"{side} used a result cache")
+                    if first is None:
+                        first = typed
+                    if attempt:
+                        times[side].append(elapsed)
+            exp["warm_p50_ms"][f"Q{number}"] = {
+                side: nearest_rank(samples, 0.5) for side, samples in times.items()}
+    if pins() != exp["pins"]:
+        raise ValueError("layout metadata changed during measurement")
+
+
 def starrocks_queries(queries: list[str]) -> list[str]:
     return [starrocks_sql(sql) for sql in queries]
 
@@ -1453,19 +1832,38 @@ def starrocks_queries(queries: list[str]) -> list[str]:
 def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, lake: str,
                   queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                   raw: Any, counts: dict[str, int], tracks: dict[str, Any],
-                  baseline: dict[str, Any], secrets: list[str]) -> None:
+                  baseline: dict[str, Any], secrets: list[str],
+                  experiment: dict[str, Any]) -> None:
     """StarRocks over the same Iceberg tables (external REST catalog on the
     same Polaris, the planner principal's vended credentials; nothing writes
     the tables after the load, so it reads the snapshot LakeSpace read), then
     over its own copy of them (CREATE TABLE AS SELECT, then ANALYZE)."""
     iceberg = iceberg_config(values)
+    native_rows: list[tuple] = []
+
+    native_schema: list[list[Any]] = []
+
+    def exact_native(number: int) -> None:
+        records = experiment.setdefault("native", {}).setdefault(f"Q{number}", [])
+        typed = layout.typed_result(native_rows, list(native_schema))
+        rows = [tuple(canonical(v) for v in row) for row in native_rows]
+        check = check_layout(experiment, number, rows, answers[number - 1],
+                             positions[number - 1], typed)
+        first = records[0]["typed"] if records else None
+        records.append({"typed": typed, "oracle": check})
+        layout.accept(first, typed, check, f"native Q{number} attempt {len(records) - 1}")
+
     with starrocks(args.starrocks_image, out, secrets) as connection:
         def run(sql: str) -> list[tuple]:
             with connection.cursor() as cursor:
                 cursor.execute(sql)
                 if cursor.description is None:
                     return []
-                return [tuple(canonical(v) for v in row) for row in cursor.fetchall()]
+                rows = cursor.fetchall()
+                if experiment:
+                    native_rows[:] = rows
+                    native_schema[:] = [[str(v) for v in d] for d in cursor.description]
+                return [tuple(canonical(v) for v in row) for row in rows]
 
         environment: dict[str, Any] = {"version": run("SELECT current_version()")[0][0],
                                        "session": {}}
@@ -1519,7 +1917,8 @@ def run_starrocks(args: argparse.Namespace, values: dict[str, str], out: Path, l
                 load["native"][table] = {"error": str(failure)[:300]}
             print(f"starrocks native {table}: {load['native'][table]}", flush=True)
         tracks["starrocks_native"] = run_track(run, "starrocks_native", "bench_native", queries,
-                                               answers, positions, args.warm, raw)
+                                               answers, positions, args.warm, raw,
+                                               after_query=exact_native if experiment else None)
 
 
 def http_json(url: str, token: str | None = None, form: dict[str, str] | None = None,
@@ -1531,7 +1930,8 @@ def http_json(url: str, token: str | None = None, form: dict[str, str] | None = 
         return json.loads(response.read())
 
 
-def polaris_tables(values: dict[str, str], schema: str) -> dict[str, dict[str, Any]]:
+def polaris_tables(values: dict[str, str], schema: str, *,
+                   lineitem: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """Each table's current metadata file and the storage settings Polaris
     vends for it, read once through the REST catalog as the planner
     principal (the identity StarRocks uses)."""
@@ -1549,6 +1949,8 @@ def polaris_tables(values: dict[str, str], schema: str) -> dict[str, dict[str, A
     for table in TABLES:
         loaded = http_json(f"{base}/namespaces/{schema}/tables/{table}", token,
                            headers={"X-Iceberg-Access-Delegation": "vended-credentials"})
+        if lineitem is not None and table == "lineitem":
+            lineitem.update(loaded["metadata"])
         storage = dict(loaded.get("config") or {})
         for entry in loaded.get("storage-credentials") or []:
             storage |= entry.get("config") or {}
@@ -1685,7 +2087,15 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
     lines += engine_lines(summary)
     for comparison in summary.get("comparisons", []):
         lines += comparison_lines(comparison)
-    lines += ["## Load (CREATE TABLE AS SELECT into Iceberg)", "",
+    title = "## Load (CREATE TABLE AS SELECT into Iceberg)"
+    if environment.get("lineitem_layout"):
+        lines += ["The standard Iceberg results use the order-key control. The paired run "
+                  "sorts LINEITEM within each INSERT by order key or ship date. Each arm has "
+                  "its own 512 MiB cache. See `layout.json` for exact checks, load times and "
+                  "warm p50s, plus `layout_results.jsonl` for statement deltas. The first "
+                  "attempt is best effort. StarRocks native runs separately.", ""]
+        title = "## Iceberg load (LINEITEM shows order-key INSERTs only)"
+    lines += [title, "",
               "| Table | Rows | Seconds |", "|---|---:|---:|"]
     for table, entry in summary["load"].items():
         lines.append(f"| {table} | {entry.get('rows', '—')} | "
