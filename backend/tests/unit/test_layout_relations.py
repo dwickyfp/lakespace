@@ -45,6 +45,17 @@ class MappingTest(unittest.TestCase):
         self.assertEqual(answer(mapped["date"][5])[1], [(None,)])
         self.assertNotEqual(answer(mapped["order"][5])[1], [(None,)])
 
+    def test_q18_names_only_the_projected_sum(self):
+        mapped, _ = rel.resolve(self.db, self.queries, self.schemas)
+        for side, schema in self.schemas.items():
+            original, _ = rel.qualify(self.db, self.queries[17], self.schemas["order"], schema)
+            sql = mapped[side][17]
+            label = ' AS "sum(l_quantity)"'
+            self.assertEqual(sql.count(label), 1)
+            self.assertIn("sum(l_quantity)" + label + "\nFROM", sql)
+            self.assertEqual(sql.replace(label, ""), original)
+            self.assertIn("sum(l_quantity) > 300", sql)
+
     def test_nested_alias_and_non_relations(self):
         sql = ("select 'lineitem' from orders lineitem /* lineitem */ where exists "
                "(select 1 from lineitem l where l.l_orderkey=lineitem.o_orderkey)")

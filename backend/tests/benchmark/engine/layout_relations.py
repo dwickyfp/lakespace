@@ -102,6 +102,13 @@ def resolve(
     result: dict[str, list[str]] = {"order": [], "date": []}
     inventory: dict[str, list[str]] = {}
     for number, sql in enumerate(queries, 1):
+        if number == 18:
+            # Flight otherwise derives the column name from each physical schema.
+            # Keep DuckDB's canonical label and leave the nested HAVING sum alone.
+            projection = "sum(l_quantity)\nFROM"
+            if sql.count(projection) != 1:
+                raise ValueError("unexpected Q18 projection")
+            sql = sql.replace(projection, 'sum(l_quantity) AS "sum(l_quantity)"\nFROM')
         for side, schema in schemas.items():
             mapped, names = qualify(con, sql, schemas["order"], schema)
             if names != inventory.setdefault(f"Q{number}", names):
