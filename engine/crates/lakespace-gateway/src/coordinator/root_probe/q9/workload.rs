@@ -93,8 +93,8 @@ pub(super) fn oracle(rows: &[RecordBatch], q: u8) {
             .unwrap()
             .value(0)
     };
-    let decimal = |i| {
-        assert_eq!(b.column(i).data_type(), &DataType::Decimal128(38, 4));
+    let decimal = |i, scale| {
+        assert_eq!(b.column(i).data_type(), &DataType::Decimal128(38, scale));
         b.column(i)
             .as_any()
             .downcast_ref::<Decimal128Array>()
@@ -102,7 +102,7 @@ pub(super) fn oracle(rows: &[RecordBatch], q: u8) {
             .value(0)
     };
     if q == 3 {
-        assert!(int(0) == 1 && decimal(1) == 900_000 * i128::from(COPIES) && int(3) == 0);
+        assert!(int(0) == 1 && decimal(1, 4) == 900_000 * i128::from(COPIES) && int(3) == 0);
         let day = b
             .column(2)
             .as_any()
@@ -123,9 +123,14 @@ pub(super) fn oracle(rows: &[RecordBatch], q: u8) {
             .value(0);
         if q == 9 {
             // Only (1,1) survives. 100 * .90 - 3 * 2 = 84 per copy.
-            assert!(name == "AX" && int(1) == 1995 && decimal(2) == 840_000 * i128::from(COPIES));
+            assert!(
+                name == "AX" && int(1) == 1995 && decimal(2, 4) == 840_000 * i128::from(COPIES)
+            );
         } else {
-            assert!(q == 12 && name == "MAIL" && int(1) == COPIES && int(2) == COPIES);
+            // LakeSpace widens each integer SUM(CASE ...) to DECIMAL(38,0).
+            assert!(q == 12 && name == "MAIL");
+            assert_eq!(decimal(1, 0), i128::from(COPIES));
+            assert_eq!(decimal(2, 0), i128::from(COPIES));
         }
     }
 }
