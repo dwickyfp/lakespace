@@ -662,7 +662,7 @@ async fn fixture() {
     c.stop().await.unwrap_or_else(|_| panic!("stop"));
     for id in ids {
         catalog
-            .purge_table(&id)
+            .drop_table(&id)
             .await
             .unwrap_or_else(|_| panic!("owned table cleanup"));
     }
