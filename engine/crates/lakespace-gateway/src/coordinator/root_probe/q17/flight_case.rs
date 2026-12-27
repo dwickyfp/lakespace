@@ -4,6 +4,7 @@ use futures::TryStreamExt;
 use iceberg::{Catalog, NamespaceIdent, TableIdent};
 use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER, WRITER};
 use serde_json::json;
+use std::io::Write as _;
 use tonic::transport::Channel;
 type Client = arrow_flight::sql::client::FlightSqlServiceClient<tonic::transport::Channel>;
 const SQL: &str = include_str!("q17.sql");
@@ -39,6 +40,7 @@ async fn trial(
     arrow::datatypes::SchemaRef,
     Statistics,
     Vec<serde_json::Value>,
+    u128,
 ) {
     use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
     use datafusion::physical_plan::{
@@ -49,6 +51,7 @@ async fn trial(
     };
     use lakespace_iceberg::LakeSpaceDistributedIcebergScanExec as Scan;
     gate.arm(c, pins.clone(), arm);
+    let started = std::time::Instant::now();
     let info = alice
         .execute(SQL.into(), None)
         .await
@@ -66,6 +69,7 @@ async fn trial(
         .try_collect()
         .await
         .unwrap_or_else(|_| panic!("Q17 stream"));
+    let wall_us = started.elapsed().as_micros();
     assert!(matches!(*c.probe.0.lock().unwrap(),State::Complete(key,1) if key==id));
     assert!(gate.0.lock().unwrap().is_none());
     assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
@@ -143,7 +147,7 @@ async fn trial(
         assert!(t.id == *snapshot && t.transaction.is_none());
     }
     *c.probe.0.lock().unwrap() = State::Off;
-    (row.schema(), stats, evidence)
+    (row.schema(), stats, evidence, wall_us)
 }
 
 // Four whole files per input. Each fact file has distinct keys, so the
@@ -407,26 +411,48 @@ async fn fixture() {
     )
     .await;
     // 2 * 70.00 / 7.0 = 20.000000, independently of the physical plan.
-    let stock = trial(&c, &gate, &mut alice, &pins, Arm::Stock, 20_000_000).await;
-    let single = trial(&c, &gate, &mut alice, &pins, Arm::Single, 20_000_000).await;
-    assert_eq!(stock.0, single.0);
-    let counts = |metrics: &[serde_json::Value], node: u64| {
-        metrics
-            .iter()
-            .filter(|m| m["node"] == node)
-            .map(|m| m["rows"].as_u64().unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(counts(&stock.2, 1), counts(&single.2, 1));
-    assert_eq!(counts(&stock.2, 2), counts(&single.2, 2));
-    assert_eq!(counts(&stock.2, 5), counts(&single.2, 6));
-    let bypass = stock.2.iter().find(|m| m["node"] == 4).unwrap()["bypass"].as_u64();
-    let avg_rows = *counts(&stock.2, 1).last().unwrap();
-    let high_bypass = bypass.map(|n| n > avg_rows / 2);
-    eprintln!(
-        "Q17 stock partial bypass={bypass:?} majority={high_bypass:?} stock={:?} single={:?}",
-        stock.2, single.2
-    );
+    // Pair zero warms both arms. Alternate first position on the same pins.
+    for pair in 0..=6 {
+        let stock_first = pair % 2 == 0;
+        let (first, second) = if stock_first {
+            (Arm::Stock, Arm::Single)
+        } else {
+            (Arm::Single, Arm::Stock)
+        };
+        let a = trial(&c, &gate, &mut alice, &pins, first, 20_000_000).await;
+        let b = trial(&c, &gate, &mut alice, &pins, second, 20_000_000).await;
+        let (stock, single) = if stock_first { (a, b) } else { (b, a) };
+        assert_eq!(stock.0, single.0);
+        let counts = |metrics: &[serde_json::Value], node: u64| {
+            metrics
+                .iter()
+                .filter(|m| m["node"] == node)
+                .map(|m| m["rows"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&stock.2, 1), counts(&single.2, 1));
+        assert_eq!(counts(&stock.2, 2), counts(&single.2, 2));
+        assert_eq!(counts(&stock.2, 5), counts(&single.2, 6));
+        let bypass = stock.2.iter().find(|m| m["node"] == 4).unwrap()["bypass"].as_u64();
+        let avg_rows = *counts(&stock.2, 1).last().unwrap();
+        let high_bypass = bypass.map(|n| n > avg_rows / 2);
+        // Flight execute through stream drain includes test instrumentation.
+        // Operator elapsed_compute and tracked pool reservations exclude process RSS.
+        for (arm, (_, stats, nodes, wall_us)) in [("stock", stock), ("single", single)] {
+            writeln!(
+                std::io::stderr().lock(),
+                "q17_pair {}",
+                json!({
+                    "pair":pair, "warmup":pair==0, "stock_first":stock_first, "arm":arm,
+                    "flight_wall_us":wall_us, "operator_compute_ms":stats.cpu_time_ms,
+                    "pool_peak_bytes":stats.peak_memory_bytes, "rows_scanned":stats.rows_scanned,
+                    "bytes_read":stats.bytes_read, "typed_oracle":true, "nodes":nodes,
+                    "stock_majority_bypass":high_bypass,
+                })
+            )
+            .unwrap();
+        }
+    }
     let tx = Transaction::new(&original);
     tx.update_table_properties()
         .set("write.delete.mode".into(), "merge-on-read".into())

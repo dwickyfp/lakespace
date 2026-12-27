@@ -4,6 +4,7 @@ use lakespace_iceberg::catalog;
 use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER, WRITER};
 use lakespace_testkit::write_support::WRITE_NS;
 use serde_json::json;
+use std::io::Write as _;
 
 async fn fetch(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> RecordBatch {
     let info = c.execute(sql.into(), None).await.unwrap();
@@ -25,7 +26,7 @@ struct Layout {
 
 // Reopen the committed snapshot with scoped storage credentials. Never infer layout
 // from a table property or treat candidate pages as measured reader skips.
-async fn inspect(catalog: &impl Catalog, name: &str, expected: usize) -> Layout {
+async fn inspect(catalog: &impl Catalog, name: &str, expected: usize, arm: &str) -> Layout {
     use arrow::array::{Array, Date32Array};
     use datafusion::parquet::arrow::arrow_reader::{
         ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
@@ -45,6 +46,7 @@ async fn inspect(catalog: &impl Catalog, name: &str, expected: usize) -> Layout 
     let mut layout = Layout::default();
     let mut paths = std::collections::HashSet::new();
     let mut total = 0;
+    let mut file_bytes = 0u64;
     while let Some(task) = tasks.try_next().await.unwrap() {
         assert!(task.deletes().is_empty());
         assert!(paths.insert(task.data_file_path().to_owned()));
@@ -52,6 +54,7 @@ async fn inspect(catalog: &impl Catalog, name: &str, expected: usize) -> Layout 
         let input = table.file_io().new_input(task.data_file_path()).unwrap();
         let bytes = input.read().await.unwrap();
         assert_eq!(bytes.len() as u64, task.file_size_in_bytes());
+        file_bytes += task.file_size_in_bytes();
         let options = ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Required);
         let builder =
             ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options).unwrap();
@@ -118,16 +121,12 @@ async fn inspect(catalog: &impl Catalog, name: &str, expected: usize) -> Layout 
         assert!(rest.is_empty());
     }
     assert_eq!(total, expected);
-    eprintln!(
-        "files={} groups={:?} pages={} outside_1994={} excluded_rows={} inversions={} codecs={:?}",
-        paths.len(),
-        layout.groups,
-        layout.pages,
-        layout.outside_1994,
-        layout.excluded_rows,
-        layout.inversions,
-        layout.codecs
-    );
+    writeln!(std::io::stderr().lock(), "date_layout {}", json!({
+        "arm": arm, "rows": total, "files": paths.len(), "file_bytes": file_bytes,
+        "groups": layout.groups.len(), "shipdate_pages": layout.pages,
+        "pages_outside_1994": layout.outside_1994, "eligible_excluded_rows": layout.excluded_rows,
+        "inversions": layout.inversions, "codecs": layout.codecs,
+    })).unwrap();
     layout
 }
 
@@ -187,6 +186,12 @@ async fn date_layout_authenticated_ab() {
         _ => panic!("set LAKESPACE_DATE_LAYOUT_LARGE=1 or leave it unset"),
     };
     run_layout(factor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs engine/catalog-stack"]
+async fn date_layout_authenticated_large_262144() {
+    run_layout(256).await;
 }
 
 async fn run_layout(factor: usize) {
@@ -255,7 +260,6 @@ async fn run_layout(factor: usize) {
     };
     let mut writer = super::transactions::client(&address).await;
     writer.handshake("alice", "pw").await.unwrap();
-    eprintln!("date layout acceptance rows={}", factor * 1024);
     let mut created = Vec::new();
     let result = AssertUnwindSafe(async {
         let columns = "id BIGINT, l_shipdate DATE, l_commitdate DATE, l_receiptdate DATE,
@@ -336,8 +340,8 @@ async fn run_layout(factor: usize) {
             verify(&mut writer, t, &seed, n).await;
         }
         let reader = catalog::connect_vending(&read).await.unwrap();
-        let before = inspect(reader.as_ref(), &base, n).await;
-        let after = inspect(reader.as_ref(), &sorted, n).await;
+        let before = inspect(reader.as_ref(), &base, n, "base").await;
+        let after = inspect(reader.as_ref(), &sorted, n, "sorted").await;
         assert_eq!(before.codecs, after.codecs);
         assert_eq!(after.inversions, 0);
         if factor > 1 {
@@ -399,10 +403,13 @@ async fn run_layout(factor: usize) {
                 assert_eq!(result.num_columns(), 1);
                 assert_eq!(result.column(0).data_type(), &ty);
                 assert_eq!(rows(&[result]), vec![expected], "{label}");
-                let delta = counters.iter().enumerate()
-                    .map(|(i, key)| format!("{key}={}", end[i] - start[i]))
-                    .collect::<Vec<_>>().join(" ");
-                eprintln!("{label} {layout} result={expected} {delta}");
+                let delta: serde_json::Value = counters.iter().enumerate()
+                    .map(|(i, key)| (key.to_string(), json!(end[i].checked_sub(start[i]).unwrap())))
+                    .collect();
+                writeln!(std::io::stderr().lock(), "date_layout {}", json!({
+                    "rows": n, "query": label, "arm": layout, "typed_oracle": true,
+                    "result": expected, "gateway_scan_delta": delta,
+                })).unwrap();
             }
         }
     })
