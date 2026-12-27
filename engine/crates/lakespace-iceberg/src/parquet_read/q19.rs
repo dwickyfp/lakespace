@@ -28,8 +28,16 @@ impl Probe {
         files.insert(path.to_owned(), pages);
         assert!(files.len() <= 2);
     }
-    pub(super) fn merge(&self, ranges: &[Range<u64>], path: &str) -> Vec<Range<u64>> {
-        let merged = if self.gap == COALESCE_BYTES {
+    pub(super) fn merge(
+        &self,
+        ranges: &[Range<u64>],
+        path: &str,
+        block_split: bool,
+        size: u64,
+    ) -> Vec<Range<u64>> {
+        let merged = if block_split {
+            block_gap::plan(ranges, size)
+        } else if self.gap == COALESCE_BYTES {
             merge(ranges)
         } else {
             merge_with_gap(ranges, self.gap)
@@ -502,6 +510,15 @@ async fn dropping_a_split_fetch_drops_every_outstanding_read() {
     assert_eq!(active.load(Relaxed), FETCH_CONCURRENCY as u64);
     drop(read);
     assert_eq!(active.load(Relaxed), 0);
+
+    // Inject an admitted cold plan into the same cancellation path.
+    reader.block_split = true;
+    let mut read = reader.get_byte_ranges(vec![800_000..800_004, 1..5, 6..8, 800_005..800_008]);
+    assert!(futures::poll!(&mut read).is_pending());
+    assert_eq!(active.load(Relaxed), 2);
+    drop(read);
+    assert_eq!(active.load(Relaxed), 0);
 }
 
+mod block_gap;
 mod decoded_gap;

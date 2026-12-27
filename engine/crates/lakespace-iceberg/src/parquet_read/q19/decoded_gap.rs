@@ -5,6 +5,8 @@ use crate::io_cache::{self, CacheBudget};
 use iceberg::TableIdent;
 use serde::{Deserialize, Serialize};
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 const CHILD: &str = "LAKESPACE_TEST_Q19_DECODED_CHILD";
 const MARK: &str = "decoded_gap_result=";
 const LABEL: [&str; 5] = ["q19", "price_full", "q6", "q19_wide", "static_air"];
@@ -18,7 +20,18 @@ struct Pin {
 }
 
 #[derive(Serialize, Deserialize, Debug)]
+struct Inner {
+    direct_reads: u64,
+    direct_bytes: u64,
+    block_reads: u64,
+    block_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
 struct Sample {
+    // file_reads is the logical outer miss count in the block profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inner: Option<Inner>,
     requested: u64,
     merged: u64,
     requested_bytes: u64,
@@ -151,15 +164,35 @@ fn sample(p: &Probe, before: [u64; 12]) -> Sample {
         split_batches,
     ] = *p.counts.lock().unwrap();
     assert!(p.dictionaries.lock().unwrap().is_empty());
-    // With the block tier disabled each counted success is one completed
-    // inner FileRead. Merged requests alone would not establish that.
-    assert_eq!((block_hits, block_misses), (0, 0));
-    assert_eq!(file_reads, merged + footer_reads);
-    assert_eq!(file_bytes, merged_bytes + footer_bytes);
+    let inner = if let Some(meter) = crate::io_stats::INNER_READS.get() {
+        let [direct_reads, direct_bytes, block_reads, block_bytes] =
+            std::mem::take(&mut *meter.lock().unwrap());
+        // Every data fetch must actually traverse the block tier. Do not
+        // mistake the logical read count for the number of missing runs.
+        assert_eq!((direct_reads, direct_bytes), (footer_reads, footer_bytes));
+        assert_eq!(file_bytes, direct_bytes + block_bytes);
+        assert_eq!(block_misses == 0, block_reads == 0);
+        assert!(block_reads <= block_misses && file_reads <= direct_reads + block_reads);
+        assert!(merged <= block_hits + block_misses);
+        Some(Inner {
+            direct_reads,
+            direct_bytes,
+            block_reads,
+            block_bytes,
+        })
+    } else {
+        // With the block tier disabled each counted success is one completed
+        // inner FileRead. Merged requests alone would not establish that.
+        assert_eq!((block_hits, block_misses), (0, 0));
+        assert_eq!(file_reads, merged + footer_reads);
+        assert_eq!(file_bytes, merged_bytes + footer_bytes);
+        None
+    };
     assert_eq!(requested, decoded_misses);
     assert_eq!(rows_decoded == 0, decoded_misses == 0);
     assert!(decoded_hits + decoded_misses > 0);
     Sample {
+        inner,
         requested,
         merged,
         requested_bytes,
@@ -180,12 +213,19 @@ fn sample(p: &Probe, before: [u64; 12]) -> Sample {
     }
 }
 
-async fn arm(pins: &[Pin], gap: u64, order: usize) -> Vec<Sample> {
+async fn arm(pins: &[Pin], gap: u64, order: usize, blocks: bool) -> Vec<Sample> {
     assert!([COALESCE_BYTES, SMALL].contains(&gap));
-    let budget = CacheBudget::for_memory(Some(64 << 20), None).with_decoded(Some(64 << 20));
+    let budget =
+        CacheBudget::for_memory(Some(64 << 20), None).with_decoded((!blocks).then_some(64 << 20));
+    if blocks {
+        assert_eq!(
+            (budget.decoded, budget.data, budget.data_disk_memory),
+            (48 << 20, 16 << 20, 0)
+        );
+    }
     io_cache::configure(budget, 600).unwrap();
     assert!(io_cache::decoded_cache_on());
-    assert_eq!(io_cache::data_cache_bytes(), 0);
+    assert_eq!(io_cache::data_cache_bytes(), budget.data);
     let stack = CatalogStack::load();
     let planner = config(&stack, PLANNER);
     let cat = catalog::connect(&planner)
@@ -195,12 +235,18 @@ async fn arm(pins: &[Pin], gap: u64, order: usize) -> Vec<Sample> {
         .with_private_prop("s3.region", "us-east-1")
         .with_private_prop("s3.path-style-access", "true");
     let profiles = Arc::new(StorageProfiles::new().with_profile("lake", profile));
-    let p = probe(gap);
+    // In the block matrix both arms retain stock coalescing unless the
+    // cold-only guard admits a bounded split. SMALL labels the second arm.
+    let p = probe(if blocks { COALESCE_BYTES } else { gap });
+    let selector = Arc::new(DecodedProbe(
+        p.clone(),
+        AtomicBool::new(blocks && gap == SMALL),
+    ));
     let ctx = SessionContext::new_with_config(
         SessionConfig::new()
             .with_target_partitions(1)
             .with_extension(profiles.clone())
-            .with_extension(Arc::new(DecodedProbe(p.clone()))),
+            .with_extension(selector.clone()),
     );
     let (part, source, _, answers) = fixtures();
     let air = air_count(&source.1);
@@ -234,12 +280,16 @@ async fn arm(pins: &[Pin], gap: u64, order: usize) -> Vec<Sample> {
         assert_eq!(provider.binding().table_uuid, pin.uuid);
         ctx.register_table(name, Arc::new(provider)).unwrap();
     }
+    if blocks {
+        crate::io_stats::INNER_READS.set(Mutex::default()).unwrap();
+    }
     let mut result = Vec::new();
     for index in ORDER[order] {
         for repeat in [false, true] {
             *p.counts.lock().unwrap() = [0; 7];
             let before = totals();
             query(&ctx, index, &answers, air).await;
+            selector.1.store(false, Relaxed);
             let s = sample(&p, before);
             if result.is_empty() {
                 assert_eq!(s.decoded_hits, 0);
@@ -258,20 +308,25 @@ async fn arm(pins: &[Pin], gap: u64, order: usize) -> Vec<Sample> {
     result
 }
 
-fn child_args() -> [String; 5] {
+fn child_args(blocks: bool) -> [String; 5] {
+    let test = if blocks {
+        "decoded_block_gap_rustfs"
+    } else {
+        "decoded_gap_rustfs"
+    };
     let module = module_path!().split_once("::").unwrap().1;
     [
         "--ignored".into(),
         "--exact".into(),
-        format!("{module}::decoded_gap_rustfs"),
+        format!("{module}::{test}"),
         "--nocapture".into(),
         "--test-threads=1".into(),
     ]
 }
 
-fn child(marker: &str) -> Vec<Sample> {
+fn child(marker: &str, blocks: bool) -> Vec<Sample> {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(child_args())
+        .args(child_args(blocks))
         .env(CHILD, marker)
         .output()
         .expect("run exact decoded test");
@@ -284,7 +339,7 @@ fn child(marker: &str) -> Vec<Sample> {
     report
 }
 
-fn compare(samples: &[Sample]) {
+fn compare(samples: &[Sample], blocks: bool) {
     assert_eq!(samples.len(), ORDER.len() * 16);
     for (order, pair) in samples.chunks_exact(16).enumerate() {
         let (stock, small) = pair.split_at(8);
@@ -328,6 +383,35 @@ fn compare(samples: &[Sample]) {
             if i == 2 && order < 2 {
                 assert!(a.partial_groups > 0 && a.decoded_hits > 0 && a.decoded_misses > 0);
             }
+            if blocks {
+                let (x, y) = (a.inner.as_ref().unwrap(), b.inner.as_ref().unwrap());
+                if i == 0 {
+                    assert_eq!((a.block_hits, b.block_hits), (0, 0));
+                    assert!(a.block_misses > 0 && b.block_misses > 0);
+                    assert_eq!((x.block_reads, y.block_reads), (a.merged, b.merged));
+                }
+                if order == 0 && i == 2 {
+                    // Stock's Q19 overfetch should cover the Q6 shipdate miss.
+                    assert!(a.block_hits > 0);
+                }
+                if i == 0 && matches!(q, 0 | 2) {
+                    assert!(y.block_reads > x.block_reads);
+                    assert!(y.block_reads <= x.block_reads + block_gap::EXTRA as u64);
+                    assert!(b.merged_bytes < a.merged_bytes);
+                    assert!(y.block_bytes + io_cache::DATA_BLOCK_BYTES <= x.block_bytes);
+                } else {
+                    // A later overlap can spend the bytes saved by the cold
+                    // split. Compare plans and report the actual repayment.
+                    assert_eq!((a.merged, a.merged_bytes), (b.merged, b.merged_bytes));
+                    if order >= 2 || i % 2 == 1 {
+                        assert_eq!(
+                            (x.block_reads, x.block_bytes),
+                            (y.block_reads, y.block_bytes)
+                        );
+                    }
+                }
+                continue;
+            }
             if a.split_batches > 0 {
                 assert!(b.merged > a.merged && b.merged_bytes < a.merged_bytes);
                 assert!(b.file_reads > a.file_reads && b.file_bytes < a.file_bytes);
@@ -338,7 +422,7 @@ fn compare(samples: &[Sample]) {
     }
 }
 
-async fn driver() -> Vec<Sample> {
+async fn driver(blocks: bool) -> Vec<Sample> {
     let stack = CatalogStack::load();
     let writer = catalog::connect(&config(&stack, WRITER))
         .await
@@ -364,7 +448,7 @@ async fn driver() -> Vec<Sample> {
         for order in 0..ORDER.len() {
             for gap in [COALESCE_BYTES, SMALL] {
                 let marker = serde_json::to_string(&(&pins, gap, order)).unwrap();
-                let trial = child(&marker);
+                let trial = child(&marker, blocks);
                 assert_eq!(trial.len(), 8);
                 rows.extend(trial);
             }
@@ -389,10 +473,20 @@ async fn driver() -> Vec<Sample> {
 #[tokio::test]
 #[ignore = "requires engine/catalog-stack, isolated decoded provider reads"]
 async fn decoded_gap_rustfs() {
+    run(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires engine/catalog-stack, isolated block-enabled provider reads"]
+async fn decoded_block_gap_rustfs() {
+    run(true).await;
+}
+
+async fn run(blocks: bool) {
     let Ok(marker) = std::env::var(CHILD) else {
         // Also isolate the controller's catalog access from q19_rustfs_factorial.
-        let samples = child("driver");
-        compare(&samples);
+        let samples = child("driver", blocks);
+        compare(&samples, blocks);
         // Successful ignored tests run with libtest capture enabled in CI.
         use std::io::Write;
         let mut evidence = std::io::stderr().lock();
@@ -400,6 +494,26 @@ async fn decoded_gap_rustfs() {
             let order = i / 16;
             let gap = [COALESCE_BYTES, SMALL][i / 8 % 2];
             let query = LABEL[ORDER[order][i / 2 % 4]];
+            if blocks {
+                let policy = ["stock", "whole_block"][i / 8 % 2];
+                if i % 8 == 0 {
+                    let (mut calls, mut bytes) = (0, 0);
+                    for row in &samples[i..i + 8] {
+                        let inner = row.inner.as_ref().unwrap();
+                        calls += inner.direct_reads + inner.block_reads;
+                        bytes += inner.direct_bytes + inner.block_bytes;
+                    }
+                    writeln!(evidence, "decoded_block_sequence order={order} policy={policy} inner_calls={calls} inner_bytes={bytes}").unwrap();
+                }
+                writeln!(
+                    evidence,
+                    "decoded_block_gap order={order} policy={policy} query={query} repeat={} {}",
+                    i % 2,
+                    serde_json::to_string(s).unwrap()
+                )
+                .unwrap();
+                continue;
+            }
             writeln!(
                 evidence,
                 "decoded_gap order={order} gap={gap} query={query} repeat={} {}",
@@ -411,12 +525,12 @@ async fn decoded_gap_rustfs() {
         return;
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert_eq!(args, child_args());
+    assert_eq!(args, child_args(blocks));
     let rows = if marker == "driver" {
-        driver().await
+        driver(blocks).await
     } else {
         let (pins, gap, order): (Vec<Pin>, u64, usize) = serde_json::from_str(&marker).unwrap();
-        tokio::time::timeout(Duration::from_secs(90), arm(&pins, gap, order))
+        tokio::time::timeout(Duration::from_secs(90), arm(&pins, gap, order, blocks))
             .await
             .expect("arm timeout")
     };
@@ -443,7 +557,11 @@ async fn decoded_gap_preserves_slices_and_errors() {
             Ok(range.map(|i| (i % 251) as u8).collect())
         }
     }
-    for gap in [SMALL, COALESCE_BYTES] {
+    for (gap, blocks) in [
+        (SMALL, false),
+        (COALESCE_BYTES, false),
+        (COALESCE_BYTES, true),
+    ] {
         let p = probe(gap);
         let mut r = FileIoReader::new(
             PartitionIo {
@@ -451,11 +569,20 @@ async fn decoded_gap_preserves_slices_and_errors() {
                 bytes: Arc::default(),
             },
             "memory://fixture/sparse.parquet".into(),
-            200_000,
+            1_000_000,
             None,
         )
-        .for_decoded_test(Some(&DecodedProbe(p.clone())));
-        let ranges = vec![100_000..100_004, 1..5, 2..4, 1..5];
+        .for_decoded_test(
+            Some(&DecodedProbe(p.clone(), AtomicBool::new(blocks))),
+            None,
+        );
+        assert!(!r.block_split); // no registration or coverage
+        r.block_split = blocks; // inject an admitted plan for the slice/error controls
+        let ranges = if blocks {
+            vec![800_000..800_004, 1..5, 6..8, 800_005..800_008]
+        } else {
+            vec![100_000..100_004, 1..5, 2..4, 1..5]
+        };
         r.read = Some(Box::new(Synthetic(0)));
         let got = r.get_byte_ranges(ranges.clone()).await.unwrap();
         for (bytes, range) in got.iter().zip(&ranges) {
@@ -469,7 +596,7 @@ async fn decoded_gap_preserves_slices_and_errors() {
         assert_eq!(got.len(), ranges.len());
         assert_eq!(
             p.counts.lock().unwrap()[1],
-            if gap == SMALL { 2 } else { 1 }
+            if gap == SMALL || blocks { 2 } else { 1 }
         );
         r.read = Some(Box::new(Synthetic(1)));
         assert!(matches!(

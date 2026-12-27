@@ -701,7 +701,10 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
             .with_metadata(metadata.clone());
             // Only the missing-column read. The footer reader never sees the extension.
             #[cfg(test)]
-            let reader = reader.for_decoded_test(range.probe.as_deref());
+            let reader = reader.for_decoded_test(
+                range.probe.as_deref(),
+                file_key.as_ref().filter(|_| hits == 0),
+            );
             let decoded: Vec<RecordBatch> =
                 ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
                     .with_row_groups(vec![rg])

@@ -317,6 +317,8 @@ impl ParquetFileReaderFactory for FileIoReaderFactory {
 pub(crate) struct FileIoReader {
     #[cfg(test)]
     probe: Option<Arc<q19::Probe>>,
+    #[cfg(test)]
+    block_split: bool,
     footer_access: crate::io_cache::FooterAccess,
     file_io: PartitionIo,
     path: String,
@@ -375,13 +377,28 @@ impl FileIoReader {
             hint,
             #[cfg(test)]
             probe: None,
+            #[cfg(test)]
+            block_split: false,
             read: None,
             metadata: None,
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn for_decoded_test(mut self, probe: Option<&DecodedProbe>) -> Self {
+    pub(crate) fn for_decoded_test(
+        mut self,
+        probe: Option<&DecodedProbe>,
+        cold_file: Option<&(Arc<str>, u64, u64)>,
+    ) -> Self {
+        self.block_split = probe.is_some_and(|p| p.1.load(std::sync::atomic::Ordering::Relaxed))
+            && cold_file.is_some_and(|file| {
+                self.footer_access.cold_for_probe(
+                    self.file_io.io.config(),
+                    &self.path,
+                    self.size,
+                    file,
+                )
+            });
         self.probe = probe.map(|p| p.0.clone());
         self
     }
@@ -450,7 +467,7 @@ impl AsyncFileReader for FileIoReader {
             }
             #[cfg(test)]
             let merged = match &self.probe {
-                Some(probe) => probe.merge(&ranges, &self.path),
+                Some(probe) => probe.merge(&ranges, &self.path, self.block_split, self.size),
                 None => merge(&ranges),
             };
             #[cfg(not(test))]
@@ -1296,4 +1313,4 @@ mod q19;
 // A distinct extension cannot select a gap in the stock reader.
 #[cfg(test)]
 #[derive(Debug)]
-pub(crate) struct DecodedProbe(Arc<q19::Probe>);
+pub(crate) struct DecodedProbe(Arc<q19::Probe>, std::sync::atomic::AtomicBool);

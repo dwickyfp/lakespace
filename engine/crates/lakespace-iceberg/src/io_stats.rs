@@ -558,6 +558,22 @@ struct CountedRead {
     blocks: Option<(Arc<str>, u64)>,
 }
 
+// Exact, single-statement-at-a-time test subprocess only. Count successful
+// inner FileRead returns, including each run inside a logical block read.
+#[cfg(test)]
+pub(crate) static INNER_READS: std::sync::OnceLock<std::sync::Mutex<[u64; 4]>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn completed_read(block: bool, bytes: usize) {
+    if let Some(counts) = INNER_READS.get() {
+        let mut c = counts.lock().unwrap();
+        let i = 2 * usize::from(block);
+        c[i] += 1;
+        c[i + 1] += bytes as u64;
+    }
+}
+
 impl CountedRead {
     fn fetched(&self, bytes: u64) {
         add(Counter::ParquetBytes, bytes);
@@ -607,6 +623,8 @@ impl FileRead for CountedRead {
             return Ok(bytes);
         }
         let bytes = self.inner.read(range).await?;
+        #[cfg(test)]
+        completed_read(false, bytes.len());
         let n = bytes.len() as u64;
         add(Counter::ParquetReads, 1);
         self.fetched(n);

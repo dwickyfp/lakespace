@@ -389,6 +389,35 @@ impl FooterAccess {
         }
     }
 
+    // This probe runs only in a fresh, single-reader, memory-only fixture.
+    // Check the entire small file without promoting entries in the cache.
+    #[cfg(test)]
+    pub(crate) fn cold_for_probe(
+        self,
+        config: &StorageConfig,
+        path: &str,
+        size: u64,
+        file: &(Arc<str>, u64, u64),
+    ) -> bool {
+        let (key, expected, generation) = file;
+        if size != *expected
+            || size == 0
+            || size > 64 * DATA_BLOCK_BYTES
+            || self.generation != Some(*generation)
+            || DATA_DISK_SETTINGS.get().is_some_and(Option::is_some)
+            || covers(config).and_then(|c| data_file(&c, path)) != Some((key.clone(), size))
+        {
+            return false;
+        }
+        self.current(scope(config), path, |held| {
+            held.size == Some(size)
+                && data().is_some_and(|cache| {
+                    (0..size.div_ceil(DATA_BLOCK_BYTES))
+                        .all(|n| !cache.contains_key(&(key.clone(), size, n)))
+                })
+        }) == Some(true)
+    }
+
     pub(crate) fn scope(self) -> Scope {
         self.scope
     }
@@ -1304,6 +1333,8 @@ where
             Ok(bytes) => bytes,
             Err(e) => return Some(Err(e)),
         };
+        #[cfg(test)]
+        crate::io_stats::completed_read(true, bytes.len());
         if bytes.len() as u64 != to - from {
             return Some(Err(iceberg::Error::new(
                 iceberg::ErrorKind::Unexpected,
