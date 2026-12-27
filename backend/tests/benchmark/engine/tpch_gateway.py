@@ -95,10 +95,10 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.sql_frontend.engine.assertion import AssertionKey, sign_assertion
 from app.sql_frontend.engine.gateway import GatewayClient, GatewaySession
-from tests.benchmark.engine import resources
+from tests.benchmark.engine import layout_relations, resources
 from tests.benchmark.engine import tpch_layout as layout
 
-TABLES = ("region", "nation", "supplier", "customer", "part", "partsupp", "orders", "lineitem")
+TABLES = layout_relations.TABLES
 KEY = AssertionKey("tpch-bench", Ed25519PrivateKey.generate())  # per run, never stored
 PRINCIPAL, ROLE = "bench", "bench"
 
@@ -1186,11 +1186,10 @@ def main() -> int:
         other = f"{database}.tpch_date_{run_id}"
         experiment["schemas"] = {"order": lake, "date": other}
         role = config["roles"][0]
-        role["grants"].extend({"table": f"{other}.{t}"} for t in TABLES)
+        role["grants"].append({"table": f"{other}.lineitem"})
         role["privileges"].extend([{"privilege": "create", "on": other},
                                    {"privilege": "ownership", "on": other}])
-        role["privileges"].extend({"privilege": "ownership", "on": f"{other}.{t}"}
-                                  for t in TABLES)
+        role["privileges"].append({"privilege": "ownership", "on": f"{other}.lineitem"})
     required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
                 + ([BALLISTA_TRACK] if args.ballista else []))
     baselines = ((list(BASELINE_TRACKS) if args.starrocks_image else [])
@@ -1296,6 +1295,15 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
     leaves what ran. The tables are dropped last."""
     database = lake.split(".")[0]
     engine_queries = [lakespace_sql(sql) for sql in queries]
+    paired: dict[str, list[str]] = {}
+    if experiment:
+        import duckdb
+
+        with duckdb.connect(config={"enable_external_access": False}) as parser:
+            mapped, inventory = layout_relations.resolve(parser, queries, experiment["schemas"])
+        paired = {side: [lakespace_sql(q) for q in texts] for side, texts in mapped.items()}
+        experiment["shared_schema"] = lake
+        experiment["relations"] = inventory
     with gateway(config, out) as address, (out / "raw_results.jsonl").open("w") as raw:
         client = GatewayClient("grpc://" + address, timeout_seconds=1800)
         session = open_session(client, database)
@@ -1332,7 +1340,7 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                 print(f"statistics: {statistics}", flush=True)
             if loaded_all and experiment:
                 run_layout(config, values, session, experiment, statistics, out,
-                           engine_queries, answers, positions, args.warm)
+                           paired, answers, positions, args.warm)
             hits = result_cache_hits(config["metrics_listen"])
             if loaded_all:
                 tracks["iceberg"] = run_track(on_schema(session, lake), "iceberg", lake,
@@ -1379,7 +1387,7 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                     layout.complete(out, experiment)
                     experiment["complete"] = not experiment["failures"]
         finally:
-            if experiment.get("cloned"):
+            if experiment.get("date_created"):
                 other = experiment["schemas"]["date"]
                 try:
                     list(session.query(f"DROP SCHEMA {other} CASCADE").batches)
@@ -1403,16 +1411,18 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
 STATISTICS_TIMEOUT_S = 1800
 
 
-def refresh_statistics(session: GatewaySession, lake: str) -> dict[str, Any]:
+def refresh_statistics(
+    session: GatewaySession, lake: str, tables: tuple[str, ...] = TABLES,
+) -> dict[str, Any]:
     """Queues ``ALTER TABLE ... REFRESH STATISTICS`` for every table and waits
     until ``SHOW TABLE HEALTH`` no longer recommends it, as StarRocks's own
     tables are analyzed after their load. The planner then has distinct
     counts. A failure is recorded, not fatal: the tracks run without them."""
     begun = time.perf_counter()
     try:
-        for table in TABLES:
+        for table in tables:
             list(session.query(f"ALTER TABLE {lake}.{table} REFRESH STATISTICS").batches)
-        pending = list(TABLES)
+        pending = list(tables)
         while pending and time.perf_counter() - begun < STATISTICS_TIMEOUT_S:
             batches = list(session.query(f"SHOW TABLE HEALTH IN SCHEMA {lake}").batches)
             stale = set()
@@ -1421,7 +1431,7 @@ def refresh_statistics(session: GatewaySession, lake: str) -> dict[str, Any]:
                 for row in rows:
                     if "REFRESH STATISTICS" in str(row.get("recommended_action") or ""):
                         stale.add(str(row.get("name")).lower())
-            pending = [t for t in TABLES if t in stale]
+            pending = [t for t in tables if t in stale]
             if pending:
                 time.sleep(5)
         return {"seconds": round(time.perf_counter() - begun, 1), "pending": pending}
@@ -1590,9 +1600,9 @@ def load_layout(session: GatewaySession, exp: dict[str, Any], files: str, out: P
     # LINEITEM comes last. Share the seven immutable inputs without duplicating their files.
     schemas = exp["schemas"]
     started = time.perf_counter()
-    rows_of(session, f"CREATE SCHEMA {schemas['date']} CLONE {schemas['order']}")
-    exp["cloned"] = True
-    exp["clone_s"] = time.perf_counter() - started
+    rows_of(session, f"CREATE SCHEMA {schemas['date']}")
+    exp["date_created"] = True
+    exp["date_schema_s"] = time.perf_counter() - started
     exp["insert_s"] = dict.fromkeys(schemas, 0.0)
     load_start = time.perf_counter()
     exp["ddl_s"] = {}
@@ -1731,16 +1741,21 @@ def layout_identities(values: dict[str, str], schemas: dict[str, str]) -> dict:
     result = {}
     for side, schema in schemas.items():
         identities: dict[str, Any] = {}
-        polaris_tables(values, schema.split(".")[1], identities=identities)
+        polaris_tables(values, schema.split(".")[1], identities=identities,
+                       tables=layout_relations.physical(side))
         result.update({f"{side}.{name}": pin for name, pin in identities.items()})
+    if len(result) != 9 or len({p["uuid"] for p in result.values()}) != 9:
+        raise ValueError("expected nine distinct physical tables")
     return result
 
 
 def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySession,
-               exp: dict[str, Any], stats: dict[str, Any], out: Path, queries: list[str],
+               exp: dict[str, Any], stats: dict[str, Any], out: Path, queries: dict[str, list[str]],
                answers: list[list[tuple]], positions: list[list[int]], warm: int) -> None:
     schemas = exp["schemas"]
-    exp["statistics"] = {"order": stats, "date": refresh_statistics(writer, schemas["date"])}
+    exp["statistics"] = {
+        "order": stats, "date": refresh_statistics(writer, schemas["date"], ("lineitem",)),
+    }
     if any(s.get("pending") != [] for s in exp["statistics"].values()):
         raise ValueError("layout statistics incomplete")
 
@@ -1759,7 +1774,7 @@ def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySe
             md: dict[str, Any] = {}
             identities: dict[str, Any] = {}
             tables = polaris_tables(values, schema.split(".")[1], lineitem=md,
-                                    identities=identities)
+                                    identities=identities, tables=layout_relations.physical(side))
             # Record identity drift even if the new snapshot would fail geometry().
             for name, pin in identities.items():
                 table = f"{side}.{name}"
@@ -1802,18 +1817,22 @@ def run_layout(config: dict[str, Any], values: dict[str, str], writer: GatewaySe
             stack.callback(client.close)
             session = open_session(client, schema.split(".")[0])
             stack.callback(session.close)
-            on_schema(session, schema)
+            on_schema(session, schemas["order"])
             readers[side] = session, metrics, result_cache_hits(metrics)
 
         # Adjacent pairs, alternating first arm over both queries and repeats.
         # Each isolated cache sees exactly Q1 x 5, Q2 x 5, ... as on the native track.
-        for number, sql in enumerate(queries, 1):
+        for number in range(1, 23):
             times: dict[str, list[float]] = {side: [] for side in readers}
             first = None
             for attempt in range(warm + 1):
                 for side in layout.sides(number, attempt):
                     session, metrics, _ = readers[side]
-                    record = {"track": f"layout_{side}", "source": schemas[side],
+                    sql = queries[side][number - 1]
+                    uses_fact = "lineitem" in exp["relations"][f"Q{number}"]
+                    record = {"track": f"layout_{side}", "source": schemas["order"],
+                              "lineitem_schema": schemas[side] if uses_fact else None,
+                              "sql_sha256": hashlib.sha256(sql.encode()).hexdigest(),
                               "query": f"Q{number}", "attempt": attempt,
                               "cache": "WARM" if attempt else "COLD_BEST_EFFORT"}
                     admission = layout.guard(out)
@@ -1959,6 +1978,7 @@ def http_json(url: str, token: str | None = None, form: dict[str, str] | None = 
 
 
 def polaris_tables(values: dict[str, str], schema: str, *,
+                   tables: tuple[str, ...] = TABLES,
                    identities: dict[str, Any] | None = None,
                    lineitem: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """Each table's current metadata file and the storage settings Polaris
@@ -1975,7 +1995,7 @@ def polaris_tables(values: dict[str, str], schema: str, *,
     prefix = config.get("overrides", {}).get("prefix") or config.get("defaults", {}).get("prefix")
     base = f"{uri}/v1/{urllib.parse.quote(prefix, safe='')}" if prefix else f"{uri}/v1"
     found = {}
-    for table in TABLES:
+    for table in tables:
         loaded = http_json(f"{base}/namespaces/{schema}/tables/{table}", token,
                            headers={"X-Iceberg-Access-Delegation": "vended-credentials"})
         if identities is not None:
@@ -2121,7 +2141,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
     title = "## Load (CREATE TABLE AS SELECT into Iceberg)"
     if environment.get("lineitem_layout"):
         lines += ["The standard Iceberg results use the order-key control. The paired run "
-                  "sorts LINEITEM within each INSERT by order key or ship date. Each arm has "
+                  "sorts LINEITEM within each INSERT by order key or ship date. Both readers "
+                  "use the same seven original tables for all other inputs. Each arm has "
                   "its own 512 MiB cache. See `layout.json` for exact checks, load times and "
                   "warm p50s, plus `layout_results.jsonl` for statement deltas. The first "
                   "attempt is best effort. StarRocks native runs separately.", ""]
