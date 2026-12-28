@@ -85,6 +85,13 @@ REMOVE @sales.public.landing/2026 LIKE '%.csv';
   turns on Auto Loader, with `SCHEMA_HINTS = 'col TYPE, ...'`,
   `INFER_COLUMN_TYPES`, `RESCUED_DATA_COLUMN` and `INCLUDE_METADATA`. CSV needs
   `HEADER = TRUE`. In a pipe it creates the table at `CREATE PIPE`.
+  `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING` also widens columns (INT to BIGINT).
+  Hive folders (`region=ID/`) become columns; `PARTITION_COLUMNS = ('k')`
+  adds a new folder key later.
+- `CLEAN_SOURCE = DELETE | MOVE` (default `OFF`) removes or moves files the
+  table loaded once `CLEAN_SOURCE_RETENTION` (default 30 days) has passed;
+  `MOVE` needs `CLEAN_SOURCE_MOVE_TO = 'folder'` outside the folder loaded and
+  `WRITE` on the stage. It deletes data: confirm with the person first.
 
 ## Notes
 
