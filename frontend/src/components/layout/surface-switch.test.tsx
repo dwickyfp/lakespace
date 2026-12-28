@@ -48,6 +48,8 @@ describe('Home | Studio switch', () => {
 
     await studio.click()
     await expect.poll(() => router.state.location.pathname).toBe('/studio')
+    // The link's own aria-current follows the address, before the new sidebar is drawn.
+    await expect.element(studio).toHaveAttribute('data-active', 'true')
     await expect.element(studio).toHaveAttribute('aria-current', 'page')
     expect(rect('surface-switch')).toEqual(track)
     const moved = rect('surface-switch-thumb')
