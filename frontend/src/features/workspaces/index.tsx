@@ -32,12 +32,10 @@ import {
   Code,
   Copy,
   Ellipsis,
-  FolderClosed,
   ListChecks,
   Download,
   ImageDown,
   Info,
-  Link,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -49,13 +47,10 @@ import {
   Square,
   Search,
   Settings,
-  Trash2,
   WandSparkles,
-  Workflow,
   X,
   Keyboard,
   Sparkle,
-  History,
 } from "./icons";
 import { SqlShortcutsDialog } from "./sql-shortcuts-dialog";
 import { saveBlob } from "@/lib/save-blob";
@@ -97,10 +92,11 @@ import {
   type ResultView,
 } from "./result-toolbar";
 import { NewItemButton } from "./explorer/new-item-button";
-import { PERSONAL, canEditSpace, uploadFiles, workspaceApi, type WorkspaceSpace } from "./explorer/api";
+import { PERSONAL, canEditSpace, downloadEntry, uploadFiles, workspaceApi, type WorkspaceSpace } from "./explorer/api";
 import { useExplorerController, type Place } from "./explorer/controller";
 import { freeName } from "./explorer/tree-data";
-import { WorkspaceExplorer } from "./explorer/workspace-explorer";
+import { ExplorerDialogs, WorkspaceExplorer, spaceLabel } from "./explorer/workspace-explorer";
+import { fileMenuItems, MenuItems, type MenuItem } from "./file-menu";
 import { DatabaseExplorerBar, SidebarSplitHandle } from "./explorer/sidebar-split";
 import { filesSectionStyle, useSidebarSplit } from "./explorer/sidebar-split-state";
 import { notebookApi } from "./notebook/api";
@@ -155,7 +151,6 @@ import {
   type QuerySnapshot,
 } from "./query-confirmation";
 import { maxRowsFor, useRowLimit } from "./row-limit";
-import { RunOptionsMenuContent } from "./run-options-menu";
 import { useMediaQuery } from "@/hooks/use-mobile";
 import { explainPlanFromResult, explainSql } from "./explain-plan";
 import { roleSwitchFromResults } from "./session-role";
@@ -173,7 +168,8 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { QueryHistory } from "./query-history";
+import { QueryHistory, type HistoryScope } from "./query-history";
+import { RunButton } from "./run-button";
 import { formatHistoryTime } from "./result-format";
 import {
   hasTransactionControl,
@@ -189,7 +185,6 @@ import {
 } from "./astro-feedback";
 import type {
   FileVersion,
-  HistoryResponse,
   QueryContextResponse,
   QueryResponse,
   SchemaResponse,
@@ -243,8 +238,8 @@ const TAP_BUTTON =
 const EDITOR_MIN_HEIGHT = 160;
 /** The shortest results panel a person can drag to. */
 const RESULTS_MIN_HEIGHT = 180;
-/** The results panel's height while Run all shows its statements (02y, 02z). */
-const RUN_ALL_RESULTS_HEIGHT = 330;
+/** Of the editor and results together, how much the results open with. */
+const RESULTS_SHARE = 0.55;
 
 const NO_DATABASES: string[] = [];
 /** Id prefix of SQL Astro suggests for the editor, as opposed to a repair. */
@@ -335,28 +330,12 @@ function resultsWhenText(g: {
     : "From your last run";
 }
 
-/** The results panel's height: a Run all opens it 330 px tall, and the editor keeps its minimum. */
-function visibleResultsHeightFor(
-  g: { runSteps: RunStep[] | null; resultsResized: boolean; resultsHeight: number },
-  gridHeight: number,
-  sideBySide = false,
-  historyHidden = false,
-): number {
-  // Two groups side by side (02s) open their results 278 px tall: five rows under the strip.
-  // With Query history closed (02n, 02o) the results take its room: 330 px.
-  const wanted = g.resultsResized
-    ? g.resultsHeight
-    : g.runSteps
-      ? RUN_ALL_RESULTS_HEIGHT
-      : sideBySide
-        ? SIDE_BY_SIDE_RESULTS_HEIGHT
-        : historyHidden
-          ? RUN_ALL_RESULTS_HEIGHT
-          : g.resultsHeight;
-  return gridHeight > 0 ? Math.max(120, Math.min(wanted, gridHeight - EDITOR_MIN_HEIGHT)) : wanted;
+/** The results panel's height: a little over half the editor area until it is resized, and the editor keeps its minimum. */
+function visibleResultsHeightFor(g: { resultsResized: boolean; resultsHeight: number }, gridHeight: number): number {
+  if (gridHeight <= 0) return g.resultsHeight;
+  const wanted = g.resultsResized ? g.resultsHeight : Math.min(g.resultsHeight, Math.round(gridHeight * RESULTS_SHARE));
+  return Math.max(120, Math.min(wanted, gridHeight - EDITOR_MIN_HEIGHT));
 }
-
-const SIDE_BY_SIDE_RESULTS_HEIGHT = 278;
 
 /** What one editor group owns (frames 02s–02v): its tabs, its run and its results. */
 type WorkspaceGroupSlice = {
@@ -366,7 +345,6 @@ type WorkspaceGroupSlice = {
   resultsResized: boolean;
   lastRunAt: number | null;
   resultsCollapsed: boolean;
-  runMenuHasSelection: boolean;
   resultsTab: "results" | "history" | "chart";
   resultsPane: "results" | "details" | "history";
   cursor: { line: number; column: number };
@@ -391,11 +369,10 @@ function newGroupSlice(patch: Partial<WorkspaceGroupSlice> = {}): WorkspaceGroup
     openTabIds: [],
     activeTabId: null,
     // Fits the frame's six-row result with its distribution strip (02).
-    resultsHeight: 307,
+    resultsHeight: 420,
     resultsResized: false,
     lastRunAt: null,
     resultsCollapsed: false,
-    runMenuHasSelection: false,
     resultsTab: "results",
     resultsPane: "results",
     cursor: { line: 1, column: 1 },
@@ -532,31 +509,13 @@ export function WorkspacesPage() {
   // When results on screen came back; null for results restored from the session.
   const [lastRunAt, setLastRunAt] = groups.field(group, "lastRunAt");
   const [resultsCollapsed, setResultsCollapsed] = groups.field(group, "resultsCollapsed");
-  const [runMenuHasSelection, setRunMenuHasSelection] = groups.field(group, "runMenuHasSelection");
   const swipeStartRef = useRef<number | null>(null);
   const [rowLimit, setRowLimit] = useRowLimit();
   const [resultsTab, setResultsTab] = groups.field(group, "resultsTab");
-  const [historyFilter, setHistoryFilter] = useState<"file" | "all">("file");
-  const [historyCollapsed, setHistoryCollapsed] = useState(false);
-  // Closed entirely (02h), remembered for this viewer; the File menu opens it again.
-  const [historyClosed, setHistoryClosedState] = useState(() => {
-    try {
-      return localStorage.getItem("lakespace.workspaces.query-history-closed") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const setHistoryClosed = (closed: boolean) => {
-    setHistoryClosedState(closed);
-    try {
-      localStorage.setItem("lakespace.workspaces.query-history-closed", closed ? "1" : "0");
-    } catch {
-      // Private windows keep it for this page only.
-    }
-  };
+  const [historyScope, setHistoryScope] = useState<HistoryScope>("file");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  // Results shows the rows (as a table or a chart); Query details describes the run.
-  // Run all (02y, 02z) swaps Query details for History and adds Chart as a tab.
+  // Results shows the rows (as a table or a chart), Query details describes the run and
+  // History lists earlier runs. Run all (02y, 02z) swaps Query details for Chart.
   const [resultsPane, setResultsPane] = groups.field(group, "resultsPane");
   const [cursor] = groups.field(group, "cursor");
   // While Run all works through a script: which statement of how many.
@@ -646,14 +605,7 @@ export function WorkspacesPage() {
       setResultsHeight(Number.MAX_SAFE_INTEGER);
     }
   };
-  // A Run all opens the results 330 px tall (02y, 02z) unless they were resized.
-  const sideBySideGroups = groups.state.order.length > 1 && groups.state.direction === "row" && !medium;
-  const visibleResultsHeight = visibleResultsHeightFor(
-    { runSteps, resultsResized, resultsHeight },
-    editorGridSize.height,
-    sideBySideGroups,
-    historyClosed && !medium && !compactPanel,
-  );
+  const visibleResultsHeight = visibleResultsHeightFor({ resultsResized, resultsHeight }, editorGridSize.height);
 
   useEffect(() => {
     if (!filePanelOverlay) setOverlayPanelOpen(false);
@@ -776,7 +728,8 @@ export function WorkspacesPage() {
           .strict(),
         execute: ({ tab }) => {
           if (tab === "history") {
-            setHistoryCollapsed(false);
+            setResultsPane("history");
+            setResultsCollapsed(false);
             return;
           }
           setResultsTab(tab);
@@ -893,8 +846,8 @@ export function WorkspacesPage() {
                 ? lastExecutionByTab[activeTab.id]?.execution
                 : undefined,
           view: {
-            activeTab: resultsTab,
-            filters: { historyScope: historyFilter, sidebar: sidebarTab },
+            activeTab: resultsPane === "history" ? "history" : resultsTab,
+            filters: { historyScope, sidebar: sidebarTab },
             ...(activeTab && activeTab.content === activeTab.savedContent
               ? {
                   summary: {
@@ -1157,16 +1110,6 @@ export function WorkspacesPage() {
   });
   const refetchDatabases = databasesQuery.refetch;
   const retryDatabases = useCallback(() => void refetchDatabases(), [refetchDatabases]);
-
-  const historyQuery = useQuery<HistoryResponse>({
-    queryKey: ["query-history", historyFilter === "file" ? activeTabId : "all"],
-    queryFn: () =>
-      api.get<HistoryResponse>(
-        `/query/history?limit=50${historyFilter === "file" && activeTabId ? `&file_id=${encodeURIComponent(activeTabId)}` : "&files_only=true"}`,
-      ),
-    // Runs invalidate this query, so the open panel stays current without polling.
-    enabled: !historyCollapsed && !(historyClosed && !medium && !compactPanel),
-  });
 
   useEffect(() => {
     const tree = workspaceTreeQuery.data;
@@ -1708,15 +1651,24 @@ export function WorkspacesPage() {
    * the task; it then runs as the role that created it.
    */
   async function saveAsTask(id: string) {
-    const tab = tabs[id];
     const located = locateEntry(id);
-    if (!tab) return;
     const space = located?.space ?? personalSpace;
     const parentPath = located?.entry.parent_path ?? "";
-    const base = tab.title.replace(/\.sql$/i, "");
+    // From the file panel the file may not be open.
+    const file = tabs[id]
+      ? { title: tabs[id].title, content: tabs[id].content }
+      : await api.get<WorkspaceFileResponse>(`/workspaces/files/${id}`).then(
+          (saved) => ({ title: saved.entry.name, content: saved.content }),
+          () => null,
+        );
+    if (!file?.content.trim()) {
+      toast.error(file ? "The file has no statement to save as a task." : "The file could not be read.");
+      return;
+    }
+    const base = file.title.replace(/\.sql$/i, "");
     const taskName = base.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "new_task";
-    const body = tab.content.trim().replace(/;\s*$/, "");
-    const content = `-- Creates the task ${taskName} from ${tab.title}. Run this statement to save it.\n-- Add a SCHEDULE to run it on its own; without one it runs with EXECUTE TASK.\nCREATE TASK ${taskName}\nAS BEGIN\n${body};\nEND;\n`;
+    const body = file.content.trim().replace(/;\s*$/, "");
+    const content = `-- Creates the task ${taskName} from ${file.title}. Run this statement to save it.\n-- Add a SCHEDULE to run it on its own; without one it runs with EXECUTE TASK.\nCREATE TASK ${taskName}\nAS BEGIN\n${body};\nEND;\n`;
     try {
       const response = await api.post<WorkspaceFileResponse>("/workspaces/files", {
         name: freeName(entriesIn(space), parentPath, `${base}_task`, ".sql"),
@@ -1908,7 +1860,7 @@ export function WorkspacesPage() {
           ? { ...prev, [tabId]: { ...prev[tabId], title: response.entry.name } }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ["workspace-tree"] });
+      void refreshSpace(locateEntry(tabId)?.space ?? personalSpace);
       return true;
     } catch {
       toast.error("Failed to rename file.");
@@ -2096,6 +2048,8 @@ export function WorkspacesPage() {
       payload: { documentId: activeTab.id },
     });
     setRunning(true);
+    // A run from History shows its result.
+    setResultsPane((pane) => (pane === "history" ? "results" : pane));
     lastContextRef.current = null;
     if (!append) {
       setQueryResults(null);
@@ -2700,7 +2654,8 @@ export function WorkspacesPage() {
       const dot = file.entry.name.lastIndexOf(".");
       const base = dot > 0 ? file.entry.name.slice(0, dot) : file.entry.name;
       const extension = dot > 0 ? file.entry.name.slice(dot) : "";
-      const content = tabs[id]?.content ?? file.content;
+      // A notebook saves itself; its tab keeps the text it was opened with.
+      const content = isNotebookName(file.entry.name) ? file.content : (tabs[id]?.content ?? file.content);
       const response = await api.post<WorkspaceFileResponse>("/workspaces/files", {
         name: freeName(entriesIn(space), file.entry.parent_path, base, extension),
         parent_path: file.entry.parent_path,
@@ -2777,14 +2732,57 @@ export function WorkspacesPage() {
     toast.success("Link copied");
   }
 
-  function downloadSql(title: string, content: string) {
-    const blob = new Blob([content], { type: "text/sql" });
-    const url = URL.createObjectURL(blob);
+  /** Saves the file on the computer: what the editor holds, or the stored file. */
+  async function downloadFile(id: string, name: string) {
+    const tab = tabs[id];
+    if (!tab?.loaded || isNotebookName(name)) {
+      await downloadEntry({ id, name }).catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([tab.content], { type: "text/plain" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = title.endsWith(".sql") ? title : `${title}.sql`;
+    link.download = /\.[a-z0-9]+$/i.test(name) ? name : `${name}.sql`;
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  function renameOpenTab(entryId: string, name: string) {
+    setTabs((prev) => (prev[entryId] ? { ...prev, [entryId]: { ...prev[entryId], title: name } } : prev));
+  }
+
+  function showVersions(entry: WorkspaceEntry, space: WorkspaceSpace) {
+    noteSpaceOf(entry.id, space);
+    openEntry(entry);
+    setPastVersion(null);
+    setHistoryPanel({ space, tab: "file" });
+  }
+
+  /** The list every file menu shares; `rename` opens another name field than the dialog. */
+  function fileItemsFor(id: string, options: { rename?: () => void; keys?: { rename?: string; remove?: string } } = {}): MenuItem[] {
+    const located = locateEntry(id);
+    const name = located?.entry.name ?? tabs[id]?.title ?? "";
+    return fileMenuItems({
+      name,
+      writable: located ? canEditSpace(located.space) : !tabs[id]?.readOnly,
+      located: Boolean(located),
+      keys: options.keys,
+      moveTargets: moveTargetsFor(id),
+      onRename: options.rename ?? (() => located && explorer.open({ kind: "rename", ...located })),
+      onDuplicate: () => void duplicateFile(id),
+      onMove: () => located && explorer.open({ kind: "move", ...located }),
+      onMoveToSpace: (spaceId) => void moveFileToSpace(id, spaceId),
+      onCopyLink: () => copyFileLink(id),
+      onCopyPath: () => {
+        if (!located) return;
+        void navigator.clipboard.writeText(`${spaceLabel(located.space)}/${located.entry.path}`);
+        toast.success("Path copied");
+      },
+      onDownload: () => void downloadFile(id, name),
+      onSaveAsTask: () => void saveAsTask(id),
+      onShowHistory: () => located && showVersions(located.entry, located.space),
+      onDelete: () => located && explorer.open({ kind: "delete", ...located }),
+    });
   }
 
   function closeTab(id: string) {
@@ -2889,44 +2887,12 @@ export function WorkspacesPage() {
           setTabs((prev) => ({ ...prev, [activeTab.id]: { ...prev[activeTab.id], content } }));
         }
       : null;
-  // Query history, under the results or (during Run all) as their History tab.
-  useEffect(() => {
-    if (!runSteps && resultsPane === "history") setResultsPane("results");
-  }, [runSteps, resultsPane]);
-  const historyList = (
-      <QueryHistory
-        items={historyQuery.data?.items ?? []}
-        loading={historyQuery.isLoading}
-        fileName={
-          groups.state.order.length > 1 && !medium && !compact
-            ? (id) => (id ? (tabs[id]?.title ?? locateEntry(id)?.entry.name ?? null) : null)
-            : undefined
-        }
-        onLoadSql={(sql) => {
-          if (!activeTab) return;
-          editorContentRef.current = sql;
-          setTabs((prev) => ({
-            ...prev,
-            [activeTab.id]: {
-              ...prev[activeTab.id],
-              content: sql,
-            },
-          }));
-        }}
-        onReRun={(sql) => {
-          if (!activeTab) return;
-          editorContentRef.current = sql;
-          setTabs((prev) => ({
-            ...prev,
-            [activeTab.id]: {
-              ...prev[activeTab.id],
-              content: sql,
-            },
-          }));
-          void runQuery(false, sql);
-        }}
-      />
-  );
+  /** Puts SQL from History in the open file. */
+  const loadSql = (sql: string) => {
+    if (!activeTab) return;
+    editorContentRef.current = sql;
+    setTabs((prev) => ({ ...prev, [activeTab.id]: { ...prev[activeTab.id], content: sql } }));
+  };
   const runSummary = runSummaryText(runSteps, queryResults);
   const resultsWhen = resultsWhenText({ running, runProgress, runSteps, elapsedMs, runFailed, activeResult, queryResults, lastRunAt });
 
@@ -2972,7 +2938,6 @@ export function WorkspacesPage() {
     activeTabId,
     lastRunAt,
     resultsCollapsed,
-    runMenuHasSelection,
     resultsTab,
     resultsPane,
     cursor,
@@ -3045,7 +3010,6 @@ export function WorkspacesPage() {
       activeTabId: g.activeTabId,
       lastRunAt: g.lastRunAt,
       resultsCollapsed: g.resultsCollapsed,
-      runMenuHasSelection: g.runMenuHasSelection,
       resultsTab: g.resultsTab,
       resultsPane: g.resultsPane,
       cursor: g.cursor,
@@ -3063,7 +3027,7 @@ export function WorkspacesPage() {
       activeTab: tab,
       viewingPast: Boolean(pastVersion && g.activeTabId === pastVersion.entryId),
       resultsMaximized: groups.refsFor(id).restoreHeight.current !== null,
-      visibleResultsHeight: visibleResultsHeightFor(g, groupHeights.heights[id] ?? 0, sideBySideGroups),
+      visibleResultsHeight: visibleResultsHeightFor(g, groupHeights.heights[id] ?? 0),
       activeDirty: tab ? tab.content !== tab.savedContent : false,
       totalRows:
         narrowedRows && g.queryResults?.length === 1 && shown
@@ -3198,7 +3162,7 @@ export function WorkspacesPage() {
   }
 
   const renderGroupPane = (v: PaneView) => {
-    const { openTabIds, activeTabId, lastRunAt, resultsCollapsed, runMenuHasSelection, resultsTab, resultsPane, runProgress, runSteps, queryResults, activeResultIdx, activeResult, resultView, filterRequest, shownResult, activeExplainPlan, running, elapsedMs, activeTab, viewingPast, resultsMaximized, visibleResultsHeight, activeDirty, totalRows, totalMs, lastRun, runFailed, failedResult, selectedStep, showStepWhileRunning, startTimeNow, problemMarker, runSummary, resultsWhen, reviewingRewrite, failedView, setEditorGrid } = v;
+    const { openTabIds, activeTabId, lastRunAt, resultsCollapsed, resultsTab, resultsPane, runProgress, runSteps, queryResults, activeResultIdx, activeResult, resultView, filterRequest, shownResult, activeExplainPlan, running, elapsedMs, activeTab, viewingPast, resultsMaximized, visibleResultsHeight, activeDirty, totalRows, totalMs, lastRun, runFailed, failedResult, selectedStep, showStepWhileRunning, startTimeNow, problemMarker, runSummary, resultsWhen, reviewingRewrite, failedView, setEditorGrid } = v;
     return (
           <section
           key={v.group}
@@ -3230,16 +3194,13 @@ export function WorkspacesPage() {
                 onActivate={activateTab}
                 onClose={closeTab}
                 onCloseMany={closeTabs}
-                onCopyLink={copyFileLink}
                 onReorder={reorderTabs}
                 onRename={renameTabFile}
                 onNewFile={() => void createNewFile()}
-                onDuplicate={(id) => void duplicateFile(id)}
+                fileItems={(id, rename) => fileItemsFor(id, { rename, keys: { rename: "F2" } })}
                 onReveal={revealFile}
                 pinnedIds={pinnedTabIds}
                 onTogglePin={togglePinnedTab}
-                moveTargets={moveTargetsFor}
-                onMoveToSpace={(id, spaceId) => void moveFileToSpace(id, spaceId)}
                 focused={splitView && v.group === group}
                 onDragOut={medium || compact ? undefined : setTabDrag}
                 onDropOut={dropTab}
@@ -3253,7 +3214,7 @@ export function WorkspacesPage() {
                 notebookId={activeTab.id}
                 filePanelOpen={filePanelOpen}
                 onToggleFilePanel={toggleFilePanel}
-                onDeleted={closeDeletedTabs}
+                fileItems={fileItemsFor(activeTab.id)}
               />
             ) : activeTab ? (
               <>
@@ -3306,44 +3267,16 @@ export function WorkspacesPage() {
                       Stop
                     </Button>
                   ) : (
-                    <div className="flex h-8 shrink-0 rounded-md bg-primary text-primary-foreground">
-                      <button
-                        type="button"
-                        aria-label="Run"
-                        title={`Run the selection, or the statement at the cursor (${shortcutLabel("⌘↵")})`}
-                        // During Run all the toolbar keeps Run (02y); Cancel is in the results.
-                        disabled={Boolean(running || runProgress)}
-                        className="flex w-9 items-center justify-center rounded-l-md outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        onClick={() => runQuery()}
-                      >
-                        <Play className="size-4" />
-                      </button>
-                      <span aria-hidden className="w-px bg-primary-foreground/30" />
-                      <DropdownMenu
-                        onOpenChange={(open) => {
-                          if (open) setRunMenuHasSelection(!(activeSqlEditorInstance?.getSelection()?.isEmpty() ?? true));
-                        }}
-                      >
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="More ways to run"
-                            disabled={Boolean(running || runProgress)}
-                            className="flex w-7 items-center justify-center rounded-r-md outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                          >
-                            <ChevronDown className="size-4" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <RunOptionsMenuContent
-                          hasSelection={runMenuHasSelection}
-                          rowLimit={rowLimit}
-                          onRun={() => runQuery()}
-                          onRunAll={() => void runAll()}
-                          onExplain={() => explainStatement()}
-                          onRowLimit={setRowLimit}
-                        />
-                      </DropdownMenu>
-                    </div>
+                    <RunButton
+                      // During Run all the toolbar keeps Run (02y); Cancel is in the results.
+                      disabled={Boolean(running || runProgress)}
+                      hasSelection={() => !(activeSqlEditorInstance?.getSelection()?.isEmpty() ?? true)}
+                      rowLimit={rowLimit}
+                      onRun={() => runQuery()}
+                      onRunAll={() => void runAll()}
+                      onExplain={() => explainStatement()}
+                      onRowLimit={setRowLimit}
+                    />
                   )}
                   {medium ? null : compactPanel ? (
                   // ws_astro groupContext: one sparkle asks Astro; Format SQL is ⇧⌥F.
@@ -3458,7 +3391,7 @@ export function WorkspacesPage() {
                         <Ellipsis />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" alignOffset={3} sideOffset={5} className="w-[230px]">
+                    <DropdownMenuContent align="end" alignOffset={3} sideOffset={5} className="w-[236px]">
                       <DropdownMenuItem
                         onSelect={() =>
                           activeSqlEditorInstance
@@ -3494,68 +3427,12 @@ export function WorkspacesPage() {
                         Find and replace
                         <DropdownMenuShortcut>{shortcutLabel("⌘F")}</DropdownMenuShortcut>
                       </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={!activeTab.content.trim()}
-                        onSelect={() => void saveAsTask(activeTab.id)}
-                      >
-                        <Workflow className="size-3.5" />
-                        Save as task
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => copyFileLink(activeTab.id)}>
-                        <Link className="size-3.5" />
-                        Copy link
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onSelect={() => downloadSql(activeTab.title, activeTab.content)}
-                      >
-                        <Download className="size-3.5" />
-                        Download .sql
-                      </DropdownMenuItem>
-                      {(() => {
-                        const located = locateEntry(activeTab.id);
-                        return located && canEditSpace(located.space) ? (
-                          <DropdownMenuItem
-                            onSelect={() => explorer.open({ kind: "move", ...located })}
-                          >
-                            <FolderClosed className="size-3.5" />
-                            Move to…
-                          </DropdownMenuItem>
-                        ) : null;
-                      })()}
-                      <DropdownMenuSeparator />
-                      {/* The panel header draws only collapse (02h); hiding the
-                          whole panel lives here, beside showing it again. */}
-                      {historyClosed ? (
-                        <DropdownMenuItem onSelect={() => setHistoryClosed(false)}>
-                          <History className="size-3.5" />
-                          Show query history
-                        </DropdownMenuItem>
-                      ) : !medium && !compactPanel ? (
-                        <DropdownMenuItem onSelect={() => setHistoryClosed(true)}>
-                          <History className="size-3.5" />
-                          Hide query history
-                        </DropdownMenuItem>
-                      ) : null}
                       <DropdownMenuItem onSelect={() => setEditorSettingsOpen(true)}>
                         <Settings className="size-3.5" />
                         Editor settings
                       </DropdownMenuItem>
-                      {(() => {
-                        const located = locateEntry(activeTab.id);
-                        return located && canEditSpace(located.space) ? (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={() => explorer.open({ kind: "delete", ...located })}
-                            >
-                              <Trash2 className="size-3.5" />
-                              Delete file
-                            </DropdownMenuItem>
-                          </>
-                        ) : null;
-                      })()}
+                      <DropdownMenuSeparator />
+                      <MenuItems items={fileItemsFor(activeTab.id)} menu="dropdown" />
                     </DropdownMenuContent>
                   </DropdownMenu>
                   )}
@@ -3660,10 +3537,7 @@ export function WorkspacesPage() {
                         tabs={
                           runSteps
                             ? [["results", "Results"], ["history", "History"], ["chart", "Chart"]]
-                            : splitView && resultsPane !== "details"
-                              ? // Two groups (02s, 02v) keep only Results.
-                                [["results", "Results"]]
-                              : [["results", "Results"], ["details", "Query details"]]
+                            : [["results", "Results"], ["details", "Query details"], ["history", "History"]]
                         }
                         onSelect={(tab) => {
                           if (tab === "history" || tab === "details") setResultsPane(tab);
@@ -3733,7 +3607,32 @@ export function WorkspacesPage() {
                       </Button>
                     </div>
                     {!resultsCollapsed && resultsPane === "history" && (
-                      <div className="min-h-0 flex-1 overflow-y-auto">{historyList}</div>
+                      <>
+                        <div className="type-compact flex h-10 shrink-0 items-center px-3">
+                          <SegmentedControl
+                            label="History scope"
+                            value={historyScope}
+                            options={[["file", "This file"], ["all", "All files"]]}
+                            onChange={setHistoryScope}
+                          />
+                        </div>
+                        <div className="min-h-0 flex-1 border-t border-divider overflow-y-auto">
+                          <QueryHistory
+                            fileId={historyScope === "file" ? activeTabId : null}
+                            // With every file listed, each row names the file it ran from.
+                            fileName={
+                              historyScope === "all"
+                                ? (id) => (id ? (tabs[id]?.title ?? locateEntry(id)?.entry.name ?? null) : null)
+                                : undefined
+                            }
+                            onLoadSql={loadSql}
+                            onReRun={(sql) => {
+                              loadSql(sql);
+                              void runQuery(false, sql);
+                            }}
+                          />
+                        </div>
+                      </>
                     )}
                     {!resultsCollapsed && resultsPane === "details" && (
                       <QueryDetails
@@ -3984,7 +3883,6 @@ export function WorkspacesPage() {
                     )}
                   </section>
 
-                  {splitView ? null : historySection}
                 </div>
               </>
             ) : (
@@ -4074,48 +3972,6 @@ export function WorkspacesPage() {
               </div>
             ) : null;
   };
-
-  // The File menu reopens it, so it closes only where that menu shows.
-  const canCloseHistory = !medium && !compactPanel;
-  const historySection = historyClosed && canCloseHistory ? null : (
-  <section
-    aria-label="Query history"
-    className={cn("flex shrink-0 flex-col border-t border-border", (medium || runSteps || reviewingRewrite) && "hidden")}
-  >
-    <div className="type-compact flex h-9 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-3">
-      <PanelTabs
-        label="Query history"
-        value="history"
-        tabs={[["history", "Query history"]]}
-        onSelect={() => setHistoryCollapsed(false)}
-      />
-      <span className="flex-1" />
-      <SegmentedControl
-        label="Query history scope"
-        value={historyFilter}
-        options={[["file", splitView ? "Current file" : "This file"], ["all", "All files"]]}
-        onChange={(scope) => {
-          setHistoryFilter(scope);
-          setHistoryCollapsed(false);
-        }}
-      />
-      <Button
-        size="icon-control"
-        variant="ghost"
-        aria-label={historyCollapsed ? "Expand query history" : "Collapse query history"}
-        aria-expanded={!historyCollapsed}
-        onClick={() => setHistoryCollapsed((prev) => !prev)}
-      >
-        {historyCollapsed ? <Plus /> : <Minus />}
-      </Button>
-    </div>
-    {historyCollapsed ? null : (
-      <div className="max-h-[84px] overflow-y-auto">
-        {historyList}
-      </div>
-    )}
-  </section>
-  );
 
   return (
     <div data-layout="fixed" className="flex h-full min-h-0 flex-col">
@@ -4243,24 +4099,12 @@ export function WorkspacesPage() {
               onNewSqlFile={(place) => void createNewFile(place)}
               onNewNotebook={(place) => void createNewNotebook(place)}
               onDeleted={closeDeletedTabs}
-              onDuplicate={(entry) => void duplicateFile(entry.id)}
-              onShowHistory={(entry, space) => {
-                noteSpaceOf(entry.id, space);
-                openEntry(entry);
-                setPastVersion(null);
-                setHistoryPanel({ space, tab: "file" });
-              }}
+              fileItems={(entry) => fileItemsFor(entry.id, { keys: { rename: "F2", remove: "⌫" } })}
               onOpenHistory={(space) => {
                 setPastVersion(null);
                 setHistoryPanel({ space, tab: "all" });
               }}
-              onRenamed={(entryId, name) =>
-                setTabs((prev) =>
-                  prev[entryId]
-                    ? { ...prev, [entryId]: { ...prev[entryId], title: name } }
-                    : prev,
-                )
-              }
+              onRenamed={renameOpenTab}
               onOpenToSide={
                 medium || compact
                   ? undefined
@@ -4357,6 +4201,18 @@ export function WorkspacesPage() {
           )
         ) : null}
 
+        {/* The file panel brings these dialogs; while it is closed the tab and File menus still need them. */}
+        {filePanelOpen ? null : (
+          <ExplorerDialogs
+            controller={explorer}
+            entriesOf={entriesIn}
+            refresh={refreshSpace}
+            onExpand={() => {}}
+            onDeleted={closeDeletedTabs}
+            onRenamed={renameOpenTab}
+          />
+        )}
+
         {filePanelOverlay && filePanelOpen &&
           portalOnMedium(
             <button
@@ -4383,10 +4239,6 @@ export function WorkspacesPage() {
                 </Fragment>
               ))}
             </div>
-            {/* Groups one over the other (02v) leave no height for Query history:
-                each group keeps its own results, and the history comes back
-                when the groups sit side by side again or are joined. */}
-            {groupsDirection === "row" ? historySection : null}
             {renderStatus(paneViewFor(group), `${groupOrder.length} groups`)}
           </div>
         ) : (

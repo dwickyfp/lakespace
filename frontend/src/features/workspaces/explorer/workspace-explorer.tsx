@@ -1,21 +1,17 @@
-import { shortcutLabel } from "@/lib/shortcut";
-import { useEffect, useMemo, useState, type ComponentType, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { MembersStrip } from "./members-strip";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
   Columns3,
-  Copy,
-  Download,
   Eye,
   FileCode,
   FileCode2,
   FileSpreadsheet,
-  Folder,
+  FolderClosed,
   FolderPlus,
   History,
-  Link,
   Minus,
   MoreHorizontal,
   NotebookPen,
@@ -42,10 +38,6 @@ import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -62,15 +54,15 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { MenuItems, type MenuItem } from "../file-menu";
 import { isEditableName, isNotebookName } from "../notebook/names";
 import type { WorkspaceEntry } from "../types";
-import { canEditSpace, downloadEntry, workspaceApi, type WorkspaceSpace } from "./api";
+import { canEditSpace, workspaceApi, type WorkspaceSpace } from "./api";
 import type { ExplorerController, Place } from "./controller";
 import { CreateWorkspaceDialog } from "./create-workspace-dialog";
 import { ManageWorkspacesDialog } from "./manage-workspaces-dialog";
@@ -78,19 +70,6 @@ import { ShareDialog } from "./share-dialog";
 import { childrenOf, filterEntries, moveTargets, subtree } from "./tree-data";
 import { moveAmong, stepAmong, useTreeOrder } from "./tree-order";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-
-type MenuItem =
-  | { kind: "separator" }
-  | { kind: "label"; text: string }
-  | {
-      kind: "item";
-      label: string;
-      icon: ComponentType<{ className?: string }>;
-      onSelect: () => void;
-      disabled?: boolean;
-      destructive?: boolean;
-      shortcut?: string;
-    };
 
 const entryKey = (space: WorkspaceSpace, path: string) => `${space.id}:${path}`;
 
@@ -124,27 +103,8 @@ function RowMenu({ items, children, entryId }: { items: MenuItem[]; children: Re
           {children}
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent className="w-[220px]">
-        {items.map((item, index) =>
-          item.kind === "separator" ? (
-            <ContextMenuSeparator key={index} />
-          ) : item.kind === "label" ? (
-            <ContextMenuLabel key={index}>
-              {item.text}
-            </ContextMenuLabel>
-          ) : (
-            <ContextMenuItem
-              key={index}
-              disabled={item.disabled}
-              onSelect={item.onSelect}
-              className={item.destructive ? "text-destructive focus:text-destructive" : undefined}
-            >
-              <item.icon className="size-3.5" />
-              {item.label}
-              {item.shortcut ? <ContextMenuShortcut>{shortcutLabel(item.shortcut)}</ContextMenuShortcut> : null}
-            </ContextMenuItem>
-          ),
-        )}
+      <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) w-[236px] overflow-y-auto">
+        <MenuItems items={items} menu="context" />
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -158,27 +118,8 @@ function RowMenuButton({ items, label }: { items: MenuItem[]; label: string }) {
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        {items.map((item, index) =>
-          item.kind === "separator" ? (
-            <DropdownMenuSeparator key={index} />
-          ) : item.kind === "label" ? (
-            <DropdownMenuLabel key={index}>
-              {item.text}
-            </DropdownMenuLabel>
-          ) : (
-            <DropdownMenuItem
-              key={index}
-              disabled={item.disabled}
-              onSelect={item.onSelect}
-              className={item.destructive ? "text-destructive focus:text-destructive" : undefined}
-            >
-              <item.icon className="size-3.5" />
-              {item.label}
-              {item.shortcut ? <DropdownMenuShortcut>{shortcutLabel(item.shortcut)}</DropdownMenuShortcut> : null}
-            </DropdownMenuItem>
-          ),
-        )}
+      <DropdownMenuContent align="end" className="w-[236px]">
+        <MenuItems items={items} menu="dropdown" />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -362,8 +303,7 @@ export function WorkspaceExplorer({
   collapsed = false,
   onCollapsedChange,
   addNew,
-  onDuplicate,
-  onShowHistory,
+  fileItems,
   onOpenToSide,
   groupBadges,
   onOpenHistory,
@@ -384,10 +324,8 @@ export function WorkspaceExplorer({
   touch?: boolean;
   /** Closes the drawer (its "×"). */
   onClose?: () => void;
-  /** Saves a copy beside the file. */
-  onDuplicate?: (entry: WorkspaceEntry, space: WorkspaceSpace) => void;
-  /** Opens the file's change history. */
-  onShowHistory?: (entry: WorkspaceEntry, space: WorkspaceSpace) => void;
+  /** What the person can do with a file: the list every file menu shares. */
+  fileItems: (entry: WorkspaceEntry, space: WorkspaceSpace) => MenuItem[];
   /** Opens the file in the other editor group. */
   onOpenToSide?: (entry: WorkspaceEntry, space: WorkspaceSpace) => void;
   /** With two editor groups (02s): each group's file, marked A or B. */
@@ -517,37 +455,19 @@ export function WorkspaceExplorer({
       shortcut: "⌫", onSelect: () => controller.open({ kind: "delete", space, entry }) };
     const rename: MenuItem = { kind: "item", label: "Rename", icon: Pencil, disabled: !writable, shortcut: "F2",
       onSelect: () => controller.open({ kind: "rename", space, entry }) };
-    const move: MenuItem = { kind: "item", label: "Move to…", icon: Folder, disabled: !writable,
+    const move: MenuItem = { kind: "item", label: "Move to folder…", icon: FolderClosed, disabled: !writable,
       onSelect: () => controller.open({ kind: "move", space, entry }) };
     if (entry.entry_type === "folder") {
       return [...createItems({ space, parentPath: entry.path }), { kind: "separator" }, rename, move,
         { kind: "separator" }, remove];
     }
-    const editable = isEditableName(entry.name);
     return [
       { kind: "item", label: "Open", icon: FileCode, shortcut: "↵", onSelect: () => onOpenFile(entry, space) },
-      ...(onOpenToSide && editable
+      ...(onOpenToSide && isEditableName(entry.name)
         ? [{ kind: "item", label: "Open to the side", icon: Columns3, onSelect: () => onOpenToSide(entry, space) } as MenuItem]
         : []),
       { kind: "separator" },
-      rename,
-      ...(onDuplicate && editable
-        ? [{ kind: "item", label: "Duplicate", icon: Copy, shortcut: "⌘D", disabled: !writable,
-            onSelect: () => onDuplicate(entry, space) } as MenuItem]
-        : []),
-      move,
-      { kind: "item", label: "Copy path", icon: Link, onSelect: () => {
-        void navigator.clipboard.writeText(`${spaceLabel(space)}/${entry.path}`);
-        toast.success("Path copied");
-      } },
-      { kind: "item", label: "Download", icon: Download,
-        onSelect: () => void downloadEntry(entry).catch((error: Error) => toast.error(error.message)) },
-      ...(onShowHistory && editable
-        ? ([{ kind: "separator" }, { kind: "item", label: "Show history", icon: History,
-            onSelect: () => onShowHistory(entry, space) }] as MenuItem[])
-        : []),
-      { kind: "separator" },
-      remove,
+      ...fileItems(entry, space),
     ];
   };
 
@@ -583,8 +503,16 @@ export function WorkspaceExplorer({
         setDropAt(null);
       },
       onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("[data-tree-row]")?.isSameNode(event.currentTarget)) return;
+        // F2 and Delete (Backspace on a Mac) on the row, as its menu says.
+        if (["F2", "Delete", "Backspace"].includes(event.key) && target.closest("[data-file-tree-row]")) {
+          if (!canEditSpace(current)) return;
+          event.preventDefault();
+          controller.open({ kind: event.key === "F2" ? "rename" : "delete", space: current, entry });
+          return;
+        }
         if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-        if (!(event.target as HTMLElement).closest("[data-tree-row]")?.isSameNode(event.currentTarget)) return;
         event.preventDefault();
         event.stopPropagation();
         const step = event.key === "ArrowUp" ? -1 : 1;
@@ -799,7 +727,9 @@ export function WorkspaceExplorer({
       <ExplorerDialogs
         controller={controller}
         entriesOf={(space) =>
-          space.kind === "personal" ? personalEntries : space.id === current.id ? (sharedEntries ?? []) : []
+          space.kind === "personal"
+            ? personalEntries
+            : (queryClient.getQueryData<{ entries: WorkspaceEntry[] }>(["workspace-space-tree", space.id])?.entries ?? [])
         }
         refresh={refresh}
         onExpand={(key) => {
@@ -885,7 +815,11 @@ function NameDialog({
   );
 }
 
-function ExplorerDialogs({
+/**
+ * The dialogs file menus open. The page keeps them mounted while the file
+ * panel is closed, so a tab's menu works without it.
+ */
+export function ExplorerDialogs({
   controller,
   entriesOf,
   refresh,
@@ -1035,6 +969,8 @@ function ExplorerDialogs({
           dialog?.kind === "delete"
             ? dialog.entry.entry_type === "folder"
               ? "The folder and everything in it are deleted."
+              : isNotebookName(dialog.entry.name)
+                ? `The notebook and its saved outputs are deleted${dialog.space.kind === "shared" ? " for everyone this workspace is shared with" : ""}, and its runtime stops.`
               : dialog.space.kind === "shared"
                 ? "It is deleted for everyone this workspace is shared with."
                 : "The file is deleted."

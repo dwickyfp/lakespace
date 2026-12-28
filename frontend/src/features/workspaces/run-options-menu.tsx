@@ -21,6 +21,7 @@ export function RunOptionsMenuContent({
   onRunAll,
   onExplain,
   onRowLimit,
+  runButtonWidth,
 }: {
   hasSelection: boolean;
   rowLimit: number | null;
@@ -28,9 +29,11 @@ export function RunOptionsMenuContent({
   onRunAll: () => void;
   onExplain: () => void;
   onRowLimit: (limit: number | null) => void;
+  /** The Run button beside the arrow: the menu starts under its left edge. */
+  runButtonWidth: number;
 }) {
   return (
-    <DropdownMenuContent align="start" alignOffset={-37} sideOffset={4} className="w-[252px]">
+    <DropdownMenuContent align="start" alignOffset={-runButtonWidth} sideOffset={4} className="w-[252px]">
       <DropdownMenuItem onSelect={onRun}>
         <Play className="size-3.5" />
         Run statement

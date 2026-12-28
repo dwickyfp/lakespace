@@ -63,19 +63,46 @@ In **Database explorer**, a Snowflake catalog has a cloud icon and other
 catalogs a database icon.
 
 To rename, move, or delete a file or folder, right-click it in the file panel
-(or click its **...** button) and choose **Rename**, **Move**, or **Delete**.
-A file's menu also has **Download**, which saves the file to your computer
-under its own name. Use it for files that do not open as a tab, such as Excel
-workbooks from a scheduled dashboard export.
+(or click its **...** button). **F2** renames the selected row and **Delete**
+deletes it, after you confirm.
 
-Each tab has its own menus:
+### The file menu
 
-- The three dots on a tab open **Rename file**. Type the new name and press
-  **Enter**; the extension stays as it was, and links to the file still work.
-  **F2** on a selected tab does the same.
-- Right-click a tab for **Rename**, **Copy link**, **Download SQL**, **Close**,
-  **Close other tabs**, **Close tabs to the right**, **Close saved tabs**, and
-  **Close all tabs**.
+Every menu that acts on a file ends with the same list:
+
+| Item | What it does |
+| --- | --- |
+| **Rename** | Gives the file a new name. Links to the file still work. |
+| **Duplicate** | Saves a copy beside the file and opens it. |
+| **Move to folder...** | Moves the file to another folder of the same workspace. |
+| **Move to workspace** | Moves the file to another workspace you can edit. Save your changes first. The moved file starts a new version history. |
+| **Copy link**, **Copy path** | Copies a link that opens the file, or its place in the workspace. |
+| **Download** | Saves the file to your computer under its own name. |
+| **Save as task** | Opens a new SQL file with a `CREATE TASK` draft around the file's statements. |
+| **Version history** | Lists earlier saved versions of the file. |
+| **Delete** | Deletes the file, after you confirm. |
+
+An item you may not use, for example in a workspace shared with you to view,
+is dimmed. Notebooks have no **Save as task** or **Version history** here, and
+uploaded data such as Excel workbooks has only the items that apply to it.
+
+You find the list in four places, each with a few commands of its own above it:
+
+- **A file in the file panel**: right-click it, or click its **...** button.
+  Above the list: **Open** and **Open to the side**.
+- **A tab**: click its three dots, or right-click it. Above the list:
+  **Close**, **Close other tabs**, **Close tabs to the right**, **Close saved
+  tabs**, **Close all tabs**, **Pin tab** and **Reveal in workspace**.
+  Here **Rename** opens a field on the tab and keeps the extension; **F2** on
+  a selected tab does the same.
+- **File menu** (the **...** at the right of the editor toolbar). Above the
+  list: **Format SQL**, **Toggle comment**, **Find and replace** and
+  **Editor settings**.
+- **Notebook menu** (the **...** in a notebook's toolbar).
+
+Pinned tabs stay at the left, are not closed by **Close other tabs** or
+**Close all tabs**, and are kept with your account, so they come back in
+another browser.
 
 > **Tip:** On a narrow screen the panel folds away. Click **Expand file panel**
 > at the start of the tab strip, or the panel button at the bottom left of the
@@ -122,8 +149,7 @@ tabs, its own run and results, and its own Run all.
 
 The group you are working in has a blue line over its active tab. In the
 workspace panel, the files open in the groups are marked **A** and **B**.
-Query history names the file each run came from, and **Current file** shows
-the runs of the file you are in.
+Each group's results have their own **History** tab.
 
 Each group can run as its own role. With two groups open, click the role pill
 in a group's toolbar and pick another of your roles: that group's runs use it,
@@ -133,10 +159,6 @@ A group's run switches to its role, runs, and switches back, one group at a
 time. If you no longer hold the role, the run stops with
 `Role is not granted to this user` and nothing runs. When you join the groups,
 the remaining group goes back to your session role.
-
-With the groups one over the other (**Split down**), Query history is not
-shown, so each group keeps room for its code and results. It comes back when
-the groups sit side by side or are joined.
 
 ## Choose your role and database
 
@@ -226,7 +248,7 @@ editor's shortcuts.
 
 ## Read the results
 
-Below the editor are the results panel and the **Query history** panel. To
+Below the editor is the results panel, with a tab for each row below. To
 change the height of the results, drag the line above them, or click the line
 and press the Up and Down arrow keys.
 
@@ -234,7 +256,7 @@ and press the Up and Down arrow keys.
 | --- | --- |
 | **Results** | The rows returned, with the row count and time. A small bar after the time shows how the time split between preparing the query (**Compile**) and running it (**Execute**); point at it to see the numbers. **Table** and **Chart** switch between the rows and a chart. The chart's settings sit on its left: **Chart type** (column, bar, line, area, scatter or pie), **X axis** (dates show their step, such as **Week**), **Y axis** with how to combine values (**Sum**, **Average**, **Count**, **Min**, **Max**, **Median** or **None**) and **Add series** (the next number column, or the same column combined another way, such as **Average** next to **Sum**; with **Group by**, each group gets one series per measure), **Group by** (it says how many values are shown, such as **2 of 6 values**), **Sort**, **Stack bars** and **Value labels**. The chart uses the rows the filters keep, and the row count follows them. In Chart view the toolbar adds **Download chart as image** and **Maximize results**. Each column header shows the column's type and, under it, the range of its values; decimal columns keep their decimal places. Click a header to sort, or open its **...** menu for **Sort ascending**, **Sort descending**, **Filter values...**, **Chart this column**, **Format** (number columns: **Number**, **Percent**, or money in a currency such as **US dollar ($)**), **Copy column**, **Copy name**, and **Hide column**. A format shows in the table and on the chart's axis, labels and tooltip, for example **$400k**. Formats are kept per SQL file in this browser. The search icon finds rows that contain some text, and the columns icon shows or hides columns. Filters appear as chips above the table; a date filter that keeps one whole quarter reads like **ORDER_WEEK Q3 2026**. Click **x** on a chip to remove it. Search, filters and hidden columns only narrow the rows already returned; they do not run the query again. Right-click a cell to copy it. **Download results** saves the rows as an Excel file. |
 | **Query details** | The last run: its query ID, status, the role it ran as, the database, when it started and the rows returned. **Where the time went** splits the time into **Compile**, **Execute** and **Read rows**, and shows **Queue** (the wait for a place in the workload pool) when the engine reports it. When the engine reports them, the run's **Rows scanned**, **Data read** and **Peak memory** appear under it; otherwise you see the rows, columns, total time and statement type. **Open query profile** lists what the engine recorded for the run: its state, pool, start and end, rows scanned, estimated rows, data read and peak memory. Runs the engine kept no record of show **No profile for this run**. **Copy query ID** copies the ID; **Ask Astro why** asks the assistant about the run. |
-| **Query history** | Queries you ran, newest first. The **−** in its header collapses the list to its header and **+** opens it again. To give the results the room, choose **Hide query history** in the **File menu**; **Show query history** in the same menu brings it back. On a narrow window the history stays open. **This file** shows this file's queries; **All files** shows the queries you ran from any of your SQL files. A dot shows whether each one succeeded. A statement that failed keeps its text, also when LakeSpace could not read it (a syntax error); a value such as a password is shown as `***`. Click a query to load it into the editor; **Copy SQL** copies it and **Re-run query** runs it again. |
+| **History** | Queries you ran, newest first. **This file** shows this file's queries; **All files** shows the queries you ran from any of your SQL files and names the file of each. A dot shows whether each one succeeded. A statement that failed keeps its text, also when LakeSpace could not read it (a syntax error); a value such as a password is shown as `***`. Click a query to load it into the editor; **Copy SQL** copies it and **Run again** runs it again and shows its result. |
 
 The worksheet returns as many rows per statement as the **Row limit** under
 **More ways to run** allows: 1,000 unless you change it, and never more than
@@ -394,8 +416,7 @@ table, never the policy's expression.
   **6 rows · 3 columns**) and each column's type; a function shows how to call
   it. Use **Up** and **Down** to move, **Tab** or **Enter** to insert, and
   **Esc** to close the list, or click a suggestion.
-- **Version history**, in the **File menu** (the **...** at the right of the
-  editor toolbar), lists earlier saved versions of the file. Click a version
+- **Version history**, in the file menu, lists earlier saved versions of the file. Click a version
   to read it; the version fills the editor, and the results come back with
   **Back to latest**. In the **History** panel each change shows who made it and the
   role they were using, for example **Sara M. edited** with **as SALES_READ**,
@@ -409,20 +430,7 @@ table, never the policy's expression.
   header) lets you show or hide **Edits**, **Files created, renamed or moved** and
   **Sharing and access**. People are shown by their preferred name;
   only members of the workspace see these names and events.
-  Changes saved before this was recorded show only the version number. The same menu has **Format SQL**, **Toggle comment**,
-  **Find and replace**, **Copy link**, **Download .sql**, **Move to...** and
-  **Delete file**.
-- Right-click a file in the workspace panel for **Open**, **Rename**,
-  **Duplicate**, **Move to...**, **Copy path**, **Download**, **Show history**
-  and **Delete**.
-- Right-click a tab for **Rename**, **Duplicate**, **Copy link**,
-  **Move to workspace**, the **Close** choices, **Reveal in workspace** and
-  **Pin tab**. Pinned tabs stay at the left, are not closed by
-  **Close other tabs** or **Close all tabs**, and are kept with your account,
-  so they come back in another browser.
-- **Move to workspace** moves a saved file to another workspace you can edit.
-  You need edit access to both workspaces. Save your changes first. The moved
-  file starts a new version history.
+  Changes saved before this was recorded show only the version number.
 
 Files are saved automatically a moment after you stop typing, and again each
 time you run a query.

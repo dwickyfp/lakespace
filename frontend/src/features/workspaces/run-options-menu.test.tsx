@@ -8,7 +8,8 @@ import { RunOptionsMenuContent } from "./run-options-menu";
 function show(overrides: Partial<Parameters<typeof RunOptionsMenuContent>[0]> = {}) {
   const props = {
     hasSelection: false,
-    rowLimit: 1_000,
+    rowLimit: 1_000 as number | null,
+    runButtonWidth: 37,
     onRun: vi.fn(),
     onRunAll: vi.fn(),
     onExplain: vi.fn(),
