@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #: SPDX identifiers that may appear anywhere in the tree.
 ALLOWED = frozenset({
     "0BSD", "Apache-2.0", "BlueOak-1.0.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0",
-    "CNRI-Python", "ISC", "MIT", "MIT-CMU", "MPL-2.0", "PSF-2.0", "Python-2.0",
+    "CNRI-Python", "ISC", "MIT", "MIT-0", "MIT-CMU", "MPL-2.0", "PSF-2.0", "Python-2.0",
     "Unlicense", "Zlib",
 })
 #: Allowed after ``WITH``.
