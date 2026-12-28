@@ -84,7 +84,19 @@ fn options(properties: &[Property]) -> Result<Options> {
             ("MAX_FILE_SIZE", _) => {
                 return Err(invalid("MAX_FILE_SIZE is a number of bytes"));
             }
-            ("PATTERN" | "ON_ERROR" | "MATCH_BY_NAME" | "FORCE", _) => {
+            (
+                "PATTERN"
+                | "ON_ERROR"
+                | "MATCH_BY_NAME"
+                | "FORCE"
+                | "SCHEMA_EVOLUTION_MODE"
+                | "SCHEMA_HINTS"
+                | "INFER_COLUMN_TYPES"
+                | "RESCUED_DATA_COLUMN"
+                | "INCLUDE_METADATA"
+                | "MAX_FILES_PER_RUN",
+                _,
+            ) => {
                 return Err(invalid(format!("{} applies to loading only", p.key)));
             }
             (key, _) => return Err(invalid(format!("{key} is not a COPY INTO option here"))),

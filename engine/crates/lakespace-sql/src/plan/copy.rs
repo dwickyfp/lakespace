@@ -133,12 +133,18 @@ enum OnError {
 
 /// The properties of a `COPY INTO` table.
 #[derive(Debug)]
-struct Options {
+pub(super) struct Options {
     pattern: Option<String>,
     format: Option<FileFormat>,
     on_error: OnError,
     match_by_name: bool,
     force: bool,
+    /// The most not yet loaded files one statement loads; the others wait
+    /// for the next one (`MAX_FILES_PER_RUN`).
+    pub(super) max_files: Option<usize>,
+    /// Auto Loader: schema inference and evolution
+    /// (`SCHEMA_EVOLUTION_MODE` and the options that go with it).
+    pub(super) auto: Option<super::autoload::AutoLoad>,
 }
 
 fn unsupported(what: &str) -> LakeSpaceError {
@@ -152,20 +158,39 @@ fn invalid(message: impl Into<String>) -> LakeSpaceError {
     LakeSpaceError::new(ErrorCode::InvalidProperty, message)
 }
 
-/// Checks the properties of a `COPY INTO` table, as a pipe records them.
-pub(super) fn check_options(properties: &[Property]) -> Result<()> {
-    options(properties).map(|_| ())
+impl Options {
+    pub(super) fn format(&self) -> Option<&FileFormat> {
+        self.format.as_ref()
+    }
+
+    /// `PATTERN`, anchored to the whole path below the stage.
+    pub(super) fn pattern(&self) -> Result<Option<regex::Regex>> {
+        self.pattern
+            .as_deref()
+            .map(|p| {
+                regex::Regex::new(&format!("^(?:{p})$"))
+                    .map_err(|_| invalid("PATTERN is not a regular expression"))
+            })
+            .transpose()
+    }
 }
 
-fn options(properties: &[Property]) -> Result<Options> {
+pub(super) fn options(properties: &[Property]) -> Result<Options> {
     let mut o = Options {
         pattern: None,
         format: None,
         on_error: OnError::Abort,
         match_by_name: false,
         force: false,
+        max_files: None,
+        auto: None,
     };
+    let mut auto = super::autoload::AutoOptions::default();
+    let mut match_by_name = None;
     for p in properties {
+        if auto.take(p)? {
+            continue;
+        }
         match (p.key.as_str(), &p.value) {
             ("PATTERN", PropertyValue::String(s)) => o.pattern = Some(s.clone()),
             ("FORMAT", PropertyValue::Nested(f)) => o.format = Some(stages::file_format(f)?),
@@ -181,14 +206,37 @@ fn options(properties: &[Property]) -> Result<Options> {
                     }
                 }
             }
-            ("MATCH_BY_NAME", PropertyValue::Boolean(b)) => o.match_by_name = *b,
+            ("MATCH_BY_NAME", PropertyValue::Boolean(b)) => match_by_name = Some(*b),
             ("FORCE", PropertyValue::Boolean(b)) => o.force = *b,
+            ("MAX_FILES_PER_RUN", PropertyValue::Number(n)) => {
+                o.max_files = Some(
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=MAX_FILES).contains(n))
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "MAX_FILES_PER_RUN is a number from 1 to {MAX_FILES}"
+                            ))
+                        })?,
+                );
+            }
             ("MAX_FILE_SIZE", _) => {
                 return Err(invalid("MAX_FILE_SIZE applies to unloading only"));
             }
             (key, _) => return Err(invalid(format!("{key} is not a COPY INTO option here"))),
         }
     }
+    o.auto = auto.finish()?;
+    o.match_by_name = match (match_by_name, &o.auto) {
+        (Some(false), Some(_)) => {
+            return Err(LakeSpaceError::new(
+                ErrorCode::PropertyConflict,
+                "SCHEMA_EVOLUTION_MODE matches columns by name; MATCH_BY_NAME = FALSE cannot be combined with it",
+            ));
+        }
+        (_, Some(_)) => true,
+        (by_name, None) => by_name.unwrap_or(false),
+    };
     Ok(o)
 }
 
@@ -373,26 +421,28 @@ impl LakeSpaceSession {
             return Err(unsupported("COPY INTO from a query over a stage"));
         };
         let o = options(properties)?;
-        let pattern = o
-            .pattern
-            .as_deref()
-            .map(|p| {
-                regex::Regex::new(&format!("^(?:{p})$"))
-                    .map_err(|_| invalid("PATTERN is not a regular expression"))
-            })
-            .transpose()?;
+        let pattern = o.pattern()?;
         let reference = self.full_name(table)?;
-        self.authorize(
-            policy::Privilege::Insert,
-            &policy::Securable::Table(reference.clone()),
-        )
-        .await?;
+        if o.auto.is_some() && !columns.is_empty() {
+            return Err(unsupported("a column list with SCHEMA_EVOLUTION_MODE")
+                .with_hint("the files' columns go to the table's by name"));
+        }
         let hook = self.table_write.clone().ok_or_else(|| {
             LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
                 format!("the database of {reference} does not take writes"),
             )
         })?;
+        // Auto Loader makes a table that does not exist: the role then
+        // needs CREATE on the schema, and owns the table it makes.
+        let mut target = match o.auto {
+            Some(_) => hook.copy_target(&reference).await?,
+            None => None,
+        };
+        let insert = policy::Securable::Table(reference.clone());
+        if o.auto.is_none() || target.is_some() {
+            self.authorize(policy::Privilege::Insert, &insert).await?;
+        }
         let stage = self.resolve_stage(stage_ref, StageAccess::Read).await?;
         if let Some(history) = &self.query_history {
             history.copy_from_stage(&stage.id);
@@ -403,19 +453,11 @@ impl LakeSpaceSession {
             .or_else(|| stage.format.clone())
             .ok_or_else(|| invalid("COPY INTO needs a FORMAT, from the statement or the stage"))?;
         readable(&format)?;
-        let target = hook.copy_target(&reference).await?.ok_or_else(|| {
-            LakeSpaceError::new(
-                ErrorCode::ObjectNotFound,
-                format!("table {reference} does not exist"),
-            )
-        })?;
-        let slots = if columns.is_empty() {
-            (0..target.columns.len()).collect()
-        } else {
-            listed(&reference, &target.columns, columns)?
-        };
+        if o.auto.is_some() {
+            by_name_format(&format)?;
+        }
 
-        // The files, and which of them load.
+        // The files below the reference, oldest first.
         let mut files: Vec<StagedFile> = self
             .stage_files(&stage)
             .await?
@@ -423,16 +465,25 @@ impl LakeSpaceSession {
             .filter(|f| pattern.as_ref().is_none_or(|p| p.is_match(&f.path)))
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        if files.len() > MAX_FILES {
-            return Err(LakeSpaceError::new(
-                ErrorCode::ResourceExhausted,
-                format!(
-                    "COPY INTO loads at most {MAX_FILES} files; the stage holds {} that match",
-                    files.len()
-                ),
-            )
-            .with_hint("narrow the files with a path or PATTERN"));
+        let store = self.open_stage_store(&stage).await?;
+
+        match &o.auto {
+            None => target = hook.copy_target(&reference).await?,
+            Some(auto) if target.is_none() => {
+                self.create_inferred_table(&reference, auto, &store, &files, &format)
+                    .await?;
+                target = hook.copy_target(&reference).await?;
+                self.authorize(policy::Privilege::Insert, &insert).await?;
+            }
+            Some(_) => {}
         }
+        let mut target = target.ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::ObjectNotFound,
+                format!("table {reference} does not exist"),
+            )
+        })?;
+
         let mut outcomes = vec![];
         let mut loading = vec![];
         for f in &files {
@@ -458,23 +509,78 @@ impl LakeSpaceSession {
                 loading.push((f, key));
             }
         }
+        match o.max_files {
+            Some(max) if loading.len() > max => {
+                // The oldest first; the others wait for the next load.
+                loading.sort_by(|(a, _), (b, _)| {
+                    a.last_modified
+                        .cmp(&b.last_modified)
+                        .then_with(|| a.path.cmp(&b.path))
+                });
+                let waiting = loading.split_off(max);
+                loading.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+                self.leave_notice(format!(
+                    "{} more {} wait for the next load (MAX_FILES_PER_RUN = {max})",
+                    waiting.len(),
+                    if waiting.len() == 1 { "file" } else { "files" }
+                ));
+            }
+            None if loading.len() > MAX_FILES => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::ResourceExhausted,
+                    format!(
+                        "COPY INTO loads at most {MAX_FILES} files; the stage holds {} to load",
+                        loading.len()
+                    ),
+                )
+                .with_hint("narrow the files with a path or PATTERN, or set MAX_FILES_PER_RUN"));
+            }
+            _ => {}
+        }
         if loading.is_empty() {
             return result(&outcomes);
         }
         let started = SystemTime::now();
-        let attempt = self
-            .load_files(
+        let attempt = async {
+            // Each file as its own plan; Auto Loader evolves the table first.
+            let mut opened = vec![];
+            for (f, key) in loading {
+                let df = self.read_files(vec![store.location(f)], &format).await?;
+                opened.push((f, key, null_if(df, &format)?));
+            }
+            if let Some(auto) = &o.auto {
+                opened = self
+                    .evolve(
+                        &reference,
+                        auto,
+                        &o,
+                        &format,
+                        &hook,
+                        &mut target,
+                        opened,
+                        &mut outcomes,
+                    )
+                    .await?;
+            }
+            let slots: Vec<usize> = if columns.is_empty() {
+                (0..target.columns.len()).collect()
+            } else {
+                listed(&reference, &target.columns, columns)?
+            };
+            self.load_files(
                 &o,
                 &reference,
                 &stage,
-                &format,
                 &target,
                 &slots,
-                loading,
+                opened,
                 &hook,
                 &mut outcomes,
             )
-            .await;
+            .await
+        }
+        .await;
+        drop(store);
         outcomes.sort_by(|a, b| a.path.cmp(&b.path));
         let record = self.load_record(
             &reference,
@@ -541,77 +647,50 @@ impl LakeSpaceSession {
         }
     }
 
-    /// Reads the `loading` files and commits their rows as one snapshot;
-    /// `outcomes` gains each file's.
+    /// Commits the rows of the `opened` files as one snapshot; `outcomes`
+    /// gains each file's.
     #[allow(clippy::too_many_arguments)]
     async fn load_files(
         &self,
         o: &Options,
         reference: &TableReference,
         stage: &ResolvedStage,
-        format: &FileFormat,
         target: &CopyTarget,
         slots: &[usize],
-        loading: Vec<(&StagedFile, String)>,
+        opened: Vec<(&StagedFile, String, DataFrame)>,
         hook: &Arc<dyn TableWrite>,
         outcomes: &mut Vec<Outcome>,
     ) -> Result<()> {
-        // Read each file as its own plan, shaped to the table.
-        let store = self.stage_store(stage).await?;
+        if opened.is_empty() {
+            return Ok(());
+        }
         let cluster = hook.cluster_keys(reference).await?;
-        let url = ObjectStoreUrl::parse(format!(
-            "lakespace-stage://{}",
-            uuid::Uuid::now_v7().simple()
-        ))
-        .map_err(engine_error)?;
-        let registry = self.ctx.runtime_env();
-        registry.register_object_store(url.as_ref(), store.store.clone());
         let loaded = LoadedFiles::default();
         let mut streams = vec![];
-        let read = async {
-            for (f, key) in loading {
-                let location = format!(
-                    "{}{}",
-                    url.as_str(),
-                    datafusion::object_store::path::Path::from(format!(
-                        "{}/{}",
-                        store.root, f.path
-                    ))
-                );
-                let df = self.read_files(vec![location], format).await?;
-                let df = null_if(df, format)?;
-                let (plan, file_slots) =
-                    self.file_columns(df, &target.columns, slots, o.match_by_name, &f.path)?;
-                let outcome = Outcome::new(&f.path, "LOADED", None);
-                let plan = match o.on_error {
-                    OnError::Continue => {
-                        castable_rows(plan, &target.columns, &file_slots, &outcome)?
-                    }
-                    OnError::Abort | OnError::SkipFile => plan,
-                };
-                let ordered = o.on_error == OnError::Continue;
-                let rows = self
-                    .shaped_rows(plan, None, &target.columns, &file_slots, ordered, &cluster)
-                    .await?;
-                streams.push(FileRows {
-                    rows,
-                    key,
-                    count: outcome.rows.clone(),
-                    skipped: outcome.skipped.clone(),
-                    note: outcome.note.clone(),
-                    code: outcome.code.clone(),
-                    first: outcome.first.clone(),
-                });
-                outcomes.push(outcome);
-            }
-            Ok::<_, LakeSpaceError>(())
-        };
-        let opened = read.await;
-        if let Err(e) = opened {
-            let _ = registry
-                .object_store_registry
-                .deregister_store(url.as_ref());
-            return Err(e);
+        for (f, key, df) in opened {
+            let (plan, file_slots) = match &o.auto {
+                Some(auto) => auto.file_plan(df, &target.columns, f)?,
+                None => self.file_columns(df, &target.columns, slots, o.match_by_name, &f.path)?,
+            };
+            let outcome = Outcome::new(&f.path, "LOADED", None);
+            let plan = match o.on_error {
+                OnError::Continue => castable_rows(plan, &target.columns, &file_slots, &outcome)?,
+                OnError::Abort | OnError::SkipFile => plan,
+            };
+            let ordered = o.on_error == OnError::Continue;
+            let rows = self
+                .shaped_rows(plan, None, &target.columns, &file_slots, ordered, &cluster)
+                .await?;
+            streams.push(FileRows {
+                rows,
+                key,
+                count: outcome.rows.clone(),
+                skipped: outcome.skipped.clone(),
+                note: outcome.note.clone(),
+                code: outcome.code.clone(),
+                first: outcome.first.clone(),
+            });
+            outcomes.push(outcome);
         }
         let schema = Arc::new(Schema::new(
             target
@@ -630,18 +709,248 @@ impl LakeSpaceSession {
                 )))),
             }
         }));
-        let written = hook
-            .copy(
-                reference,
-                &target.base,
-                Box::pin(RecordBatchStreamAdapter::new(schema, checked)),
-                &loaded,
+        hook.copy(
+            reference,
+            &target.base,
+            Box::pin(RecordBatchStreamAdapter::new(schema, checked)),
+            &loaded,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The stage's store, registered with the session's runtime until the
+    /// returned guard drops.
+    pub(super) async fn open_stage_store(&self, stage: &ResolvedStage) -> Result<OpenStore> {
+        let store = self.stage_store(stage).await?;
+        let url = ObjectStoreUrl::parse(format!(
+            "lakespace-stage://{}",
+            uuid::Uuid::now_v7().simple()
+        ))
+        .map_err(engine_error)?;
+        let runtime = self.ctx.runtime_env();
+        runtime.register_object_store(url.as_ref(), store.store.clone());
+        Ok(OpenStore {
+            runtime,
+            url,
+            root: store.root,
+        })
+    }
+
+    /// Auto Loader: creates `reference` from the columns of up to
+    /// [`super::autoload::SAMPLE_FILES`] of `files`, oldest first, with the
+    /// hints and the columns the load fills. Needs `CREATE` on the schema;
+    /// the active role owns the table. A table another load made meanwhile
+    /// is kept.
+    pub(super) async fn create_inferred_table(
+        &self,
+        reference: &TableReference,
+        auto: &super::autoload::AutoLoad,
+        store: &OpenStore,
+        files: &[StagedFile],
+        format: &FileFormat,
+    ) -> Result<()> {
+        self.authorize(
+            policy::Privilege::Create,
+            &policy::Securable::Schema {
+                database: reference.catalog().unwrap_or_default().to_owned(),
+                schema: reference.schema().unwrap_or_default().to_owned(),
+            },
+        )
+        .await?;
+        let ddl = self.table_ddl.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                format!("the database of table {reference} does not take DDL"),
             )
-            .await;
-        let _ = registry
-            .object_store_registry
-            .deregister_store(url.as_ref());
-        written.map(|_| ())
+        })?;
+        let mut sample: Vec<&StagedFile> = files.iter().collect();
+        sample.sort_by(|a, b| {
+            a.last_modified
+                .cmp(&b.last_modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        sample.truncate(super::autoload::SAMPLE_FILES);
+        let mut schemas = vec![];
+        for f in sample {
+            let df = self.read_inferring(store.location(f), format, auto).await?;
+            schemas.push(
+                df.schema()
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect::<Vec<Field>>(),
+            );
+        }
+        let columns = auto.table_columns(&schemas, format.format_type)?;
+        let count = columns.len();
+        let definition = super::ddl::NewTable {
+            columns,
+            partition_by: vec![],
+            owner_role: self.role.clone(),
+            comment: None,
+            retention_days: None,
+            parquet_compression: None,
+            primary_key: vec![],
+            cluster_by: vec![],
+        };
+        match ddl.create_table(reference, &definition).await {
+            Ok(created) => {
+                self.leave_created(created);
+                self.leave_notice(super::autoload::created_notice(reference, count));
+                Ok(())
+            }
+            // Another load made it first: this one loads into it.
+            Err(e) if e.code == ErrorCode::ObjectExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A file read with its column types inferred: CSV values typed when
+    /// `INFER_COLUMN_TYPES = TRUE`, else as [`Self::read_files`] reads it.
+    async fn read_inferring(
+        &self,
+        location: String,
+        format: &FileFormat,
+        auto: &super::autoload::AutoLoad,
+    ) -> Result<DataFrame> {
+        if format.format_type == FormatType::Csv && auto.infer_types {
+            let byte = |s: &Option<String>, d: u8| s.as_ref().map_or(d, |s| s.as_bytes()[0]);
+            let csv = CsvReadOptions::new()
+                .has_header(format.header.unwrap_or(false))
+                .delimiter(byte(&format.delimiter, b','))
+                .quote(byte(&format.quote, b'"'))
+                .file_extension("");
+            return self
+                .ctx
+                .read_csv(vec![location], csv)
+                .await
+                .map_err(engine_error);
+        }
+        self.read_files(vec![location], format).await
+    }
+
+    /// Auto Loader: the table takes what the `opened` files need before
+    /// their rows load. Under `ADD_NEW_COLUMNS` it gains the file columns
+    /// it lacks; under every mode the rescued data and metadata columns
+    /// the load fills. `FAIL_ON_NEW_COLUMNS` fails each file with a column
+    /// the table lacks, as `ON_ERROR` says. Adding columns needs `ALTER`
+    /// on the table; `target` is read again after.
+    #[allow(clippy::too_many_arguments)]
+    async fn evolve<'f>(
+        &self,
+        reference: &TableReference,
+        auto: &super::autoload::AutoLoad,
+        o: &Options,
+        format: &FileFormat,
+        hook: &Arc<dyn TableWrite>,
+        target: &mut CopyTarget,
+        opened: Vec<(&'f StagedFile, String, DataFrame)>,
+        outcomes: &mut Vec<Outcome>,
+    ) -> Result<Vec<(&'f StagedFile, String, DataFrame)>> {
+        use super::autoload::Evolution;
+        let has = |columns: &[InsertColumn], name: &str| {
+            columns.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+        };
+        let mut adding: Vec<super::ddl::NewColumn> = auto
+            .filled_columns()
+            .into_iter()
+            .filter(|c| !has(&target.columns, &c.name))
+            .collect();
+        let mut kept = vec![];
+        for (f, key, df) in opened {
+            let fields: Vec<Field> = df
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.as_ref().clone())
+                .collect();
+            let new = auto.new_columns(&fields, &target.columns);
+            match auto.mode {
+                Evolution::AddNewColumns => {
+                    for field in new {
+                        if !adding
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(field.name()))
+                        {
+                            adding.push(super::autoload::new_column(
+                                field.name(),
+                                auto.column_type(field, format.format_type),
+                            ));
+                        }
+                    }
+                }
+                Evolution::FailOnNewColumns if !new.is_empty() => {
+                    let names: Vec<&str> = new.iter().map(|f| f.name().as_str()).collect();
+                    let e = LakeSpaceError::new(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "file {} has columns table {reference} does not have: {}",
+                            f.path,
+                            names.join(", ")
+                        ),
+                    )
+                    .with_hint("add the columns to the table, or use SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS");
+                    if o.on_error == OnError::Abort {
+                        return Err(e);
+                    }
+                    let outcome = Outcome::new(&f.path, "LOAD_FAILED", Some(e.message.clone()));
+                    *outcome.code.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.code.as_str());
+                    outcomes.push(outcome);
+                    continue;
+                }
+                Evolution::Rescue | Evolution::FailOnNewColumns | Evolution::None => {}
+            }
+            kept.push((f, key, df));
+        }
+        if adding.is_empty() {
+            return Ok(kept);
+        }
+        self.authorize(
+            policy::Privilege::Alter,
+            &policy::Securable::Table(reference.clone()),
+        )
+        .await?;
+        let ddl = self.table_ddl.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                format!("the database of table {reference} does not take DDL"),
+            )
+        })?;
+        for c in &adding {
+            super::ddl::storable(&c.data_type)?;
+            if let Err(e) = ddl
+                .alter_table(reference, &super::ddl::TableChange::AddColumn(c.clone()))
+                .await
+            {
+                // Another load may have added it first.
+                let now = hook.copy_target(reference).await?;
+                if !now.is_some_and(|t| has(&t.columns, &c.name)) {
+                    return Err(e);
+                }
+            }
+        }
+        *target = hook.copy_target(reference).await?.ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::ObjectNotFound,
+                format!("table {reference} does not exist"),
+            )
+        })?;
+        self.leave_notice(format!(
+            "table {reference} gained {} {}: {}",
+            adding.len(),
+            if adding.len() == 1 {
+                "column"
+            } else {
+                "columns"
+            },
+            adding
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        Ok(kept)
     }
 
     /// Staged files as one plan: CSV columns read as text.
@@ -755,6 +1064,44 @@ impl LakeSpaceSession {
         let stage = stage.clone();
         Ok(async move { stages::still_current(catalog.as_ref(), &stage).await })
     }
+}
+
+/// A stage's store registered with a session's runtime; dropping it
+/// removes the registration.
+pub(super) struct OpenStore {
+    runtime: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
+    url: ObjectStoreUrl,
+    root: datafusion::object_store::path::Path,
+}
+
+impl OpenStore {
+    /// Where the plan reads `file`.
+    pub(super) fn location(&self, file: &StagedFile) -> String {
+        format!(
+            "{}{}",
+            self.url.as_str(),
+            datafusion::object_store::path::Path::from(format!("{}/{}", self.root, file.path))
+        )
+    }
+}
+
+impl Drop for OpenStore {
+    fn drop(&mut self) {
+        let _ = self
+            .runtime
+            .object_store_registry
+            .deregister_store(self.url.as_ref());
+    }
+}
+
+/// Auto Loader reads columns by name: a CSV file needs its header line.
+pub(super) fn by_name_format(f: &FileFormat) -> Result<()> {
+    if f.format_type == FormatType::Csv && f.header != Some(true) {
+        return Err(invalid(
+            "SCHEMA_EVOLUTION_MODE reads CSV columns by name; the FORMAT needs HEADER = TRUE",
+        ));
+    }
+    Ok(())
 }
 
 /// The target column of each listed column.
