@@ -286,6 +286,7 @@ impl Coordinator {
             state: TxnState::Open,
             base_snapshot_id: md.snapshot_for_ref(MAIN_BRANCH).map(|s| s.snapshot_id()),
             base_schema_id: md.current_schema_id(),
+            base_checks: md.properties().get(crate::checks::CHECKS).cloned(),
             // The table's data home: `<location>/data`, or the folder a
             // clone shares with its source (`write.data.path`).
             write_prefix: format!("{}/lakespace-txn-{txn_id}", crate::clone::data_home(md)),
@@ -801,6 +802,19 @@ impl Coordinator {
                         intent,
                         &table,
                         "table schema changed since the transaction began",
+                    )
+                    .await;
+            }
+            // Rows were written against the constraints the transaction
+            // began under; under others they may break one.
+            if table.metadata().properties().get(crate::checks::CHECKS)
+                != intent.base_checks.as_ref()
+            {
+                return self
+                    .abort_if_safe(
+                        intent,
+                        &table,
+                        "the table's CHECK constraints changed since the transaction began",
                     )
                     .await;
             }

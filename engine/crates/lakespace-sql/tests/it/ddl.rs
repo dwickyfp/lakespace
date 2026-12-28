@@ -436,6 +436,7 @@ fn create_table_reaches_the_hook_in_its_checked_form() {
         parquet_compression: None,
         primary_key: vec![],
         cluster_by: vec![],
+        checks: vec![],
     };
     assert_eq!(
         calls,
@@ -1820,6 +1821,7 @@ fn nsql_ddl_015_ctas_takes_its_columns_from_the_query() {
         parquet_compression: None,
         primary_key: vec![],
         cluster_by: vec![],
+        checks: vec![],
     };
     let [call] = calls.as_slice() else {
         panic!("{calls:?}")
@@ -3199,5 +3201,84 @@ fn parquet_compression_is_create_only_and_checked_before_the_hook() {
     ] {
         let (out, _, calls) = run("builder", sql);
         assert!(out.is_err() && calls.is_empty(), "{sql}: {out:?} {calls:?}");
+    }
+}
+
+#[test]
+fn check_constraints_reach_the_hook_with_quoted_columns() {
+    let (out, _, calls) = run(
+        "builder",
+        "create table orders (id BIGINT NOT NULL, amount DECIMAL(12,2), \"Code\" VARCHAR, \
+         CONSTRAINT positive CHECK (amount > 0), CHECK (LENGTH(\"Code\") <= 3))",
+    );
+    out.unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains(
+            r#"checks: [NewCheck { name: "positive", sql: "\"amount\" > 0", columns: ["amount"] }, NewCheck { name: "check_2", sql: "LENGTH(\"Code\") <= 3", columns: ["Code"] }]"#
+        ),
+        "{calls:?}"
+    );
+    let (out, _, calls) = run(
+        "builder",
+        "alter table t add constraint Small check (n < 100)",
+    );
+    out.unwrap();
+    assert_eq!(
+        calls,
+        [format!(
+            "alter lakespace.public.t {:?}",
+            TableChange::AddCheck(lakespace_sql::plan::checks::NewCheck {
+                name: "small".into(),
+                sql: r#""n" < 100"#.into(),
+                columns: vec!["n".into()],
+            })
+        )]
+    );
+    let (out, _, calls) = run("builder", "alter table t drop constraint if exists small");
+    out.unwrap();
+    assert_eq!(
+        calls,
+        [format!(
+            "alter lakespace.public.t {:?}",
+            TableChange::DropConstraint {
+                name: "small".into(),
+                if_exists: true
+            }
+        )]
+    );
+}
+
+#[test]
+fn check_constraints_refuse_what_the_writer_cannot_evaluate() {
+    for (sql, want) in [
+        (
+            "create table x (n INT, CHECK (n > (SELECT 1)))",
+            ErrorCode::FeatureUnsupported,
+        ),
+        (
+            "create table x (n INT, CHECK (RANDOM() > 0))",
+            ErrorCode::FeatureUnsupported,
+        ),
+        (
+            "create table x (n INT, CHECK (m > 0))",
+            ErrorCode::ColumnNotFound,
+        ),
+        (
+            "create table x (n INT, CONSTRAINT c CHECK (n > 0), CONSTRAINT c CHECK (n < 9))",
+            ErrorCode::AmbiguousName,
+        ),
+        (
+            "create table x (CHECK (n > 0)) as select 1 as n",
+            ErrorCode::SyntaxError,
+        ),
+        (
+            "alter table t add constraint c check (t.n > 0)",
+            ErrorCode::FeatureUnsupported,
+        ),
+    ] {
+        let (out, _, calls) = run("builder", sql);
+        assert_eq!(code(&out), Some(want), "{sql}: {out:?}");
+        assert!(calls.is_empty(), "{sql}: {calls:?}");
     }
 }

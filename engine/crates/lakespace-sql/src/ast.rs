@@ -606,6 +606,8 @@ impl fmt::Display for PartitionTransform {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTable {
     pub columns: Vec<ColumnDef>,
+    /// `[CONSTRAINT name] CHECK (condition)` table elements, in order.
+    pub checks: Vec<TableCheck>,
     pub primary_key: Option<(Option<Ident>, Vec<Ident>)>,
     pub partition_by: Vec<PartitionTransform>,
     pub cluster_by: Vec<Ident>,
@@ -613,6 +615,22 @@ pub struct CreateTable {
     pub as_query: Option<Box<Query>>,
     /// `CLONE source [AT | BEFORE (...)]` (NSQL-DDL-029).
     pub clone: Option<CloneSource>,
+}
+
+/// `[CONSTRAINT name] CHECK (condition)`: a condition every row meets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableCheck {
+    pub name: Option<Ident>,
+    pub expr: Box<Expr>,
+}
+
+impl fmt::Display for TableCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(name) = &self.name {
+            write!(f, "CONSTRAINT {name} ")?;
+        }
+        write!(f, "CHECK ({})", self.expr)
+    }
 }
 
 /// `CLONE source [AT | BEFORE (point)]` of a `CREATE DATABASE | SCHEMA |
@@ -792,6 +810,16 @@ pub enum TableAction {
     },
     DropRowAccessPolicy(ObjectName),
     SwapWith(ObjectName),
+    /// `ADD CONSTRAINT name CHECK (condition)`.
+    AddCheck {
+        name: Ident,
+        expr: Box<Expr>,
+    },
+    /// `DROP CONSTRAINT [IF EXISTS] name`.
+    DropConstraint {
+        if_exists: bool,
+        name: Ident,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1205,6 +1233,14 @@ impl fmt::Display for TableAction {
             TableAction::RenameColumn { from, to } => write!(f, "RENAME COLUMN {from} TO {to}"),
             TableAction::AlterColumn { name, change } => write!(f, "ALTER COLUMN {name} {change}"),
             TableAction::PartitionBy(t) => write!(f, "PARTITION BY ({})", comma(t)),
+            TableAction::AddCheck { name, expr } => {
+                write!(f, "ADD CONSTRAINT {name} CHECK ({expr})")
+            }
+            TableAction::DropConstraint { if_exists, name } => write!(
+                f,
+                "DROP CONSTRAINT {}{name}",
+                if *if_exists { "IF EXISTS " } else { "" }
+            ),
             TableAction::ClusterBy(c) => write!(f, "CLUSTER BY ({})", comma(c)),
             TableAction::DropClusterBy => f.write_str("DROP CLUSTER BY"),
             TableAction::AddRowAccessPolicy { policy, columns } => {
@@ -1532,6 +1568,7 @@ impl fmt::Display for Create {
                             .unwrap_or_default();
                         elems.push(format!("{c}PRIMARY KEY ({})", comma(cols)));
                     }
+                    elems.extend(t.checks.iter().map(ToString::to_string));
                     write!(f, " ({})", elems.join(", "))?;
                 }
                 if !t.partition_by.is_empty() {

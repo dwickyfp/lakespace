@@ -1781,6 +1781,78 @@ fn partition_field(p: &Partition) -> (&str, String, Transform) {
     (column.as_str(), format!("{column}{suffix}"), transform)
 }
 
+/// `ALTER TABLE ... ADD CONSTRAINT name CHECK (...)`: added once no live
+/// row breaks it ([`lakespace_iceberg_write::alter::add_check`]).
+async fn add_check(
+    writer: &Writer,
+    table: &TableReference,
+    name: &str,
+    check: &lakespace_sql::plan::checks::NewCheck,
+) -> LakeSpaceResult<()> {
+    let rule = lakespace_iceberg_write::checks::CheckRule {
+        name: check.name.clone(),
+        sql: check.sql.clone(),
+    };
+    lakespace_iceberg_write::alter::add_check(&writer.coordinator, name, &rule)
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let text = e.to_string();
+            match text.split_once(INVALID_ALTER) {
+                Some((_, why)) => {
+                    let why = why.trim_start_matches(':').trim().replace('\'', "");
+                    let code = if why.ends_with("already exists") {
+                        ErrorCode::ObjectExists
+                    } else if why.starts_with("existing rows") {
+                        ErrorCode::ConstraintViolation
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {why}"))
+                }
+                None if text.contains(lakespace_iceberg_write::producer::CONFLICT) => {
+                    LakeSpaceError::new(
+                        ErrorCode::CatalogConflict,
+                        "the table kept changing while its rows were checked; run the statement again",
+                    )
+                }
+                None => unavailable("change the table"),
+            }
+        })
+}
+
+/// Refuses renaming or dropping a column a `CHECK` constraint reads: the
+/// constraint would then read another column, or none.
+async fn checked_column(
+    writer: &Writer,
+    table: &TableReference,
+    ident: &TableIdent,
+    column: &str,
+) -> LakeSpaceResult<()> {
+    let loaded = writer
+        .coordinator
+        .load(ident)
+        .await
+        .map_err(|_| unavailable("load the table"))?;
+    let rules = lakespace_iceberg_write::checks::rules(loaded.metadata().properties())
+        .map_err(|_| unavailable("read the table's constraints"))?;
+    for rule in rules {
+        let reads = lakespace_sql::plan::checks::stored_columns(&rule.sql)
+            .is_none_or(|columns| columns.iter().any(|c| c == column));
+        if reads {
+            return Err(LakeSpaceError::new(
+                ErrorCode::DependentObjects,
+                format!(
+                    "constraint {} of table {table} reads column {column}",
+                    rule.name
+                ),
+            )
+            .with_hint("drop the constraint first with ALTER TABLE ... DROP CONSTRAINT"));
+        }
+    }
+    Ok(())
+}
+
 /// `ALTER TABLE ... PARTITION BY (...)`: replaces the default partition
 /// spec with `partition_by` in one metadata commit. Fields the table keeps
 /// (same column and transform) keep their field IDs; the others are
@@ -2101,6 +2173,36 @@ fn creation(
         properties.push((
             lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned(),
             lakespace_iceberg_write::clustering::property(&ids),
+        ));
+    }
+    if !definition.checks.is_empty() {
+        use lakespace_iceberg_write::checks::{CHECKS, CheckRule, compile, property};
+        let rules: Vec<CheckRule> = definition
+            .checks
+            .iter()
+            .map(|c| CheckRule {
+                name: c.name.clone(),
+                sql: c.sql.clone(),
+            })
+            .collect();
+        // Refuse here a condition the writer could not evaluate.
+        let arrow = lakespace_iceberg_write::files::arrow_schema(&schema)
+            .map_err(|_| unavailable("create the table"))?;
+        for rule in &rules {
+            compile(std::slice::from_ref(rule), &arrow).map_err(|_| {
+                LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "constraint {} is not a condition on the table's columns",
+                        rule.name
+                    ),
+                )
+                .with_hint("a CHECK condition is TRUE, FALSE or NULL for each row")
+            })?;
+        }
+        properties.push((
+            CHECKS.to_owned(),
+            property(&rules).expect("one rule at least"),
         ));
     }
     let location = format!(
@@ -2628,6 +2730,28 @@ impl TableDdl for IcebergDdl {
             TableChange::PartitionBy(partition_by) => {
                 return evolve_partitioning(writer, table, &ident, &name, partition_by).await;
             }
+            TableChange::AddCheck(check) => {
+                return add_check(writer, table, &name, check).await;
+            }
+            TableChange::DropConstraint {
+                name: check,
+                if_exists,
+            } => {
+                let dropped =
+                    lakespace_iceberg_write::alter::drop_check(&writer.coordinator, &name, check)
+                        .await
+                        .map_err(|_| unavailable("change the table"))?;
+                if !dropped && !if_exists {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::ObjectNotFound,
+                        format!("table {table} has no constraint {check}"),
+                    ));
+                }
+                return Ok(());
+            }
+            TableChange::RenameColumn { from: column, .. } | TableChange::DropColumn(column) => {
+                checked_column(writer, table, &ident, column).await?;
+            }
             TableChange::DropClusterBy => {
                 return lakespace_iceberg_write::alter::remove_properties(
                     &writer.coordinator,
@@ -2671,7 +2795,9 @@ impl TableDdl for IcebergDdl {
             TableChange::SetProperties(_)
             | TableChange::ClusterBy(_)
             | TableChange::DropClusterBy
-            | TableChange::PartitionBy(_) => unreachable!("handled above"),
+            | TableChange::PartitionBy(_)
+            | TableChange::AddCheck(_)
+            | TableChange::DropConstraint { .. } => unreachable!("handled above"),
         };
         alter_schema(&writer.coordinator, &name, &[change])
             .await
@@ -3024,6 +3150,7 @@ impl TableDdl for IcebergDdl {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         let object_id = crate::lineage::new_target("create_table_clone").await?;
         record_created(writer, target, &ident, &uuid, &definition, object_id).await
@@ -4404,6 +4531,7 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             Refusal::DuplicateKey => ErrorCode::ConstraintViolation,
             Refusal::OutOfRange => ErrorCode::NumericOutOfRange,
             Refusal::TooLong => ErrorCode::ValueTooLong,
+            Refusal::Check => ErrorCode::ConstraintViolation,
         };
         return LakeSpaceError::new(code, rule);
     }
@@ -5320,6 +5448,7 @@ mod creation_tests {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         let key = TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC;
         for name in ["events", "events_lakespace_creating_fixture"] {

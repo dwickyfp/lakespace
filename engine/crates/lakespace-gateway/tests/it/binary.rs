@@ -2159,6 +2159,87 @@ mod iceberg_stack {
             "LAKESPACE_PERMISSION_DENIED"
         );
 
+        // CHECK constraints: every write path is checked by the writer; a
+        // FALSE condition fails the statement and commits nothing, NULL
+        // passes. ADD CONSTRAINT validates the rows already there.
+        let k = format!("{p}_checked");
+        query(
+            cy,
+            &format!(
+                "create table {k} (id BIGINT NOT NULL, amount INT, code VARCHAR, \
+                 CONSTRAINT positive CHECK (amount > 0))"
+            ),
+        )
+        .await
+        .unwrap();
+        query(
+            cy,
+            &format!("insert into {k} values (1, 5, 'a'), (2, NULL, 'b')"),
+        )
+        .await
+        .unwrap();
+        for bad in [
+            format!("insert into {k} values (3, 0, 'c')"),
+            format!("update {k} set amount = -1 where id = 1"),
+            format!(
+                "merge into {k} t using (select 1 as id, -5 as amount) s on t.id = s.id \
+                 when matched then update set amount = s.amount"
+            ),
+        ] {
+            assert_eq!(
+                lakespace_code(cy, &bad).await,
+                "LAKESPACE_CONSTRAINT_VIOLATION",
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            query(cy, &format!("select id, amount from {k} order by id"))
+                .await
+                .unwrap(),
+            ["1|5", "2|NULL"]
+        );
+        // Existing rows are checked before a constraint is added.
+        assert_eq!(
+            lakespace_code(
+                cy,
+                &format!("alter table {k} add constraint short check (LENGTH(code) < 1)")
+            )
+            .await,
+            "LAKESPACE_CONSTRAINT_VIOLATION"
+        );
+        query(
+            cy,
+            &format!("alter table {k} add constraint short check (LENGTH(code) <= 2)"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            lakespace_code(cy, &format!("insert into {k} values (4, 1, 'abc')")).await,
+            "LAKESPACE_CONSTRAINT_VIOLATION"
+        );
+        // A column a constraint reads cannot be renamed or dropped.
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {k} rename column code to label")).await,
+            "LAKESPACE_DEPENDENT_OBJECTS"
+        );
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {k} drop constraint missing")).await,
+            "LAKESPACE_OBJECT_NOT_FOUND"
+        );
+        query(cy, &format!("alter table {k} drop constraint short"))
+            .await
+            .unwrap();
+        query(cy, &format!("insert into {k} values (4, 1, 'abc')"))
+            .await
+            .unwrap();
+        query(
+            cy,
+            &format!("alter table {k} drop constraint if exists short"),
+        )
+        .await
+        .unwrap();
+        query(cy, &format!("drop table {k}")).await.unwrap();
+
         // DROP: refused without the privilege, then gone; IF EXISTS notes it.
         // The record is kept, dropped, with the table's last metadata file.
         let last = writer

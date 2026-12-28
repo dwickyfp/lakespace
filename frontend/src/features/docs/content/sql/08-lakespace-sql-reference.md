@@ -46,6 +46,7 @@ help. Messages never contain the values from your data.
 | `CREATE [OR REPLACE] TABLE <name> CLONE <table> [AT (...) \| BEFORE (...)]`, `CREATE SCHEMA <name> CLONE <schema>` | [Copy a table or schema without copying its data](/docs/administration/backup-and-restore#copy-a-table-or-schema-without-copying-its-data) |
 | `CREATE SCHEMA`, `DROP SCHEMA [CASCADE]`, `SHOW SCHEMAS`, `USE SCHEMA <database>.<schema>` | [Create schemas and tables](/docs/sql/databases-and-tables#create-a-schema) |
 | `CREATE [OR REPLACE] TABLE <name> (<columns>) [PARTITION BY (...)] [CLUSTER BY (...)] [COMMENT = ...] [RETENTION = <n> DAYS]` | [Create a table](/docs/sql/databases-and-tables#create-a-table) |
+| `CREATE TABLE ... ([CONSTRAINT <name>] CHECK (<condition>))`, `ALTER TABLE ... ADD CONSTRAINT <name> CHECK (<condition>)`, `ALTER TABLE ... DROP CONSTRAINT [IF EXISTS] <name>` | [Check constraints](/docs/sql/databases-and-tables#check-constraints) |
 | `ALTER TABLE ... PARTITION BY (<transforms>)` | [Change how a table is partitioned](/docs/sql/databases-and-tables#change-how-a-table-is-partitioned) |
 | `ALTER TABLE ... CLUSTER BY (<columns>)`, `ALTER TABLE ... DROP CLUSTER BY` | [Cluster a table](/docs/sql/databases-and-tables#cluster-a-table) |
 | `CREATE TABLE <name> [(<columns>)] AS <query>` | [Create a table from a query](/docs/sql/databases-and-tables#create-a-table-from-a-query) |

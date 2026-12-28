@@ -78,6 +78,46 @@ that read the table. LakeSpace does not enforce it: it makes the key columns
 `NOT NULL`, but it does not refuse a second row with the same key. Write it
 as the last element, for example `PRIMARY KEY (order_id)`.
 
+### Check constraints
+
+A `CHECK` constraint is a condition every row of the table meets. LakeSpace
+checks it on every write: `INSERT`, `UPDATE`, `MERGE`, `COPY INTO`, pipes and
+stream pipelines. A statement that would store a row where the condition is
+false fails with `LAKESPACE_CONSTRAINT_VIOLATION` and changes nothing. A
+condition that is `NULL`, because a column it reads is `NULL`, passes.
+
+```sql
+CREATE TABLE payments (
+  payment_id INT NOT NULL,
+  amount DECIMAL(12,2),
+  currency VARCHAR(3),
+  CONSTRAINT positive_amount CHECK (amount > 0),
+  CONSTRAINT known_currency CHECK (currency IN ('IDR', 'USD', 'SGD'))
+);
+
+INSERT INTO payments VALUES (1, 150000.00, 'IDR');
+```
+
+Add a constraint to a table that already has rows, or remove one, with
+`ALTER TABLE`. LakeSpace first checks the rows already in the table, and
+refuses the constraint when one of them breaks it:
+
+```sql
+ALTER TABLE payments ADD CONSTRAINT short_code CHECK (LENGTH(currency) = 3);
+ALTER TABLE payments DROP CONSTRAINT short_code;
+```
+
+- A condition reads the table's own columns, and uses literals, comparisons,
+  arithmetic, `AND`, `OR`, `NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`,
+  `[NOT] BETWEEN`, `[NOT] LIKE` and the functions `LENGTH`, `LOWER`, `UPPER`,
+  `ABS` and `COALESCE`. A subquery, another table, or a value that
+  changes from run to run, such as `RANDOM()`, is refused.
+- A constraint without a name is called `check_1`, `check_2` and so on, in
+  the order written.
+- A column a constraint reads cannot be renamed or dropped. Drop the
+  constraint first.
+- Changing constraints needs ownership of the table.
+
 ### Default values
 
 `DEFAULT` gives a column the value to write when an `INSERT` leaves the
@@ -362,6 +402,9 @@ To remove a whole database you created, with every schema in it, use
 | --- | --- |
 | `duplicate is not a LakeSpace table clause` | `DUPLICATE KEY`, `UNIQUE KEY`, `AGGREGATE KEY`, `DISTRIBUTED BY`, `BUCKETS` and `PROPERTIES (...)` are not LakeSpace SQL. Write the columns and `PARTITION BY (...)`. |
 | `adding a NOT NULL column without a DEFAULT` | Give the new column a `DEFAULT` for the rows already in the table, or add it without `NOT NULL`. |
+| `row breaks CHECK constraint ...` | A row the statement would store breaks the named constraint. Nothing was written. |
+| `existing rows break constraint ...` | Rows already in the table break the constraint `ADD CONSTRAINT` names. Fix or delete them, then add it. |
+| `constraint ... reads column ...` | Drop the constraint before you rename or drop that column. |
 | `PRIMARY KEY with AS SELECT` | Create the table with its columns and `PRIMARY KEY`, then fill it with `INSERT INTO ... SELECT`. |
 | `DEFAULT ... is not a constant` | Use a value, or an expression of values, as the default. |
 | `datetime is not a LakeSpace type` | Use `TIMESTAMP`. The message names each type spelling LakeSpace does not use. |

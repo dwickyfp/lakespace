@@ -106,6 +106,8 @@ pub struct NewTable {
     /// The clustering keys (`CLUSTER BY`), in order: kept as a table
     /// property; writes sort by them and `OPTIMIZE` clusters by them.
     pub cluster_by: Vec<String>,
+    /// `CHECK` constraints every row meets, checked on every write.
+    pub checks: Vec<super::checks::NewCheck>,
 }
 
 /// What `CREATE TABLE ... CLONE` makes.
@@ -188,6 +190,13 @@ pub enum TableChange {
     ClusterBy(Vec<String>),
     /// No clustering keys any more (`DROP CLUSTER BY`).
     DropClusterBy,
+    /// A `CHECK` constraint (`ADD CONSTRAINT`), added once no row breaks it.
+    AddCheck(super::checks::NewCheck),
+    /// `DROP CONSTRAINT [IF EXISTS] name`.
+    DropConstraint {
+        name: String,
+        if_exists: bool,
+    },
     /// A new partition spec (`PARTITION BY (...)`): rows written from now
     /// on are partitioned by it; files already written keep the spec they
     /// were written with until `OPTIMIZE` rewrites them.
@@ -782,8 +791,21 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         parquet_compression,
         primary_key,
         cluster_by: cluster_keys(&t.cluster_by)?,
+        checks: vec![],
     };
     clustered_columns(&definition)?;
+    let mut definition = definition;
+    if !t.checks.is_empty() {
+        if definition.columns.is_empty() {
+            return Err(
+                unsupported("CHECK in CREATE TABLE ... AS SELECT without columns").with_hint(
+                    "write the columns, or add the constraint with ALTER TABLE ... ADD CONSTRAINT",
+                ),
+            );
+        }
+        let names: Vec<String> = definition.columns.iter().map(|c| c.name.clone()).collect();
+        definition.checks = super::checks::create_checks(&t.checks, &names)?;
+    }
     if let Some(query) = &t.as_query {
         // The query's columns are known once it is planned.
         if !definition.columns.is_empty() {
@@ -985,6 +1007,20 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             }
             _ => return Err(unsupported("this column change")),
         },
+        AlterAction::Table(TableAction::AddCheck { name, expr }) => {
+            let (sql, columns) = super::checks::condition(expr)?;
+            TableChange::AddCheck(super::checks::NewCheck {
+                name: column_name(name),
+                sql,
+                columns,
+            })
+        }
+        AlterAction::Table(TableAction::DropConstraint { name, if_exists }) => {
+            TableChange::DropConstraint {
+                name: column_name(name),
+                if_exists: *if_exists,
+            }
+        }
         AlterAction::Table(TableAction::PartitionBy(transforms)) => {
             if transforms.is_empty() {
                 return Err(LakeSpaceError::new(
