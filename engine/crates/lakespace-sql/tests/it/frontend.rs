@@ -1415,3 +1415,19 @@ fn nsql_fn_003_date_units_are_keywords() {
         "select date_trunc(month, ts), date_add(day, 7, ts), date_diff(hour, a, b), date_part(year, ts), last_day(ts, quarter) from t",
     );
 }
+
+#[test]
+fn a_task_body_may_change_rows() {
+    ok(
+        "create or replace task t schedule = every 1 day as merge into lake.s.dst d using (select id, region, qty from lake.s.src where id >= 20) s \
+        on d.id = s.id when matched then update set qty = s.qty + 100 \
+        when not matched then insert (id, region, qty) values (s.id, s.region, s.qty)",
+    );
+    ok(
+        "create or replace task t schedule = every 1 day as update lake.s.dst set qty = 0 where id = 20",
+    );
+    ok("create or replace task t schedule = every 1 day as delete from lake.s.dst where id = 21");
+    ok(
+        "create or replace task t schedule = every 1 day as delete from lake.s.dst using lake.s.feed f where lake.s.dst.id = f.id",
+    );
+}

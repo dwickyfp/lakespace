@@ -947,7 +947,9 @@ impl Analyzer<'_> {
                 | TableAction::RenameColumn { .. }
                 | TableAction::PartitionBy(_)
                 | TableAction::ClusterBy(_)
-                | TableAction::DropClusterBy => base,
+                | TableAction::DropClusterBy
+                | TableAction::AddCheck { .. }
+                | TableAction::DropConstraint { .. } => base,
             },
         }
     }
