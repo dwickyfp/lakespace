@@ -37,11 +37,22 @@ Semantics:
   rewritten files. It commits a `replace` snapshot; the table's rows do not
   change. `WHERE` limits the rewrite to matching partitions; a predicate that
   is not on partition columns is `LAKESPACE_INVALID_PROPERTY`.
-- `EXPIRE SNAPSHOTS` removes snapshot metadata, and the files only they
-  reference, outside the retention window. It never removes a snapshot that
-  is inside `RETENTION`, the current snapshot, a snapshot a stream offset
-  points to, or one a running query has pinned. A request that would do so is
-  narrowed and the result lists what was kept and why.
+- `EXPIRE SNAPSHOTS` removes snapshot metadata outside the retention
+  window; the files only those snapshots referenced are reclaimed by
+  `REMOVE ORPHAN FILES`. It never removes a snapshot committed inside the
+  table's `RETENTION` (else its schema's, else one day), the snapshot of
+  `main` current at the window's start, the current snapshot, a ref's
+  snapshot, a snapshot a stream offset or a live dynamic table's or stream
+  pipeline's last refresh points to (with every later snapshot of `main`),
+  or one a running query has pinned. A request that would do so is narrowed
+  and the result lists what was kept and why.
+- The gateway's hourly maintenance sweep queues the health recommendation's
+  `OPTIMIZE`, `REWRITE DELETE FILES`, `REWRITE MANIFESTS`,
+  `REFRESH STATISTICS` and `EXPIRE SNAPSHOTS` for every table but dynamic
+  tables, under the table's maintenance policy. Expiry is queued only when
+  the guarded candidate set above is not empty, and never when the object
+  catalog cannot be read. `REMOVE ORPHAN FILES` and row TTL are never
+  automatic.
 - `REMOVE ORPHAN FILES` deletes files in the table location that no snapshot
   references. The minimum age is never below the storage safety floor.
 - `REFRESH STATISTICS` computes a Theta sketch per column of the current

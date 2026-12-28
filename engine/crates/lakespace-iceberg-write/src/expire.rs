@@ -74,6 +74,12 @@ pub struct ExpireOptions {
     pub retain_last: Option<usize>,
     /// Stream offsets: each is kept with every later snapshot of `main`.
     pub consumer_snapshots: Vec<i64>,
+    /// The start (epoch ms) of the table's time-travel window, its
+    /// `RETENTION`: every snapshot committed since, and the snapshot of
+    /// `main` current at that moment, stay whatever the other settings and
+    /// a ref's own retention say, so a read at any point in the window
+    /// finds its version.
+    pub retain_since_ms: Option<i64>,
     /// Compute and report only; block no pins, commit nothing.
     pub dry_run: bool,
 }
@@ -220,6 +226,25 @@ pub fn candidates(md: &TableMetadata, now_ms: i64, opts: &ExpireOptions) -> Resu
             .rposition(|id| opts.consumer_snapshots.contains(id))
         {
             retained.extend(&chain[..=oldest]);
+        }
+    }
+    if let Some(since) = opts.retain_since_ms {
+        retained.extend(
+            md.snapshots()
+                .filter(|s| s.timestamp_ms() >= since)
+                .map(|s| s.snapshot_id()),
+        );
+        // The version a read at the window's start sees: the newest
+        // ancestor of `main` committed before it.
+        if let Some(main) = refs.get(MAIN_BRANCH) {
+            let mut next = Some(main.snapshot_id);
+            while let Some(s) = next.and_then(|id| md.snapshot_by_id(id)) {
+                if s.timestamp_ms() < since {
+                    retained.insert(s.snapshot_id());
+                    break;
+                }
+                next = s.parent_snapshot_id();
+            }
         }
     }
     let candidates = md
@@ -488,5 +513,137 @@ async fn acquire_gate(c: &Coordinator, table: &str) -> Result<crate::intent::Lea
             }
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    const NOW: i64 = 100 * DAY;
+
+    /// A table whose `main` is the chain `(id, committed at)` in order, the
+    /// last one current, with `tags` naming snapshots.
+    fn table(chain: &[(i64, i64)], tags: &[(&str, i64)]) -> TableMetadata {
+        let snapshots: Vec<_> = chain
+            .iter()
+            .enumerate()
+            .map(|(i, (id, at))| {
+                serde_json::json!({
+                    "snapshot-id": id,
+                    "parent-snapshot-id": i.checked_sub(1).map(|p| chain[p].0),
+                    "sequence-number": i + 1,
+                    "timestamp-ms": at,
+                    "manifest-list": format!("s3://lake/t/metadata/snap-{id}.avro"),
+                    "summary": {"operation": "append"},
+                    "schema-id": 0,
+                })
+            })
+            .collect();
+        let (head, head_at) = *chain.last().unwrap();
+        let mut refs = serde_json::json!({"main": {"snapshot-id": head, "type": "branch"}});
+        for (name, id) in tags {
+            refs[*name] = serde_json::json!({"snapshot-id": id, "type": "tag"});
+        }
+        serde_json::from_value(serde_json::json!({
+            "format-version": 2,
+            "table-uuid": "8b1f4a6e-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+            "location": "s3://lake/t",
+            "last-sequence-number": chain.len(),
+            "last-updated-ms": head_at,
+            "last-column-id": 1,
+            "schemas": [{"type": "struct", "schema-id": 0, "fields": [
+                {"id": 1, "name": "id", "required": false, "type": "long"}]}],
+            "current-schema-id": 0,
+            "partition-specs": [{"spec-id": 0, "fields": []}],
+            "default-spec-id": 0,
+            "last-partition-id": 999,
+            "sort-orders": [{"order-id": 0, "fields": []}],
+            "default-sort-order-id": 0,
+            "properties": {},
+            "current-snapshot-id": head,
+            "snapshots": snapshots,
+            "refs": refs,
+            "snapshot-log": [],
+            "metadata-log": [],
+        }))
+        .unwrap()
+    }
+
+    fn expired(md: &TableMetadata, opts: &ExpireOptions) -> Vec<i64> {
+        let mut c = candidates(md, NOW, opts).unwrap().candidates;
+        c.sort_unstable();
+        c
+    }
+
+    #[test]
+    fn retention_keeps_the_window_and_the_version_current_at_its_start() {
+        // Committed 30, 20, 9, 5 and 1 days ago.
+        let md = table(
+            &[
+                (1, NOW - 30 * DAY),
+                (2, NOW - 20 * DAY),
+                (3, NOW - 9 * DAY),
+                (4, NOW - 5 * DAY),
+                (5, NOW - DAY),
+            ],
+            &[],
+        );
+        let everything_old = ExpireOptions {
+            older_than_ms: Some(NOW),
+            retain_last: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(expired(&md, &everything_old), [1, 2, 3, 4]);
+        // A 7-day RETENTION keeps snapshots 4 and 5, and 3: a read 7 days
+        // ago sees it.
+        let seven_days = ExpireOptions {
+            retain_since_ms: Some(NOW - 7 * DAY),
+            ..everything_old.clone()
+        };
+        assert_eq!(expired(&md, &seven_days), [1, 2]);
+        // A window covering every commit keeps everything.
+        let long = ExpireOptions {
+            retain_since_ms: Some(NOW - 60 * DAY),
+            ..everything_old.clone()
+        };
+        assert!(expired(&md, &long).is_empty());
+        // Retention only adds to what the age and count keep.
+        let age = ExpireOptions {
+            older_than_ms: Some(NOW - 25 * DAY),
+            retain_last: Some(1),
+            retain_since_ms: Some(NOW - 7 * DAY),
+            ..Default::default()
+        };
+        assert_eq!(expired(&md, &age), [1]);
+    }
+
+    #[test]
+    fn retention_keeps_refs_and_consumers_too() {
+        let md = table(
+            &[
+                (1, NOW - 30 * DAY),
+                (2, NOW - 20 * DAY),
+                (3, NOW - 10 * DAY),
+                (4, NOW),
+            ],
+            &[("audit", 1)],
+        );
+        let opts = ExpireOptions {
+            older_than_ms: Some(NOW),
+            retain_last: Some(1),
+            retain_since_ms: Some(NOW - DAY),
+            consumer_snapshots: vec![],
+            dry_run: true,
+        };
+        // The tag keeps 1; the window keeps 4 and 3, current a day ago.
+        assert_eq!(expired(&md, &opts), [2]);
+        // A stream at 2 keeps it and everything after it.
+        let consumed = ExpireOptions {
+            consumer_snapshots: vec![2],
+            ..opts
+        };
+        assert!(expired(&md, &consumed).is_empty());
     }
 }

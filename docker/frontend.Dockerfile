@@ -5,7 +5,7 @@
 # environment when the container starts (docker/frontend/30-lakespace-config.sh).
 # Build from the repository root: docker build -f docker/frontend.Dockerfile .
 
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
 WORKDIR /src/frontend
 # The pnpm version that generated pnpm-lock.yaml, so --frozen-lockfile holds.
 RUN npm install --global --no-fund --no-audit pnpm@11.8.0
@@ -26,7 +26,7 @@ RUN pnpm build
 COPY docker/frontend/precompress.mjs /src/precompress.mjs
 RUN node /src/precompress.mjs dist
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine-slim@sha256:59678856b05324b7f6371f26eb1520be7fcd8bdc8ab380fc4913db8503e5a842
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
 USER root
 # envsubst only, for /config.js; the slim image has no gettext.
 RUN apk add --no-cache gettext-envsubst \

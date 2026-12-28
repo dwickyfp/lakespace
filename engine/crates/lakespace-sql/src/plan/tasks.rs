@@ -14,7 +14,10 @@
 //!   requester's privileges. There is no `EXECUTE AS` and no warehouse.
 //! - **Body.** One statement, or a `BEGIN ... END` block whose statements
 //!   run in order, each with autocommit, stopping at the first error. The
-//!   statements are recorded as written.
+//!   statements are recorded as written. A statement is a query, an
+//!   `INSERT`, or an `UPDATE`, `DELETE` or `MERGE`; each table it names is
+//!   bound by object ID at `CREATE`, so a rename does not break it. Only an
+//!   `INSERT` may read a stream (it consumes the range it reads).
 //! - **Streams.** `WHEN STREAM s HAS DATA` binds each stream by its ID at
 //!   `CREATE`.
 //! - **Privileges.** `CREATE TASK` needs `CREATE TASK` on the schema; `RESUME`,
@@ -357,23 +360,84 @@ impl LakeSpaceSession {
     }
 }
 
-/// Returns the relations this executable statement reads and writes.
-fn relations(
-    stmt: &mut crate::ast::Statement,
-) -> Result<(Option<&mut ObjectName>, &mut sqlparser::ast::Query)> {
-    use crate::ast::Statement;
-    match stmt {
-        Statement::Query(query) => Ok((None, query)),
-        Statement::InsertByName { table, source, .. } => Ok((Some(table), source)),
-        Statement::Dml(dml) => {
-            if let sqlparser::ast::Statement::Insert(insert) = dml.as_mut()
-                && let sqlparser::ast::TableObject::TableName(table) = &mut insert.table
-                && let Some(query) = &mut insert.source
-            {
-                return Ok((Some(table), query));
+/// The relations of an executable task statement.
+enum Relations<'a> {
+    /// A query, or an `INSERT` with its target and its source query.
+    Insert(Option<&'a mut ObjectName>, &'a mut sqlparser::ast::Query),
+    /// An `UPDATE`, `DELETE` or `MERGE`: every relation it names, its
+    /// target included, is a table factor of the statement.
+    Change(&'a mut sqlparser::ast::Statement),
+}
+
+impl Relations<'_> {
+    /// The table names the statement reads and writes, as written, once each.
+    fn names(&self) -> Vec<ObjectName> {
+        match self {
+            Relations::Insert(target, query) => {
+                let mut names = super::views::table_names(&**query);
+                if let Some(target) = target
+                    && !names.iter().any(|n| n.to_string() == target.to_string())
+                {
+                    names.push((**target).clone());
+                }
+                names
             }
-            Err(unsupported("this DML in a task"))
+            Relations::Change(stmt) => super::views::table_names(&**stmt),
         }
+    }
+
+    /// Replaces each name with the current name of the object it is bound to.
+    fn rename(self, mapped: &HashMap<String, ObjectName>) -> Result<()> {
+        for name in self.names() {
+            if !mapped.contains_key(&name.to_string()) {
+                return Err(not_found_binding());
+            }
+        }
+        match self {
+            Relations::Insert(target, query) => {
+                super::views::rename(query, mapped);
+                if let Some(target) = target {
+                    *target = mapped
+                        .get(&target.to_string())
+                        .ok_or_else(not_found_binding)?
+                        .clone();
+                }
+            }
+            Relations::Change(stmt) => super::views::rename(stmt, mapped),
+        }
+        Ok(())
+    }
+
+    /// Whether the statement changes existing rows rather than adding them.
+    fn changes_rows(&self) -> bool {
+        matches!(self, Relations::Change(_))
+    }
+}
+
+/// Returns the relations this executable statement reads and writes.
+fn relations(stmt: &mut crate::ast::Statement) -> Result<Relations<'_>> {
+    use crate::ast::Statement;
+    use sqlparser::ast::Statement as Upstream;
+    match stmt {
+        Statement::Query(query) => Ok(Relations::Insert(None, query)),
+        Statement::InsertByName { table, source, .. } => Ok(Relations::Insert(Some(table), source)),
+        Statement::Dml(dml) => match dml.as_mut() {
+            Upstream::Insert(insert) => {
+                if let sqlparser::ast::TableObject::TableName(table) = &mut insert.table
+                    && let Some(query) = &mut insert.source
+                {
+                    return Ok(Relations::Insert(Some(table), query));
+                }
+                Err(unsupported("this INSERT in a task"))
+            }
+            Upstream::Delete(delete) if !delete.tables.is_empty() => {
+                Err(unsupported("a DELETE that names several tables in a task"))
+            }
+            change @ (Upstream::Update(_) | Upstream::Delete(_) | Upstream::Merge(_)) => {
+                Ok(Relations::Change(change))
+            }
+            _ => Err(unsupported("this DML in a task")),
+        },
         _ => Err(unsupported("this statement in a SQL task body")),
     }
 }
@@ -401,19 +465,7 @@ pub fn render_statement(sql: &str, current: &HashMap<String, TableReference>) ->
         }
         return Ok(stmt.to_string());
     }
-    let (target, query) = relations(&mut stmt)?;
-    for name in super::views::table_names(query) {
-        if !mapped.contains_key(&name.to_string()) {
-            return Err(not_found_binding());
-        }
-    }
-    super::views::rename(query, &mapped);
-    if let Some(target) = target {
-        *target = mapped
-            .get(&target.to_string())
-            .ok_or_else(not_found_binding)?
-            .clone();
-    }
+    relations(&mut stmt)?.rename(&mapped)?;
     Ok(stmt.to_string())
 }
 
@@ -556,10 +608,9 @@ impl LakeSpaceSession {
         let mut bindings = BTreeMap::new();
         for sql in &body {
             let mut stmt = crate::LakeSpaceParser::default().parse_one(sql)?.statement;
-            let (target, query) = relations(&mut stmt)?;
-            let mut names = super::views::table_names(query);
-            names.extend(target.map(|name| name.clone()));
-            for name in names {
+            let relations = relations(&mut stmt)?;
+            let changes_rows = relations.changes_rows();
+            for name in relations.names() {
                 if bindings.contains_key(&name.to_string()) {
                     continue;
                 }
@@ -568,6 +619,14 @@ impl LakeSpaceSession {
                     return Err(unsupported("a task body bound to another database"));
                 }
                 let id = match hook.stream(&full).await? {
+                    Some(_) if changes_rows => {
+                        return Err(unsupported(
+                            "a task UPDATE, DELETE or MERGE that reads a stream",
+                        )
+                        .with_hint(
+                            "INSERT the stream's rows into a table, then change rows from that table",
+                        ));
+                    }
                     Some(s) => s.id,
                     None => hook
                         .object_ids(&[full])
@@ -1175,4 +1234,66 @@ fn run_batch(rows: &[TaskRun]) -> Result<RecordBatch> {
         text(&|r| r.reason.clone()),
     ];
     RecordBatch::try_new(run_schema(), columns).map_err(|e| engine_error(e.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bound(names: &[(&str, &str)]) -> HashMap<String, TableReference> {
+        names
+            .iter()
+            .map(|(written, current)| ((*written).to_owned(), TableReference::parse_str(current)))
+            .collect()
+    }
+
+    #[test]
+    fn a_change_statement_renders_with_the_current_names() {
+        let names = bound(&[("t", "lake.s.t2"), ("src", "lake.s.src2")]);
+        let merge = render_statement(
+            "MERGE INTO t USING src ON t.id = src.id WHEN MATCHED THEN UPDATE SET v = src.v",
+            &names,
+        )
+        .unwrap();
+        assert!(merge.contains(r#""lake"."s"."t2""#), "{merge}");
+        assert!(merge.contains(r#""lake"."s"."src2""#), "{merge}");
+        let update = render_statement(
+            "UPDATE t SET v = 1 WHERE id IN (SELECT id FROM src)",
+            &names,
+        )
+        .unwrap();
+        assert!(update.starts_with(r#"UPDATE "lake"."s"."t2""#), "{update}");
+        assert!(update.contains(r#""lake"."s"."src2""#), "{update}");
+        let delete =
+            render_statement("DELETE FROM t USING src WHERE t.id = src.id", &names).unwrap();
+        assert!(delete.contains(r#""lake"."s"."t2""#), "{delete}");
+        assert!(delete.contains(r#""lake"."s"."src2""#), "{delete}");
+    }
+
+    #[test]
+    fn a_change_statement_with_an_unbound_name_is_refused() {
+        let names = bound(&[("t", "lake.s.t2")]);
+        let err = render_statement("DELETE FROM t USING other WHERE t.id = other.id", &names)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ObjectNotFound);
+    }
+
+    #[test]
+    fn an_insert_still_renders_its_target_and_source() {
+        let names = bound(&[("t", "lake.s.t2"), ("src", "lake.s.src2")]);
+        let sql = render_statement("INSERT INTO t SELECT * FROM src", &names).unwrap();
+        assert!(sql.starts_with(r#"INSERT INTO "lake"."s"."t2""#), "{sql}");
+        assert!(sql.contains(r#""lake"."s"."src2""#), "{sql}");
+    }
+
+    #[test]
+    fn a_cte_is_not_a_binding() {
+        let names = bound(&[("t", "lake.s.t2"), ("src", "lake.s.src2")]);
+        let sql = render_statement(
+            "UPDATE t SET v = 1 WHERE id IN (WITH c AS (SELECT id FROM src) SELECT id FROM c)",
+            &names,
+        )
+        .unwrap();
+        assert!(sql.contains("FROM c"), "{sql}");
+    }
 }
