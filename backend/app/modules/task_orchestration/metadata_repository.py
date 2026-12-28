@@ -281,16 +281,20 @@ class TaskMetadataRepository:
         its run, and a second delivery stands down instead of fencing it.
         """
         await self._bound()
+        live_holder = ""
+        params: tuple[Any, ...] = (to_state, run_id, _states(from_states), list(TERMINAL_GRAPH))
+        if retake_after is not None:
+            live_holder = (
+                " AND (state<>'running' OR heartbeat_at IS NULL "
+                "OR heartbeat_at < clock_timestamp() - make_interval(secs => %s))"
+            )
+            params += (float(retake_after),)
         row = await self._one(
             "UPDATE lakespace_meta.config_task_graph_runs SET "
             "state=%s,heartbeat_at=clock_timestamp(),"
             "lease_generation=lease_generation+1 WHERE id=%s AND state=ANY(%s) "
-            "AND state<>ALL(%s) AND (state<>'running' OR %s::float8 IS NULL "
-            "OR heartbeat_at IS NULL "
-            "OR heartbeat_at < clock_timestamp() - make_interval(secs => %s::float8)) "
-            "RETURNING lease_generation",
-            (to_state, run_id, _states(from_states), list(TERMINAL_GRAPH),
-             retake_after, retake_after),
+            "AND state<>ALL(%s)" + live_holder + " RETURNING lease_generation",
+            params,
         )
         return int(row["lease_generation"]) if row else None
 
