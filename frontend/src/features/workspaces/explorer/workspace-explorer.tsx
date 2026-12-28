@@ -749,7 +749,7 @@ export function WorkspaceExplorer({
       )}
       {collapsed && !touch && !compact ? null : (
         <>
-                    <InputGroup
+          <InputGroup
             size="control"
             className={cn(
               "shrink-0",
