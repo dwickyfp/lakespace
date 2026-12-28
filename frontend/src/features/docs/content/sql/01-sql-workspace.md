@@ -45,7 +45,10 @@ A few words used on this page:
    opens a new SQL file from one of the starter queries.
 4. Click any file in the list to open it as a tab. The **+** button at the end
    of the tab strip (**New file**) also creates a new SQL file. Type in
-   **Search files** to filter the list.
+   **Search files** to filter the list. **Search objects** finds databases,
+   schemas, tables and views by name, also in databases you have not opened,
+   and shows where each match is; **Esc** clears it. Both lists work with the
+   arrow keys: Up and Down move, Right opens a row and Left closes it.
 5. Files and folders are listed by name. To put them in your own order, drag
    one above or below another in the same folder, or select it and press
    **Alt+Up** or **Alt+Down** (**Option** on a Mac). The order is remembered in
@@ -223,7 +226,9 @@ editor's shortcuts.
 
 ## Read the results
 
-Below the editor are the results panel and the **Query history** panel.
+Below the editor are the results panel and the **Query history** panel. To
+change the height of the results, drag the line above them, or click the line
+and press the Up and Down arrow keys.
 
 | Where | What it shows |
 | --- | --- |

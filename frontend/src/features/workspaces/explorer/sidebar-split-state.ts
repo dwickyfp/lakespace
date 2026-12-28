@@ -12,10 +12,10 @@ export interface SidebarSplit {
   databasesMinimized: boolean;
 }
 
-/** The smallest Workspace files section: header, search, Add new and about two rows. */
-export const FILES_MIN_HEIGHT = 120;
+/** The smallest Workspace files section: header, search, Add new and about one row. */
+export const FILES_MIN_HEIGHT = 160;
 /** The smallest Database explorer section: header, search and about two rows. */
-export const DATABASES_MIN_HEIGHT = 120;
+export const DATABASES_MIN_HEIGHT = 150;
 /** One arrow key press; Shift moves four times as far. */
 export const SPLIT_KEY_STEP = 16;
 

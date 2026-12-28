@@ -261,7 +261,7 @@ The Workspace is laid out like a desktop IDE. Every part is a panel that can be 
     - Rename (F2), Duplicate, Copy link, Move to workspace
     - Close (⌘W), Close other tabs, Close tabs to the right, Close saved tabs, Close all tabs (⇧⌘W)
     - Reveal in workspace, Pin tab
-- **Editor toolbar (38 px)**:
+- **Editor toolbar (44 px, controls 32 px)**:
   - Left: the split Run button (run statement and run options), Ask Astro, Format, and the save state.
   - Right: the role, then the catalog.database picker, then a menu.
   - The role and database are always visible because they decide what the query can see.

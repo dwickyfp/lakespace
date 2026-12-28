@@ -87,7 +87,7 @@ export function QueryHistory({
             <span className='absolute right-2 hidden items-center gap-0.5 group-focus-within:flex group-hover:flex'>
               <Button
                 type='button'
-                size='icon-sm'
+                size='icon-row'
                 variant='ghost'
                 title='Copy SQL'
                 aria-label='Copy SQL'
@@ -97,7 +97,7 @@ export function QueryHistory({
               </Button>
               <Button
                 type='button'
-                size='icon-sm'
+                size='icon-row'
                 variant='ghost'
                 title='Run again'
                 aria-label='Re-run query'

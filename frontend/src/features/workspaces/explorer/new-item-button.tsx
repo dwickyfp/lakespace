@@ -102,7 +102,7 @@ export function NewItemButton({
             </button>
           ) : (
             <Button
-              size="sm"
+              size="control"
               variant="secondary"
               className="w-full shrink-0"
               title={`Add a file or folder in ${where}`}

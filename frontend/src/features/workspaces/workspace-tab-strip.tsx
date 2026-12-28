@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import type { GroupDirection } from "./editor-groups";
 import type { WorkspaceTabState } from "./types";
@@ -121,7 +122,7 @@ export function WorkspaceTabStrip({
   pinnedIds,
   onTogglePin,
   moveTargets,
-  tabWidth = 150,
+  tabWidth = 180,
   onMoveToSpace,
   focused = false,
   groupCommands,
@@ -337,7 +338,7 @@ export function WorkspaceTabStrip({
           the whole layout sideways when a tab is focused. */}
       <div
         ref={scroller}
-        className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {visibleTabIds.map((id, index) => {
           const tab = tabs[id];
@@ -372,12 +373,12 @@ export function WorkspaceTabStrip({
                   data-active={isActive ? "true" : undefined}
                   style={{
                     ...(offsetX ? { transform: `translate3d(${offsetX}px, 0, 0)` } : {}),
-                    ...(tabWidth !== 150 ? { width: tabWidth } : {}),
+                    ...(tabWidth !== 180 ? { width: tabWidth } : {}),
                   }}
                   className={cn(
-                    // SPEC "Editor tab": 150 x 24, radius 8, padding 0 6 0 10,
-                    // gap 4; the active tab is raised (white, border, 1 px shadow).
-                    "group relative flex h-6 w-[150px] shrink-0 items-center rounded-md border",
+                    // 180 x 32, radius 8, padding 0 4 0 10, gap 6 and 24 px
+                    // buttons (shadcn sizes, DESIGN.md 2.8); the active tab is raised (white, border, 1 px shadow).
+                    "group relative flex h-8 w-[180px] shrink-0 items-center rounded-md border",
                     isActive
                       ? "z-10 border-border bg-surface shadow-[0_1px_2px_rgb(24_24_27/0.05)]"
                       : "border-transparent hover:bg-muted",
@@ -395,11 +396,11 @@ export function WorkspaceTabStrip({
                     <span
                       aria-hidden
                       data-tab-slot
-                      className="pointer-events-none absolute -top-px left-0 z-10 h-[26px] w-[calc(100%-2px)] rounded-[6px] border border-dashed border-input bg-muted"
+                      className="pointer-events-none absolute -top-px left-0 z-10 h-8 w-[calc(100%-2px)] rounded-[6px] border border-dashed border-input bg-muted"
                     />
                   ) : null}
                   {isActive && focused && !(isDragging && preview.out) ? (
-                    <span aria-hidden data-focused-line className="pointer-events-none absolute -top-[7px] inset-x-1.5 h-0.5 rounded-[1px] bg-lake" />
+                    <span aria-hidden data-focused-line className="pointer-events-none absolute -top-[5px] inset-x-1.5 h-0.5 rounded-[1px] bg-lake" />
                   ) : null}
                   <button
                     type="button"
@@ -431,7 +432,7 @@ export function WorkspaceTabStrip({
                     }}
                     title={tab.title}
                     className={cn(
-                      "flex h-full min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1 rounded-md pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
+                      "flex h-full min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1.5 rounded-md pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
                       isActive
                         ? "type-body-medium text-foreground"
                         : "type-body text-ink-secondary",
@@ -440,7 +441,7 @@ export function WorkspaceTabStrip({
                     <Icon
                       aria-hidden
                       className={cn(
-                        "size-[13px] shrink-0",
+                        "size-4 shrink-0",
                         isActive ? "text-foreground" : "text-muted-foreground",
                       )}
                     />
@@ -472,29 +473,29 @@ export function WorkspaceTabStrip({
                       <span
                         role="img"
                         aria-label="Unsaved changes"
-                        className="mx-[3px] size-1.5 rounded-full bg-muted-foreground group-hover:hidden"
+                        className="mx-[9px] size-1.5 rounded-full bg-muted-foreground group-hover:hidden"
                       />
                     ) : null}
                     {pinnedIds?.has(id) ? (
                       <button
                         type="button"
                         aria-label={`Unpin ${tab.title}`}
-                        className="flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={() => onTogglePin?.(id)}
                       >
-                        <Pin className="size-3" />
+                        <Pin className="size-4" />
                       </button>
                     ) : (
                     <button
                       type="button"
                       aria-label={`Close ${tab.title}`}
                       className={cn(
-                        "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                        "relative tap-area size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         unsaved ? "hidden group-hover:flex" : "flex",
                       )}
                       onClick={() => onClose(id)}
                     >
-                      <X className="size-3" />
+                      <X className="size-4" />
                     </button>
                     )}
                   </div>
@@ -538,7 +539,7 @@ export function WorkspaceTabStrip({
                 <ContextMenuSeparator />
                 <ContextMenuItem inset aria-label="Close" aria-keyshortcuts="Meta+W" onSelect={() => onClose(id)}>
                   Close
-                  <ContextMenuShortcut>⌘W</ContextMenuShortcut>
+                  <ContextMenuShortcut>{shortcutLabel("⌘W")}</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuItem
                   inset
@@ -572,7 +573,7 @@ export function WorkspaceTabStrip({
                 </ContextMenuItem>
                 <ContextMenuItem inset onSelect={() => closeMany(visibleTabIds)}>
                   Close all tabs
-                  <ContextMenuShortcut>⇧⌘W</ContextMenuShortcut>
+                  <ContextMenuShortcut>{shortcutLabel("⇧⌘W")}</ContextMenuShortcut>
                 </ContextMenuItem>
                 {onReveal || onTogglePin ? <ContextMenuSeparator /> : null}
                 {onReveal ? (
@@ -594,7 +595,7 @@ export function WorkspaceTabStrip({
       </div>
       <Button
         type="button"
-        size="icon-sm"
+        size="icon-control"
         variant="ghost"
         title="New file"
         aria-label="New file"
@@ -607,7 +608,7 @@ export function WorkspaceTabStrip({
           <span className="flex-1" />
           <Button
             type="button"
-            size="icon-sm"
+            size="icon-control"
             variant="ghost"
             title={groupCommands.split && groupCommands.direction === "column" ? "Split down" : "Split right"}
             aria-label={groupCommands.split && groupCommands.direction === "column" ? "Split down" : "Split right"}
@@ -621,7 +622,7 @@ export function WorkspaceTabStrip({
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label="Editor menu" title="Editor menu" disabled={!activeTabId}>
+              <Button type="button" size="icon-control" variant="ghost" aria-label="Editor menu" title="Editor menu" disabled={!activeTabId}>
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
@@ -670,19 +671,19 @@ function EditorMenuItems({
       <DropdownMenuItem onSelect={() => commands.onSplit("row", id)}>
         <Columns2 className="size-3.5" />
         Split right
-        <DropdownMenuShortcut>⌘\</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘\\")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => commands.onSplit("column", id)}>
         <Rows2 className="size-3.5" />
         Split down
-        <DropdownMenuShortcut>⌘K ⌘\</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘K ⌘\\")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Group</DropdownMenuLabel>
       <DropdownMenuItem onSelect={() => commands.onMoveToOtherGroup(id)}>
         <ArrowRight className="size-3.5" />
         Move to other group
-        <DropdownMenuShortcut>⌃⌘→</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌃⌘→")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem disabled={!commands.split} onSelect={commands.onJoinGroups}>
         <Minimize2 className="size-3.5" />
@@ -691,7 +692,7 @@ function EditorMenuItems({
       <DropdownMenuItem disabled={!commands.split} onSelect={commands.onCloseGroup}>
         <X className="size-3.5" />
         Close group
-        <DropdownMenuShortcut>⌘K W</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘K W")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => window.setTimeout(onRename, 0)}>
@@ -701,14 +702,14 @@ function EditorMenuItems({
       <DropdownMenuItem onSelect={onClose}>
         <X className="size-3.5" />
         Close
-        <DropdownMenuShortcut>⌘W</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘W")}</DropdownMenuShortcut>
       </DropdownMenuItem>
     </DropdownMenuContent>
   );
 }
 
 const triggerButtonClass =
-  "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  "relative tap-area size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * The tab's ⋮ (frame 02e): a small rename popover. The field edits the name
@@ -777,7 +778,7 @@ function RenamePopover({
                 title="Editor menu"
                 className={cn(triggerButtonClass, triggerClassName)}
               >
-                <MoreVertical className="size-3" />
+                <MoreVertical className="size-4" />
               </button>
             </DropdownMenuTrigger>
           </PopoverAnchor>
@@ -792,7 +793,7 @@ function RenamePopover({
             title="Rename"
             className={cn(triggerButtonClass, triggerClassName)}
           >
-            <MoreVertical className="size-3" />
+            <MoreVertical className="size-4" />
           </button>
         </PopoverTrigger>
       )}

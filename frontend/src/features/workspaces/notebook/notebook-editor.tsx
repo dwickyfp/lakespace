@@ -66,6 +66,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { api, apiBase, authHeaders } from "@/lib/api-client";
 import { AddToDatavizButton } from "@/features/studio/dataviz/add-to-dataviz";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import { RewriteReview } from "../rewrite-review";
 import { notebookApi } from "./api";
@@ -812,7 +813,7 @@ export function NotebookEditor({
               <DropdownMenuItem disabled={!canRun || !cells.length} onSelect={() => void runCells("all")}>
                 <Play />
                 Run all
-                <DropdownMenuShortcut>⇧⌘↵</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcutLabel("⇧⌘↵")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!canRun || !cells.length || !ready}
@@ -1270,7 +1271,7 @@ function InsertBar({
             <DropdownMenuItem onSelect={onAskAstro}>
               <MessageSquare />
               Ask Astro to write a cell
-              <DropdownMenuShortcut>⌘J</DropdownMenuShortcut>
+              <DropdownMenuShortcut>{shortcutLabel("⌘J")}</DropdownMenuShortcut>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

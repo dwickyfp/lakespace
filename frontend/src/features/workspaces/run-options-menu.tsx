@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { Check, ListTree, Play, TextCursorInput } from "lucide-react";
 import {
   DropdownMenuContent,
@@ -29,27 +30,27 @@ export function RunOptionsMenuContent({
   onRowLimit: (limit: number | null) => void;
 }) {
   return (
-    <DropdownMenuContent align="start" alignOffset={-31} sideOffset={4} className="w-[252px]">
+    <DropdownMenuContent align="start" alignOffset={-37} sideOffset={4} className="w-[252px]">
       <DropdownMenuItem onSelect={onRun}>
         <Play className="size-3.5" />
         Run statement
-        <DropdownMenuShortcut>⌘↵</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘↵")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={onRunAll}>
         <Play className="size-3.5" />
         Run all
-        <DropdownMenuShortcut>⇧⌘↵</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⇧⌘↵")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem disabled={!hasSelection} onSelect={onRun}>
         <TextCursorInput className="size-3.5" />
         Run selection
-        <DropdownMenuShortcut>⌥↵</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌥↵")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={onExplain}>
         <ListTree className="size-3.5" />
         Explain plan
-        <DropdownMenuShortcut>⌘E</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘E")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Row limit</DropdownMenuLabel>

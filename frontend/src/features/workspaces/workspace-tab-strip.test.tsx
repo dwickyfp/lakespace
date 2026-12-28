@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
@@ -349,7 +350,7 @@ describe("WorkspaceTabStrip with editor groups", () => {
     await userEvent.keyboard("{Escape}");
 
     await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
-    await rendered.getByRole("menuitem", { name: /^Close ⌘W$/ }).click();
+    await rendered.getByRole("menuitem", { name: `Close ${shortcutLabel("⌘W")}`, exact: true }).click();
     expect(onClose).toHaveBeenCalledWith("a");
   });
 

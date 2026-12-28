@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { useEffect, useMemo, useState, type ComponentType, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { MembersStrip } from "./members-strip";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -140,7 +141,7 @@ function RowMenu({ items, children, entryId }: { items: MenuItem[]; children: Re
             >
               <item.icon className="size-3.5" />
               {item.label}
-              {item.shortcut ? <ContextMenuShortcut>{item.shortcut}</ContextMenuShortcut> : null}
+              {item.shortcut ? <ContextMenuShortcut>{shortcutLabel(item.shortcut)}</ContextMenuShortcut> : null}
             </ContextMenuItem>
           ),
         )}
@@ -153,7 +154,7 @@ function RowMenuButton({ items, label }: { items: MenuItem[]; label: string }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label={label}>
+        <Button size="icon-row" variant="ghost" aria-label={label}>
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
@@ -174,7 +175,7 @@ function RowMenuButton({ items, label }: { items: MenuItem[]; label: string }) {
             >
               <item.icon className="size-3.5" />
               {item.label}
-              {item.shortcut ? <DropdownMenuShortcut>{item.shortcut}</DropdownMenuShortcut> : null}
+              {item.shortcut ? <DropdownMenuShortcut>{shortcutLabel(item.shortcut)}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
           ),
         )}
@@ -301,16 +302,16 @@ function WorkspaceSwitcher({
         <button
           type="button"
           aria-label={`Switch workspace, current ${spaceLabel(current)}`}
-          className="flex h-6 min-w-0 items-center gap-1 rounded-sm pr-1.5 pl-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-emphasis"
+          className="flex h-7 min-w-0 items-center gap-1 rounded-sm pr-1.5 pl-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-emphasis"
         >
           <span className="truncate type-title-section text-foreground">{spaceLabel(current)}</span>
-          <ChevronDown aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
       {/* Frame 02c: the menu lines up with the panel edge, 1 px under the switcher. */}
       <DropdownMenuContent align="start" alignOffset={-22} sideOffset={1} className="flex w-[300px] flex-col gap-0.5 p-1.5">
-        <div className="flex h-[26px] items-center gap-1.5 rounded-md border border-input bg-surface px-2">
-          <Search aria-hidden className="size-[13px] shrink-0 text-muted-foreground" />
+        <div className="flex h-8 items-center gap-1.5 rounded-md border border-input bg-surface px-2">
+          <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <input
             aria-label="Find a workspace"
             placeholder="Find a workspace"
@@ -704,11 +705,11 @@ export function WorkspaceExplorer({
           </button>
         </div>
       ) : (
-      <div className="flex h-6 shrink-0 items-center gap-1 pl-1">
+      <div className="flex h-7 shrink-0 items-center gap-0.5 pl-1">
         {current.kind === "personal" ? (
-          <User aria-hidden className="size-[13px] shrink-0 text-muted-foreground" />
+          <User aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         ) : (
-          <Users aria-hidden className="size-[13px] shrink-0 text-muted-foreground" />
+          <Users aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         )}
         <WorkspaceSwitcher
           current={current}
@@ -723,7 +724,7 @@ export function WorkspaceExplorer({
         <span className="flex-1" />
         {onOpenHistory && current.kind === "shared" ? (
           <Button
-            size="icon-sm"
+            size="icon-row"
             variant="ghost"
             aria-label={`History of ${spaceLabel(current)}`}
             title="History"
@@ -735,7 +736,7 @@ export function WorkspaceExplorer({
         <RowMenuButton items={items} label={`Actions for ${spaceLabel(current)}`} />
         {compact || historyInHeader ? null : (
           <Button
-            size="icon-sm"
+            size="icon-row"
             variant="ghost"
             aria-label={collapsed ? "Expand workspace files" : "Collapse workspace files"}
             aria-expanded={!collapsed}
@@ -748,15 +749,15 @@ export function WorkspaceExplorer({
       )}
       {collapsed && !touch && !compact ? null : (
         <>
-          {/* SPEC "Search field": 26 high, radius 7, a border/shell edge. */}
-          <InputGroup
+                    <InputGroup
+            size="control"
             className={cn(
-              "shrink-0 rounded-(--radius-nav) border-shell",
+              "shrink-0",
               touch && "tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:border-input",
             )}
           >
             <InputGroupAddon>
-              <Search aria-hidden className={cn("size-[13px]", touch && "tablet-tap:size-4")} />
+              <Search aria-hidden />
             </InputGroupAddon>
             <InputGroupInput
               aria-label="Search files"
