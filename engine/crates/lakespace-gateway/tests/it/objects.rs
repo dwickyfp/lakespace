@@ -282,6 +282,20 @@ async fn objects_round_trip_with_compare_and_swap() {
         );
         let e = c.update(&t.id, 1, &change).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::CatalogConflict, "{e}");
+        // Snapshot expiry keeps the table's time travel: its own
+        // RETENTION; an unrecorded table takes the default.
+        let day = std::time::Duration::from_secs(86_400);
+        let uuid = t.table_uuid.clone().unwrap();
+        assert_eq!(
+            c.table_retention("lake", "sales", &uuid).await.unwrap(),
+            30 * day
+        );
+        assert_eq!(
+            c.table_retention("lake", "sales", &uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap(),
+            day
+        );
 
         // A rename keeps the object's identity; a taken name is refused.
         c.create(&table("taken")).await.unwrap();
@@ -506,6 +520,19 @@ async fn drop_schema_restricts_cascades_and_keeps_what_undrop_needs() {
         assert_eq!(c.get(&name("sales")).await.unwrap(), Some(same.clone()));
         assert_eq!(c.schema("lake", "sales").await.unwrap(), Some(s.clone()));
         assert_eq!(c.schema("lake", "other").await.unwrap(), None);
+        // A table without RETENTION, recorded or not, keeps its schema's.
+        let day = std::time::Duration::from_secs(86_400);
+        let uuid = same.table_uuid.clone().unwrap();
+        assert_eq!(
+            c.table_retention("lake", "sales", &uuid).await.unwrap(),
+            3 * day
+        );
+        assert_eq!(
+            c.table_retention("lake", "sales", &uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap(),
+            3 * day
+        );
         // A schema record names itself.
         let mut odd = schema_record("lake", "x");
         odd.name = ObjectName::new("lake", "x", "y");
@@ -1511,6 +1538,7 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
     assert_eq!(current.id, stale.id);
     assert!(!app.renew_refresh(&stale, 30).await.unwrap());
     assert!(app.renew_refresh(&current, 30).await.unwrap());
+    let source_uuid = source.table_uuid.clone().unwrap();
     let prepared = PreparedRefresh {
         plan: LogicalPlanBuilder::empty(false).build().unwrap(),
         context: ("alice".into(), "builder".into(), "v2".into()),
@@ -1547,6 +1575,28 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
         stamps,
         prepared.sources.values().cloned().collect::<Vec<_>>()
     );
+    // Snapshot expiry keeps the source snapshot the published refresh read:
+    // the next incremental refresh reads the changes after it.
+    assert_eq!(app.stream_offsets(&source_uuid).await.unwrap(), [Some(4)]);
+    assert_eq!(
+        app.stream_offsets(&source_uuid.to_uppercase())
+            .await
+            .unwrap(),
+        [Some(4)]
+    );
+    assert!(
+        app.stream_offsets(&uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Time travel on the source reaches back the default retention.
+    assert_eq!(
+        app.table_retention("lake", "sales", &source_uuid)
+            .await
+            .unwrap(),
+        std::time::Duration::from_secs(86_400)
+    );
     assert!(
         app.publication(&dt.id, &base.table_uuid, None, base.schema_id + 1)
             .await
@@ -1582,6 +1632,8 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
     let row=admin.query_one(&format!("SELECT d.visible_snapshot,r.state FROM {schema}.engine_dynamic_tables d JOIN {schema}.engine_dynamic_refreshes r USING(object_id) WHERE r.run_id=$1::text::uuid"), &[&next_id]).await.unwrap();
     assert_eq!(row.get::<_, i64>(0), 5);
     assert_eq!(row.get::<_, &str>(1), "reconciling");
+    // The published refresh still stands while the next one reconciles.
+    assert_eq!(app.stream_offsets(&source_uuid).await.unwrap(), [Some(4)]);
 }
 
 #[tokio::test]

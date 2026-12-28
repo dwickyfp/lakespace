@@ -100,6 +100,7 @@ fn table(columns: &[&str]) -> NewTable {
         parquet_compression: None,
         primary_key: vec![],
         cluster_by: vec![],
+        checks: vec![],
     }
 }
 

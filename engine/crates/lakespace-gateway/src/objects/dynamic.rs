@@ -132,7 +132,7 @@ pub struct UncertainRefresh {
 }
 
 impl ObjectCatalog {
-    fn refreshes(&self) -> String {
+    pub(super) fn refreshes(&self) -> String {
         format!("{}.engine_dynamic_refreshes", self.schema)
     }
     pub(super) fn dynamic_tables(&self) -> String {

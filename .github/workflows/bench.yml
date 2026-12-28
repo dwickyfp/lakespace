@@ -56,11 +56,11 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      # The same pinned StarRocks 4.2.0 all-in-one image as CI's engine-tpch job.
-      STARROCKS_IMAGE: starrocks/allin1-ubuntu@sha256:2c7afcae44e549b9e79655984f39fef23107645dc18ed2b81636eeb0a5027984
-      # Trino 479 (Iceberg REST connector), pinned by digest. CI only: a
+      # The same pinned StarRocks 4.2.1 all-in-one image as CI's engine-tpch job.
+      STARROCKS_IMAGE: starrocks/allin1-ubuntu:4.2.1@sha256:70cebd049fbdc9b557b233841f51131b24f30ede0c3682122ee7a1dc69a2506d
+      # Trino 484 (Iceberg REST connector), pinned by digest. CI only: a
       # baseline on the same Iceberg tables, never part of the product.
-      TRINO_IMAGE: trinodb/trino@sha256:6af989b0846d5cc48d8b4aa4e46036cd0d766910b671e076bf756e19ff6fcd58
+      TRINO_IMAGE: trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1
       SCALE: ${{ inputs.scale || '5' }}
       WARM: ${{ inputs.warm || '3' }}
     steps:

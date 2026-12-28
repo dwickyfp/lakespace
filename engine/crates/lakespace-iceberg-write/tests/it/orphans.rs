@@ -107,12 +107,19 @@ async fn referenced(t: &Table) -> BTreeSet<String> {
 }
 
 async fn exists(c: &Coordinator, table: &str, location: &str) -> bool {
-    c.file_io(table, location)
+    match c
+        .file_io(table, location)
         .await
         .unwrap()
         .exists(location)
         .await
-        .unwrap()
+    {
+        Ok(found) => found,
+        // The table's vended credentials list only under its prefix, so the
+        // object store answers a missing object with access denied, as S3 does.
+        Err(e) if e.to_string().contains("PermissionDenied") => false,
+        Err(e) => panic!("{location}: {e}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

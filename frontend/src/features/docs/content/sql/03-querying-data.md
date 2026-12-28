@@ -413,6 +413,28 @@ EXPLAIN SELECT city, COUNT(*) FROM customers GROUP BY city;
 **Explain plan** (**Cmd+E**) in the worksheet does the same for the query
 you run. See [Use the SQL worksheet](/docs/sql/sql-workspace).
 
+`EXPLAIN ANALYZE` runs the query, without returning its rows, and shows each
+step it took with what that step measured: the rows it passed on, the time it
+spent and what it wrote to disk when memory ran short:
+
+```sql
+EXPLAIN ANALYZE SELECT city, COUNT(*) FROM customers GROUP BY city;
+```
+
+The first row, `analyzed_plan`, lists the steps, the last one first, with the
+steps that feed it indented under it. The `summary` row gives the rows the
+query returned and its total time. Use it to find the step that takes the
+time or reads more rows than you expect.
+
+- A step is shown by its name only, never its conditions or the files it
+  reads.
+- When a row access policy or a masking policy applies to a table, the rows
+  read from that table before the policy are not counted: those steps show
+  `rows=not shown`, and a `lakespace_policy` row names the table.
+- `EXPLAIN ANALYZE` runs the whole query, so it takes as long as the query
+  does. It runs on one server, so a query that is usually spread across the
+  cluster can take a different time.
+
 ## Query files and other sources
 
 - Read files from a stage as if they were tables:
