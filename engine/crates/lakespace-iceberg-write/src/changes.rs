@@ -754,10 +754,23 @@ pub async fn read_changes(
     to: Option<i64>,
     mode: ChangeMode,
 ) -> Result<RecordBatch> {
+    let (events, out) = read_change_batches(table, from, to, mode).await?;
+    concat_batches(&events, &out).map_err(err)
+}
+
+/// [`read_changes`] as the batches it read, with their schema, unjoined: a
+/// caller that streams or scans them does not hold a second copy of the
+/// whole range while they are concatenated.
+pub async fn read_change_batches(
+    table: &Table,
+    from: Option<i64>,
+    to: Option<i64>,
+    mode: ChangeMode,
+) -> Result<(SchemaRef, Vec<RecordBatch>)> {
     let md = table.metadata();
     let events = output_schema(md)?;
     let Some(to) = to.or_else(|| md.current_snapshot_id()) else {
-        return Ok(RecordBatch::new_empty(events));
+        return Ok((events, Vec::new()));
     };
     let mut out = Vec::new();
     for s in range(md, from, to)? {
@@ -821,7 +834,7 @@ pub async fn read_changes(
             });
         }
     }
-    concat_batches(&events, &out).map_err(err)
+    Ok((events, out))
 }
 
 #[cfg(test)]
