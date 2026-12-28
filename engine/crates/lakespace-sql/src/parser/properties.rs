@@ -139,6 +139,18 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             RETENTION,
             COMMENT,
         ],
+        ObjectKind::StreamPipeline => &[
+            ("SCHEMA_EVOLUTION", ValueKind::Enum(&["ON", "OFF"])),
+            ("AUTO_COMPACT", ValueKind::Enum(&["ON", "OFF"])),
+            ("COMPACT_EVERY", ValueKind::Int),
+            (
+                "REFRESH_MODE",
+                ValueKind::Enum(&["AUTO", "FULL", "INCREMENTAL"]),
+            ),
+            ("CHECK_INTERVAL", ValueKind::Duration),
+            RETENTION,
+            COMMENT,
+        ],
         ObjectKind::Stream => &[
             ("MODE", ValueKind::Enum(&["ALL", "APPEND_ONLY"])),
             ("INITIAL_ROWS", ValueKind::Bool),

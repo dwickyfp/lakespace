@@ -189,19 +189,19 @@ A common layout keeps three kinds of tables:
 2. **Silver:** the rows cleaned, with duplicates removed.
 3. **Gold:** totals and other figures ready for dashboards.
 
-Fill silver and gold from bronze with a stream pipeline, which follows each
-new load of the bronze table:
+Fill silver and gold from bronze with
+[stream pipelines](/docs/sql/stream-pipelines), which follow each new load of
+the bronze table and update only the rows and groups it changed:
 
 ```sql no-run
-CREATE STREAM PIPELINE events_silver
-  PRIMARY KEY (event_id)
-AS SELECT event_id, LOWER(kind) AS kind, page, country
+CREATE STREAM PIPELINE INTO events_silver PRIMARY KEY (event_id) AS
+SELECT event_id, LOWER(kind) AS kind, page, country
 FROM events_bronze
 WHERE event_id IS NOT NULL;
 
-CREATE STREAM PIPELINE events_gold
-AS SELECT kind, COUNT(*) AS events
-FROM events_silver
+CREATE STREAM PIPELINE INTO events_gold AS
+SELECT kind, COUNT(*) AS events
+FROM events_bronze
 GROUP BY kind;
 ```
 

@@ -105,7 +105,7 @@ impl Dml {
 }
 
 /// Aborts `txn` when `r` failed (the transaction never reached COMMITTING).
-async fn or_abort<T>(c: &Coordinator, txn: &mut Txn, r: Result<T>) -> Result<T> {
+pub(crate) async fn or_abort<T>(c: &Coordinator, txn: &mut Txn, r: Result<T>) -> Result<T> {
     if let Err(e) = &r {
         c.abort(txn, &format!("statement failed: {e}")).await?;
     }
@@ -586,7 +586,7 @@ pub async fn insert_overwrite_stream(
     .await
 }
 
-fn refresh_key(target: &str, occurrence: uuid::Uuid) -> String {
+pub(crate) fn refresh_key(target: &str, occurrence: uuid::Uuid) -> String {
     format!("dynamic-refresh/{target}/{occurrence}")
 }
 
@@ -1266,7 +1266,25 @@ async fn execute_dml(
     } else {
         RowLevelMode::CopyOnWrite
     };
-    let (mut txn, data, deletes) = begin(c, table, dml.op, mode, dml.write_base.as_ref()).await?;
+    let (txn, data, deletes) = begin(c, table, dml.op, mode, dml.write_base.as_ref()).await?;
+    execute_begun_dml(c, txn, data, deletes, dml, merge_on_read).await
+}
+
+/// [`execute_dml`] on a transaction its caller began, with the table's live
+/// data and delete files at its base.
+pub(crate) async fn execute_begun_dml(
+    c: &Coordinator,
+    mut txn: Txn,
+    data: Vec<LiveEntry>,
+    deletes: Vec<LiveEntry>,
+    dml: Dml,
+    merge_on_read: bool,
+) -> Result<CommitReport> {
+    let mode = if merge_on_read {
+        RowLevelMode::MergeOnRead
+    } else {
+        RowLevelMode::CopyOnWrite
+    };
     if matches!(
         dml.op,
         PINNED_UPDATE_COW | PINNED_UPDATE_MOR | PINNED_DELETE_COW | PINNED_DELETE_MOR

@@ -44,6 +44,7 @@
 
 mod dynamic;
 mod functions;
+mod pipeline;
 mod stages;
 mod transactions;
 use std::any::Any;
@@ -2140,6 +2141,9 @@ impl TableDdl for IcebergDdl {
                     .await?;
             }
             DynamicChange::Suspend(pause) => writer.objects.suspend_dynamic(&o, pause).await?,
+            DynamicChange::SetPipeline(options) => {
+                writer.objects.set_pipeline(&o, &options).await?
+            }
             DynamicChange::Drop => {
                 // A refresh that is already running finishes first: the
                 // drop waits for it, for at most DROP_WAITS_FOR_REFRESH,

@@ -66,8 +66,10 @@ const UP: &str = concat!(
     include_str!("../../migrations/0022_dynamic_refresh_mode.sql"),
     include_str!("../../migrations/0031_manual_task_runs.sql"),
     include_str!("../../migrations/0035_load_history.sql"),
+    include_str!("../../migrations/0042_stream_pipelines.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0042_stream_pipelines.sql"),
     include_str!("../../migrations/down/0035_load_history.sql"),
     include_str!("../../migrations/down/0031_manual_task_runs.sql"),
     include_str!("../../migrations/down/0022_dynamic_refresh_mode.sql"),
@@ -1414,7 +1416,7 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
     use datafusion::logical_expr::LogicalPlanBuilder;
     use lakespace_gateway::dynamic_refresh::{PreparedRefresh, SourceSnapshot};
     use lakespace_gateway::objects::dynamic::Definition;
-    use lakespace_iceberg_write::{actions::RefreshWrite, producer::RefreshBase};
+    use lakespace_iceberg_write::producer::RefreshBase;
 
     let app = app(&stack, &schema).await;
     let admin = owner(&stack).await;
@@ -1433,6 +1435,7 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
         requested_mode: "auto".into(),
         chosen_mode: "full".into(),
         initialize: "on_create".into(),
+        pipeline: None,
     }));
     let dt = app.create(&dynamic).await.unwrap();
     let base = RefreshBase {
@@ -1524,11 +1527,11 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
         .into(),
     };
     assert!(
-        app.prepare_refresh_write(&stale, &prepared, &base, RefreshWrite::Overwrite)
+        app.prepare_refresh_write(&stale, &prepared, &base, "full")
             .await
             .is_err()
     );
-    app.prepare_refresh_write(&current, &prepared, &base, RefreshWrite::Overwrite)
+    app.prepare_refresh_write(&current, &prepared, &base, "full")
         .await
         .unwrap();
     let counter = app.change_counter().await.unwrap();
@@ -1558,7 +1561,7 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
     let next_id = app.request_refresh(&dt, None, "lag", "v2").await.unwrap();
     let next = app.claim_refresh("lake", 30).await.unwrap().unwrap();
     assert!(
-        app.prepare_refresh_write(&next, &prepared, &base, RefreshWrite::Overwrite)
+        app.prepare_refresh_write(&next, &prepared, &base, "full")
             .await
             .is_err()
     );
@@ -1566,7 +1569,7 @@ async fn check_refresh_publication(stack: CatalogStack, schema: String) {
         snapshot_id: Some(5),
         ..base
     };
-    app.prepare_refresh_write(&next, &prepared, &new_base, RefreshWrite::Overwrite)
+    app.prepare_refresh_write(&next, &prepared, &new_base, "full")
         .await
         .unwrap();
     admin.execute(&expire, &[&next_id]).await.unwrap();
@@ -1608,6 +1611,7 @@ async fn check_downstream_refresh(stack: CatalogStack, schema: String) {
             requested_mode: "full".into(),
             chosen_mode: "full".into(),
             initialize: "on_schedule".into(),
+            pipeline: None,
         }));
         new
     };

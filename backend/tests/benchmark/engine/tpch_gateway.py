@@ -21,7 +21,8 @@ credentials come once from the same Polaris, as the planner principal.
 With ``LAKESPACE_GATEWAY_BASE_BIN`` naming a gateway built from the change's
 base, it also runs a same-run A/B (``run_ab``, written to ``ab.json``): both
 gateways up side by side with the cache-on track's settings, each query's
-warm passes alternating between them.
+warm passes alternating between them. A base that refuses the engine database
+because this change adds engine migrations is recorded as not comparable.
 
 Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
@@ -1178,6 +1179,8 @@ def main() -> int:
     if ab and "geomean_ratio" in ab:
         summary["ab"] = {"geomean_ratio": ab["geomean_ratio"],
                          "ratios": {q: e["ratio"] for q, e in ab["queries"].items()}}
+    elif ab and "not_comparable" in ab:
+        summary["ab_not_comparable"] = ab["not_comparable"]
     (out / "environment.json").write_text(json.dumps(environment, indent=2))
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     (out / "report.md").write_text(report(environment, summary))
@@ -1241,7 +1244,11 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                     ab = run_ab(config, out, database, lake, engine_queries, answers, positions,
                                 base_binary)
                 except Exception as failure:  # the report records it; the other tracks still run
-                    ab = {"error": scrub((str(failure).splitlines() or [""])[0][:300], secrets)}
+                    added = newer_schema(failure)
+                    ab = ({"not_comparable": "the base gateway does not know this change's "
+                                             "engine migrations: " + ", ".join(added)}
+                          if added else
+                          {"error": scrub((str(failure).splitlines() or [""])[0][:300], secrets)})
                 (out / "ab.json").write_text(json.dumps(ab, indent=1))
             if loaded_all and args.ballista:
                 run_ballista(config, values, args, out, database, lake, engine_queries, answers,
@@ -1378,6 +1385,30 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
         finally:
             session.close()
             client.close()
+
+
+#: The engine crates of this checkout, whose migration directories the
+#: gateway's schema refusal names files in.
+ENGINE_CRATES = Path(__file__).resolve().parents[4] / "engine" / "crates"
+NEWER_SCHEMA = re.compile(
+    r"the engine database has migrations this gateway does not know: ([^;\n]+);")
+
+
+def newer_schema(failure: BaseException, crates: Path = ENGINE_CRATES) -> list[str] | None:
+    """The migrations named when the base gateway refused the engine database
+    because this change migrated it further, if every one is a migration file
+    of this checkout; otherwise ``None``. The base cannot run beside such a
+    change at all, so its A/B is not comparable rather than failed."""
+    match = NEWER_SCHEMA.search(str(failure))
+    if not match:
+        return None
+    names = [name.strip() for name in match.group(1).split(",")]
+    for name in names:
+        crate, _, file = name.partition("/")
+        if not crate or not file or "/" in file or ".." in name \
+                or not (crates / crate / "migrations" / file).is_file():
+            return None
+    return names
 
 
 def run_ab(config: dict[str, Any], out: Path, database: str, lake: str, queries: list[str],
@@ -1657,6 +1688,9 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                   f"the per-query median ratio {ab['geomean_ratio']:.3f} (below 1 is faster). "
                   "Fastest: " + ", ".join(f"{q} {r:.2f}" for q, r in best) + "; slowest: "
                   + ", ".join(f"{q} {r:.2f}" for q, r in worst) + ".", ""]
+    if summary.get("ab_not_comparable"):
+        lines += [f"Same-run A/B not run: {summary['ab_not_comparable']}, so the base cannot "
+                  "open the engine database this change migrated.", ""]
     if environment.get("starrocks"):
         sr = environment["starrocks"]
         lines += [f"StarRocks (CI-only baseline): `{sr['image']}`, version "

@@ -273,6 +273,7 @@ impl Validator<'_> {
             }
             CreateBody::View { query, .. } | CreateBody::Model { query, .. } => self.query(query),
             CreateBody::DynamicTable(d) => self.query(&d.query),
+            CreateBody::StreamPipeline(d) => self.query(&d.query),
             CreateBody::Stream { at, .. } => match at {
                 Some(Point::Timestamp(e)) => self.expr(e),
                 _ => Ok(()),

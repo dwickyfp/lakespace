@@ -99,6 +99,7 @@ pub const MIGRATIONS: &[&str] = &[
     "lakespace-gateway/0039_internal_database_drop.sql",
     "lakespace-gateway/0040_table_clones.sql",
     "lakespace-gateway/0041_internal_database_undrop.sql",
+    "lakespace-gateway/0042_stream_pipelines.sql",
 ];
 
 pub use auth::{Authenticator, Principal};

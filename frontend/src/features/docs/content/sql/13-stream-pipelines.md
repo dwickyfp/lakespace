@@ -1,0 +1,211 @@
+---
+title: Stream pipelines
+description: Keep a table up to date with a query's results as its source tables change, by applying only the changed rows.
+---
+
+## What it is
+
+A **stream pipeline** keeps a table (its **target**) equal to the result of
+a query. Each time a table the query reads (a **source**) changes, LakeSpace
+works out which rows of the result changed and writes only those. You don't
+schedule it, and you don't refresh it by hand.
+
+A pipeline is like a [dynamic table](/docs/sql/views-and-materialized-views)
+that follows every change instead of a target lag. LakeSpace checks the
+sources every second by default, and writes nothing when nothing changed.
+
+## Before you start
+
+- Your active role needs `CREATE DYNAMIC TABLE` on the schema and `SELECT` on
+  the tables the query reads. Reading the pipeline needs `SELECT` on it and
+  on its sources, as for a dynamic table.
+- The examples below create their own tables in `lake.sql_demo`.
+
+```sql
+USE SCHEMA lake.sql_demo;
+
+CREATE TABLE shop_customers (customer_id BIGINT, city VARCHAR);
+CREATE TABLE shop_orders (order_id BIGINT, customer_id BIGINT, amount BIGINT);
+
+INSERT INTO shop_customers VALUES (1, 'Jakarta'), (2, 'Bandung');
+INSERT INTO shop_orders VALUES (10, 1, 100), (11, 1, 50), (12, 2, 70);
+```
+
+## Create a pipeline
+
+Name the target after `INTO`, then give the query:
+
+```sql
+CREATE STREAM PIPELINE INTO shop_city_revenue AS
+SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders
+FROM shop_orders o
+JOIN shop_customers c ON c.customer_id = o.customer_id
+GROUP BY c.city;
+```
+
+LakeSpace runs the whole query once to fill the target. Until that first run
+has finished, reading the target is refused; try again a moment later:
+
+```sql waits
+SELECT * FROM shop_city_revenue ORDER BY city;
+```
+
+```text
+city     revenue  orders
+Bandung  70       1
+Jakarta  150      2
+```
+
+Creating a pipeline turns on change tracking for each source table, so
+every later change to a source is recorded.
+
+## Change the sources
+
+Change the tables as you normally would:
+
+```sql
+INSERT INTO shop_orders VALUES (13, 2, 30);
+UPDATE shop_orders SET amount = 20 WHERE order_id = 10;
+DELETE FROM shop_orders WHERE order_id = 11;
+```
+
+About a second later, the target shows the new totals. Only the groups the
+changes touched, `Bandung` and `Jakarta` here, were worked out again:
+
+```sql waits
+SELECT * FROM shop_city_revenue ORDER BY city;
+```
+
+```text
+city     revenue  orders
+Bandung  100      2
+Jakarta  20       1
+```
+
+## Queries a pipeline updates by changed rows
+
+How a pipeline applies changes depends on its query. `DESCRIBE STREAM
+PIPELINE` shows the method LakeSpace chose as `refresh_mode`.
+
+| Query | `refresh_mode` | What each change costs |
+| --- | --- | --- |
+| `GROUP BY` over filters and inner joins, with every `GROUP BY` column in the result | `grouped` | Only the groups the changed rows belong to are worked out again. Any aggregate works, `MIN`, `MAX` and `COUNT(DISTINCT ...)` included. |
+| Filters and inner joins with a `PRIMARY KEY` | `keyed` | Only the result rows of the changed source rows are written. |
+| Filters over one table that only ever gets new rows | `incremental` | New rows are added. |
+| Anything else | `full` | The whole query runs again on each change. |
+
+A query with an outer join, a window function, a subquery, `UNION`, `LIMIT`,
+an aggregate without `GROUP BY`, or a source that is itself a dynamic table
+or pipeline runs as `full`.
+
+For a query without `GROUP BY`, give the columns that identify each result
+row as its `PRIMARY KEY`:
+
+```sql
+CREATE STREAM PIPELINE INTO shop_order_cities PRIMARY KEY (order_id) AS
+SELECT o.order_id, o.amount, c.city
+FROM shop_orders o
+JOIN shop_customers c ON c.customer_id = o.customer_id;
+```
+
+Every value of the key must appear only once in the result. If a change
+makes two different rows share a key, that run fails and the target keeps
+its last rows.
+
+`REFRESH_MODE = INCREMENTAL` refuses a query that would run as `full`, and
+`REFRESH_MODE = FULL` always runs the whole query.
+
+## Schema evolution
+
+A source table can gain columns, for example with `ALTER TABLE ... ADD
+COLUMN`. `SCHEMA_EVOLUTION` decides what the pipeline does with a new
+column in its query's result:
+
+- `OFF` (the default): the target keeps the columns it was created with, and
+  the new column is left out.
+- `ON`: the new column is added to the target, and LakeSpace fills the
+  target again from the whole query once.
+
+```sql
+CREATE STREAM PIPELINE INTO shop_order_copy PRIMARY KEY (order_id)
+  SCHEMA_EVOLUTION = ON
+AS SELECT * FROM shop_orders;
+
+ALTER TABLE shop_orders ADD COLUMN note VARCHAR;
+INSERT INTO shop_orders VALUES (14, 1, 5, 'gift');
+```
+
+```sql waits
+SELECT order_id, note FROM shop_order_copy WHERE order_id = 14;
+```
+
+```text
+order_id  note
+14        gift
+```
+
+Either way, a pipeline never removes a column from its target. If a column
+the query uses is dropped or renamed, or changes type, the pipeline stops and
+keeps its last rows. Create it again for the new query.
+
+## Compaction
+
+Each run that changes rows adds a few small files to the target. With
+`AUTO_COMPACT = ON` (the default), the pipeline rewrites them into larger
+files after every `COMPACT_EVERY` runs (32 by default), so reading the
+target stays fast. Compaction never changes the target's rows.
+
+## Manage a pipeline
+
+```sql
+SHOW STREAM PIPELINES IN SCHEMA lake.sql_demo;
+DESCRIBE STREAM PIPELINE shop_city_revenue;
+ALTER STREAM PIPELINE shop_city_revenue SET CHECK_INTERVAL = 5 SECONDS;
+ALTER STREAM PIPELINE shop_city_revenue SUSPEND;
+ALTER STREAM PIPELINE shop_city_revenue RESUME;
+ALTER STREAM PIPELINE shop_city_revenue REFRESH;
+```
+
+- `SUSPEND` stops following the sources; the target keeps its rows.
+  `RESUME` catches up with every change made meanwhile.
+- `REFRESH` runs the pipeline now.
+- `SET` takes `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and
+  `CHECK_INTERVAL`.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `SCHEMA_EVOLUTION` | `OFF` | `ON` adds new result columns to the target. |
+| `AUTO_COMPACT` | `ON` | The pipeline compacts its target. |
+| `COMPACT_EVERY` | `32` | Runs between compactions. |
+| `CHECK_INTERVAL` | `1 SECOND` | How often LakeSpace checks the sources. |
+| `REFRESH_MODE` | `AUTO` | `INCREMENTAL` or `FULL`; fixed at creation. |
+
+## Remove a pipeline
+
+`DROP STREAM PIPELINE` removes the pipeline and its target table. It asks you
+to confirm before it runs.
+
+```sql
+DROP STREAM PIPELINE shop_order_copy;
+DROP STREAM PIPELINE shop_order_cities;
+DROP STREAM PIPELINE shop_city_revenue;
+DROP TABLE shop_orders;
+DROP TABLE shop_customers;
+```
+
+A table that a pipeline reads cannot be dropped until you drop the pipeline.
+
+## Limits and errors
+
+| Message | What it means |
+| --- | --- |
+| `the stream pipeline cannot apply changes incrementally` | `REFRESH_MODE = INCREMENTAL` was given for a query that runs as `full`. Change the query or leave out `REFRESH_MODE`. |
+| `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`. Choose a key that is unique in the result. |
+| `the stream pipeline query no longer produces column ...` | A column the query uses was dropped, renamed or changed type in a source. |
+
+- The target is read-only: only the pipeline changes it.
+- A pipeline creates its target. It can't write into a table that already
+  exists.
+- Sources are tables in the same database. A stage, a view or an external
+  catalog can't be a source.
+- Time travel with `AT` or `BEFORE` is not available on the target.

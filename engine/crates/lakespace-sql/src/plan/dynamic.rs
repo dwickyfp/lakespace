@@ -1,6 +1,6 @@
 //! SQL admission for native dynamic tables.
 use super::{LakeSpaceSession, ddl, policy, views};
-use crate::ast::{Create, CreateBody, DurationUnit, PropertyValue};
+use crate::ast::{Create, CreateBody, Duration, DurationUnit, Property, PropertyValue};
 use crate::error::{ErrorCode, LakeSpaceError, Result};
 use datafusion::common::TableReference;
 use std::collections::BTreeMap;
@@ -15,6 +15,82 @@ pub struct DynamicDefinition {
     pub lag: Option<i64>,
     pub mode: String,
     pub initialize: String,
+    /// Set for a stream pipeline (pipelines.md §7).
+    pub pipeline: Option<PipelineOptions>,
+}
+
+/// The options of a stream pipeline, kept with its dynamic-table record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PipelineOptions {
+    /// New query output columns are added to the target (`SCHEMA_EVOLUTION = ON`).
+    pub schema_evolution: bool,
+    /// The pipeline compacts its own target (`AUTO_COMPACT = ON`).
+    pub auto_compact: bool,
+    /// Commits between automatic compactions (`COMPACT_EVERY`).
+    pub compact_every: i64,
+    /// Seconds between checks of the sources (`CHECK_INTERVAL`).
+    pub check_interval: i64,
+    /// The declared `PRIMARY KEY` output columns, in order.
+    pub primary_key: Vec<String>,
+}
+
+/// The commits between compactions without `COMPACT_EVERY`.
+pub const DEFAULT_COMPACT_EVERY: i64 = 32;
+
+fn on_off(value: &PropertyValue, key: &str) -> Result<bool> {
+    match value {
+        PropertyValue::Name(v) if v.to_string().eq_ignore_ascii_case("ON") => Ok(true),
+        PropertyValue::Name(v) if v.to_string().eq_ignore_ascii_case("OFF") => Ok(false),
+        _ => Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            format!("{} takes ON or OFF", key.to_lowercase()),
+        )),
+    }
+}
+
+fn seconds(d: &Duration, key: &str) -> Result<i64> {
+    let scale = match d.unit {
+        DurationUnit::Second => 1,
+        DurationUnit::Minute => 60,
+        DurationUnit::Hour => 3600,
+        DurationUnit::Day => 86400,
+    };
+    d.amount
+        .checked_mul(scale)
+        .and_then(|s| i64::try_from(s).ok())
+        .filter(|s| *s > 0 && !d.negative)
+        .ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                format!("{key} must be a positive duration"),
+            )
+        })
+}
+
+impl PipelineOptions {
+    /// Applies `SET` properties of `ALTER STREAM PIPELINE` or `CREATE`.
+    pub fn apply(&mut self, properties: &[Property]) -> Result<Vec<Property>> {
+        let mut rest = vec![];
+        for property in properties {
+            match (property.key.as_str(), &property.value) {
+                ("SCHEMA_EVOLUTION", v) => self.schema_evolution = on_off(v, &property.key)?,
+                ("AUTO_COMPACT", v) => self.auto_compact = on_off(v, &property.key)?,
+                ("COMPACT_EVERY", PropertyValue::Number(n)) => {
+                    self.compact_every = n.parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+                        LakeSpaceError::new(
+                            ErrorCode::InvalidProperty,
+                            "COMPACT_EVERY must be a positive number of commits",
+                        )
+                    })?
+                }
+                ("CHECK_INTERVAL", PropertyValue::Duration(d)) => {
+                    self.check_interval = seconds(d, "CHECK_INTERVAL")?
+                }
+                _ => rest.push(property.clone()),
+            }
+        }
+        Ok(rest)
+    }
 }
 
 impl LakeSpaceSession {
@@ -40,14 +116,49 @@ impl LakeSpaceSession {
         .await
     }
     pub(super) async fn create_dynamic(&self, c: &Create) -> Result<()> {
-        let CreateBody::DynamicTable(spec) = &c.body else {
-            unreachable!()
+        let (spec, pipeline) = match &c.body {
+            CreateBody::DynamicTable(spec) => (
+                Spec {
+                    columns: &spec.columns,
+                    partition_by: &spec.partition_by,
+                    cluster_by: &spec.cluster_by,
+                    properties: spec.properties.clone(),
+                    query: &spec.query,
+                },
+                None,
+            ),
+            CreateBody::StreamPipeline(spec) => {
+                let mut options = PipelineOptions {
+                    schema_evolution: false,
+                    auto_compact: true,
+                    compact_every: DEFAULT_COMPACT_EVERY,
+                    check_interval: 1,
+                    primary_key: spec.primary_key.iter().map(ddl::column_name).collect(),
+                };
+                let properties = options.apply(&spec.properties)?;
+                (
+                    Spec {
+                        columns: &spec.columns,
+                        partition_by: &spec.partition_by,
+                        cluster_by: &[],
+                        properties,
+                        query: &spec.query,
+                    },
+                    Some(options),
+                )
+            }
+            _ => unreachable!(),
+        };
+        let what = if pipeline.is_some() {
+            "CREATE STREAM PIPELINE"
+        } else {
+            "CREATE DYNAMIC TABLE"
         };
         let reference = self.full_name(&c.name)?;
         let hook = self
             .table_ddl
             .as_ref()
-            .ok_or_else(|| ddl::unsupported("CREATE DYNAMIC TABLE"))?;
+            .ok_or_else(|| ddl::unsupported(what))?;
         let (owner, role, _) = self.refresh_context()?;
         self.authorize(
             policy::Privilege::CreateDynamicTable,
@@ -58,36 +169,23 @@ impl LakeSpaceSession {
         )
         .await?;
         if c.or_replace {
-            return Err(ddl::unsupported("replacing a dynamic table"));
+            return Err(ddl::unsupported(if pipeline.is_some() {
+                "replacing a stream pipeline"
+            } else {
+                "replacing a dynamic table"
+            }));
         }
         if !spec.cluster_by.is_empty() {
             return Err(ddl::unsupported("CLUSTER BY on a dynamic table"));
         }
-        let mut lag = None;
+        let mut lag = pipeline.as_ref().map(|p| p.check_interval);
         let mut mode = "auto".to_owned();
         let mut initialize = "on_create".to_owned();
         let mut table_props = vec![];
         for property in &spec.properties {
             match (property.key.as_str(), &property.value) {
                 ("TARGET_LAG", PropertyValue::Duration(d)) => {
-                    let scale = match d.unit {
-                        DurationUnit::Second => 1,
-                        DurationUnit::Minute => 60,
-                        DurationUnit::Hour => 3600,
-                        DurationUnit::Day => 86400,
-                    };
-                    lag = Some(
-                        d.amount
-                            .checked_mul(scale)
-                            .and_then(|s| i64::try_from(s).ok())
-                            .filter(|s| *s > 0 && !d.negative)
-                            .ok_or_else(|| {
-                                LakeSpaceError::new(
-                                    ErrorCode::InvalidProperty,
-                                    "TARGET_LAG must be a positive duration",
-                                )
-                            })?,
-                    );
+                    lag = Some(seconds(d, "TARGET_LAG")?);
                 }
                 ("TARGET_LAG", PropertyValue::Name(_)) => {}
                 ("REFRESH_MODE", PropertyValue::Name(v)) => {
@@ -105,6 +203,23 @@ impl LakeSpaceSession {
             .plan(&crate::LakeSpaceParser::new().parse_one(&query)?)
             .await?;
         let fields = self.dynamic_output_fields(&plan)?;
+        if let Some(options) = &pipeline {
+            for key in &options.primary_key {
+                let named = |i: usize, f: &arrow::datatypes::Field| {
+                    spec.columns
+                        .get(i)
+                        .map(|c| ddl::column_name(&c.name))
+                        .unwrap_or_else(|| f.name().clone())
+                        == *key
+                };
+                if !fields.iter().enumerate().any(|(i, f)| named(i, f)) {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::InvalidProperty,
+                        format!("the PRIMARY KEY column {key} is not a column of the pipeline"),
+                    ));
+                }
+            }
+        }
         if !spec.columns.is_empty() && spec.columns.len() != fields.len() {
             return Err(LakeSpaceError::new(
                 ErrorCode::TypeMismatch,
@@ -150,7 +265,7 @@ impl LakeSpaceSession {
             cluster_by: vec![],
         };
         let mut sources = BTreeMap::new();
-        for name in views::table_names(&spec.query) {
+        for name in views::table_names(spec.query) {
             let source = self.full_name(&name)?;
             if source.catalog() != reference.catalog() {
                 return Err(ddl::unsupported(
@@ -172,6 +287,7 @@ impl LakeSpaceSession {
                 lag,
                 mode,
                 initialize,
+                pipeline,
             },
             c.if_not_exists,
         )
@@ -179,10 +295,21 @@ impl LakeSpaceSession {
     }
 }
 
+/// The parts of `CREATE DYNAMIC TABLE` and `CREATE STREAM PIPELINE` they share.
+struct Spec<'a> {
+    columns: &'a [crate::ast::ViewColumn],
+    partition_by: &'a [crate::ast::PartitionTransform],
+    cluster_by: &'a [sqlparser::ast::Ident],
+    properties: Vec<Property>,
+    query: &'a sqlparser::ast::Query,
+}
+
 pub enum DynamicChange {
     Refresh,
     Suspend(bool),
     Drop,
+    /// `ALTER STREAM PIPELINE ... SET`: the pipeline's new options.
+    SetPipeline(PipelineOptions),
 }
 
 pub struct DynamicStatus {
@@ -199,6 +326,27 @@ pub struct DynamicStatus {
     pub last_state: Option<String>,
     pub last_reason: Option<String>,
     pub last_mode: Option<String>,
+    /// Set for a stream pipeline.
+    pub pipeline: Option<PipelineOptions>,
+}
+
+/// Which kind of maintained table a statement names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Maintained {
+    DynamicTable,
+    StreamPipeline,
+}
+
+impl Maintained {
+    fn noun(self) -> &'static str {
+        match self {
+            Maintained::DynamicTable => "dynamic table",
+            Maintained::StreamPipeline => "stream pipeline",
+        }
+    }
+    fn holds(self, row: &DynamicStatus) -> bool {
+        row.pipeline.is_some() == (self == Maintained::StreamPipeline)
+    }
 }
 
 impl LakeSpaceSession {
@@ -208,6 +356,79 @@ impl LakeSpaceSession {
         change: DynamicChange,
         if_exists: bool,
     ) -> Result<()> {
+        self.change_maintained(name, change, if_exists, Maintained::DynamicTable)
+            .await
+    }
+
+    /// `ALTER | DROP STREAM PIPELINE`. `SET` merges the properties into
+    /// the pipeline's options.
+    pub(super) async fn change_pipeline(
+        &self,
+        name: &sqlparser::ast::ObjectName,
+        action: &crate::ast::AlterAction,
+        if_exists: bool,
+    ) -> Result<()> {
+        let change = match action {
+            crate::ast::AlterAction::Refresh(None) => DynamicChange::Refresh,
+            crate::ast::AlterAction::Suspend => DynamicChange::Suspend(true),
+            crate::ast::AlterAction::Resume => DynamicChange::Suspend(false),
+            crate::ast::AlterAction::Set(properties) => {
+                let target = self.full_name(name)?;
+                let current = match &self.table_ddl {
+                    Some(hook) => hook
+                        .dynamic_status(target.catalog().unwrap_or_default(), Some(&target))
+                        .await?
+                        .into_iter()
+                        .find_map(|row| row.pipeline),
+                    None => None,
+                };
+                let mut options = match current {
+                    Some(options) => options,
+                    None if if_exists => return Ok(()),
+                    None => {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::ObjectNotFound,
+                            format!("stream pipeline {target} does not exist"),
+                        ));
+                    }
+                };
+                if !options.apply(properties)?.is_empty() {
+                    return Err(ddl::unsupported(
+                        "changing this stream pipeline property after creation",
+                    )
+                    .with_hint(
+                        "SET takes SCHEMA_EVOLUTION, AUTO_COMPACT, COMPACT_EVERY and CHECK_INTERVAL",
+                    ));
+                }
+                DynamicChange::SetPipeline(options)
+            }
+            _ => return Err(ddl::unsupported("this ALTER STREAM PIPELINE action")),
+        };
+        self.change_maintained(name, change, if_exists, Maintained::StreamPipeline)
+            .await
+    }
+
+    pub(super) async fn change_maintained_drop(
+        &self,
+        name: &sqlparser::ast::ObjectName,
+        if_exists: bool,
+    ) -> Result<()> {
+        self.change_maintained(
+            name,
+            DynamicChange::Drop,
+            if_exists,
+            Maintained::StreamPipeline,
+        )
+        .await
+    }
+
+    async fn change_maintained(
+        &self,
+        name: &sqlparser::ast::ObjectName,
+        change: DynamicChange,
+        if_exists: bool,
+        kind: Maintained,
+    ) -> Result<()> {
         let target = self.full_name(name)?;
         let (actor, _, revision) = self.refresh_context()?;
         let privilege = match change {
@@ -216,10 +437,11 @@ impl LakeSpaceSession {
         };
         let exists = async {
             Ok(match &self.table_ddl {
-                Some(hook) => !hook
+                Some(hook) => hook
                     .dynamic_status(target.catalog().unwrap_or_default(), Some(&target))
                     .await?
-                    .is_empty(),
+                    .iter()
+                    .any(|row| kind.holds(row)),
                 None => false,
             })
         };
@@ -241,13 +463,13 @@ impl LakeSpaceSession {
         let current = hook
             .dynamic_status(target.catalog().unwrap_or_default(), Some(&target))
             .await?;
-        let Some(row) = current.first() else {
+        let Some(row) = current.iter().find(|row| kind.holds(row)) else {
             if if_exists {
                 return Ok(());
             }
             return Err(LakeSpaceError::new(
                 ErrorCode::ObjectNotFound,
-                format!("dynamic table {target} does not exist"),
+                format!("{} {target} does not exist", kind.noun()),
             ));
         };
         hook.change_dynamic(&target, &row.id, change, &actor, &revision)
@@ -261,6 +483,26 @@ impl LakeSpaceSession {
         &self,
         show: Option<&crate::ast::Show>,
         name: Option<&sqlparser::ast::ObjectName>,
+    ) -> Result<arrow::record_batch::RecordBatch> {
+        self.maintained_rows(show, name, Maintained::DynamicTable)
+            .await
+    }
+
+    /// The rows of `SHOW STREAM PIPELINES`, or of one stream pipeline.
+    pub(super) async fn pipeline_rows(
+        &self,
+        show: Option<&crate::ast::Show>,
+        name: Option<&sqlparser::ast::ObjectName>,
+    ) -> Result<arrow::record_batch::RecordBatch> {
+        self.maintained_rows(show, name, Maintained::StreamPipeline)
+            .await
+    }
+
+    async fn maintained_rows(
+        &self,
+        show: Option<&crate::ast::Show>,
+        name: Option<&sqlparser::ast::ObjectName>,
+        kind: Maintained,
     ) -> Result<arrow::record_batch::RecordBatch> {
         use super::discovery::Within;
         use arrow::array::{Array, ArrayRef, BooleanArray, Int64Array, StringArray};
@@ -285,7 +527,9 @@ impl LakeSpaceSession {
         if let Some(hook) = &self.table_ddl {
             for db in databases {
                 for row in hook.dynamic_status(&db, name.as_ref()).await? {
-                    if matches!(&scope,Within::Schema(_,s) if row.name.schema()!=Some(s.as_str())) {
+                    if matches!(&scope,Within::Schema(_,s) if row.name.schema()!=Some(s.as_str()))
+                        || !kind.holds(&row)
+                    {
                         continue;
                     }
                     let object = policy::Securable::DynamicTable(row.name.clone());
@@ -309,7 +553,7 @@ impl LakeSpaceSession {
         if name.is_some() && rows.is_empty() {
             return Err(LakeSpaceError::new(
                 ErrorCode::ObjectNotFound,
-                "the dynamic table is not visible",
+                format!("the {} is not visible", kind.noun()),
             ));
         }
         rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -333,6 +577,41 @@ impl LakeSpaceSession {
         let number = |f: fn(&DynamicStatus) -> Option<i64>| -> ArrayRef {
             std::sync::Arc::new(Int64Array::from_iter(rows.iter().map(f)))
         };
+        if kind == Maintained::StreamPipeline {
+            let option = |f: fn(&PipelineOptions) -> String| -> ArrayRef {
+                std::sync::Arc::new(StringArray::from_iter(
+                    rows.iter().map(|r| r.pipeline.as_ref().map(f)),
+                ))
+            };
+            fn on(b: bool) -> String {
+                if b { "ON" } else { "OFF" }.to_owned()
+            }
+            return arrow::record_batch::RecordBatch::try_from_iter([
+                ("name", text(|r| Some(r.name.table()))),
+                ("database_name", text(|r| r.name.catalog())),
+                ("schema_name", text(|r| r.name.schema())),
+                ("state", text(|r| Some(&r.lifecycle))),
+                (
+                    "suspended",
+                    std::sync::Arc::new(BooleanArray::from_iter(
+                        rows.iter().map(|r| Some(r.suspended)),
+                    )) as ArrayRef,
+                ),
+                ("requested_mode", text(|r| Some(&r.requested))),
+                ("refresh_mode", text(|r| Some(&r.chosen))),
+                ("primary_key", option(|p| p.primary_key.join(", "))),
+                ("schema_evolution", option(|p| on(p.schema_evolution))),
+                ("auto_compact", option(|p| on(p.auto_compact))),
+                ("compact_every", option(|p| p.compact_every.to_string())),
+                ("check_interval_seconds", number(|r| r.target_lag)),
+                ("visible_snapshot", number(|r| r.visible)),
+                ("lag_seconds", number(|r| r.effective_lag)),
+                ("last_state", text(|r| r.last_state.as_deref())),
+                ("refresh_reason", text(|r| r.last_reason.as_deref())),
+                ("last_refresh_mode", text(|r| r.last_mode.as_deref())),
+            ])
+            .map_err(|e| super::engine_error(e.into()));
+        }
         let batch = arrow::record_batch::RecordBatch::try_from_iter([
             ("name", text(|r| Some(r.name.table()))),
             ("database_name", text(|r| r.name.catalog())),
@@ -358,6 +637,15 @@ impl LakeSpaceSession {
         Ok(batch)
     }
 }
+
+/// The properties `CREATE STREAM PIPELINE` gives and their defaults.
+pub(super) const PIPELINE_GIVEN: &[super::discovery::Given] = &[
+    ("requested_mode", Some("auto")),
+    ("schema_evolution", Some("OFF")),
+    ("auto_compact", Some("ON")),
+    ("compact_every", Some("32")),
+    ("check_interval_seconds", Some("1")),
+];
 
 /// The properties `CREATE DYNAMIC TABLE` gives and their defaults.
 pub(super) const GIVEN: &[super::discovery::Given] = &[

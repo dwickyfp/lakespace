@@ -18,6 +18,11 @@ fn incremental_unsupported() -> LakeSpaceError {
     )
 }
 
+/// Verification attempts for one read of a dynamic table. Every publication
+/// and object change moves the catalog clock, so a read that overlaps one is
+/// verified again against fresh metadata rather than refused.
+const PUBLISHED_ATTEMPTS: u64 = 5;
+
 impl IcebergSource {
     pub(super) async fn published(
         &self,
@@ -27,7 +32,40 @@ impl IcebergSource {
         id: &str,
     ) -> LakeSpaceResult<Arc<dyn TableProvider>> {
         let catalog = &self.writer.as_ref().ok_or_else(unverifiable)?.objects;
-        let clock = catalog.change_counter().await?;
+        let mut reloaded = None;
+        for attempt in 0.. {
+            let clock = catalog.change_counter().await?;
+            let table = reloaded.as_ref().unwrap_or(loaded);
+            let error = match self.published_once(namespace, name, table, id, clock).await {
+                Ok(provider) => return Ok(provider),
+                Err(e) => e,
+            };
+            if attempt + 1 >= PUBLISHED_ATTEMPTS || catalog.change_counter().await? == clock {
+                return Err(error);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20 * (attempt + 1))).await;
+            let fresh = self
+                .load(namespace, name)
+                .await
+                .map_err(|_| unverifiable())?
+                .ok_or_else(unverifiable)?;
+            if legacy::get(fresh.metadata().properties(), DYNAMIC_OBJECT) != Some(&id.to_string()) {
+                return Err(unverifiable());
+            }
+            reloaded = Some(fresh);
+        }
+        unreachable!("the attempt loop returns")
+    }
+
+    async fn published_once(
+        &self,
+        namespace: &str,
+        name: &str,
+        loaded: &iceberg::table::Table,
+        id: &str,
+        clock: i64,
+    ) -> LakeSpaceResult<Arc<dyn TableProvider>> {
+        let catalog = &self.writer.as_ref().ok_or_else(unverifiable)?.objects;
         let target = catalog
             .get(&ObjectName::new(&self.database, namespace, name))
             .await?
@@ -42,6 +80,22 @@ impl IcebergSource {
                 loaded.metadata().current_schema_id(),
             )
             .await?;
+        // A refresh may publish between the table load and the publication
+        // read: the published snapshot is then in newer metadata.
+        let reloaded;
+        let loaded = if loaded.metadata().snapshot_by_id(snapshot).is_none() {
+            reloaded = self
+                .load(namespace, name)
+                .await
+                .map_err(|_| unverifiable())?
+                .ok_or_else(unverifiable)?;
+            if reloaded.metadata().uuid().to_string() != uuid {
+                return Err(unverifiable());
+            }
+            &reloaded
+        } else {
+            loaded
+        };
         let location = loaded.metadata_location().ok_or_else(unverifiable)?;
         let pinned = self
             .bind_at(
@@ -232,11 +286,61 @@ impl IcebergDdl {
         if new.mode == "incremental" && !incremental {
             return Err(incremental_unsupported());
         }
-        let chosen = if incremental && new.mode != "full" {
+        let mut chosen = if incremental && new.mode != "full" {
             "incremental"
         } else {
             "full"
         };
+        if let Some(options) = &new.pipeline {
+            let names: Vec<&str> = new.table.columns.iter().map(|c| c.name.as_str()).collect();
+            let key: Vec<usize> = options
+                .primary_key
+                .iter()
+                .filter_map(|k| names.iter().position(|n| n == k))
+                .collect();
+            let strategy = super::pipeline::analyze(&prepared.plan, &key, &expected);
+            if let super::pipeline::Strategy::Full(reason) = &strategy
+                && new.mode == "incremental"
+            {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::FeatureUnsupported,
+                    format!("the stream pipeline cannot apply changes incrementally: {reason}"),
+                )
+                .with_hint("use REFRESH_MODE = AUTO to recompute it on each change"));
+            }
+            if new.mode != "full" {
+                chosen = strategy.mode();
+            }
+            // From now on every LakeSpace commit to a source publishes its
+            // changes; the property is set under the table's commit gate.
+            for (name, source) in &expected {
+                if source.dynamic {
+                    continue;
+                }
+                let (_, source_ident) = self.writer(name)?;
+                let loaded = writer
+                    .coordinator
+                    .load(&source_ident)
+                    .await
+                    .map_err(|_| unavailable("load the stream pipeline source"))?;
+                if !lakespace_iceberg_write::changes::tracked(loaded.metadata()) {
+                    set_properties(
+                        &writer.coordinator,
+                        &format!(
+                            "{}.{}",
+                            source_ident.namespace().join("."),
+                            source_ident.name()
+                        ),
+                        &BTreeMap::from([(
+                            lakespace_iceberg_write::changes::CHANGE_TRACKING.to_owned(),
+                            "true".to_owned(),
+                        )]),
+                    )
+                    .await
+                    .map_err(|_| unavailable("turn on change tracking of the source table"))?;
+                }
+            }
+        }
         let physical = creation(&writer.lake_root, &ident, ident.name(), &new.table)?;
         let columns = new
             .table
@@ -259,7 +363,12 @@ impl IcebergDdl {
         for id in sources.values() {
             crate::lineage::read(crate::lineage::Endpoint::engine(id));
         }
-        let id = crate::lineage::new_target("create_dynamic_table").await?;
+        let id = crate::lineage::new_target(if new.pipeline.is_some() {
+            "create_stream_pipeline"
+        } else {
+            "create_dynamic_table"
+        })
+        .await?;
         let object = writer
             .objects
             .create_with_id(
@@ -277,6 +386,7 @@ impl IcebergDdl {
                         requested_mode: new.mode,
                         chosen_mode: chosen.into(),
                         initialize: new.initialize,
+                        pipeline: new.pipeline,
                     })),
                     owner_role: Some(new.role.clone()),
                     comment: new.table.comment,
@@ -367,8 +477,8 @@ impl IcebergDdl {
         session.authorize_refresh_owner(&target).await?;
         let (writer, ident) = self.writer(&target)?;
         let writer = &*writer;
-        let definition = writer.objects.refresh_definition(claim).await?;
-        let bindings = definition.sources;
+        let mut definition = writer.objects.refresh_definition(claim).await?;
+        let bindings = definition.sources.clone();
         for id in bindings.values() {
             crate::lineage::read(crate::lineage::Endpoint::engine(id));
         }
@@ -395,6 +505,25 @@ impl IcebergDdl {
             &current.into_iter().collect(),
         )?;
         let mut prepared = crate::dynamic_refresh::prepare(session, &query, &expected).await?;
+        let mut force_full = false;
+        if let Some(options) = definition.pipeline.clone() {
+            if claim.reason == "compact" {
+                return self
+                    .compact_pipeline(session, claim, writer, &ident, &prepared)
+                    .await;
+            }
+            force_full = self
+                .evolve_pipeline(
+                    session,
+                    claim,
+                    writer,
+                    &ident,
+                    &mut definition,
+                    &mut prepared,
+                    &options,
+                )
+                .await?;
+        }
         let table = writer
             .coordinator
             .load(&ident)
@@ -433,7 +562,22 @@ impl IcebergDdl {
             .previous_inputs(&claim.object_id)
             .await?
             .unwrap_or_default();
-        let try_delta = base.snapshot_id.is_some()
+        if let Some(options) = &definition.pipeline
+            && !force_full
+            && definition.requested != "full"
+            && claim.reason != "evolve"
+            && base.snapshot_id.is_some()
+            && self
+                .keyed_pipeline_run(
+                    session, claim, writer, &ident, &prepared, &previous, &expected, &base,
+                    &output, options, declared,
+                )
+                .await?
+        {
+            return Ok(());
+        }
+        let try_delta = !force_full
+            && base.snapshot_id.is_some()
             && definition.requested != "full"
             && expected.len() == 1
             && expected.values().all(|s| !s.dynamic)
@@ -501,7 +645,15 @@ impl IcebergDdl {
         };
         writer
             .objects
-            .prepare_refresh_write(claim, &prepared, &base, mode)
+            .prepare_refresh_write(
+                claim,
+                &prepared,
+                &base,
+                match mode {
+                    RefreshWrite::Append => "incremental",
+                    RefreshWrite::Overwrite => "full",
+                },
+            )
             .await?;
         let ctx = prepared.context;
         let stream = session

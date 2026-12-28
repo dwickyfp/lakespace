@@ -36,6 +36,7 @@ mod session;
 mod sql_functions;
 mod stage_reads;
 mod stages;
+mod stream_pipelines;
 mod streams;
 mod support;
 mod travel;
