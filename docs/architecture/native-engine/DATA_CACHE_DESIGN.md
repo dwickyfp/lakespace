@@ -155,3 +155,46 @@ BASELINE.
    (built: written when the memory tier evicts, see BASELINE).
 4. Exact metadata aggregates with differential tests (built, see BASELINE).
 5. Later: executor affinity by file path; refill of OPTIMIZE output.
+
+## 6. The disk tier as RisingWave runs it (28 December 2026)
+
+Research: foyer 0.22.6's source (`foyer-memory`, `foyer-storage`), and
+RisingWave's documentation and foyer's RisingWave case study, read on
+28 December 2026.
+
+- **What RisingWave does.** Two `HybridCache`s (SST metadata, data blocks),
+  each with a disk tier on the block engine: 4 flushers and 4 reclaimers,
+  64 MiB files, an optional insert rate limit (0, unlimited, by default),
+  about 10% of the disk for metadata and 90% for data, and `Quiet` recovery
+  so a restart keeps the cache. After a compaction it refills the new SSTs'
+  blocks to disk only (never memory), 64 consecutive blocks per request,
+  and only for a unit whose old blocks were at least half recently used (a
+  rotating "recent filter"). Concurrent misses on one block are one fetch.
+- **What LakeSpace had.** The same foyer and the same sealing, but the data
+  tier was configured in no deployment. Its feed dropped most blocks: one
+  writer thread behind a queue of 8 blocks (run 49246496640: 314 blocks
+  written, 7,655 skipped), foyer at its defaults (one flusher, one
+  reclaimer, a 2-thread runtime), and a read looked for its missing blocks
+  on disk one after another.
+- **Built (this round).**
+  - The feed: a queue bounded in bytes (8 MiB per flusher), sealed by half
+    the CPUs (one to four threads), written by up to four flushers and two
+    reclaimers (fewer on a small tier, which must keep many more 16 MiB
+    blocks than buffers). The memory this takes is reserved from the pool
+    (`io_cache::data_disk_memory`: 48 MiB at 64 MiB of disk, 120 MiB from
+    4 GiB), and `check-compose.py` repeats the rule.
+  - A read looks for all its missing blocks on disk at once.
+  - On by default: the engine image's bootstrap gives the gateway and each
+    executor 16 GiB in `/var/cache/lakespace-data`; the Compose files mount
+    a volume there (one named volume for the gateway, an anonymous one per
+    executor replica). 0 turns it off. No insert rate limit, as
+    RisingWave's default: the byte-bounded queue and foyer's submit queue
+    drop what the disk does not keep up with.
+- **Not changed.** The memory tiers stay on moka's TinyLFU, which the same
+  week measured against LRU (SSB SF5, 512 MiB: 12.1 s against 27.8 s warm);
+  foyer's S3-FIFO is not needed for scan resistance. The I/O engine stays
+  psync: Docker's default seccomp profile refuses io_uring.
+- **Next.** Refill after OPTIMIZE and compaction, as RisingWave: write the
+  new files' blocks to the disk tier, never memory, only when the files they
+  replace were mostly cached. Then executor affinity by file path (section
+  5). Measured once all of it is in: SF1 A/B and SF5 TPC-H and SSB.

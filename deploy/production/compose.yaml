@@ -902,6 +902,12 @@ services:
       # metadata caches from the pool's memory above (the gateway refuses to
       # start when the caches would take more than half). 0 turns it off.
       LAKESPACE_GATEWAY_DATA_CACHE_BYTES: "536870912"  # 512 MiB
+      # Data blocks the memory cache evicts, kept on the gateway's local disk
+      # (the gateway_data_cache volume), each sealed with gateway_cache_key,
+      # so a working set larger than memory is not read from the lake again.
+      # Takes 128 MiB of the pool's memory for its queue and write buffers.
+      # 0 turns it off; at least 64 MiB when on.
+      LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES: "17179869184"  # 16 GiB
       # Seconds running statements get to finish on stop; below the gateway's
       # stop_grace_period.
       LAKESPACE_GATEWAY_DRAIN_SECS: "45"
@@ -965,6 +971,10 @@ services:
       # with gateway_cache_key: kept across upgrades, safe to delete while the
       # gateway is stopped.
       - gateway_metadata_cache:/var/cache/lakespace-metadata
+      # The data block disk cache (LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES
+      # at most), sealed the same way; safe to delete while the gateway is
+      # stopped.
+      - gateway_data_cache:/var/cache/lakespace-data
     depends_on:
       lakespace-engine-bootstrap: { condition: service_completed_successfully }
       # The policy store's schema (0080) before the gateway reads it.
@@ -1059,6 +1069,8 @@ volumes:
     name: "${COMPOSE_PROJECT_NAME}_engine_tls"
   gateway_metadata_cache:
     name: "${COMPOSE_PROJECT_NAME}_gateway_metadata_cache"
+  gateway_data_cache:
+    name: "${COMPOSE_PROJECT_NAME}_gateway_data_cache"
   catalog_initdb:
     name: "${COMPOSE_PROJECT_NAME}_catalog_initdb"
   opensandbox_data:

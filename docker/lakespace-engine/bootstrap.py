@@ -722,6 +722,18 @@ def limits(settings: dict[str, tuple[str, int]]) -> dict[str, int]:
     return {key: count(name, default) for key, (name, default) in settings.items()}
 
 
+#: The data block disk tier's size unless configured, and its directory in
+#: the gateway image (a volume there keeps it across container replacement).
+DATA_DISK_BYTES = 16 << 30
+DATA_DISK_DIR = "/var/cache/lakespace-data"
+
+
+def data_disk(name: str) -> dict[str, Any]:
+    """The data block disk tier's settings for a gateway or an executor."""
+    size = count(name, DATA_DISK_BYTES)
+    return {"data_disk_cache_bytes": size, "data_disk_cache_dir": DATA_DISK_DIR} if size else {}
+
+
 def gateway_config(principals: dict[str, str], engine_db: str, catalog: str) -> dict[str, Any]:
     lake_endpoint = os.environ.get("LAKESPACE_LAKE_ENDPOINT", LAKE_ENDPOINT)
     ai_endpoint = os.environ.get("LAKESPACE_AI_ENDPOINT")
@@ -742,6 +754,10 @@ def gateway_config(principals: dict[str, str], engine_db: str, catalog: str) -> 
         # must hold them too. Unset keeps the gateway's default (512 MiB).
         **({"data_cache_bytes": count("LAKESPACE_GATEWAY_DATA_CACHE_BYTES", 0)}
            if os.environ.get("LAKESPACE_GATEWAY_DATA_CACHE_BYTES") else {}),
+        # Data blocks the memory cache evicts, kept on local disk (sealed with
+        # the cache key) so a working set larger than memory is not read from
+        # the object store again. 0 turns it off.
+        **data_disk("LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES"),
         "listen": "0.0.0.0:32010",
         "tls": {"cert": str(STATE / "tls/gateway.crt"), "key": str(STATE / "tls/gateway.key")},
         "metrics_listen": "127.0.0.1:32011",
@@ -815,6 +831,7 @@ def worker_configs(principals: dict[str, str], catalog: str) -> dict[str, dict[s
         "executor.json": {"port": EXECUTOR_PORT, "grpc_port": EXECUTOR_GRPC_PORT,
                           "scheduler": f"lakespace-worker-scheduler:{SCHEDULER_PORT}",
                           "work_dir": "/tmp/lakespace-worker",
+                          **data_disk("LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES"),
                           "profiles": profiles("lakespace_executor")},
     }
 

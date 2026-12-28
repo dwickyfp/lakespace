@@ -25,9 +25,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10010 --no-create-home lakespace-gateway \
- && install -d -o 10010 -g 10010 -m 0700 /var/cache/lakespace-metadata
-# The disk tier of the Iceberg metadata cache. Mount a volume here to keep it
-# across container replacement; a new named volume takes this owner and mode.
+ && install -d -o 10010 -g 10010 -m 0700 /var/cache/lakespace-metadata /var/cache/lakespace-data
+# The disk tiers of the Iceberg metadata cache and of the data block cache
+# (/var/cache/lakespace-data, configured by the bootstrap). Mount a volume on
+# each to keep it across container replacement; a new named volume takes
+# this owner and mode.
 ENV LAKESPACE_METADATA_CACHE_DIR=/var/cache/lakespace-metadata
 COPY --from=build /src/target/release/lakespace-gateway /usr/local/bin/lakespace-gateway
 COPY --from=build /src/target/release/lakespace-server /usr/local/bin/lakespace-server

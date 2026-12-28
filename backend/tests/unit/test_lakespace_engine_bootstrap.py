@@ -285,7 +285,8 @@ def _gateway_config(bootstrap, monkeypatch, environment: dict[str, str]) -> dict
                  *(n for n, _ in bootstrap.ML_LIMITS.values()),
                  *(n for n, _ in bootstrap.POOL.values()), "LAKESPACE_GATEWAY_DRAIN_SECS",
                  "LAKESPACE_AI_ENDPOINT", "LAKESPACE_ENGINE_POLICY",
-                 "LAKESPACE_ENGINE_SCHEDULER", "LAKESPACE_ENGINE_CLUSTER_PARTITIONS"):
+                 "LAKESPACE_ENGINE_SCHEDULER", "LAKESPACE_ENGINE_CLUSTER_PARTITIONS",
+                 "LAKESPACE_GATEWAY_DATA_CACHE_BYTES", "LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
@@ -322,6 +323,24 @@ def test_the_production_template_sets_every_gateway_limit(bootstrap, monkeypatch
     assert pool["name"] == "default"
     assert (pool["memory_bytes"], pool["spill_bytes"]) == (3 << 30, 3 << 30)
     assert config["drain_secs"] == 45
+    assert (config["data_cache_bytes"], config["data_disk_cache_bytes"]) == (512 << 20, 16 << 30)
+    assert config["data_disk_cache_dir"] == "/var/cache/lakespace-data"
+
+
+def test_the_data_block_disk_cache_is_on_unless_set_to_zero(bootstrap, monkeypatch) -> None:
+    """Blocks the memory cache evicts go to local disk by default, in the
+    directory the image and the Compose files give a volume; 0 turns it off."""
+    config = _gateway_config(bootstrap, monkeypatch, {})
+    assert (config["data_disk_cache_bytes"], config["data_disk_cache_dir"]) == (
+        16 << 30, "/var/cache/lakespace-data")
+    assert "data_cache_bytes" not in config
+    off = _gateway_config(bootstrap, monkeypatch, {"LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES": "0"})
+    assert not {"data_disk_cache_bytes", "data_disk_cache_dir"} & set(off)
+    small = _gateway_config(bootstrap, monkeypatch, {
+        "LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES": str(1 << 30)})
+    assert small["data_disk_cache_bytes"] == 1 << 30
+    with pytest.raises(SystemExit, match="^LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES must be"):
+        _gateway_config(bootstrap, monkeypatch, {"LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES": "16G"})
 
 
 def test_without_settings_the_gateway_keeps_its_built_in_values(bootstrap, monkeypatch) -> None:
@@ -574,6 +593,7 @@ def test_workers_read_as_their_own_principals_under_the_gateways_profile(
         bootstrap, monkeypatch) -> None:
     monkeypatch.setenv("LAKE_BUCKET", "lakespace-lake")
     monkeypatch.delenv("LAKESPACE_ENGINE_DATABASE", raising=False)
+    monkeypatch.delenv("LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES", raising=False)
     principals = {name: f"{name}-id:{name}-secret" for name in bootstrap.PRINCIPALS}
     configs = bootstrap.worker_configs(principals, "lakespace")
     scheduler, executor = configs["scheduler.json"], configs["executor.json"]
@@ -587,3 +607,7 @@ def test_workers_read_as_their_own_principals_under_the_gateways_profile(
         assert not {"s3.access-key-id", "s3.secret-access-key"} & set(storage)
     # The executor principal reads data and nothing else.
     assert bootstrap.PRINCIPALS["lakespace_executor"] == ("engine_scan", ["TABLE_READ_DATA"])
+    # Each executor keeps evicted blocks on its own disk; the scheduler reads none.
+    assert (executor["data_disk_cache_bytes"], executor["data_disk_cache_dir"]) == (
+        16 << 30, "/var/cache/lakespace-data")
+    assert "data_disk_cache_bytes" not in scheduler
