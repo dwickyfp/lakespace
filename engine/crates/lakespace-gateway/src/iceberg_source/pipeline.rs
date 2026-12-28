@@ -872,6 +872,12 @@ impl super::IcebergDdl {
         else {
             return Ok(false);
         };
+        // Nothing to apply (a REFRESH with no source change, or changes
+        // that cancel out): the whole query publishes the sources' current
+        // snapshots, since a commit needs at least one change.
+        if change.touched.iter().all(|b| b.num_rows() == 0) {
+            return Ok(false);
+        }
         writer
             .objects
             .prepare_refresh_write(claim, prepared, base, strategy.mode())
