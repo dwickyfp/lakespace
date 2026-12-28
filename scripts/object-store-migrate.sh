@@ -29,7 +29,7 @@ set -euo pipefail
 # only to read the old volume.
 MINIO_IMAGE="ghcr.io/teableio/minio@sha256:a1ea29fa28355559ef137d71fc570e508a214ec84ff8083e39bc5428980b015e"
 # RustFS carries the `rc` client used for the copy and the check.
-CLIENT_IMAGE="rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"
+CLIENT_IMAGE="rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
 
 need() { [ -n "${!1:-}" ] || { echo "object-store-migrate: set $1" >&2; exit 2; }; }
 for v in SOURCE_VOLUME SOURCE_ROOT_USER SOURCE_PASSWORD_FILE NETWORK \

@@ -1,7 +1,7 @@
 # Engine catalog stack
 
 The production-shaped Iceberg catalog for the LakeSpace engine (roadmap M1):
-Polaris 1.9.1 with PostgreSQL 17 persistence, the RustFS object store as the lake, and
+Polaris 1.10.0 with PostgreSQL 17 persistence, the RustFS object store as the lake, and
 credential vending, so engine processes never hold a long-lived storage key.
 Lane C wires these services into the product Compose file in W2; until then
 this directory is their tested template. The engine's test stack

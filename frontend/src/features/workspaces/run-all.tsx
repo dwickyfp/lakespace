@@ -1,3 +1,4 @@
+import { SegmentedControl } from "./panel-controls";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleX, Clock, Rows3 } from "./icons";
 import { Button } from "@/components/ui/button";
@@ -109,7 +110,7 @@ export function RunAllStrip({
     // ws_astro runAllResults: 40 px on the subtle fill, 6 px apart, 10 px sides.
     <div className="flex h-10 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-subtle px-2.5">
       <Button
-        size="icon-sm"
+        size="icon-control"
         variant="ghost"
         aria-label="Previous result"
         disabled={at <= 0}
@@ -121,7 +122,7 @@ export function RunAllStrip({
         Results {selected + 1} of {steps.length}
       </span>
       <Button
-        size="icon-sm"
+        size="icon-control"
         variant="ghost"
         aria-label="Next result"
         disabled={at < 0 || at >= finished.length - 1}
@@ -141,7 +142,7 @@ export function RunAllStrip({
             disabled={step.resultIndex === null}
             onClick={() => onSelect(index)}
             className={cn(
-              "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] pr-[9px] pl-[7px] type-caption outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 type-caption outline-none focus-visible:ring-2 focus-visible:ring-ring",
               on
                 ? cn("bg-surface ring-[1.5px] ring-inset", step.state === "error" ? "ring-status-danger" : "ring-lake")
                 : "hover:bg-muted disabled:hover:bg-transparent",
@@ -213,7 +214,7 @@ export function RunAllSummary({
     <div
       role="status"
       aria-label="Run all summary"
-      className="flex h-9 shrink-0 items-center gap-4 border-t border-border px-3 type-caption text-ink-secondary tabular-nums"
+      className="flex h-10 shrink-0 items-center gap-4 border-t border-border px-3 type-caption text-ink-secondary tabular-nums"
     >
       {running ? (
         <>
@@ -232,29 +233,12 @@ export function RunAllSummary({
       )}
       <span className="flex-1" />
       <span className="text-muted-foreground">If a query fails</span>
-      <div
-        role="radiogroup"
-        aria-label="If a query fails"
-        className="flex h-[26px] items-center gap-0.5 rounded-[7px] bg-muted p-0.5"
-      >
-        {(["stop", "continue"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={onFail === value}
-            onClick={() => onFailChange(value)}
-            className={cn(
-              "flex h-[22px] items-center rounded-sm px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              onFail === value
-                ? "bg-surface type-caption-medium text-foreground shadow-[0_1px_2px_rgb(24_24_27/0.08)]"
-                : "type-caption text-ink-secondary hover:text-foreground",
-            )}
-          >
-            {value === "stop" ? "Stop" : "Continue"}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        label="If a query fails"
+        value={onFail}
+        options={[["stop", "Stop"], ["continue", "Continue"]]}
+        onChange={onFailChange}
+      />
     </div>
   );
 }

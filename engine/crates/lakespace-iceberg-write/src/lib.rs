@@ -35,6 +35,7 @@
 pub mod actions;
 pub mod alter;
 pub mod changes;
+pub mod checks;
 pub mod clone;
 pub mod clustering;
 pub mod compaction;

@@ -13,7 +13,7 @@ The **Shared** filter shows skills other people share with you. **Mine** shows y
 
 ## Add a skill
 
-1. Open **AI → Skills**.
+1. Open **AI & ML → Skills**.
 2. Click **New skill**.
 3. Enter **Name** using lowercase words separated by hyphens, and add a
    **Description**.
@@ -31,7 +31,7 @@ skill do not bypass the user's permissions.
 
 ## Inspect tools
 
-Open **AI → Tools**. The **Tools** tab lists tools provided by connected
+Open **AI & ML → Tools**. The **Tools** tab lists tools provided by connected
 servers in a table: the tool, what it does, what its server says it does to
 data, and an **Allowed** switch. **MCP servers** lists the connections that
 supply them. Select a server and scroll its tools table to review every tool. An empty registry means no connected tools are available there.
@@ -45,7 +45,7 @@ adding a server, obtain its connection details from the team that runs it and
 switch your active role to **ACCOUNTADMIN**. Having that role assigned while
 another role is active does not allow connector changes.
 
-1. Open **AI → Tools**.
+1. Open **AI & ML → Tools**.
 2. Click **Add MCP server** at the top of the page. The **MCP servers** tab
    opens with the form.
 3. Enter **Name**, choose **Transport**, and enter **Endpoint URL**. The

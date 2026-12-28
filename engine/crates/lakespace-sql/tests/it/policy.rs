@@ -506,11 +506,11 @@ fn nsql_sess_006_explain_redacts_policy_expressions() {
         ErrorCode::StorageUnavailable
     );
     assert_eq!(code(None, sql), ErrorCode::PermissionDenied);
-    // Plans that name storage, and ANALYZE, are not served yet.
+    // Plans that name storage are not served.
     for sql in [
         "explain physical select * from emp",
         "explain distributed select * from emp",
-        "explain analyze select * from emp",
+        "explain analyze delete from emp",
         "explain delete from emp",
     ] {
         assert_eq!(
@@ -519,6 +519,43 @@ fn nsql_sess_006_explain_redacts_policy_expressions() {
             "{sql}"
         );
     }
+}
+
+/// `EXPLAIN ANALYZE` runs the query and shows its operators with metrics,
+/// by name only. Under a policy the scan's row count, which could count rows
+/// the role cannot see, is not shown; without one it is.
+#[test]
+fn explain_analyze_shows_metrics_without_policy_or_hidden_counts() {
+    let sql = "explain analyze select name, salary from emp where name <> 'zz'";
+    let plan = rows("analyst", sql);
+    let text = plan.join("\n");
+    assert!(plan[0].starts_with("analyzed_plan|"), "{text}");
+    assert!(plan[1].starts_with("summary|rows returned: "), "{text}");
+    assert!(text.contains("rows=not shown"), "{text}");
+    assert!(text.contains("time="), "{text}");
+    // No expression reaches the output: not the query's, not the policy's.
+    for hidden in ["eng", "dept", "zz", "<>"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    assert!(
+        plan.iter().any(|r| r.starts_with(
+            "lakespace_policy|the active role's access policy applies to lakespace.public.emp"
+        )),
+        "{text}"
+    );
+    let open = rows("admin", sql);
+    let text = open.join("\n");
+    assert!(!text.contains("not shown"), "{text}");
+    assert!(text.contains("rows="), "{text}");
+    assert!(
+        !open.iter().any(|r| r.starts_with("lakespace_policy|")),
+        "{text}"
+    );
+    // Authorized like the query.
+    assert_eq!(
+        execute(None, sql).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
 }
 
 fn run_policy_test<F: Future<Output = ()>>(f: impl FnOnce() -> F + Send + 'static) {

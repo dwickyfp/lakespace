@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { useState } from "react";
 import {
   ClipboardPaste,
@@ -119,7 +120,7 @@ export function EditorContextMenu({
         <DropdownMenuItem disabled={!hasSelection} onSelect={onRunSelection}>
           <Play aria-hidden="true" />
           Run selection
-          <DropdownMenuShortcut>⌥↵</DropdownMenuShortcut>
+          <DropdownMenuShortcut>{shortcutLabel("⌥↵")}</DropdownMenuShortcut>
         </DropdownMenuItem>
         {groups.map((group) => (
           <div key={group[0].label} className="contents">
@@ -134,7 +135,7 @@ export function EditorContextMenu({
                 >
                   <Icon aria-hidden="true" />
                   {item.label}
-                  {item.keys ? <DropdownMenuShortcut>{item.keys}</DropdownMenuShortcut> : null}
+                  {item.keys ? <DropdownMenuShortcut>{shortcutLabel(item.keys)}</DropdownMenuShortcut> : null}
                 </DropdownMenuItem>
               );
             })}

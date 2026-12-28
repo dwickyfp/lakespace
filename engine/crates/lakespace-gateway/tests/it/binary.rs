@@ -2073,6 +2073,173 @@ mod iceberg_stack {
             ]
         );
 
+        // Partition evolution: ALTER TABLE ... PARTITION BY replaces the
+        // default spec. Fields kept keep their IDs, the rest are removed or
+        // added; rows written before stay readable under their old spec.
+        query(
+            cy,
+            &format!(
+                "insert into {p} (kind, id, code) values ('a', 1, 'abcdef'), ('b', 2, 'abcxyz')"
+            ),
+        )
+        .await
+        .unwrap();
+        let before = writer.load_table(&ident(p)).await.unwrap();
+        let kept_id = before.metadata().default_partition_spec().fields()[0].field_id;
+        query(
+            cy,
+            &format!("alter table {p} partition by (kind, bucket(4, id))"),
+        )
+        .await
+        .unwrap();
+        let evolved = writer.load_table(&ident(p)).await.unwrap();
+        let md = evolved.metadata();
+        let fields: Vec<(String, Transform, i32)> = md
+            .default_partition_spec()
+            .fields()
+            .iter()
+            .map(|f| (f.name.clone(), f.transform, f.field_id))
+            .collect();
+        assert_eq!(fields.len(), 2, "{fields:?}");
+        assert_eq!(fields[0], ("kind".to_owned(), Transform::Identity, kept_id));
+        // `id_bucket` meant bucket(16, id); the new field gets its own name.
+        assert_eq!(fields[1].0, "id_bucket_2");
+        assert_eq!(fields[1].1, Transform::Bucket(4));
+        assert_ne!(fields[1].2, kept_id);
+        assert!(md.partition_specs_iter().count() >= 2);
+        // The same spec again changes nothing.
+        query(
+            cy,
+            &format!("alter table {p} partition by (kind, bucket(4, id))"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            writer
+                .load_table(&ident(p))
+                .await
+                .unwrap()
+                .metadata()
+                .default_partition_spec_id(),
+            md.default_partition_spec_id()
+        );
+        query(
+            cy,
+            &format!("insert into {p} (kind, id) values ('a', 3), ('c', 4)"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            query(cy, &format!("select kind, id from {p} order by id"))
+                .await
+                .unwrap(),
+            ["a|1", "b|2", "a|3", "c|4"]
+        );
+        assert_eq!(
+            query(
+                cy,
+                &format!("select id from {p} where kind = 'a' order by id")
+            )
+            .await
+            .unwrap(),
+            ["1", "3"]
+        );
+        assert_eq!(
+            query(cy, &format!("select kind from {p} where id = 4"))
+                .await
+                .unwrap(),
+            ["c"]
+        );
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {p} partition by (missing)")).await,
+            "LAKESPACE_COLUMN_NOT_FOUND"
+        );
+        assert_eq!(
+            lakespace_code(bob, &format!("alter table {p} partition by (kind)")).await,
+            "LAKESPACE_PERMISSION_DENIED"
+        );
+
+        // CHECK constraints: every write path is checked by the writer; a
+        // FALSE condition fails the statement and commits nothing, NULL
+        // passes. ADD CONSTRAINT validates the rows already there.
+        let k = format!("{p}_checked");
+        query(
+            cy,
+            &format!(
+                "create table {k} (id BIGINT NOT NULL, amount INT, code VARCHAR, \
+                 CONSTRAINT positive CHECK (amount > 0))"
+            ),
+        )
+        .await
+        .unwrap();
+        query(
+            cy,
+            &format!("insert into {k} values (1, 5, 'a'), (2, NULL, 'b')"),
+        )
+        .await
+        .unwrap();
+        for bad in [
+            format!("insert into {k} values (3, 0, 'c')"),
+            format!("update {k} set amount = -1 where id = 1"),
+            format!(
+                "merge into {k} t using (select 1 as id, -5 as amount) s on t.id = s.id \
+                 when matched then update set amount = s.amount"
+            ),
+        ] {
+            assert_eq!(
+                lakespace_code(cy, &bad).await,
+                "LAKESPACE_CONSTRAINT_VIOLATION",
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            query(cy, &format!("select id, amount from {k} order by id"))
+                .await
+                .unwrap(),
+            ["1|5", "2|NULL"]
+        );
+        // Existing rows are checked before a constraint is added.
+        assert_eq!(
+            lakespace_code(
+                cy,
+                &format!("alter table {k} add constraint short check (LENGTH(code) < 1)")
+            )
+            .await,
+            "LAKESPACE_CONSTRAINT_VIOLATION"
+        );
+        query(
+            cy,
+            &format!("alter table {k} add constraint short check (LENGTH(code) <= 2)"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            lakespace_code(cy, &format!("insert into {k} values (4, 1, 'abc')")).await,
+            "LAKESPACE_CONSTRAINT_VIOLATION"
+        );
+        // A column a constraint reads cannot be renamed or dropped.
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {k} rename column code to label")).await,
+            "LAKESPACE_DEPENDENT_OBJECTS"
+        );
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {k} drop constraint missing")).await,
+            "LAKESPACE_OBJECT_NOT_FOUND"
+        );
+        query(cy, &format!("alter table {k} drop constraint short"))
+            .await
+            .unwrap();
+        query(cy, &format!("insert into {k} values (4, 1, 'abc')"))
+            .await
+            .unwrap();
+        query(
+            cy,
+            &format!("alter table {k} drop constraint if exists short"),
+        )
+        .await
+        .unwrap();
+        query(cy, &format!("drop table {k}")).await.unwrap();
+
         // DROP: refused without the privilege, then gone; IF EXISTS notes it.
         // The record is kept, dropped, with the table's last metadata file.
         let last = writer
@@ -4516,8 +4683,10 @@ mod iceberg_stack {
                                                {"table": format!("{m}_cs1")}, {"table": format!("{m}_ccc")},
                                                {"table": format!("lake.{sch}.va")},
                                                {"table": format!("lake.{sch}_c.a")},
-                                               {"table": format!("lake.{sch}_c.va")}],
+                                               {"table": format!("lake.{sch}_c.va")},
+                                               {"table": p}, {"table": format!("{p}_checked")}],
                  "privileges": [{"privilege": "create", "on": format!("lake.{WRITE_NS}")},
+                                {"privilege": "ownership", "on": format!("{p}_checked")},
                                 {"privilege": "create", "on": "lake"},
                                 {"privilege": "create", "on": format!("lake.{sch}")},
                                 {"privilege": "insert", "on": sa},
@@ -7673,6 +7842,7 @@ mod iceberg_stack {
                                 {"privilege": "create task","on":format!("lake.{WRITE_NS}")},
                                 {"kind":"task","privilege":"ownership","on":task},
                                 {"privilege": "insert", "on": dst},
+                                {"privilege": "update", "on": dst},
                                 {"privilege": "delete", "on": dst}]}
             ]
         });
@@ -7834,6 +8004,58 @@ mod iceberg_stack {
             .await
             .unwrap(),
             ["20", "21"]
+        );
+
+        // A task body may change rows too: MERGE, UPDATE and DELETE run as
+        // the task's identity, bound to the tables they name.
+        let merge = format!(
+            "MERGE INTO {dst} d USING (SELECT id, region, qty FROM {src} WHERE id >= 20) s \
+             ON d.id = s.id WHEN MATCHED THEN UPDATE SET qty = s.qty + 100 \
+             WHEN NOT MATCHED THEN INSERT (id, region, qty) VALUES (s.id, s.region, s.qty)"
+        );
+        async fn run_task(
+            cy: &mut FlightSqlServiceClient<Channel>,
+            pg: &tokio_postgres::Client,
+            task: &str,
+            body: &str,
+        ) -> (String, Option<String>) {
+            query(
+                cy,
+                &format!("CREATE OR REPLACE TASK {task} SCHEDULE = EVERY 1 DAY AS {body}"),
+            )
+            .await
+            .unwrap();
+            let run = query(cy, &format!("EXECUTE TASK {task}")).await.unwrap();
+            await_run(pg, run[0].split('|').next_back().unwrap()).await
+        }
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &merge).await,
+            ("succeeded".into(), None)
+        );
+        let qty = format!("SELECT id, qty FROM {dst} WHERE id >= 20 ORDER BY id");
+        assert_eq!(query(&mut cy, &qty).await.unwrap(), ["20|120", "21|121"]);
+        let update = format!("UPDATE {dst} SET qty = 0 WHERE id = 20");
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &update).await,
+            ("succeeded".into(), None)
+        );
+        let delete = format!("DELETE FROM {dst} WHERE id = 21");
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &delete).await,
+            ("succeeded".into(), None)
+        );
+        assert_eq!(query(&mut cy, &qty).await.unwrap(), ["20|0"]);
+        // A change that reads a stream is refused when the task is created.
+        assert_eq!(
+            lakespace_code(
+                &mut cy,
+                &format!(
+                    "CREATE OR REPLACE TASK {task} SCHEDULE = EVERY 1 DAY AS DELETE FROM {dst} \
+                     USING {feed} f WHERE {dst}.id = f.id"
+                )
+            )
+            .await,
+            "LAKESPACE_FEATURE_UNSUPPORTED"
         );
         query(&mut cy, &format!("DROP TASK {task}")).await.unwrap();
 
