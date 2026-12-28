@@ -18,7 +18,11 @@ from app.common.durable_jobs import OutboxRepository
 from app.common.job_wakeups import publish_wakeup
 from app.common.metadata_actors import service_actor
 from app.core.metadata_actor import metadata_transaction
-from app.core.metadata_db import MetadataConflict, MetadataReadOnlyMaintenance
+from app.core.metadata_db import (
+    MetadataConflict,
+    MetadataReadOnlyMaintenance,
+    MetadataUnavailable,
+)
 from app.modules.auth.session_role_fences import BATCH_SIZE as FENCE_BATCH_SIZE
 from app.modules.auth.session_role_fences import SessionRoleFences
 
@@ -27,6 +31,8 @@ POLL_SECONDS = 1.0
 PUBLISH_SECONDS = 2.0
 LEASE_SECONDS = 60
 BATCH_SIZE = 16
+#: Waits after the metadata database could not be reached: doubling to the last.
+OUTAGE_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 
 
 class OutboxPublisher:
@@ -72,12 +78,28 @@ class OutboxPublisher:
         return completed
 
     async def run_forever(self, stop_event: asyncio.Event) -> None:
+        outages = 0
         while not stop_event.is_set():
             try:
                 completed = await self.publish_batch(stop_event)
                 fenced = await self.fences.apply_batch(stop_event)
             except MetadataReadOnlyMaintenance:
                 completed = fenced = 0
+            except MetadataUnavailable as exc:
+                # A short database outage must not end the role: nothing was
+                # applied, and every claim and receipt here is fenced, so the
+                # batch is simply tried again. An unknown outcome still ends
+                # the process, which never repeats an acknowledgment itself.
+                wait = OUTAGE_BACKOFF_SECONDS[min(outages, len(OUTAGE_BACKOFF_SECONDS) - 1)]
+                outages += 1
+                logger.warning(
+                    "Outbox paused: the metadata database is unavailable (%s); retrying in %.0fs",
+                    type(exc).__name__, wait,
+                )
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait)
+                continue
+            outages = 0
             if completed == BATCH_SIZE or fenced == FENCE_BATCH_SIZE:
                 continue
             with contextlib.suppress(TimeoutError):

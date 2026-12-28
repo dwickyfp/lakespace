@@ -18,7 +18,7 @@ Reading the audit trail needs an administrator role, such as `ACCOUNTADMIN`.
 
 ## Open the audit trail
 
-In the sidebar, under **Governance**, click **Audit**.
+In the sidebar, under **Admin**, click **Audit**.
 
 Each row shows:
 

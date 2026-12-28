@@ -100,8 +100,10 @@ On a wide screen the **Outline** runs down the right side of the notebook;
 click an entry to jump to that cell. **Packages** in the toolbar opens the
 package panel. The **Notebook menu** (the **...** in the toolbar) has **Run
 all**, **Restart and run all**, **Clear all outputs**, **Schedule as a task**,
-**Export as .ipynb**, **Export as HTML**, **Copy link**, **Notebook settings**
-and **Delete notebook**.
+**Export as HTML** and **Notebook settings**, and under them what every file
+menu has: **Rename**, **Duplicate**, **Move to folder...**, **Move to
+workspace**, **Copy link**, **Copy path**, **Download** (the `.ipynb` file)
+and **Delete**.
 
 - **Schedule as a task** opens a SQL file with a `CREATE TASK ... LANGUAGE
   PYTHON` statement that runs the notebook's code cells in order, with the

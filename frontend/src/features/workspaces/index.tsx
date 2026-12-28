@@ -2,9 +2,7 @@ import {
   Fragment,
   type ComponentProps,
   type CSSProperties,
-  type Dispatch,
   type MouseEvent as ReactMouseEvent,
-  type SetStateAction,
   memo,
   startTransition,
   useCallback,
@@ -31,18 +29,13 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleX,
-  Cloud,
   Code,
   Copy,
-  Database,
   Ellipsis,
-  FolderClosed,
   ListChecks,
   Download,
   ImageDown,
   Info,
-  Layers,
-  Link,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -51,23 +44,19 @@ import {
   PanelLeft,
   Play,
   Plus,
-  RefreshCw,
   Square,
   Search,
   Settings,
-  Table2,
-  Trash2,
   WandSparkles,
-  Workflow,
   X,
   Keyboard,
   Sparkle,
-  History,
 } from "./icons";
 import { SqlShortcutsDialog } from "./sql-shortcuts-dialog";
 import { saveBlob } from "@/lib/save-blob";
 import { safeSheetNames, xlsxBlob, type XlsxCell } from "@/lib/xlsx-writer";
 import { api } from "@/lib/api-client";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import { RoleMenuItems } from "@/components/layout/role-menu";
@@ -103,10 +92,11 @@ import {
   type ResultView,
 } from "./result-toolbar";
 import { NewItemButton } from "./explorer/new-item-button";
-import { PERSONAL, canEditSpace, uploadFiles, workspaceApi, type WorkspaceSpace } from "./explorer/api";
+import { PERSONAL, canEditSpace, downloadEntry, uploadFiles, workspaceApi, type WorkspaceSpace } from "./explorer/api";
 import { useExplorerController, type Place } from "./explorer/controller";
 import { freeName } from "./explorer/tree-data";
-import { WorkspaceExplorer } from "./explorer/workspace-explorer";
+import { ExplorerDialogs, WorkspaceExplorer, spaceLabel } from "./explorer/workspace-explorer";
+import { fileMenuItems, MenuItems, type MenuItem } from "./file-menu";
 import { DatabaseExplorerBar, SidebarSplitHandle } from "./explorer/sidebar-split";
 import { filesSectionStyle, useSidebarSplit } from "./explorer/sidebar-split-state";
 import { notebookApi } from "./notebook/api";
@@ -114,7 +104,6 @@ import { progressLine, runningProgress, statisticTiles, type ActiveStatement } f
 import { QueryProfileDialog } from "./query-profile-dialog";
 import { useColumnFormats } from "./column-format";
 import { isEditableName, isNotebookName, nextNotebookName } from "./notebook/names";
-import { LAKESPACE_TABLE_MIME } from "./notebook/helpers";
 import { NotebookEditor } from "./notebook/notebook-editor";
 import { DatabaseSchemaSelector } from "./database-schema-selector";
 import { EditorContextMenu } from "./editor-context-menu";
@@ -161,14 +150,8 @@ import {
   snapshotQuery,
   type QuerySnapshot,
 } from "./query-confirmation";
-import {
-  TableItemWithPopover,
-  TablePopoverProvider,
-} from "./table-item-with-popover";
 import { maxRowsFor, useRowLimit } from "./row-limit";
-import { RunOptionsMenuContent } from "./run-options-menu";
 import { useMediaQuery } from "@/hooks/use-mobile";
-import { useHostedCatalogs } from "./hosted-catalogs";
 import { explainPlanFromResult, explainSql } from "./explain-plan";
 import { roleSwitchFromResults } from "./session-role";
 import {
@@ -185,7 +168,8 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { QueryHistory } from "./query-history";
+import { QueryHistory, type HistoryScope } from "./query-history";
+import { RunButton } from "./run-button";
 import { formatHistoryTime } from "./result-format";
 import {
   hasTransactionControl,
@@ -201,11 +185,9 @@ import {
 } from "./astro-feedback";
 import type {
   FileVersion,
-  HistoryResponse,
   QueryContextResponse,
   QueryResponse,
   SchemaResponse,
-  SchemaTreeResponse,
   WorkspaceEntry,
   WorkspaceFileResponse,
   WorkspaceTabState,
@@ -216,17 +198,9 @@ import { queryErrorMessages, refusedQueryResults } from "./query-messages";
 import { QueryErrorView, resultProblem, useColumnSuggestion, type EngineProblem } from "./query-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import {
-  SidebarMenu,
-  SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubItem,
-} from "@/components/ui/sidebar";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { DatabaseTree } from "./explorer/database-tree";
+import { PanelTabs, RefreshDatabasesButton, ResultsResizeHandle, SegmentedControl } from "./panel-controls";
 import { Kbd } from "@/components/ui/kbd";
 import {
   Select,
@@ -250,20 +224,22 @@ let activeSqlSelection: import("monaco-editor").Selection | null = null;
 // so the panel opens over the editor instead of pushing it to zero width.
 const FILE_PANEL_OVERLAY_BELOW = 672;
 /**
- * The Medium toolbar's controls: the desktop sizes with a mouse (SPEC Button and
- * Icon button, 26 px, 14 px icons) and the tablet's touch sizes on a touch
- * screen (mkit tapIcon and tapBtn: 44 px, radius 10, RULES 5b).
+ * The Medium controls: the desktop sizes with a mouse (TAP_ICON sits in the top
+ * bar beside its 26 px buttons, TAP_BUTTON in the 32 px editor toolbar) and the
+ * tablet's touch sizes on a touch screen (44 px, radius 10, RULES 5b).
  */
 const TAP_ICON =
   "flex size-[26px] shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:size-11 tablet-tap:rounded-[10px] tablet-tap:[&_svg]:size-5";
 const TAP_BUTTON =
-  "flex h-[26px] shrink-0 items-center justify-center gap-[5px] rounded-md pr-2.5 pl-2 type-body-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 tablet-tap:h-11 tablet-tap:gap-2 tablet-tap:rounded-[10px] tablet-tap:px-4 tablet-tap:[&_svg]:size-[18px]";
+  "flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 type-body-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-4 tablet-tap:h-11 tablet-tap:gap-2 tablet-tap:rounded-[10px] tablet-tap:px-4 tablet-tap:[&_svg]:size-[18px]";
 // Wider bodies get the roomier file panel.
 
 // The editor keeps at least this much height when the results panel is tall.
 const EDITOR_MIN_HEIGHT = 160;
-/** The results panel's height while Run all shows its statements (02y, 02z). */
-const RUN_ALL_RESULTS_HEIGHT = 330;
+/** The shortest results panel a person can drag to. */
+const RESULTS_MIN_HEIGHT = 180;
+/** Of the editor and results together, how much the results open with. */
+const RESULTS_SHARE = 0.55;
 
 const NO_DATABASES: string[] = [];
 /** Id prefix of SQL Astro suggests for the editor, as opposed to a repair. */
@@ -279,7 +255,6 @@ const LEGACY_PINNED_TABS_KEY = "lakespace:workspace-pinned-tabs";
 function isAstroSuggestion(id: string): boolean {
   return id.startsWith(ASTRO_SUGGESTION);
 }
-const NO_EXPANDED: Record<string, boolean> = {};
 const NO_SCHEMAS: { name: string }[] = [];
 
 function useElementSize(element: HTMLElement | null) {
@@ -355,28 +330,12 @@ function resultsWhenText(g: {
     : "From your last run";
 }
 
-/** The results panel's height: a Run all opens it 330 px tall, and the editor keeps its minimum. */
-function visibleResultsHeightFor(
-  g: { runSteps: RunStep[] | null; resultsResized: boolean; resultsHeight: number },
-  gridHeight: number,
-  sideBySide = false,
-  historyHidden = false,
-): number {
-  // Two groups side by side (02s) open their results 278 px tall: five rows under the strip.
-  // With Query history closed (02n, 02o) the results take its room: 330 px.
-  const wanted = g.resultsResized
-    ? g.resultsHeight
-    : g.runSteps
-      ? RUN_ALL_RESULTS_HEIGHT
-      : sideBySide
-        ? SIDE_BY_SIDE_RESULTS_HEIGHT
-        : historyHidden
-          ? RUN_ALL_RESULTS_HEIGHT
-          : g.resultsHeight;
-  return gridHeight > 0 ? Math.max(120, Math.min(wanted, gridHeight - EDITOR_MIN_HEIGHT)) : wanted;
+/** The results panel's height: a little over half the editor area until it is resized, and the editor keeps its minimum. */
+function visibleResultsHeightFor(g: { resultsResized: boolean; resultsHeight: number }, gridHeight: number): number {
+  if (gridHeight <= 0) return g.resultsHeight;
+  const wanted = g.resultsResized ? g.resultsHeight : Math.min(g.resultsHeight, Math.round(gridHeight * RESULTS_SHARE));
+  return Math.max(120, Math.min(wanted, gridHeight - EDITOR_MIN_HEIGHT));
 }
-
-const SIDE_BY_SIDE_RESULTS_HEIGHT = 278;
 
 /** What one editor group owns (frames 02s–02v): its tabs, its run and its results. */
 type WorkspaceGroupSlice = {
@@ -386,7 +345,6 @@ type WorkspaceGroupSlice = {
   resultsResized: boolean;
   lastRunAt: number | null;
   resultsCollapsed: boolean;
-  runMenuHasSelection: boolean;
   resultsTab: "results" | "history" | "chart";
   resultsPane: "results" | "details" | "history";
   cursor: { line: number; column: number };
@@ -411,11 +369,10 @@ function newGroupSlice(patch: Partial<WorkspaceGroupSlice> = {}): WorkspaceGroup
     openTabIds: [],
     activeTabId: null,
     // Fits the frame's six-row result with its distribution strip (02).
-    resultsHeight: 307,
+    resultsHeight: 420,
     resultsResized: false,
     lastRunAt: null,
     resultsCollapsed: false,
-    runMenuHasSelection: false,
     resultsTab: "results",
     resultsPane: "results",
     cursor: { line: 1, column: 1 },
@@ -552,31 +509,13 @@ export function WorkspacesPage() {
   // When results on screen came back; null for results restored from the session.
   const [lastRunAt, setLastRunAt] = groups.field(group, "lastRunAt");
   const [resultsCollapsed, setResultsCollapsed] = groups.field(group, "resultsCollapsed");
-  const [runMenuHasSelection, setRunMenuHasSelection] = groups.field(group, "runMenuHasSelection");
   const swipeStartRef = useRef<number | null>(null);
   const [rowLimit, setRowLimit] = useRowLimit();
   const [resultsTab, setResultsTab] = groups.field(group, "resultsTab");
-  const [historyFilter, setHistoryFilter] = useState<"file" | "all">("file");
-  const [historyCollapsed, setHistoryCollapsed] = useState(false);
-  // Closed entirely (02h), remembered for this viewer; the File menu opens it again.
-  const [historyClosed, setHistoryClosedState] = useState(() => {
-    try {
-      return localStorage.getItem("lakespace.workspaces.query-history-closed") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const setHistoryClosed = (closed: boolean) => {
-    setHistoryClosedState(closed);
-    try {
-      localStorage.setItem("lakespace.workspaces.query-history-closed", closed ? "1" : "0");
-    } catch {
-      // Private windows keep it for this page only.
-    }
-  };
+  const [historyScope, setHistoryScope] = useState<HistoryScope>("file");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  // Results shows the rows (as a table or a chart); Query details describes the run.
-  // Run all (02y, 02z) swaps Query details for History and adds Chart as a tab.
+  // Results shows the rows (as a table or a chart), Query details describes the run and
+  // History lists earlier runs. Run all (02y, 02z) swaps Query details for Chart.
   const [resultsPane, setResultsPane] = groups.field(group, "resultsPane");
   const [cursor] = groups.field(group, "cursor");
   // While Run all works through a script: which statement of how many.
@@ -628,7 +567,6 @@ export function WorkspacesPage() {
   const abortRef = groupRefs.abort;
   const currentExecutionIdRef = groupRefs.currentExecutionId;
   const timerRef = groupRefs.timer;
-  const [refreshing, setRefreshing] = useState(false);
   const [historyPanel, setHistoryPanel] = useState<{ space: WorkspaceSpace; tab: "all" | "file" } | null>(null);
   const [pastVersion, setPastVersion] = useState<PastVersion | null>(null);
   const [restoringVersion, setRestoringVersion] = useState(false);
@@ -667,14 +605,7 @@ export function WorkspacesPage() {
       setResultsHeight(Number.MAX_SAFE_INTEGER);
     }
   };
-  // A Run all opens the results 330 px tall (02y, 02z) unless they were resized.
-  const sideBySideGroups = groups.state.order.length > 1 && groups.state.direction === "row" && !medium;
-  const visibleResultsHeight = visibleResultsHeightFor(
-    { runSteps, resultsResized, resultsHeight },
-    editorGridSize.height,
-    sideBySideGroups,
-    historyClosed && !medium && !compactPanel,
-  );
+  const visibleResultsHeight = visibleResultsHeightFor({ resultsResized, resultsHeight }, editorGridSize.height);
 
   useEffect(() => {
     if (!filePanelOverlay) setOverlayPanelOpen(false);
@@ -797,7 +728,8 @@ export function WorkspacesPage() {
           .strict(),
         execute: ({ tab }) => {
           if (tab === "history") {
-            setHistoryCollapsed(false);
+            setResultsPane("history");
+            setResultsCollapsed(false);
             return;
           }
           setResultsTab(tab);
@@ -914,8 +846,8 @@ export function WorkspacesPage() {
                 ? lastExecutionByTab[activeTab.id]?.execution
                 : undefined,
           view: {
-            activeTab: resultsTab,
-            filters: { historyScope: historyFilter, sidebar: sidebarTab },
+            activeTab: resultsPane === "history" ? "history" : resultsTab,
+            filters: { historyScope, sidebar: sidebarTab },
             ...(activeTab && activeTab.content === activeTab.savedContent
               ? {
                   summary: {
@@ -1176,16 +1108,8 @@ export function WorkspacesPage() {
     queryFn: () =>
       api.get<{ databases: Array<{ name: string }> }>("/objects/databases"),
   });
-
-  const historyQuery = useQuery<HistoryResponse>({
-    queryKey: ["query-history", historyFilter === "file" ? activeTabId : "all"],
-    queryFn: () =>
-      api.get<HistoryResponse>(
-        `/query/history?limit=50${historyFilter === "file" && activeTabId ? `&file_id=${encodeURIComponent(activeTabId)}` : "&files_only=true"}`,
-      ),
-    // Runs invalidate this query, so the open panel stays current without polling.
-    enabled: !historyCollapsed && !(historyClosed && !medium && !compactPanel),
-  });
+  const refetchDatabases = databasesQuery.refetch;
+  const retryDatabases = useCallback(() => void refetchDatabases(), [refetchDatabases]);
 
   useEffect(() => {
     const tree = workspaceTreeQuery.data;
@@ -1441,7 +1365,7 @@ export function WorkspacesPage() {
       if (!dragRef.current) return;
       const delta = dragRef.current.startY - event.clientY;
       resizeSettersRef.current.setResultsResized(true);
-      resizeSettersRef.current.setResultsHeight(Math.max(180, dragRef.current.startHeight + delta));
+      resizeSettersRef.current.setResultsHeight(Math.max(RESULTS_MIN_HEIGHT, dragRef.current.startHeight + delta));
     };
     const onMouseUp = () => {
       dragRef.current = null;
@@ -1535,13 +1459,6 @@ export function WorkspacesPage() {
   // In a shared workspace the toolbar names who saved the file last when it
   // was someone else (02g: "Saved by Sara M. · 14:32").
   const lastSave = useLastSave(activeTab?.id ?? null, activeLocation?.space.kind === "shared");
-
-  const filteredDatabases = useMemo(() => {
-    const databases = databasesQuery.data?.databases ?? [];
-    if (!deferredDatabaseSearch) return databases;
-    const query = deferredDatabaseSearch.toLowerCase();
-    return databases.filter((db) => db.name.toLowerCase().includes(query));
-  }, [databasesQuery.data?.databases, deferredDatabaseSearch]);
 
   const saveStateMutation = useMutation({
     mutationFn: (state: {
@@ -1734,15 +1651,24 @@ export function WorkspacesPage() {
    * the task; it then runs as the role that created it.
    */
   async function saveAsTask(id: string) {
-    const tab = tabs[id];
     const located = locateEntry(id);
-    if (!tab) return;
     const space = located?.space ?? personalSpace;
     const parentPath = located?.entry.parent_path ?? "";
-    const base = tab.title.replace(/\.sql$/i, "");
+    // From the file panel the file may not be open.
+    const file = tabs[id]
+      ? { title: tabs[id].title, content: tabs[id].content }
+      : await api.get<WorkspaceFileResponse>(`/workspaces/files/${id}`).then(
+          (saved) => ({ title: saved.entry.name, content: saved.content }),
+          () => null,
+        );
+    if (!file?.content.trim()) {
+      toast.error(file ? "The file has no statement to save as a task." : "The file could not be read.");
+      return;
+    }
+    const base = file.title.replace(/\.sql$/i, "");
     const taskName = base.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "new_task";
-    const body = tab.content.trim().replace(/;\s*$/, "");
-    const content = `-- Creates the task ${taskName} from ${tab.title}. Run this statement to save it.\n-- Add a SCHEDULE to run it on its own; without one it runs with EXECUTE TASK.\nCREATE TASK ${taskName}\nAS BEGIN\n${body};\nEND;\n`;
+    const body = file.content.trim().replace(/;\s*$/, "");
+    const content = `-- Creates the task ${taskName} from ${file.title}. Run this statement to save it.\n-- Add a SCHEDULE to run it on its own; without one it runs with EXECUTE TASK.\nCREATE TASK ${taskName}\nAS BEGIN\n${body};\nEND;\n`;
     try {
       const response = await api.post<WorkspaceFileResponse>("/workspaces/files", {
         name: freeName(entriesIn(space), parentPath, `${base}_task`, ".sql"),
@@ -1934,7 +1860,7 @@ export function WorkspacesPage() {
           ? { ...prev, [tabId]: { ...prev[tabId], title: response.entry.name } }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ["workspace-tree"] });
+      void refreshSpace(locateEntry(tabId)?.space ?? personalSpace);
       return true;
     } catch {
       toast.error("Failed to rename file.");
@@ -2122,6 +2048,8 @@ export function WorkspacesPage() {
       payload: { documentId: activeTab.id },
     });
     setRunning(true);
+    // A run from History shows its result.
+    setResultsPane((pane) => (pane === "history" ? "results" : pane));
     lastContextRef.current = null;
     if (!append) {
       setQueryResults(null);
@@ -2726,7 +2654,8 @@ export function WorkspacesPage() {
       const dot = file.entry.name.lastIndexOf(".");
       const base = dot > 0 ? file.entry.name.slice(0, dot) : file.entry.name;
       const extension = dot > 0 ? file.entry.name.slice(dot) : "";
-      const content = tabs[id]?.content ?? file.content;
+      // A notebook saves itself; its tab keeps the text it was opened with.
+      const content = isNotebookName(file.entry.name) ? file.content : (tabs[id]?.content ?? file.content);
       const response = await api.post<WorkspaceFileResponse>("/workspaces/files", {
         name: freeName(entriesIn(space), file.entry.parent_path, base, extension),
         parent_path: file.entry.parent_path,
@@ -2743,8 +2672,7 @@ export function WorkspacesPage() {
   }
 
   /** Other workspaces the person can edit, for the tab menu's "Move to workspace". */
-  function moveTargetsFor(id: string): { id: string; name: string }[] {
-    const from = locateEntry(id)?.space;
+  function moveTargetsFor(from: WorkspaceSpace | undefined): { id: string; name: string }[] {
     if (!from || !canEditSpace(from)) return [];
     const shared =
       queryClient.getQueryData<{ spaces?: WorkspaceSpace[] }>(["workspace-spaces"])?.spaces?.filter(
@@ -2803,14 +2731,65 @@ export function WorkspacesPage() {
     toast.success("Link copied");
   }
 
-  function downloadSql(title: string, content: string) {
-    const blob = new Blob([content], { type: "text/sql" });
-    const url = URL.createObjectURL(blob);
+  /** Saves the file on the computer: what the editor holds, or the stored file. */
+  async function downloadFile(id: string, name: string) {
+    const tab = tabs[id];
+    if (!tab?.loaded || isNotebookName(name)) {
+      await downloadEntry({ id, name }).catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([tab.content], { type: "text/plain" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = title.endsWith(".sql") ? title : `${title}.sql`;
+    link.download = /\.[a-z0-9]+$/i.test(name) ? name : `${name}.sql`;
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  function renameOpenTab(entryId: string, name: string) {
+    setTabs((prev) => (prev[entryId] ? { ...prev, [entryId]: { ...prev[entryId], title: name } } : prev));
+  }
+
+  function showVersions(entry: WorkspaceEntry, space: WorkspaceSpace) {
+    noteSpaceOf(entry.id, space);
+    openEntry(entry);
+    setPastVersion(null);
+    setHistoryPanel({ space, tab: "file" });
+  }
+
+  /** The list every file menu shares; `rename` opens another name field than the dialog. */
+  function fileItemsFor(
+    id: string,
+    options: {
+      rename?: () => void;
+      keys?: { rename?: string; remove?: string };
+      /** Known already in the file panel, which asks for every row. */
+      located?: { space: WorkspaceSpace; entry: WorkspaceEntry };
+    } = {},
+  ): MenuItem[] {
+    const located = options.located ?? locateEntry(id);
+    const name = located?.entry.name ?? tabs[id]?.title ?? "";
+    return fileMenuItems({
+      name,
+      writable: located ? canEditSpace(located.space) : !tabs[id]?.readOnly,
+      located: Boolean(located),
+      keys: options.keys,
+      moveTargets: moveTargetsFor(located?.space),
+      onRename: options.rename ?? (() => located && explorer.open({ kind: "rename", ...located })),
+      onDuplicate: () => void duplicateFile(id),
+      onMove: () => located && explorer.open({ kind: "move", ...located }),
+      onMoveToSpace: (spaceId) => void moveFileToSpace(id, spaceId),
+      onCopyLink: () => copyFileLink(id),
+      onCopyPath: () => {
+        if (!located) return;
+        void navigator.clipboard.writeText(`${spaceLabel(located.space)}/${located.entry.path}`);
+        toast.success("Path copied");
+      },
+      onDownload: () => void downloadFile(id, name),
+      onSaveAsTask: () => void saveAsTask(id),
+      onShowHistory: () => located && showVersions(located.entry, located.space),
+      onDelete: () => located && explorer.open({ kind: "delete", ...located }),
+    });
   }
 
   function closeTab(id: string) {
@@ -2841,7 +2820,7 @@ export function WorkspacesPage() {
     });
   }
 
-  function startResultsResize(event: ReactMouseEvent<HTMLButtonElement>) {
+  function startResultsResize(event: ReactMouseEvent<HTMLElement>) {
     event.preventDefault();
     restoreHeightRef.current = null;
     dragRef.current = {
@@ -2915,44 +2894,12 @@ export function WorkspacesPage() {
           setTabs((prev) => ({ ...prev, [activeTab.id]: { ...prev[activeTab.id], content } }));
         }
       : null;
-  // Query history, under the results or (during Run all) as their History tab.
-  useEffect(() => {
-    if (!runSteps && resultsPane === "history") setResultsPane("results");
-  }, [runSteps, resultsPane]);
-  const historyList = (
-      <QueryHistory
-        items={historyQuery.data?.items ?? []}
-        loading={historyQuery.isLoading}
-        fileName={
-          groups.state.order.length > 1 && !medium && !compact
-            ? (id) => (id ? (tabs[id]?.title ?? locateEntry(id)?.entry.name ?? null) : null)
-            : undefined
-        }
-        onLoadSql={(sql) => {
-          if (!activeTab) return;
-          editorContentRef.current = sql;
-          setTabs((prev) => ({
-            ...prev,
-            [activeTab.id]: {
-              ...prev[activeTab.id],
-              content: sql,
-            },
-          }));
-        }}
-        onReRun={(sql) => {
-          if (!activeTab) return;
-          editorContentRef.current = sql;
-          setTabs((prev) => ({
-            ...prev,
-            [activeTab.id]: {
-              ...prev[activeTab.id],
-              content: sql,
-            },
-          }));
-          void runQuery(false, sql);
-        }}
-      />
-  );
+  /** Puts SQL from History in the open file. */
+  const loadSql = (sql: string) => {
+    if (!activeTab) return;
+    editorContentRef.current = sql;
+    setTabs((prev) => ({ ...prev, [activeTab.id]: { ...prev[activeTab.id], content: sql } }));
+  };
   const runSummary = runSummaryText(runSteps, queryResults);
   const resultsWhen = resultsWhenText({ running, runProgress, runSteps, elapsedMs, runFailed, activeResult, queryResults, lastRunAt });
 
@@ -2998,7 +2945,6 @@ export function WorkspacesPage() {
     activeTabId,
     lastRunAt,
     resultsCollapsed,
-    runMenuHasSelection,
     resultsTab,
     resultsPane,
     cursor,
@@ -3071,7 +3017,6 @@ export function WorkspacesPage() {
       activeTabId: g.activeTabId,
       lastRunAt: g.lastRunAt,
       resultsCollapsed: g.resultsCollapsed,
-      runMenuHasSelection: g.runMenuHasSelection,
       resultsTab: g.resultsTab,
       resultsPane: g.resultsPane,
       cursor: g.cursor,
@@ -3089,7 +3034,7 @@ export function WorkspacesPage() {
       activeTab: tab,
       viewingPast: Boolean(pastVersion && g.activeTabId === pastVersion.entryId),
       resultsMaximized: groups.refsFor(id).restoreHeight.current !== null,
-      visibleResultsHeight: visibleResultsHeightFor(g, groupHeights.heights[id] ?? 0, sideBySideGroups),
+      visibleResultsHeight: visibleResultsHeightFor(g, groupHeights.heights[id] ?? 0),
       activeDirty: tab ? tab.content !== tab.savedContent : false,
       totalRows:
         narrowedRows && g.queryResults?.length === 1 && shown
@@ -3224,7 +3169,7 @@ export function WorkspacesPage() {
   }
 
   const renderGroupPane = (v: PaneView) => {
-    const { openTabIds, activeTabId, lastRunAt, resultsCollapsed, runMenuHasSelection, resultsTab, resultsPane, runProgress, runSteps, queryResults, activeResultIdx, activeResult, resultView, filterRequest, shownResult, activeExplainPlan, running, elapsedMs, activeTab, viewingPast, resultsMaximized, visibleResultsHeight, activeDirty, totalRows, totalMs, lastRun, runFailed, failedResult, selectedStep, showStepWhileRunning, startTimeNow, problemMarker, runSummary, resultsWhen, reviewingRewrite, failedView, setEditorGrid } = v;
+    const { openTabIds, activeTabId, lastRunAt, resultsCollapsed, resultsTab, resultsPane, runProgress, runSteps, queryResults, activeResultIdx, activeResult, resultView, filterRequest, shownResult, activeExplainPlan, running, elapsedMs, activeTab, viewingPast, resultsMaximized, visibleResultsHeight, activeDirty, totalRows, totalMs, lastRun, runFailed, failedResult, selectedStep, showStepWhileRunning, startTimeNow, problemMarker, runSummary, resultsWhen, reviewingRewrite, failedView, setEditorGrid } = v;
     return (
           <section
           key={v.group}
@@ -3236,10 +3181,10 @@ export function WorkspacesPage() {
           className="@container/editor flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
         >
             {/* A tablet (T3) opens files from the drawer, without the tab row. */}
-            <div className={cn("flex h-9 shrink-0 items-center gap-0.5 border-b border-border bg-subtle px-1.5", medium && "hidden")}>
+            <div className={cn("type-compact flex h-10 shrink-0 items-center gap-0.5 border-b border-border bg-subtle px-1.5", medium && "hidden")}>
               {!filePanelOpen ? (
                 <Button
-                  size="icon-sm"
+                  size="icon-control"
                   variant="ghost"
                   aria-label="Expand file panel"
                   aria-expanded={false}
@@ -3249,23 +3194,20 @@ export function WorkspacesPage() {
                 </Button>
               ) : null}
               <WorkspaceTabStrip
-                tabWidth={reviewingRewrite ? 128 : 150}
+                tabWidth={reviewingRewrite ? 160 : 180}
                 tabs={tabs}
                 openTabIds={openTabIds}
                 activeTabId={activeTabId}
                 onActivate={activateTab}
                 onClose={closeTab}
                 onCloseMany={closeTabs}
-                onCopyLink={copyFileLink}
                 onReorder={reorderTabs}
                 onRename={renameTabFile}
                 onNewFile={() => void createNewFile()}
-                onDuplicate={(id) => void duplicateFile(id)}
+                fileItems={(id, rename) => fileItemsFor(id, { rename, keys: { rename: "F2" } })}
                 onReveal={revealFile}
                 pinnedIds={pinnedTabIds}
                 onTogglePin={togglePinnedTab}
-                moveTargets={moveTargetsFor}
-                onMoveToSpace={(id, spaceId) => void moveFileToSpace(id, spaceId)}
                 focused={splitView && v.group === group}
                 onDragOut={medium || compact ? undefined : setTabDrag}
                 onDropOut={dropTab}
@@ -3279,7 +3221,7 @@ export function WorkspacesPage() {
                 notebookId={activeTab.id}
                 filePanelOpen={filePanelOpen}
                 onToggleFilePanel={toggleFilePanel}
-                onDeleted={closeDeletedTabs}
+                fileItems={fileItemsFor(activeTab.id)}
               />
             ) : activeTab ? (
               <>
@@ -3287,10 +3229,10 @@ export function WorkspacesPage() {
                   role="toolbar"
                   aria-label="Editor toolbar"
                   className={cn(
-                    "flex shrink-0 items-center",
+                    "flex shrink-0 items-center @min-[600px]/editor:type-compact",
                     medium
-                      ? "h-[38px] gap-1.5 border-b border-border-subtle px-2.5 tablet-tap:h-14 tablet-tap:gap-2 tablet-tap:px-3"
-                      : "h-[38px] gap-1.5 pr-2 pl-2.5",
+                      ? "h-11 gap-1.5 border-b border-border-subtle px-2.5 tablet-tap:h-14 tablet-tap:gap-2 tablet-tap:px-3"
+                      : "h-11 gap-1 px-2 @min-[600px]/editor:gap-1.5",
                   )}
                 >
                   {/* Medium (frame T3): Files sits in the top bar beside Search and Astro. */}
@@ -3321,7 +3263,7 @@ export function WorkspacesPage() {
                     </>
                   ) : (running || runProgress) && !runSteps ? (
                     <Button
-                      size="sm"
+                      size="control"
                       variant="secondary"
                       onClick={() => {
                         stopRunAllRef.current = true;
@@ -3332,49 +3274,21 @@ export function WorkspacesPage() {
                       Stop
                     </Button>
                   ) : (
-                    <div className="flex h-6 shrink-0 rounded-[7px] bg-primary text-primary-foreground">
-                      <button
-                        type="button"
-                        aria-label="Run"
-                        title="Run the selection, or the statement at the cursor (⌘↵)"
-                        // During Run all the toolbar keeps Run (02y); Cancel is in the results.
-                        disabled={Boolean(running || runProgress)}
-                        className="flex w-[30px] items-center justify-center rounded-l-[7px] outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        onClick={() => runQuery()}
-                      >
-                        <Play className="size-3" />
-                      </button>
-                      <span aria-hidden className="w-px bg-primary-foreground/30" />
-                      <DropdownMenu
-                        onOpenChange={(open) => {
-                          if (open) setRunMenuHasSelection(!(activeSqlEditorInstance?.getSelection()?.isEmpty() ?? true));
-                        }}
-                      >
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="More ways to run"
-                            disabled={Boolean(running || runProgress)}
-                            className="flex w-[22px] items-center justify-center rounded-r-[7px] outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                          >
-                            <ChevronDown className="size-3" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <RunOptionsMenuContent
-                          hasSelection={runMenuHasSelection}
-                          rowLimit={rowLimit}
-                          onRun={() => runQuery()}
-                          onRunAll={() => void runAll()}
-                          onExplain={() => explainStatement()}
-                          onRowLimit={setRowLimit}
-                        />
-                      </DropdownMenu>
-                    </div>
+                    <RunButton
+                      // During Run all the toolbar keeps Run (02y); Cancel is in the results.
+                      disabled={Boolean(running || runProgress)}
+                      hasSelection={() => !(activeSqlEditorInstance?.getSelection()?.isEmpty() ?? true)}
+                      rowLimit={rowLimit}
+                      onRun={() => runQuery()}
+                      onRunAll={() => void runAll()}
+                      onExplain={() => explainStatement()}
+                      onRowLimit={setRowLimit}
+                    />
                   )}
                   {medium ? null : compactPanel ? (
                   // ws_astro groupContext: one sparkle asks Astro; Format SQL is ⇧⌥F.
                   <Button
-                    size="icon-sm"
+                    size="icon-control"
                     variant="ghost"
                     aria-label="Ask Astro about this query"
                     title="Ask Astro about the selection or this file"
@@ -3384,7 +3298,7 @@ export function WorkspacesPage() {
                   </Button>
                   ) : (<>
                   <Button
-                    size="icon-sm"
+                    size="icon-control"
                     variant="ghost"
                     aria-label="Ask Astro about this query"
                     title="Ask Astro about the selection or this file"
@@ -3393,10 +3307,10 @@ export function WorkspacesPage() {
                     <MessageSquare />
                   </Button>
                   <Button
-                    size="icon-sm"
+                    size="icon-control"
                     variant="ghost"
                     aria-label="Format SQL"
-                    title="Format SQL (⇧⌥F)"
+                    title={`Format SQL (${shortcutLabel("⇧⌥F")})`}
                     onClick={() => {
                       activeSqlEditorInstance
                         ?.getAction("editor.action.formatDocument")
@@ -3406,7 +3320,7 @@ export function WorkspacesPage() {
                     <WandSparkles />
                   </Button>
                   </>)}
-                  <span className="truncate type-caption text-muted-foreground">
+                  <span className="min-w-0 shrink-[100] truncate type-caption text-muted-foreground">
                     {activeTab.readOnly
                       ? "View only"
                       : running
@@ -3439,13 +3353,13 @@ export function WorkspacesPage() {
                         type="button"
                         aria-label={`Active role: ${(v.groupRole ?? sessionRole) || "No role"}`}
                         title="The role this query runs as"
-                        className="flex h-[26px] shrink-0 items-center gap-[5px] rounded-[7px] border border-border bg-surface pr-1.5 pl-2 outline-none hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-input bg-surface px-2 outline-none hover:bg-subtle @min-[600px]/editor:px-2.5 focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <span aria-hidden className="size-1.5 rounded-full bg-status-success" />
-                        <span className="type-caption text-ink-secondary">
+                        <span className="type-body text-foreground">
                           {(v.groupRole ?? sessionRole) || "No role"}
                         </span>
-                        <ChevronDown aria-hidden className="size-[11px] text-muted-foreground" />
+                        <ChevronDown aria-hidden className="size-4 text-muted-foreground @max-[500px]/editor:hidden" />
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" sideOffset={6} className="w-56">
@@ -3480,11 +3394,11 @@ export function WorkspacesPage() {
                   {medium || compactPanel ? null : (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button size="icon-sm" variant="ghost" aria-label="File menu">
+                      <Button size="icon-control" variant="ghost" aria-label="File menu">
                         <Ellipsis />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" alignOffset={3} sideOffset={5} className="w-[230px]">
+                    <DropdownMenuContent align="end" alignOffset={3} sideOffset={5} className="w-[236px]">
                       <DropdownMenuItem
                         onSelect={() =>
                           activeSqlEditorInstance
@@ -3494,7 +3408,7 @@ export function WorkspacesPage() {
                       >
                         <WandSparkles className="size-3.5" />
                         Format SQL
-                        <DropdownMenuShortcut>⇧⌥F</DropdownMenuShortcut>
+                        <DropdownMenuShortcut>{shortcutLabel("⇧⌥F")}</DropdownMenuShortcut>
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onSelect={() => {
@@ -3506,7 +3420,7 @@ export function WorkspacesPage() {
                       >
                         <Code className="size-3.5" />
                         Toggle comment
-                        <DropdownMenuShortcut>⌘/</DropdownMenuShortcut>
+                        <DropdownMenuShortcut>{shortcutLabel("⌘/")}</DropdownMenuShortcut>
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onSelect={() => {
@@ -3518,70 +3432,14 @@ export function WorkspacesPage() {
                       >
                         <Search className="size-3.5" />
                         Find and replace
-                        <DropdownMenuShortcut>⌘F</DropdownMenuShortcut>
+                        <DropdownMenuShortcut>{shortcutLabel("⌘F")}</DropdownMenuShortcut>
                       </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={!activeTab.content.trim()}
-                        onSelect={() => void saveAsTask(activeTab.id)}
-                      >
-                        <Workflow className="size-3.5" />
-                        Save as task
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => copyFileLink(activeTab.id)}>
-                        <Link className="size-3.5" />
-                        Copy link
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onSelect={() => downloadSql(activeTab.title, activeTab.content)}
-                      >
-                        <Download className="size-3.5" />
-                        Download .sql
-                      </DropdownMenuItem>
-                      {(() => {
-                        const located = locateEntry(activeTab.id);
-                        return located && canEditSpace(located.space) ? (
-                          <DropdownMenuItem
-                            onSelect={() => explorer.open({ kind: "move", ...located })}
-                          >
-                            <FolderClosed className="size-3.5" />
-                            Move to…
-                          </DropdownMenuItem>
-                        ) : null;
-                      })()}
-                      <DropdownMenuSeparator />
-                      {/* The panel header draws only collapse (02h); hiding the
-                          whole panel lives here, beside showing it again. */}
-                      {historyClosed ? (
-                        <DropdownMenuItem onSelect={() => setHistoryClosed(false)}>
-                          <History className="size-3.5" />
-                          Show query history
-                        </DropdownMenuItem>
-                      ) : !medium && !compactPanel ? (
-                        <DropdownMenuItem onSelect={() => setHistoryClosed(true)}>
-                          <History className="size-3.5" />
-                          Hide query history
-                        </DropdownMenuItem>
-                      ) : null}
                       <DropdownMenuItem onSelect={() => setEditorSettingsOpen(true)}>
                         <Settings className="size-3.5" />
                         Editor settings
                       </DropdownMenuItem>
-                      {(() => {
-                        const located = locateEntry(activeTab.id);
-                        return located && canEditSpace(located.space) ? (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={() => explorer.open({ kind: "delete", ...located })}
-                            >
-                              <Trash2 className="size-3.5" />
-                              Delete file
-                            </DropdownMenuItem>
-                          </>
-                        ) : null;
-                      })()}
+                      <DropdownMenuSeparator />
+                      <MenuItems items={fileItemsFor(activeTab.id)} menu="dropdown" />
                     </DropdownMenuContent>
                   </DropdownMenu>
                   )}
@@ -3667,63 +3525,36 @@ export function WorkspacesPage() {
                       </span>
                     ) : null}
                     {!resultsCollapsed && !medium && (
-                      <button
-                        type="button"
-                        aria-label="Resize results panel"
-                        className="absolute inset-x-0 -top-px z-20 h-1.5 cursor-row-resize hover:bg-lake/30"
-                        onMouseDown={startResultsResize}
+                      <ResultsResizeHandle
+                        height={visibleResultsHeight}
+                        min={RESULTS_MIN_HEIGHT}
+                        max={(groupHeights.heights[v.group] ?? 0) - EDITOR_MIN_HEIGHT}
+                        onDragStart={startResultsResize}
+                        onHeight={(height) => {
+                          restoreHeightRef.current = null;
+                          setResultsResized(true);
+                          setResultsHeight(height);
+                        }}
                       />
                     )}
-                    <div
-                      role="tablist"
-                      aria-label="Results panel"
-                      className="flex h-8 shrink-0 items-stretch gap-[18px] border-b border-border px-3"
-                    >
-                      <PanelTab
-                        active={resultsPane === "results" && (!runSteps || resultsTab !== "chart")}
-                        onClick={() => {
-                          setResultsPane("results");
-                          if (runSteps) setResultsTab("results");
+                    <div className="type-compact flex h-9 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-3">
+                      <PanelTabs
+                        label="Results panel"
+                        value={resultsPane === "results" && runSteps && resultsTab === "chart" ? "chart" : resultsPane}
+                        tabs={
+                          runSteps
+                            ? [["results", "Results"], ["history", "History"], ["chart", "Chart"]]
+                            : [["results", "Results"], ["details", "Query details"], ["history", "History"]]
+                        }
+                        onSelect={(tab) => {
+                          if (tab === "history" || tab === "details") setResultsPane(tab);
+                          else {
+                            setResultsPane("results");
+                            if (runSteps) setResultsTab(tab === "chart" ? "chart" : "results");
+                          }
                           setResultsCollapsed(false);
                         }}
-                      >
-                        Results
-                      </PanelTab>
-                      {runSteps ? (
-                        <>
-                          <PanelTab
-                            active={resultsPane === "history"}
-                            onClick={() => {
-                              setResultsPane("history");
-                              setResultsCollapsed(false);
-                            }}
-                          >
-                            History
-                          </PanelTab>
-                          <PanelTab
-                            active={resultsPane === "results" && resultsTab === "chart"}
-                            onClick={() => {
-                              setResultsPane("results");
-                              setResultsTab("chart");
-                              setResultsCollapsed(false);
-                            }}
-                          >
-                            Chart
-                          </PanelTab>
-                        </>
-                      ) : splitView && resultsPane !== "details" ? null : (
-                        // Two groups (02s, 02v) keep only Results; a single group
-                        // also offers Query details.
-                        <PanelTab
-                          active={resultsPane === "details"}
-                          onClick={() => {
-                            setResultsPane("details");
-                            setResultsCollapsed(false);
-                          }}
-                        >
-                          Query details
-                        </PanelTab>
-                      )}
+                      />
                       <span className="flex-1" />
                       {running && runProgress && runSteps ? (
                         // Run all (02y): which query of how many, and a Cancel that
@@ -3732,7 +3563,7 @@ export function WorkspacesPage() {
                           <Spinner aria-hidden className="size-3.5 text-lake" />
                           {resultsWhen}
                           <Button
-                            size="sm"
+                            size="control"
                             variant="secondary"
                             className="ml-1.5"
                             onClick={() => {
@@ -3748,7 +3579,7 @@ export function WorkspacesPage() {
                         // A finished Run all (02z): totals and Export, which saves every result.
                         <span className="flex items-center gap-1.5 self-center">
                           <span className="type-caption text-ink-secondary tabular-nums">{runSummary}</span>
-                          <Button size="sm" variant="ghost" onClick={() => void exportToExcel()}>
+                          <Button size="control" variant="ghost" onClick={() => void exportToExcel()}>
                             <Download />
                             Export
                           </Button>
@@ -3773,9 +3604,8 @@ export function WorkspacesPage() {
                         </span>
                       ) : null}
                       <Button
-                        size="icon-sm"
+                        size="icon-control"
                         variant="ghost"
-                        className="self-center"
                         aria-label={resultsCollapsed ? "Expand results" : "Collapse results"}
                         aria-expanded={!resultsCollapsed}
                         onClick={() => setResultsCollapsed((prev) => !prev)}
@@ -3784,7 +3614,32 @@ export function WorkspacesPage() {
                       </Button>
                     </div>
                     {!resultsCollapsed && resultsPane === "history" && (
-                      <div className="min-h-0 flex-1 overflow-y-auto">{historyList}</div>
+                      <>
+                        <div className="type-compact flex h-10 shrink-0 items-center px-3">
+                          <SegmentedControl
+                            label="History scope"
+                            value={historyScope}
+                            options={[["file", "This file"], ["all", "All files"]]}
+                            onChange={setHistoryScope}
+                          />
+                        </div>
+                        <div className="min-h-0 flex-1 border-t border-divider overflow-y-auto">
+                          <QueryHistory
+                            fileId={historyScope === "file" ? activeTabId : null}
+                            // With every file listed, each row names the file it ran from.
+                            fileName={
+                              historyScope === "all"
+                                ? (id) => (id ? (tabs[id]?.title ?? locateEntry(id)?.entry.name ?? null) : null)
+                                : undefined
+                            }
+                            onLoadSql={loadSql}
+                            onReRun={(sql) => {
+                              loadSql(sql);
+                              void runQuery(false, sql);
+                            }}
+                          />
+                        </div>
+                      </>
                     )}
                     {!resultsCollapsed && resultsPane === "details" && (
                       <QueryDetails
@@ -3820,35 +3675,18 @@ export function WorkspacesPage() {
                         ) : null}
                         <div
                           className={cn(
-                            "flex h-9 shrink-0 items-center gap-1.5 pr-2.5 pl-3",
+                            "type-compact flex h-10 shrink-0 items-center gap-1.5 pr-1.5 pl-3",
                             ((failedResult && (queryResults?.length === 1 || runSteps)) ||
                               (running && (!showStepWhileRunning || runSteps))) &&
                               "hidden",
                           )}
                         >
-                          <div
-                            role="radiogroup"
-                            aria-label="Show results as"
-                            className="flex h-[26px] items-center gap-0.5 rounded-[7px] bg-muted p-0.5"
-                          >
-                            {(["results", "chart"] as const).map((view) => (
-                              <button
-                                key={view}
-                                type="button"
-                                role="radio"
-                                aria-checked={resultsTab === view}
-                                onClick={() => setResultsTab(view)}
-                                className={cn(
-                                  "flex h-[22px] items-center rounded-sm px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                  resultsTab === view
-                                    ? "bg-surface type-caption-medium text-foreground shadow-[0_1px_2px_rgb(24_24_27/0.08)]"
-                                    : "type-caption text-ink-secondary hover:text-foreground",
-                                )}
-                              >
-                                {view === "results" ? "Table" : "Chart"}
-                              </button>
-                            ))}
-                          </div>
+                          <SegmentedControl
+                            label="Show results as"
+                            value={resultsTab === "chart" ? "chart" : "results"}
+                            options={[["results", "Table"], ["chart", "Chart"]]}
+                            onChange={setResultsTab}
+                          />
                           {activeResult?.columns.length &&
                           (resultView.filters.size > 0 || resultsTab === "chart") ? (
                             <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
@@ -3877,7 +3715,7 @@ export function WorkspacesPage() {
                                   aria-pressed={activeResultIdx === idx}
                                   onClick={() => setActiveResultIdx(idx)}
                                   className={cn(
-                                    "flex h-[22px] shrink-0 items-center gap-1 rounded-sm px-2 type-caption outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    "flex h-7 shrink-0 items-center gap-1 rounded-sm px-2 type-caption outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     activeResultIdx === idx
                                       ? "bg-selected text-foreground"
                                       : "text-ink-secondary hover:bg-muted",
@@ -3937,7 +3775,7 @@ export function WorkspacesPage() {
                           {activeResult?.columns.length && resultsTab === "chart" ? (
                             <Button
                               type="button"
-                              size="icon-sm"
+                              size="icon-control"
                               variant="ghost"
                               aria-label="Download chart as image"
                               title="Download chart as image"
@@ -3949,7 +3787,7 @@ export function WorkspacesPage() {
                           {activeResult?.columns.length ? (
                             <Button
                               type="button"
-                              size="icon-sm"
+                              size="icon-control"
                               variant="ghost"
                               aria-label="Download results"
                               title="Download as Excel"
@@ -3961,7 +3799,7 @@ export function WorkspacesPage() {
                           {activeResult?.columns.length && resultsTab === "chart" ? (
                             <Button
                               type="button"
-                              size="icon-sm"
+                              size="icon-control"
                               variant="ghost"
                               aria-label={resultsMaximized ? "Restore results size" : "Maximize results"}
                               aria-pressed={resultsMaximized}
@@ -4052,7 +3890,6 @@ export function WorkspacesPage() {
                     )}
                   </section>
 
-                  {splitView ? null : historySection}
                 </div>
               </>
             ) : (
@@ -4062,11 +3899,11 @@ export function WorkspacesPage() {
                   Open a file from the workspace panel, or add a SQL file to start querying.
                 </span>
                 <div className="mt-2 flex gap-1.5">
-                  <Button size="sm" onClick={() => void createNewFile(explorer.place)}>
+                  <Button size="control" onClick={() => void createNewFile(explorer.place)}>
                     <Plus />
                     SQL file
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => void createNewNotebook(explorer.place)}>
+                  <Button size="control" variant="secondary" onClick={() => void createNewNotebook(explorer.place)}>
                     <Plus />
                     Notebook
                   </Button>
@@ -4104,7 +3941,7 @@ export function WorkspacesPage() {
                 className="flex h-7 shrink-0 items-center gap-1 border-t border-border bg-subtle px-1.5"
               >
                 <Button
-                  size="icon-sm"
+                  size="icon-row"
                   variant="ghost"
                   aria-label={filePanelOpen ? "Collapse file panel" : "Expand file panel"}
                   aria-expanded={filePanelOpen}
@@ -4113,7 +3950,7 @@ export function WorkspacesPage() {
                   <PanelLeft />
                 </Button>
                 <Button
-                  size="icon-sm"
+                  size="icon-row"
                   variant="ghost"
                   aria-label={resultsCollapsed ? "Show results" : "Hide results"}
                   aria-expanded={!resultsCollapsed}
@@ -4131,7 +3968,7 @@ export function WorkspacesPage() {
                   ))}
                 </span>
                 <Button
-                  size="icon-sm"
+                  size="icon-row"
                   variant="ghost"
                   aria-label="Keyboard shortcuts"
                   title="Keyboard shortcuts"
@@ -4142,63 +3979,6 @@ export function WorkspacesPage() {
               </div>
             ) : null;
   };
-
-  // The File menu reopens it, so it closes only where that menu shows.
-  const canCloseHistory = !medium && !compactPanel;
-  const historySection = historyClosed && canCloseHistory ? null : (
-  <section
-    aria-label="Query history"
-    className={cn("flex shrink-0 flex-col border-t border-border", (medium || runSteps || reviewingRewrite) && "hidden")}
-  >
-    <div className="flex h-8 shrink-0 items-stretch gap-[18px] border-b border-border px-3">
-      <PanelTab active onClick={() => setHistoryCollapsed(false)}>
-        Query history
-      </PanelTab>
-      <span className="flex-1" />
-      <div
-        role="radiogroup"
-        aria-label="Query history scope"
-        className="flex h-[26px] items-center gap-0.5 self-center rounded-[7px] bg-muted p-0.5"
-      >
-        {(["file", "all"] as const).map((scope) => (
-          <button
-            key={scope}
-            type="button"
-            role="radio"
-            aria-checked={historyFilter === scope}
-            onClick={() => {
-              setHistoryFilter(scope);
-              setHistoryCollapsed(false);
-            }}
-            className={cn(
-              "flex h-[22px] items-center rounded-sm px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              historyFilter === scope
-                ? "bg-surface type-caption-medium text-foreground shadow-[0_1px_2px_rgb(24_24_27/0.08)]"
-                : "type-caption text-ink-secondary hover:text-foreground",
-            )}
-          >
-            {scope === "file" ? (splitView ? "Current file" : "This file") : "All files"}
-          </button>
-        ))}
-      </div>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className="self-center"
-        aria-label={historyCollapsed ? "Expand query history" : "Collapse query history"}
-        aria-expanded={!historyCollapsed}
-        onClick={() => setHistoryCollapsed((prev) => !prev)}
-      >
-        {historyCollapsed ? <Plus /> : <Minus />}
-      </Button>
-    </div>
-    {historyCollapsed ? null : (
-      <div className="max-h-[84px] overflow-y-auto">
-        {historyList}
-      </div>
-    )}
-  </section>
-  );
 
   return (
     <div data-layout="fixed" className="flex h-full min-h-0 flex-col">
@@ -4268,7 +4048,7 @@ export function WorkspacesPage() {
             className={cn(
               medium
                 ? "fixed top-2 bottom-4 left-[84px] z-50 flex w-[320px] max-w-[calc(100vw-92px)] flex-col gap-1 overflow-hidden rounded-[16px] border border-border bg-surface px-2.5 py-2 shadow-[8px_0_32px_rgb(24_24_27/0.16)]"
-                : cn("flex shrink-0 flex-col overflow-hidden border-r border-border bg-subtle", compactPanel ? "w-[220px]" : "w-[244px]"),
+                : cn("type-compact flex shrink-0 flex-col overflow-hidden border-r border-border bg-subtle", compactPanel ? "w-[220px]" : "w-[244px]"),
               filePanelOverlay && !medium &&
                 "absolute inset-y-0 left-0 z-30 max-w-[calc(100cqw-1rem)] shadow-[0_8px_24px_rgb(24_24_27/0.1)]",
             )}
@@ -4326,24 +4106,12 @@ export function WorkspacesPage() {
               onNewSqlFile={(place) => void createNewFile(place)}
               onNewNotebook={(place) => void createNewNotebook(place)}
               onDeleted={closeDeletedTabs}
-              onDuplicate={(entry) => void duplicateFile(entry.id)}
-              onShowHistory={(entry, space) => {
-                noteSpaceOf(entry.id, space);
-                openEntry(entry);
-                setPastVersion(null);
-                setHistoryPanel({ space, tab: "file" });
-              }}
+              fileItems={(entry, space) => fileItemsFor(entry.id, { located: { space, entry }, keys: { rename: "F2", remove: "⌫" } })}
               onOpenHistory={(space) => {
                 setPastVersion(null);
                 setHistoryPanel({ space, tab: "all" });
               }}
-              onRenamed={(entryId, name) =>
-                setTabs((prev) =>
-                  prev[entryId]
-                    ? { ...prev, [entryId]: { ...prev[entryId], title: name } }
-                    : prev,
-                )
-              }
+              onRenamed={renameOpenTab}
               onOpenToSide={
                 medium || compact
                   ? undefined
@@ -4375,35 +4143,14 @@ export function WorkspacesPage() {
               aria-label="Database explorer"
               className="flex min-h-0 flex-1 flex-col gap-1.5 px-2 pt-2 pb-2.5"
             >
-              {/* No switcher in this header: it hugs the 22 px icon buttons (kit wsPanel). */}
-              <div className="flex h-[22px] shrink-0 items-center gap-1 pl-1">
+              <div className="flex h-7 shrink-0 items-center gap-0.5 pl-1">
                 <h2 className="min-w-0 flex-1 truncate type-title-section text-foreground">
                   Database explorer
                 </h2>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="Refresh database explorer"
-                  title="Refresh"
-                  onClick={() => {
-                    setRefreshing(true);
-                    setTimeout(() => setRefreshing(false), 1000);
-                    void queryClient.invalidateQueries({
-                      queryKey: ["object-databases"],
-                    });
-                    void queryClient.invalidateQueries({
-                      queryKey: ["db-schemas"],
-                    });
-                    void queryClient.invalidateQueries({
-                      queryKey: ["schema-tree"],
-                    });
-                  }}
-                >
-                  <RefreshCw className={cn(refreshing && "animate-spin motion-reduce:animate-none")} />
-                </Button>
+                <RefreshDatabasesButton />
                 {compactPanel ? null : (
                 <Button
-                  size="icon-sm"
+                  size="icon-row"
                   variant="ghost"
                   aria-label="Minimize database explorer"
                   title="Minimize"
@@ -4414,42 +4161,64 @@ export function WorkspacesPage() {
                 </Button>
                 )}
               </div>
-                  {compactPanel ? null : (
-                  <div className="flex h-[26px] shrink-0 items-center gap-1.5 rounded-(--radius-nav) border border-shell bg-surface ps-2 pe-[5px] focus-within:border-lake focus-within:ring-[3px] focus-within:ring-lake/20">
-                    <Search
-                      aria-hidden
-                      className="size-[13px] shrink-0 text-muted-foreground"
-                    />
-                    <input
-                      aria-label="Search objects"
-                      placeholder="Search objects"
-                      value={databaseSearch}
-                      onChange={(event) => setDatabaseSearch(event.target.value)}
-                      className="min-w-0 flex-1 bg-transparent type-body text-foreground outline-none placeholder:text-muted-foreground"
-                    />
-                  </div>
-                  )}
-                  <div className="min-h-0 flex-1 overflow-y-auto">
-                    <DatabaseExplorer
-                      databases={filteredDatabases}
-                      expandedDatabases={expandedDatabases}
-                      expandedSchemas={expandedSchemas}
-                      onToggleDatabase={toggleDatabase}
-                      onToggleSchema={toggleSchema}
-                      role={
-                        sessionRole ||
-                        queryContextQuery.data?.defaults.role ||
-                        undefined
+              {compactPanel ? null : (
+                <InputGroup size="control" className="shrink-0">
+                  <InputGroupAddon>
+                    <Search aria-hidden />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    aria-label="Search objects"
+                    placeholder="Search objects"
+                    value={databaseSearch}
+                    onChange={(event) => setDatabaseSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && databaseSearch) {
+                        event.stopPropagation();
+                        setDatabaseSearch("");
                       }
-                      setSchemasByDatabase={setSchemasByDatabase}
-                    />
-                  </div>
+                    }}
+                  />
+                </InputGroup>
+              )}
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <DatabaseTree
+                  databases={databasesQuery.data?.databases}
+                  loading={databasesQuery.isLoading}
+                  failed={databasesQuery.isError}
+                  retrying={databasesQuery.isFetching}
+                  onRetry={retryDatabases}
+                  // The narrow panel has no search field, so nothing stays filtered in it.
+                  search={compactPanel ? "" : deferredDatabaseSearch}
+                  expandedDatabases={expandedDatabases}
+                  expandedSchemas={expandedSchemas}
+                  onToggleDatabase={toggleDatabase}
+                  onToggleSchema={toggleSchema}
+                  role={
+                    sessionRole ||
+                    queryContextQuery.data?.defaults.role ||
+                    undefined
+                  }
+                  setSchemasByDatabase={setSchemasByDatabase}
+                />
+              </div>
             </section>
             </>
             )}
           </aside>,
           )
         ) : null}
+
+        {/* The file panel brings these dialogs; while it is closed the tab and File menus still need them. */}
+        {filePanelOpen ? null : (
+          <ExplorerDialogs
+            controller={explorer}
+            entriesOf={entriesIn}
+            refresh={refreshSpace}
+            onExpand={() => {}}
+            onDeleted={closeDeletedTabs}
+            onRenamed={renameOpenTab}
+          />
+        )}
 
         {filePanelOverlay && filePanelOpen &&
           portalOnMedium(
@@ -4477,10 +4246,6 @@ export function WorkspacesPage() {
                 </Fragment>
               ))}
             </div>
-            {/* Groups one over the other (02v) leave no height for Query history:
-                each group keeps its own results, and the history comes back
-                when the groups sit side by side again or are joined. */}
-            {groupsDirection === "row" ? historySection : null}
             {renderStatus(paneViewFor(group), `${groupOrder.length} groups`)}
           </div>
         ) : (
@@ -4539,34 +4304,6 @@ export function WorkspacesPage() {
         }}
       />
     </div>
-  );
-}
-
-/** SPEC Tab: 32 high, Body secondary; the active tab is Body/Medium with a 2 px ink underline. */
-function PanelTab({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={cn(
-        "-mb-px flex shrink-0 items-center border-b-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active
-          ? "border-ink type-body-medium text-foreground"
-          : "border-transparent type-body text-ink-secondary hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
   );
 }
 
@@ -4690,14 +4427,14 @@ function QueryDetails({
           ))}
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="secondary" onClick={() => setProfileOpen(true)}>
+          <Button size="control" variant="secondary" onClick={() => setProfileOpen(true)}>
             <Activity />
             Open query profile
           </Button>
           <QueryProfileDialog open={profileOpen} onOpenChange={setProfileOpen} queryId={queryId} statistics={result.statistics} />
           {queryId ? (
             <Button
-              size="sm"
+              size="control"
               variant="ghost"
               onClick={() => {
                 void navigator.clipboard.writeText(queryId);
@@ -4708,334 +4445,13 @@ function QueryDetails({
               Copy query ID
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" onClick={onAsk}>
+          <Button size="control" variant="ghost" onClick={onAsk}>
             <MessageSquare />
             Ask Astro why
           </Button>
         </div>
       </div>
     </div>
-  );
-}
-
-const DatabaseExplorer = memo(function DatabaseExplorer({
-  databases,
-  expandedDatabases,
-  expandedSchemas,
-  onToggleDatabase,
-  onToggleSchema,
-  role,
-  setSchemasByDatabase,
-}: {
-  databases: Array<{ name: string }>;
-  expandedDatabases: Record<string, boolean>;
-  expandedSchemas: Record<string, boolean>;
-  onToggleDatabase: (name: string) => void;
-  onToggleSchema: (key: string) => void;
-  role?: string;
-  setSchemasByDatabase: Dispatch<
-    SetStateAction<Record<string, Array<{ name: string }>>>
-  >;
-}) {
-  // A hosted warehouse (Snowflake) has the cloud glyph; other catalogs the database one (02).
-  const hosted = useHostedCatalogs();
-  return (
-    <TablePopoverProvider>
-      <div role="tree" aria-label="Database objects">
-        <SidebarMenu className="gap-px">
-          {databases.map((database) => (
-            <DatabaseNode
-              key={database.name}
-              database={database.name}
-              hosted={hosted.has(database.name)}
-              expanded={expandedDatabases[database.name] ?? false}
-              // Closed databases get one constant, so opening a schema
-              // re-renders only the database that holds it.
-              expandedSchemas={
-                expandedDatabases[database.name] ? expandedSchemas : NO_EXPANDED
-              }
-              onToggleDatabase={onToggleDatabase}
-              onToggleSchema={onToggleSchema}
-              role={role}
-              setSchemasByDatabase={setSchemasByDatabase}
-            />
-          ))}
-        </SidebarMenu>
-      </div>
-    </TablePopoverProvider>
-  );
-});
-
-const DatabaseNode = memo(function DatabaseNode({
-  database,
-  hosted = false,
-  expanded,
-  expandedSchemas,
-  onToggleDatabase,
-  onToggleSchema,
-  role,
-  setSchemasByDatabase,
-}: {
-  database: string;
-  hosted?: boolean;
-  expanded: boolean;
-  expandedSchemas: Record<string, boolean>;
-  onToggleDatabase: (name: string) => void;
-  onToggleSchema: (key: string) => void;
-  role?: string;
-  setSchemasByDatabase: Dispatch<
-    SetStateAction<Record<string, Array<{ name: string }>>>
-  >;
-}) {
-  return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={() => onToggleDatabase(database)}
-    >
-      <SidebarMenuItem>
-        <CollapsibleTrigger asChild>
-          <button type="button" className={treeRow} style={treeIndent(0)}>
-            <TreeChevron open={expanded} />
-            {hosted ? (
-              <Cloud className="size-3.5 shrink-0 text-muted-foreground" />
-            ) : (
-              <Database className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-            <span className="truncate">{database}</span>
-          </button>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          {expanded ? (
-            <DatabaseSchemas
-              database={database}
-              expandedSchemas={expandedSchemas}
-              onToggleSchema={onToggleSchema}
-              role={role}
-              setSchemasByDatabase={setSchemasByDatabase}
-            />
-          ) : null}
-        </CollapsibleContent>
-      </SidebarMenuItem>
-    </Collapsible>
-  );
-});
-
-/**
- * An open database's schemas. Its query exists only while the database is
- * open, instead of one idle query per listed database.
- */
-function DatabaseSchemas({
-  database,
-  expandedSchemas,
-  onToggleSchema,
-  role,
-  setSchemasByDatabase,
-}: {
-  database: string;
-  expandedSchemas: Record<string, boolean>;
-  onToggleSchema: (key: string) => void;
-  role?: string;
-  setSchemasByDatabase: Dispatch<
-    SetStateAction<Record<string, Array<{ name: string }>>>
-  >;
-}) {
-  const schemasQuery = useQuery<SchemaResponse>({
-    queryKey: ["db-schemas", database, role],
-    queryFn: () =>
-      api.get<SchemaResponse>(
-        `/objects/databases/${encodeURIComponent(database)}/schemas${role ? `?role=${encodeURIComponent(role)}` : ""}`,
-      ),
-  });
-
-  useEffect(() => {
-    if (schemasQuery.data) {
-      setSchemasByDatabase((prev) =>
-        prev[database] === schemasQuery.data.schemas
-          ? prev
-          : { ...prev, [database]: schemasQuery.data.schemas },
-      );
-    }
-  }, [database, schemasQuery.data, setSchemasByDatabase]);
-
-  return (
-    <SidebarMenuSub className="mx-0 translate-x-0 gap-px border-l-0 px-0 py-px">
-      {schemasQuery.data?.schemas.map((schema) => (
-        <SchemaNode
-          key={`${database}:${schema.name}`}
-          database={database}
-          schema={schema.name}
-          expanded={expandedSchemas[`${database}:${schema.name}`] ?? false}
-          onToggleSchema={onToggleSchema}
-          role={role}
-        />
-      ))}
-    </SidebarMenuSub>
-  );
-}
-
-const SchemaNode = memo(function SchemaNode({
-  database,
-  schema,
-  expanded,
-  onToggleSchema,
-  role,
-}: {
-  database: string;
-  schema: string;
-  expanded: boolean;
-  onToggleSchema: (key: string) => void;
-  role?: string;
-}) {
-  const schemaKey = `${database}:${schema}`;
-
-  return (
-    <Collapsible open={expanded} onOpenChange={() => onToggleSchema(schemaKey)}>
-      <SidebarMenuItem>
-        <CollapsibleTrigger asChild>
-          <button type="button" className={treeRow} style={treeIndent(1)}>
-            <TreeChevron open={expanded} />
-            <Layers className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{schema}</span>
-          </button>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          {expanded ? (
-            <SchemaObjects database={database} schema={schema} role={role} />
-          ) : null}
-        </CollapsibleContent>
-      </SidebarMenuItem>
-    </Collapsible>
-  );
-});
-
-/** An open schema's objects; queried only while the schema is open. */
-function SchemaObjects({
-  database,
-  schema,
-  role,
-}: {
-  database: string;
-  schema: string;
-  role?: string;
-}) {
-  const treeQuery = useQuery<SchemaTreeResponse>({
-    queryKey: ["schema-tree", database, schema, role],
-    queryFn: () =>
-      api.get<SchemaTreeResponse>(
-        `/objects/databases/${encodeURIComponent(database)}/schemas/${encodeURIComponent(schema)}/tree${role ? `?role=${encodeURIComponent(role)}` : ""}`,
-      ),
-  });
-  if (!treeQuery.data) return null;
-  return (
-    <SidebarMenuSub className="mx-0 translate-x-0 gap-px border-l-0 px-0 py-px">
-      <ObjectGroup
-        title="Tables"
-        items={treeQuery.data.tables}
-        database={database}
-        schema={schema}
-      />
-      <ObjectGroup
-        title="Views"
-        items={treeQuery.data.views}
-        database={database}
-        schema={schema}
-      />
-      <ObjectGroup
-        title="Materialized Views"
-        items={treeQuery.data.materialized_views}
-        database={database}
-        schema={schema}
-      />
-      <ObjectGroup
-        title="Stages"
-        items={treeQuery.data.stages}
-        database={database}
-        schema={schema}
-      />
-    </SidebarMenuSub>
-  );
-}
-
-function ObjectGroup({
-  title,
-  items,
-  database,
-  schema,
-}: {
-  title: string;
-  items: Array<{ name: string }>;
-  database: string;
-  schema: string;
-}) {
-  const isTables = title === "Tables";
-  // Tables start open, like the frame; the other groups open on demand.
-  const [open, setOpen] = useState(isTables);
-  if (!items.length) return null;
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger asChild>
-        <button type="button" className={treeRow} style={treeIndent(2)}>
-          <TreeChevron open={open} />
-          <span className="min-w-0 flex-1 truncate">{title}</span>
-          <span className="type-caption text-muted-foreground tabular-nums">
-            {items.length}
-          </span>
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-px pt-px">
-        {items.map((item) => (
-          <SidebarMenuSubItem
-            key={item.name}
-            draggable
-            title="Drag into a notebook to add a preview query"
-            onDragStart={(event) => {
-              // A notebook turns this into a preview query; nothing is copied.
-              event.dataTransfer.effectAllowed = "copy";
-              event.dataTransfer.setData(
-                LAKESPACE_TABLE_MIME,
-                JSON.stringify({ database, schema, name: item.name }),
-              );
-              event.dataTransfer.setData(
-                "text/plain",
-                [database, schema, item.name].filter(Boolean).join("."),
-              );
-            }}
-          >
-            {isTables ? (
-              <TableItemWithPopover
-                name={item.name}
-                database={database}
-                schema={schema}
-                indent={treeIndent(3, true).paddingLeft}
-              />
-            ) : (
-              <button type="button" className={treeRow} style={treeIndent(3, true)}>
-                <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{item.name}</span>
-              </button>
-            )}
-          </SidebarMenuSubItem>
-        ))}
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-/** Database explorer rows share the file tree's geometry (kit `tree`). */
-const treeRow =
-  "flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left type-body text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
-function treeIndent(depth: number, leaf = false) {
-  return { paddingLeft: 6 + depth * 14 + (leaf ? 18 : 0) };
-}
-function TreeChevron({ open }: { open: boolean }) {
-  return (
-    <ChevronRight
-      aria-hidden
-      className={cn(
-        "size-3 shrink-0 text-muted-foreground",
-        open && "rotate-90",
-      )}
-    />
   );
 }
 
@@ -5082,11 +4498,11 @@ function RunningResults({
       </div>
       {line ? <span className="type-caption text-muted-foreground tabular-nums">{line.text}</span> : null}
       <div className="flex gap-2">
-        <Button size="sm" variant="secondary" onClick={onCancel}>
+        <Button size="control" variant="secondary" onClick={onCancel}>
           <X />
           Cancel query
         </Button>
-        <Button size="sm" variant="ghost" onClick={onBackground}>
+        <Button size="control" variant="ghost" onClick={onBackground}>
           Keep running in the background
         </Button>
       </div>
@@ -5168,7 +4584,7 @@ const QueryResults = memo(function QueryResults({
       <div className="flex h-full flex-col items-center justify-center gap-1.5 p-4">
         <Play aria-hidden className="size-[18px] text-muted-foreground" />
         <span className="type-body text-muted-foreground">Run the query to see results</span>
-        <Kbd>⌘↵</Kbd>
+        <Kbd>{shortcutLabel("⌘↵")}</Kbd>
       </div>
     );
   }
@@ -5281,7 +4697,7 @@ const QueryResults = memo(function QueryResults({
       </div>
       {/* Pagination: only when the rows need more than one page. */}
       {totalPages > 1 ? (
-        <div className="flex h-8 shrink-0 items-center justify-between border-t border-border px-3 type-caption text-muted-foreground">
+        <div className="flex h-9 shrink-0 items-center justify-between border-t border-border pr-1.5 pl-3 type-caption text-muted-foreground">
           <span className="tabular-nums">
             {(startIdx + 1).toLocaleString()}–
             {Math.min(startIdx + pageSize, sortedRows.length).toLocaleString()} of{" "}
@@ -5298,7 +4714,7 @@ const QueryResults = memo(function QueryResults({
               <SelectTrigger
                 size="sm"
                 aria-label="Rows per page"
-                className="rounded-sm type-caption"
+                className="h-8 type-caption"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -5314,7 +4730,7 @@ const QueryResults = memo(function QueryResults({
             </span>
             <Button
               type="button"
-              size="icon-sm"
+              size="icon-control"
               variant="ghost"
               aria-label="Previous page"
               disabled={page <= 1}
@@ -5324,7 +4740,7 @@ const QueryResults = memo(function QueryResults({
             </Button>
             <Button
               type="button"
-              size="icon-sm"
+              size="icon-control"
               variant="ghost"
               aria-label="Next page"
               disabled={page >= totalPages}

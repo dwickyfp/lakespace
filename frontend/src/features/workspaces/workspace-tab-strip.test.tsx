@@ -1,7 +1,10 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
+import type { MenuItem } from "./file-menu";
+import { Pencil, Trash2 } from "./icons";
 import { WorkspaceTabStrip } from "./workspace-tab-strip";
 import type { WorkspaceTabState } from "./types";
 import "@/styles/index.css";
@@ -19,13 +22,24 @@ function tab(id: string): WorkspaceTabState {
   };
 }
 
+const fileItems = (id: string, rename: () => void): MenuItem[] => [
+  { kind: "item", label: "Rename", icon: Pencil, shortcut: "F2", onSelect: rename },
+  { kind: "item", label: `Delete ${id}`, icon: Trash2, destructive: true, onSelect: () => {} },
+];
+
+/** Opens the tab's ⋮ and picks Rename. */
+async function renameFromMenu(screen: Awaited<ReturnType<typeof render>>, title: string) {
+  await userEvent.click(screen.getByRole("button", { name: `Options for ${title}` }));
+  await userEvent.click(screen.getByRole("menuitem", { name: /^Rename/ }));
+  await expect.element(screen.getByRole("textbox", { name: `Rename ${title}` })).toHaveFocus();
+}
+
 function renderTabs(
   overrides: {
     onRename?: (id: string, name: string) => Promise<boolean>;
     onReorder?: (fromId: string, toId: string) => void;
     onClose?: (id: string) => void;
     onCloseMany?: (ids: string[]) => void;
-    onMoveToSpace?: (id: string, spaceId: string) => void;
   } = {},
 ) {
   function TabHarness() {
@@ -54,8 +68,7 @@ function renderTabs(
           return saved;
         }}
         onNewFile={() => {}}
-        moveTargets={overrides.onMoveToSpace ? () => [{ id: "s1", name: "Sales analytics" }] : undefined}
-        onMoveToSpace={overrides.onMoveToSpace}
+        fileItems={fileItems}
       />
     );
   }
@@ -91,7 +104,7 @@ describe("WorkspaceTabStrip", () => {
     expect(
       Math.abs((dots.top + dots.bottom) / 2 - (close.top + close.bottom) / 2),
     ).toBeLessThan(0.5);
-    await userEvent.click(options);
+    await renameFromMenu(screen, "a.sql");
 
     // Frame 02e: a popover edits the name without the extension, so the tab
     // keeps its shell and width while the person types.
@@ -120,14 +133,14 @@ describe("WorkspaceTabStrip", () => {
   it("does not rename when the name is unchanged or the rename fails", async () => {
     const onRename = vi.fn(async () => false);
     const screen = await renderTabs({ onRename });
-    await userEvent.click(screen.getByRole("button", { name: "Options for a.sql" }));
+    await renameFromMenu(screen, "a.sql");
     await userEvent.keyboard("{Enter}");
     expect(onRename).not.toHaveBeenCalled();
     await expect
       .element(screen.getByRole("textbox", { name: "Rename a.sql" }))
       .not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Options for a.sql" }));
+    await renameFromMenu(screen, "a.sql");
     const input = screen.getByRole("textbox", { name: "Rename a.sql" });
     await userEvent.clear(input);
     await userEvent.type(input, "draft");
@@ -156,31 +169,22 @@ describe("WorkspaceTabStrip", () => {
     expect(onCloseMany).toHaveBeenLastCalledWith(["a", "c"]);
 
     await userEvent.click(second, { button: "right" });
-    await userEvent.click(screen.getByRole("menuitem", { name: "Close", exact: true }));
+    await userEvent.click(screen.getByRole("menuitem", { name: `Close ${shortcutLabel("⌘W")}`, exact: true }));
     expect(onClose).toHaveBeenCalledWith("b");
   });
 
-  it("moves a tab's file to another workspace from the tab menu", async () => {
-    const onMoveToSpace = vi.fn();
-    const screen = await renderTabs({ onMoveToSpace });
-    await userEvent.click(screen.getByRole("button", { name: "b.sql", exact: true }), { button: "right" });
-    await userEvent.hover(screen.getByRole("menuitem", { name: "Move to workspace" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Sales analytics" }));
-    expect(onMoveToSpace).toHaveBeenCalledWith("b", "s1");
-  });
-
-  it("picks the workspace by keyboard although the item draws no chevron (02f)", async () => {
-    const onMoveToSpace = vi.fn();
-    const screen = await renderTabs({ onMoveToSpace });
-    await userEvent.click(screen.getByRole("button", { name: "b.sql", exact: true }), { button: "right" });
-    const move = screen.getByRole("menuitem", { name: "Move to workspace" });
-    expect(move.element().getAttribute("aria-haspopup")).toBe("menu");
-    expect([...move.element().querySelectorAll("svg")].filter((svg) => getComputedStyle(svg).display !== "none")).toHaveLength(1);
-    (move.element() as HTMLElement).focus();
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.element(screen.getByRole("menuitem", { name: "Sales analytics" })).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
-    expect(onMoveToSpace).toHaveBeenCalledWith("b", "s1");
+  it("shows the same menu from ⋮ and on right-click, with the shared file list last", async () => {
+    const screen = await renderTabs();
+    const labels = () => screen.getByRole("menuitem").elements().map((item) => item.textContent);
+    await userEvent.click(screen.getByRole("button", { name: "Options for a.sql" }));
+    await expect.element(screen.getByRole("menuitem", { name: "Delete a" })).toBeVisible();
+    const fromDots = labels();
+    expect(fromDots.slice(-2)).toEqual(["RenameF2", "Delete a"]);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("menuitem", { name: "Delete a" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "a.sql", exact: true }), { button: "right" });
+    await expect.element(screen.getByRole("menuitem", { name: "Delete a" })).toBeVisible();
+    expect(labels()).toEqual(fromDots);
   });
 
   it("starts a rename with F2 on a tab", async () => {
@@ -252,6 +256,7 @@ describe("WorkspaceTabStrip", () => {
           onClose={() => {}}
           onReorder={() => {}}
           onRename={async () => true}
+          fileItems={fileItems}
           onNewFile={() => {}}
         />
       </div>,
@@ -305,6 +310,7 @@ describe("WorkspaceTabStrip with editor groups", () => {
         onClose={onClose}
         onReorder={() => {}}
         onRename={async () => true}
+        fileItems={fileItems}
         onNewFile={() => {}}
         focused
         groupCommands={commands}
@@ -322,42 +328,40 @@ describe("WorkspaceTabStrip with editor groups", () => {
     expect(commands.onSplit).toHaveBeenCalledWith("row", "a");
   });
 
-  it("opens the editor menu from a tab's ⋮ while two groups are open (02v)", async () => {
+  it("keeps split and group commands in the Editor menu, without the file's own", async () => {
+    const { screen, commands } = renderGroupTabs(true);
+    const rendered = await screen;
+    const open = () => userEvent.click(rendered.getByRole("button", { name: "Editor menu" }));
+    await open();
+    await expect.element(rendered.getByText("Split editor")).toBeVisible();
+    await expect.element(rendered.getByRole("menuitem", { name: /^Rename/ })).not.toBeInTheDocument();
+    await rendered.getByRole("menuitem", { name: /Split down/ }).click();
+    expect(commands.onSplit).toHaveBeenCalledWith("column", "a");
+    await open();
+    await rendered.getByRole("menuitem", { name: /Join groups/ }).click();
+    expect(commands.onJoinGroups).toHaveBeenCalledOnce();
+    await open();
+    await rendered.getByRole("menuitem", { name: /Close group/ }).click();
+    expect(commands.onCloseGroup).toHaveBeenCalledOnce();
+  });
+
+  it("moves a tab to the other group from its menu while two groups are open", async () => {
     const { screen, commands, onClose } = renderGroupTabs(true);
     const rendered = await screen;
     await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
-    await expect.element(rendered.getByText("Split editor")).toBeVisible();
-    await rendered.getByRole("menuitem", { name: /Split down/ }).click();
-    expect(commands.onSplit).toHaveBeenCalledWith("column", "a");
-
-    await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
     await rendered.getByRole("menuitem", { name: /Move to other group/ }).click();
     expect(commands.onMoveToOtherGroup).toHaveBeenCalledWith("a");
-
-    await userEvent.click(rendered.getByRole("button", { name: "Editor menu" }));
-    await rendered.getByRole("menuitem", { name: /Join groups/ }).click();
-    expect(commands.onJoinGroups).toHaveBeenCalledOnce();
-
-    await userEvent.click(rendered.getByRole("button", { name: "Editor menu" }));
-    await rendered.getByRole("menuitem", { name: /Close group/ }).click();
-    expect(commands.onCloseGroup).toHaveBeenCalledOnce();
-
-    // Rename from the menu opens the rename field on the tab.
     await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
-    await rendered.getByRole("menuitem", { name: "Rename" }).click();
-    await expect.element(rendered.getByRole("textbox", { name: "Rename a.sql" })).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-
-    await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
-    await rendered.getByRole("menuitem", { name: /^Close ⌘W$/ }).click();
+    await rendered.getByRole("menuitem", { name: `Close ${shortcutLabel("⌘W")}`, exact: true }).click();
     expect(onClose).toHaveBeenCalledWith("a");
   });
 
-  it("keeps the rename popover on ⋮ with one group (02e) and disables group-only commands", async () => {
+  it("disables group-only commands with one group", async () => {
     const { screen } = renderGroupTabs(false);
     const rendered = await screen;
     await userEvent.click(rendered.getByRole("button", { name: "Options for a.sql" }));
-    await expect.element(rendered.getByRole("textbox", { name: "Rename a.sql" })).toBeVisible();
+    await expect.element(rendered.getByRole("menuitem", { name: /^Rename/ })).toBeVisible();
+    await expect.element(rendered.getByRole("menuitem", { name: /Move to other group/ })).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await userEvent.click(rendered.getByRole("button", { name: "Editor menu" }));
     await expect.element(rendered.getByRole("menuitem", { name: /Join groups/ })).toHaveAttribute("aria-disabled", "true");

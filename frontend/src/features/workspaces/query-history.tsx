@@ -1,8 +1,12 @@
+import { useQuery } from '@tanstack/react-query'
 import { Copy, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { api } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { formatHistoryTime } from './result-format'
-import type { HistoryItem } from './types'
+import type { HistoryItem, HistoryResponse } from './types'
+
+export type HistoryScope = 'file' | 'all'
 
 function statusOf(item: HistoryItem) {
   if (item.status === 'SUCCESS') return { label: 'Succeeded', dot: 'bg-status-success' }
@@ -12,25 +16,45 @@ function statusOf(item: HistoryItem) {
 }
 
 /**
- * Query history (RULES 10): a status dot, when, how long, the query in Mono
+ * The History tab (RULES 10): earlier runs with a status dot, when, how long, the query in Mono
  * and the query ID, in 28 px rows. Selecting a row loads its SQL; copy and
  * run again sit at the row's end on hover or focus.
  */
 export function QueryHistory({
-  items,
-  loading,
+  fileId,
   onLoadSql,
   onReRun,
   fileName,
 }: {
-  items: HistoryItem[]
-  loading: boolean
+  /** One file's runs, or null for the runs of every SQL file. */
+  fileId: string | null
   onLoadSql: (sql: string) => void
   onReRun: (sql: string) => void
-  /** With two editor groups (02s) each row names the file it ran from. */
+  /** Names the file each row ran from. */
   fileName?: (fileId: string | null) => string | null
 }) {
-  if (loading) {
+  // Runs invalidate this query, so the open tab stays current without polling.
+  const history = useQuery<HistoryResponse>({
+    queryKey: ['query-history', fileId ?? 'all'],
+    queryFn: () =>
+      api.get<HistoryResponse>(
+        `/query/history?limit=50${fileId ? `&file_id=${encodeURIComponent(fileId)}` : '&files_only=true'}`
+      ),
+  })
+  const items = history.data?.items ?? []
+
+  if (history.isError) {
+    return (
+      <div role='alert' className='flex h-9 items-center gap-2 px-3 type-caption text-status-danger'>
+        History could not be loaded
+        <Button type='button' size='control' variant='ghost' onClick={() => void history.refetch()}>
+          Try again
+        </Button>
+      </div>
+    )
+  }
+
+  if (history.isLoading) {
     return (
       <div className='flex h-7 items-center px-3 type-caption text-muted-foreground'>
         Loading history
@@ -69,7 +93,7 @@ export function QueryHistory({
               {item.duration_ms != null ? `${item.duration_ms} ms` : ''}
             </span>
             {fileName ? (
-              <span className='w-[130px] shrink-0 truncate type-caption text-ink-secondary'>
+              <span className='w-[130px] shrink-0 @max-[600px]/editor:w-20 truncate type-caption text-ink-secondary'>
                 {fileName(item.file_id) ?? ''}
               </span>
             ) : null}
@@ -81,13 +105,13 @@ export function QueryHistory({
             >
               {item.sql_text}
             </button>
-            <span className='shrink-0 type-mono text-muted-foreground group-focus-within:invisible group-hover:invisible'>
+            <span className='shrink-0 type-mono text-muted-foreground @max-[600px]/editor:hidden group-focus-within:invisible group-hover:invisible'>
               {item.query_id.slice(0, 13)}
             </span>
             <span className='absolute right-2 hidden items-center gap-0.5 group-focus-within:flex group-hover:flex'>
               <Button
                 type='button'
-                size='icon-sm'
+                size='icon-row'
                 variant='ghost'
                 title='Copy SQL'
                 aria-label='Copy SQL'
@@ -97,10 +121,10 @@ export function QueryHistory({
               </Button>
               <Button
                 type='button'
-                size='icon-sm'
+                size='icon-row'
                 variant='ghost'
                 title='Run again'
-                aria-label='Re-run query'
+                aria-label='Run again'
                 onClick={() => onReRun(item.sql_text)}
               >
                 <RotateCcw />

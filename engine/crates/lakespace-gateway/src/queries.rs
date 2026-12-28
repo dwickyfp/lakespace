@@ -91,7 +91,9 @@ pub const RESTARTED: &str = "gateway_restarted";
 pub const STOPPED: &str = "gateway_stopped";
 
 async fn connect(settings: &str) -> Result<Client> {
-    let (client, connection) = tokio_postgres::connect(settings, tokio_postgres::NoTls)
+    let (client, connection) = lakespace_iceberg_write::pg_connection::bounded(settings)
+        .map_err(|_| unavailable())?
+        .connect(tokio_postgres::NoTls)
         .await
         .map_err(|_| unavailable())?;
     tokio::spawn(async move {
@@ -150,6 +152,9 @@ fn record(r: &tokio_postgres::Row) -> Result<QueryRow> {
         },
     })
 }
+
+/// The longest a statement waits for its record to be written.
+const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn unavailable() -> LakeSpaceError {
     LakeSpaceError::new(
@@ -362,30 +367,37 @@ impl QueryLog {
     /// Records a statement as running before it runs. Refused once this
     /// instance is draining, stopped or fenced.
     pub async fn begin(&self, b: &Begin<'_>) -> Result<()> {
-        let n = self
-            .client()
-            .await?
-            .execute(
-                &format!(
-                    "INSERT INTO {} (query_id, instance_id, session_id, principal, role, pool,
+        let client = self.client().await?;
+        let insert = async {
+            client
+                .execute(
+                    &format!(
+                        "INSERT INTO {} (query_id, instance_id, session_id, principal, role, pool,
                                      kind, state)
                      SELECT $1::text::uuid, i.instance_id, $3, $4, $5, $6, $7, 'running'
                      FROM {} i WHERE i.instance_id = $2::text::uuid AND i.state = 'running'
                      FOR SHARE",
-                    self.queries(),
-                    self.instances()
-                ),
-                &[
-                    &b.query_id.to_string(),
-                    &self.instance.to_string(),
-                    &b.session_id,
-                    &b.principal,
-                    &b.role,
-                    &b.pool,
-                    &b.kind.as_str(),
-                ],
-            )
+                        self.queries(),
+                        self.instances()
+                    ),
+                    &[
+                        &b.query_id.to_string(),
+                        &self.instance.to_string(),
+                        &b.session_id,
+                        &b.principal,
+                        &b.role,
+                        &b.pool,
+                        &b.kind.as_str(),
+                    ],
+                )
+                .await
+        };
+        // Every statement waits for this record: a database that stopped
+        // answering must fail statements, not hold them and their pool
+        // places forever.
+        let n = tokio::time::timeout(RECORD_WAIT, insert)
             .await
+            .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
         if n == 1 { Ok(()) } else { Err(fenced()) }
     }
@@ -711,18 +723,24 @@ impl QueryLog {
     /// Renews this instance's heartbeat; [`Liveness::Fenced`] once a
     /// successor took its name.
     pub async fn heartbeat(&self) -> Result<Liveness> {
-        let n = self
-            .client()
-            .await?
-            .execute(
-                &format!(
-                    "UPDATE {} SET heartbeat_at = now()
+        let client = self.client().await?;
+        let update = async {
+            client
+                .execute(
+                    &format!(
+                        "UPDATE {} SET heartbeat_at = now()
                      WHERE instance_id = $1::text::uuid AND state IN ('running', 'draining')",
-                    self.instances()
-                ),
-                &[&self.instance.to_string()],
-            )
+                        self.instances()
+                    ),
+                    &[&self.instance.to_string()],
+                )
+                .await
+        };
+        // A heartbeat that does not return marks the records unreachable,
+        // so readiness says so.
+        let n = tokio::time::timeout(RECORD_WAIT, update)
             .await
+            .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
         Ok(if n == 1 {
             Liveness::Live
@@ -733,17 +751,23 @@ impl QueryLog {
 
     /// Marks this instance draining: it records no new statement.
     pub async fn drain(&self) -> Result<()> {
-        self.client()
-            .await?
-            .execute(
-                &format!(
-                    "UPDATE {} SET state = 'draining'
+        let client = self.client().await?;
+        let update = async {
+            client
+                .execute(
+                    &format!(
+                        "UPDATE {} SET state = 'draining'
                      WHERE instance_id = $1::text::uuid AND state = 'running'",
-                    self.instances()
-                ),
-                &[&self.instance.to_string()],
-            )
+                        self.instances()
+                    ),
+                    &[&self.instance.to_string()],
+                )
+                .await
+        };
+        // A shutdown must go on when the records cannot be reached.
+        tokio::time::timeout(RECORD_WAIT, update)
             .await
+            .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
         Ok(())
     }

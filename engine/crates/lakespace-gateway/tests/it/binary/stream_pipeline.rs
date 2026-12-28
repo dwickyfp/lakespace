@@ -194,6 +194,17 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
         must_read(&mut c, &read_revenue).await,
         query(&mut c, &grouped_query).await.unwrap()
     );
+    // A REFRESH with no source change since the last run still publishes.
+    for target in [&revenue, &lines] {
+        query(&mut c, &format!("ALTER STREAM PIPELINE {target} REFRESH"))
+            .await
+            .unwrap();
+        succeeded(&pg, target, 2).await;
+    }
+    assert_eq!(
+        must_read(&mut c, &read_lines).await,
+        query(&mut c, &keyed_query).await.unwrap()
+    );
 
     // Inserts, an update that moves the biggest order, a delete, a change
     // of the joined side and a NULL group.
