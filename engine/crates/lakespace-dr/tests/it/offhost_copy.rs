@@ -139,7 +139,9 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     fs::remove_dir_all(&local).unwrap();
     for p in &objects {
         io.delete(p).await.unwrap();
-        assert!(!io.exists(p).await.unwrap());
+        // The table's vended credentials may not list the bucket, so a missing
+        // object can answer access denied rather than not found, as on S3.
+        assert!(!matches!(io.exists(p).await, Ok(true)), "{p} still exists");
     }
 
     // Fetch the copy, reload the objects, restore and read.
