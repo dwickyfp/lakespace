@@ -1264,9 +1264,10 @@ async fn maintenance_service(
         floors: SafetyFloors::default(),
         scheduler: Arc::new(scheduler),
         pool,
-        streams: Some(Arc::new(
-            ObjectCatalog::connect(db).await.map_err(|_| engine_db())?,
-        )),
+        streams: Some(Arc::new(crate::objects::ExpiryGuard {
+            objects: ObjectCatalog::connect(db).await.map_err(|_| engine_db())?,
+            database: config.name.clone(),
+        })),
         shared: Some(Arc::new(
             crate::clones::CloneShares::connect(db, &config.name)
                 .await

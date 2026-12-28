@@ -180,7 +180,7 @@ ALTER TABLE iceberg_demo.sales.orders EXPIRE SNAPSHOTS OLDER THAN 30 DAYS DRY RU
 | Statement | What it does |
 | --- | --- |
 | `ALTER TABLE t OPTIMIZE` | Merges small files into larger ones. The rows do not change. |
-| `ALTER TABLE t EXPIRE SNAPSHOTS OLDER THAN 30 DAYS` | Removes versions older than 30 days, and the files only they use. `RETAIN LAST n` keeps the newest `n` instead. |
+| `ALTER TABLE t EXPIRE SNAPSHOTS OLDER THAN 30 DAYS` | Removes versions older than 30 days from the table's history. `RETAIN LAST n` keeps the newest `n` instead. The files only those versions used stay until `REMOVE ORPHAN FILES` deletes them. |
 | `ALTER TABLE t REMOVE ORPHAN FILES OLDER THAN 7 DAYS` | Deletes files in the table's folder that no version uses. |
 | `ALTER TABLE t REWRITE MANIFESTS` | Rewrites the table's file lists so queries plan faster. |
 | `ALTER TABLE t REFRESH STATISTICS` | Counts the distinct values of each column of the current version, so joins and groupings are planned with better estimates. A later change to the table makes the counts older but does not discard them. |
@@ -188,24 +188,32 @@ ALTER TABLE iceberg_demo.sales.orders EXPIRE SNAPSHOTS OLDER THAN 30 DAYS DRY RU
 - Add `DRY RUN` to see what would be removed without removing anything.
 - `EXPIRE SNAPSHOTS` and `REMOVE ORPHAN FILES` delete history, so they ask
   you to confirm and need the table's ownership. LakeSpace never removes a
-  version inside the table's retention, the current version, or one a
-  stream or a running query still reads; the result lists what it kept and
-  why.
+  version inside the table's retention (including the version a read at
+  the start of the retention sees), the current version, a tagged or
+  branched version, or one a stream, a dynamic table, a stream pipeline or
+  a running query still reads; the result lists what it kept and why.
 - Values below LakeSpace's safety limits are raised to them.
 
 ### Automatic maintenance
 
 LakeSpace also looks after tables without being asked. About once an hour
 it checks the health of every table and queues the work its
-`recommended_action` names when that work keeps every row and every
-version: `OPTIMIZE`, rewriting delete files and file lists, and
-`REFRESH STATISTICS`. A job already queued for a table is not queued twice,
-and the table's maintenance policy still decides what may run.
+`recommended_action` names: `OPTIMIZE`, rewriting delete files and file
+lists, `REFRESH STATISTICS` and `EXPIRE SNAPSHOTS`. A job already queued
+for a table is not queued twice, and the table's maintenance policy still
+decides what may run.
 
-`EXPIRE SNAPSHOTS` and `REMOVE ORPHAN FILES` delete history for good, so
-LakeSpace never runs them on its own: run them yourself when the
-`recommended_action` names them. Dynamic tables are maintained by their own
-refreshes and are left out.
+Automatic `EXPIRE SNAPSHOTS` removes only versions older than the table's
+retention and its expiry settings, and keeps every version listed above:
+time travel inside `RETENTION` keeps working, and streams, dynamic tables
+and stream pipelines carry on from where they stopped. It is queued only
+when it would remove a version, and not at all when LakeSpace cannot check
+what the table's readers still need. Set a longer `RETENTION` to keep more
+history.
+
+`REMOVE ORPHAN FILES` deletes files for good, so LakeSpace never runs it on
+its own: run it yourself when you want the storage back. Dynamic tables
+are maintained by their own refreshes and are left out.
 
 ## Limits and errors
 

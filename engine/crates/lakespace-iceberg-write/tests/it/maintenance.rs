@@ -330,3 +330,180 @@ async fn count_rows(t: &iceberg::table::Table) -> usize {
     .unwrap();
     batches.iter().map(|b| b.num_rows()).sum()
 }
+
+/// A stand-in for the object catalog's expiry guard.
+struct Guard {
+    offsets: std::sync::Mutex<Vec<Option<i64>>>,
+    retention: std::sync::Mutex<Option<Duration>>,
+}
+
+#[async_trait::async_trait]
+impl lakespace_iceberg_write::maintenance::StreamOffsets for Guard {
+    async fn stream_offsets(&self, _: &str) -> iceberg::Result<Vec<Option<i64>>> {
+        Ok(self.offsets.lock().unwrap().clone())
+    }
+
+    async fn retention(&self, _: &str, _: &str) -> iceberg::Result<Duration> {
+        self.retention.lock().unwrap().ok_or_else(|| {
+            iceberg::Error::new(iceberg::ErrorKind::Unexpected, "the catalog is unreachable")
+        })
+    }
+}
+
+fn expiry_queued(jobs: &[(JobKind, Enqueued)]) -> bool {
+    jobs.iter().any(|(k, _)| *k == JobKind::ExpireSnapshots)
+}
+
+/// The automatic sweep's snapshot expiry: queued only under the object
+/// catalog's guard, never inside the table's retention or past a stream's
+/// offset, never when the guard cannot be read, and not again once nothing
+/// is left to expire.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn automatic_expiry_keeps_retention_and_readers() {
+    let stack = CatalogStack::load();
+    let writer = catalog::connect(&stack.catalog_config(WRITER))
+        .await
+        .unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer.namespace_exists(&ns).await.unwrap() {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let name = format!("auto_expire_{}", uuid::Uuid::now_v7().simple());
+    let ident = TableIdent::new(ns.clone(), name.clone());
+    writer
+        .create_table(
+            &ns,
+            TableCreation::builder()
+                .name(name.clone())
+                .schema(orders_schema())
+                .format_version(FormatVersion::V3)
+                .properties(HashMap::from([
+                    ("format-version".to_string(), "3".to_string()),
+                    // Every snapshot but the current one is past this age.
+                    (
+                        "history.expire.max-snapshot-age-ms".to_string(),
+                        "0".to_string(),
+                    ),
+                ]))
+                .build(),
+        )
+        .await
+        .unwrap();
+    let table = format!("{WRITE_NS}.{name}");
+    let store = IntentStore::postgres(&stack.engine_db_config())
+        .await
+        .unwrap();
+    let w = coordinator(&stack, &store, WRITER).await;
+    for i in 0..6 {
+        append(&w, &table, i * 100..(i + 1) * 100).await;
+    }
+    let chain: Vec<i64> = {
+        let t = w.load(&ident).await.unwrap();
+        let md = t.metadata();
+        let mut out = vec![];
+        let mut next = md.current_snapshot_id();
+        while let Some(s) = next.and_then(|id| md.snapshot_by_id(id)) {
+            out.push(s.snapshot_id());
+            next = s.parent_snapshot_id();
+        }
+        out.reverse();
+        out
+    };
+    assert_eq!(chain.len(), 6);
+
+    let scheduler = Arc::new(
+        MaintenanceScheduler::connect(&stack.engine_db_config())
+            .await
+            .unwrap(),
+    );
+    let pool = format!("pool_{}", uuid::Uuid::now_v7().simple());
+    scheduler.set_pool(&pool, 2).await.unwrap();
+    let guard = Arc::new(Guard {
+        offsets: std::sync::Mutex::new(vec![]),
+        retention: std::sync::Mutex::new(Some(Duration::from_secs(86_400))),
+    });
+    let service = |streams: Option<Arc<Guard>>| async {
+        Maintenance {
+            coordinator: coordinator(&stack, &store, MAINTENANCE).await,
+            pins: store.snapshot_pins().unwrap(),
+            policies: Arc::new(Fixed(vec![])),
+            floors: SafetyFloors {
+                min_snapshot_age: Duration::ZERO,
+                ..Default::default()
+            },
+            scheduler: scheduler.clone(),
+            pool: pool.clone(),
+            streams: streams
+                .map(|g| g as Arc<dyn lakespace_iceberg_write::maintenance::StreamOffsets>),
+            shared: None,
+        }
+    };
+    let health = lakespace_iceberg_write::health::collect_health(
+        &w,
+        &table,
+        &lakespace_iceberg_write::health::HealthOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(health.expirable_snapshots, 5, "{health:?}");
+
+    // Without the guard nothing expires on its own.
+    let unguarded = service(None).await;
+    assert!(!expiry_queued(
+        &unguarded.enqueue_automatic(&health).await.unwrap()
+    ));
+
+    // Inside a day's retention every version stays.
+    let m = service(Some(guard.clone())).await;
+    assert!(!expiry_queued(&m.enqueue_automatic(&health).await.unwrap()));
+
+    // A guard that cannot be read queues no expiry.
+    *guard.retention.lock().unwrap() = None;
+    assert!(!expiry_queued(&m.enqueue_automatic(&health).await.unwrap()));
+
+    // Retention passed, a stream at the third version: the first two go.
+    *guard.retention.lock().unwrap() = Some(Duration::ZERO);
+    *guard.offsets.lock().unwrap() = vec![Some(chain[2])];
+    let queued = m.enqueue_automatic(&health).await.unwrap();
+    let Some((_, Enqueued::New(job))) = queued
+        .iter()
+        .find(|(k, _)| *k == JobKind::ExpireSnapshots)
+        .cloned()
+    else {
+        panic!("{queued:?}")
+    };
+    let ran = drain(&m, "worker-auto").await.unwrap();
+    assert!(
+        ran.iter()
+            .any(|r| r.job_id == job && r.state == JobState::Succeeded),
+        "{ran:?}"
+    );
+    let after = w.load(&ident).await.unwrap();
+    let left: Vec<i64> = after
+        .metadata()
+        .snapshots()
+        .map(|s| s.snapshot_id())
+        .collect();
+    for kept in &chain[2..] {
+        assert!(left.contains(kept), "{left:?}");
+    }
+    for gone in &chain[..2] {
+        assert!(!left.contains(gone), "{left:?}");
+    }
+    assert_eq!(count_rows(&after).await, 600);
+
+    // Nothing more to expire while the stream stays: no new job.
+    let health = lakespace_iceberg_write::health::collect_health(
+        &w,
+        &table,
+        &lakespace_iceberg_write::health::HealthOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(health.expirable_snapshots > 0, "{health:?}");
+    assert!(!expiry_queued(&m.enqueue_automatic(&health).await.unwrap()));
+}
