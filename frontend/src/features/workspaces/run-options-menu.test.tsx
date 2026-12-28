@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { page } from "vitest/browser";
@@ -7,7 +8,8 @@ import { RunOptionsMenuContent } from "./run-options-menu";
 function show(overrides: Partial<Parameters<typeof RunOptionsMenuContent>[0]> = {}) {
   const props = {
     hasSelection: false,
-    rowLimit: 1_000,
+    rowLimit: 1_000 as number | null,
+    runButtonWidth: 37,
     onRun: vi.fn(),
     onRunAll: vi.fn(),
     onExplain: vi.fn(),
@@ -29,7 +31,12 @@ describe("RunOptionsMenuContent", () => {
     await expect.element(page.getByRole("menuitem", { name: /Explain plan/ })).toBeVisible();
     await expect.element(page.getByText("Estimate cost")).not.toBeInTheDocument();
     const items = page.getByRole("menuitem").elements().map((item) => item.textContent);
-    expect(items).toEqual(["Run statement⌘↵", "Run all⇧⌘↵", "Run selection⌥↵", "Explain plan⌘E"]);
+    expect(items).toEqual([
+      `Run statement${shortcutLabel("⌘↵")}`,
+      `Run all${shortcutLabel("⇧⌘↵")}`,
+      `Run selection${shortcutLabel("⌥↵")}`,
+      `Explain plan${shortcutLabel("⌘E")}`,
+    ]);
     await page.getByRole("menuitem", { name: /Explain plan/ }).click();
     expect(props.onExplain).toHaveBeenCalledOnce();
   });

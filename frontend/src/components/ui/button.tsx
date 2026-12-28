@@ -33,6 +33,11 @@ const buttonVariants = cva(
         lg: "h-7 gap-1.5 px-3 has-[>svg]:pl-2.5 type-body-medium [&_svg:not([class*='size-'])]:size-3.5",
         icon: "size-[26px] [&_svg:not([class*='size-'])]:size-3.5",
         'icon-sm': "size-[22px] [&_svg:not([class*='size-'])]:size-[13px]",
+        // The shadcn sizes (DESIGN.md 2.8): 32 px toolbar controls, and a
+        // 24 px button inside a row, all with 16 px icons.
+        control: "h-8 gap-1.5 px-3 has-[>svg]:px-2.5 type-body-medium [&_svg:not([class*='size-'])]:size-4",
+        'icon-control': "size-8 [&_svg:not([class*='size-'])]:size-4",
+        'icon-row': "size-6 rounded-sm [&_svg:not([class*='size-'])]:size-4",
       },
     },
     compoundVariants: [{ variant: 'link', className: 'h-auto px-0 has-[>svg]:pl-0' }],

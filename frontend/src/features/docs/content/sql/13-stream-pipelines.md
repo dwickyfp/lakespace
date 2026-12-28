@@ -168,7 +168,8 @@ ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 
 - `SUSPEND` stops following the sources; the target keeps its rows.
   `RESUME` catches up with every change made meanwhile.
-- `REFRESH` runs the pipeline now.
+- `REFRESH` runs the pipeline now. When no source changed since the last
+  run, it runs the whole query.
 - `SET` takes `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and
   `CHECK_INTERVAL`.
 

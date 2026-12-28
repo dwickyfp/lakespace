@@ -63,12 +63,15 @@ export function TableItemWithPopover({
   database,
   schema,
   indent,
+  treeLevel,
 }: {
   name: string;
   database: string;
   schema: string;
   /** Left padding, so the row lines up in the database explorer tree. */
   indent?: number;
+  /** Its level in a tree; the row is then a tree item. */
+  treeLevel?: number;
 }) {
   const popovers = useContext(TablePopoverContext);
   if (!popovers)
@@ -115,7 +118,8 @@ export function TableItemWithPopover({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="flex h-6 w-full min-w-0 max-w-full items-center gap-1.5 rounded-sm pr-2 pl-2 text-left type-body text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex h-7 w-full min-w-0 max-w-full items-center gap-1.5 rounded-sm pr-2 pl-2 text-left type-body text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          {...(treeLevel ? { role: "treeitem", "aria-level": treeLevel } : {})}
           style={indent !== undefined ? { paddingLeft: indent } : undefined}
           onPointerEnter={(event) => {
             if (event.pointerType !== "mouse") return;
@@ -134,7 +138,7 @@ export function TableItemWithPopover({
               ?.focus();
           }}
         >
-          <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
+          <Table2 className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">{name}</span>
         </button>
       </PopoverTrigger>
