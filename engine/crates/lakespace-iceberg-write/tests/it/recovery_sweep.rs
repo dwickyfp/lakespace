@@ -459,6 +459,8 @@ async fn a_landed_commit_survives_a_refusal_and_a_stopped_refresh_is_resolved() 
     // (dropped and recreated, or another database's) is left alone.
     let (other_ident, other_name) = table(&writer, "sweep_owned").await;
     let (left, _) = written(&c, &other_name, 0..10).await;
+    // Dropped without purge (the catalog refuses purges), then made again.
+    writer.drop_table(&other_ident).await.unwrap();
     fresh_table(&writer, other_ident.name(), FormatVersion::V3).await;
     let swept = c
         .recover_owned(Duration::ZERO, Duration::ZERO)
