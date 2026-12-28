@@ -326,6 +326,20 @@ impl Coordinator {
             .collect())
     }
 
+    /// A writer for `txn`'s table that one statement streams all its rows
+    /// into: its files roll at the table's target file size
+    /// (`write.target-file-size-bytes`, 512 MiB by default), so a large
+    /// write makes a few large files instead of one per buffered chunk.
+    /// The files are closed by [`files::TableWriter::close`].
+    pub async fn statement_writer(
+        &self,
+        txn: &Txn,
+        name: &str,
+        with_lineage: bool,
+    ) -> Result<files::TableWriter> {
+        self.local_writer(txn, name, with_lineage).await
+    }
+
     pub(crate) async fn local_writer(
         &self,
         txn: &Txn,

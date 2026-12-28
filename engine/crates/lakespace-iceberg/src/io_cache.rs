@@ -69,8 +69,14 @@ pub(crate) mod footer_fills;
 pub const METADATA_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// Bytes kept of Parquet footer probes, and of decoded footers, at most.
 pub const FOOTER_CACHE_BYTES: u64 = 128 * 1024 * 1024;
-/// Bytes of Parquet data blocks kept in memory at most, unless configured.
+/// Bytes of Parquet data blocks kept in memory at most, unless configured,
+/// for queries with up to [`DATA_CACHE_GROWS_FROM`] of memory.
 pub const DATA_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Query memory beyond which the default data cache grows with the memory:
+/// it takes half of what is beyond this. A server-sized gateway then
+/// keeps a working set of several GiB in memory, as a database keeps its
+/// pages, instead of reading it from the object store on every pass.
+pub const DATA_CACHE_GROWS_FROM: u64 = 2 << 30;
 /// Bytes of one cached data block: blocks are aligned to the file, so any
 /// range maps to whole blocks whichever query asked for it.
 pub const DATA_BLOCK_BYTES: u64 = 256 * 1024;
@@ -118,14 +124,16 @@ pub struct CacheBudget {
 
 impl CacheBudget {
     /// The budget for a process whose queries have `query_memory` bytes:
-    /// the data cache is `data_cache_bytes` when set, else the smaller of
-    /// 512 MiB and a tenth of the memory; each metadata cache the smaller of
-    /// its size and an eighth (full sizes from 2 GiB). Together at most
-    /// 47.5% of the memory. Without a query memory, the full sizes.
+    /// the data cache is `data_cache_bytes` when set, else the larger of
+    /// (the smaller of 512 MiB and a tenth of the memory) and half of the
+    /// memory beyond [`DATA_CACHE_GROWS_FROM`]; each metadata cache the
+    /// smaller of its size and an eighth (full sizes from 2 GiB). Together
+    /// at most 47.5% of the memory. Without a query memory, the full sizes.
     pub fn for_memory(data_cache_bytes: Option<u64>, query_memory: Option<u64>) -> Self {
         let share = |full: u64, part: u64| query_memory.map_or(full, |m| full.min(m / part));
+        let grown = query_memory.map_or(0, |m| m.saturating_sub(DATA_CACHE_GROWS_FROM) / 2);
         CacheBudget {
-            data: data_cache_bytes.unwrap_or_else(|| share(DATA_CACHE_BYTES, 10)),
+            data: data_cache_bytes.unwrap_or_else(|| share(DATA_CACHE_BYTES, 10).max(grown)),
             decoded: 0,
             metadata: share(METADATA_CACHE_BYTES, 8),
             footers: share(FOOTER_CACHE_BYTES, 8),
@@ -563,6 +571,12 @@ fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
                 Cache::builder()
                     .name("lakespace-parquet-decoded")
                     .max_capacity(limit)
+                    // TinyLFU (moka's default), not least recently used: a
+                    // statement that reads more chunks than the cache holds
+                    // evicts each chunk before its next pass reads it again
+                    // under LRU, so its warm passes hit nothing (SSB SF5 with
+                    // 512 MiB: 948 misses, 0 hits, slower than no cache).
+                    // TinyLFU keeps the chunks read most often instead.
                     .time_to_live(settings().max_age)
                     .weigher(|k: &DecodedKey, v: &ArrayRef| {
                         weight(k.0.len(), v.get_array_memory_size())
@@ -1825,10 +1839,15 @@ mod tests {
             (two.metadata, two.footers),
             (METADATA_CACHE_BYTES, FOOTER_CACHE_BYTES)
         );
+        assert_eq!(two.data, (2 << 30) / 10);
+        // Beyond 2 GiB the data cache grows with the memory: half of what
+        // is beyond, never less than the full size from 3 GiB.
+        let three = CacheBudget::for_memory(None, Some(3 << 30));
+        assert_eq!(three.data, DATA_CACHE_BYTES);
         let large = CacheBudget::for_memory(None, Some(64 << 30));
         assert_eq!(
             (large.data, large.metadata),
-            (DATA_CACHE_BYTES, METADATA_CACHE_BYTES)
+            (31 << 30, METADATA_CACHE_BYTES)
         );
         // A data block disk tier takes a little memory, not its disk.
         assert_eq!(
@@ -1842,7 +1861,15 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("more than half of the default pool"), "{err}");
         // The defaults never take half.
-        for m in [16u64 << 20, 64 << 20, 1 << 30, 3 << 30] {
+        for m in [
+            16u64 << 20,
+            64 << 20,
+            1 << 30,
+            3 << 30,
+            8 << 30,
+            64 << 30,
+            1 << 40,
+        ] {
             let b = CacheBudget::for_memory(None, Some(m));
             assert!(b.reserve_from(m, "the pool").is_ok(), "{m}");
         }
