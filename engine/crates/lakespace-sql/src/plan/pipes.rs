@@ -73,9 +73,11 @@ impl LakeSpaceSession {
         .await?;
         let mut auto_ingest = false;
         let mut comment = None;
+        let mut schedule = Schedule::every(POLL)?;
         for p in properties {
             match (p.key.as_str(), &p.value) {
                 ("AUTO_INGEST", PropertyValue::Boolean(b)) => auto_ingest = *b,
+                ("SCHEDULE", value) => schedule = Schedule::from_property(value)?,
                 ("COMMENT", PropertyValue::String(s)) => comment = Some(s.clone()),
                 ("COMMENT", PropertyValue::Null) => comment = None,
                 ("RUN_AS_USER", _) => {
@@ -106,7 +108,7 @@ impl LakeSpaceSession {
                 "a pipe loads each file once; FORCE is not a pipe option",
             ));
         }
-        super::copy::check_options(options)?;
+        let parsed = super::copy::options(options)?;
         let target = self.full_name(table)?;
         let stage = self.resolve_stage(stage_ref, StageAccess::Read).await?;
         if target.catalog() != Some(database.as_str())
@@ -115,6 +117,10 @@ impl LakeSpaceSession {
             return Err(unsupported(
                 "a pipe that loads a table or reads a stage of another database",
             ));
+        }
+        if let Some(auto) = &parsed.auto {
+            self.infer_pipe_table(&target, auto, &stage, &parsed)
+                .await?;
         }
         self.authorize(
             policy::Privilege::Insert,
@@ -144,6 +150,13 @@ impl LakeSpaceSession {
                 ])),
             });
         }
+        if parsed.max_files.is_none() {
+            // A pipe loads a long backlog over several runs.
+            options.push(Property {
+                key: "MAX_FILES_PER_RUN".into(),
+                value: PropertyValue::Number(super::copy::MAX_FILES.to_string()),
+            });
+        }
         let body = Copy::Load {
             table: table.clone(),
             columns: columns.clone(),
@@ -163,7 +176,7 @@ impl LakeSpaceSession {
                 (table.to_string(), table_id),
                 (stage_ref.stage.to_string(), stage.id.clone()),
             ]),
-            schedule: Some(Schedule::every(POLL)?),
+            schedule: Some(schedule),
             when_streams: vec![],
             when_connectives: vec![],
             overlap: Overlap::Skip,
@@ -202,6 +215,45 @@ impl LakeSpaceSession {
                 .await?;
         }
         Ok(())
+    }
+}
+
+impl LakeSpaceSession {
+    /// Auto Loader: a pipe whose table does not exist creates it from the
+    /// stage's files now, so the pipe binds to it.
+    async fn infer_pipe_table(
+        &self,
+        target: &TableReference,
+        auto: &super::autoload::AutoLoad,
+        stage: &super::stages::ResolvedStage,
+        o: &super::copy::Options,
+    ) -> Result<()> {
+        let write = self.table_write.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                format!("the database of {target} does not take writes"),
+            )
+        })?;
+        let format = o
+            .format()
+            .cloned()
+            .or_else(|| stage.format.clone())
+            .ok_or_else(|| invalid("COPY INTO needs a FORMAT, from the statement or the stage"))?;
+        super::copy::readable(&format)?;
+        super::copy::by_name_format(&format)?;
+        if write.copy_target(target).await?.is_some() {
+            return Ok(());
+        }
+        let pattern = o.pattern()?;
+        let files: Vec<_> = self
+            .stage_files(stage)
+            .await?
+            .into_iter()
+            .filter(|f| pattern.as_ref().is_none_or(|p| p.is_match(&f.path)))
+            .collect();
+        let store = self.open_stage_store(stage).await?;
+        self.create_inferred_table(target, auto, &store, &files, &format)
+            .await
     }
 }
 
