@@ -60,7 +60,7 @@ The old Studio screens (30 Chat, 31 News, 32 Dashboard editor) and their states 
 
 ## Navigation
 
-The LakeSpace sidebar has seven sections: Develop, AI, Semantics, Machine learning, Governance, Monitor and Admin. A role only sees the sections it can use. Stages and Functions live in the Database Explorer tree, under each database. LakeStudio has its own sidebar: New chat, News, Dashboards, Artifacts, My files, Capabilities, Recent.
+The LakeSpace sidebar has four sections: Develop, AI & ML, Monitor and Admin. A role only sees the sections it can use. Stages and Functions live in the Database Explorer tree, under each database. LakeStudio has its own sidebar: New chat, News, Dashboards, Artifacts, My files, Capabilities, Recent.
 
 ## Not drawn yet
 

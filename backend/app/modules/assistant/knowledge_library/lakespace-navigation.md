@@ -10,19 +10,19 @@ Use these exact menu names when telling someone where to go. The sidebar starts 
 - **Develop → Database Explorer**: browse databases, tables, views and stages; upload files to a stage. **Stages** and **Functions** open from here and belong to the same group.
 - **Develop → Tasks**: scheduled SQL work, task graphs and their run history.
 - **Develop → Connections**: the outside databases LakeSpace can read, such as PostgreSQL or Snowflake.
-- **AI → Agents**: Studio agents and their settings. **Skills**, **Tools** and **AI Search** sit under the same group.
-- **Semantics → Semantic Views**: governed business definitions (metrics, breakdowns, verified questions); draft, review and publish them here.
-- **Semantics → Business Ontology**: shared business terms, their synonyms and the metrics they map to; stewards review proposed changes.
-- **Machine learning → Entities**, **Feature Store** and **ML Models**.
-- **Governance → Users**: people who can sign in.
-- **Governance → Roles**: roles and who has them.
-- **Governance → Data Access**: tabs **Roles**, **Data access**, **Policies** and **Check access**. On **Data access** you can let a role use a table, show a person only some rows, or hide a sensitive column. **Check access** shows what one person gets on one table with a chosen role.
-- **Governance → Audit**: who did what.
+- **AI & ML → Agents**: Studio agents and their settings. **Skills**, **Tools** and **AI Search** sit under the same group.
+- **AI & ML → Semantic Views**: governed business definitions (metrics, breakdowns, verified questions); draft, review and publish them here.
+- **AI & ML → Business Ontology**: shared business terms, their synonyms and the metrics they map to; stewards review proposed changes.
+- **AI & ML → Entities**, **Feature Store** and **ML Models**.
+- **Admin → Users**: people who can sign in.
+- **Admin → Roles**: roles and who has them.
+- **Admin → Data Access**: tabs **Roles**, **Data access**, **Policies** and **Check access**. On **Data access** you can let a role use a table, show a person only some rows, or hide a sensitive column. **Check access** shows what one person gets on one table with a chosen role.
+- **Admin → Audit**: who did what.
 - **Monitor**: **Queries**, **Data Loads**, **AI Monitoring**, **Cluster Monitor** and **Production Health**.
 - **Admin → AI Providers**: the AI services and models LakeSpace uses. **Admin Settings** holds system settings, and **Migration** moves data in from another system.
 - **Docs**, at the bottom of the sidebar, opens the user guide in a new tab.
 
-On a tablet the sidebar becomes a rail with **Home**, **Workspaces**, **Explorer**, **Agents**, **Semantics**, **Monitor**, **Govern** and **Admin**; each rail item opens its pages.
+On a tablet the sidebar becomes a rail with **Home**, **Workspaces**, **Explorer**, **AI & ML**, **Monitor** and **Admin**; each rail item opens its pages.
 
 **Monitor → Queries** has four tabs:
 - **Running now**: queries that are running at this moment.

@@ -17,7 +17,7 @@ grant access to its sources.
 
 ## Find a view
 
-**Semantics → Semantic Views** lists the views you can read. Each row shows
+**AI & ML → Semantic Views** lists the views you can read. Each row shows
 what the view covers, how many tables it reads and in which database, its
 **Metrics** and **Dimensions**, and **Queries · 7 d**: how many times anyone
 queried it in the last seven days. The count never says who asked or what.
@@ -26,7 +26,7 @@ narrow the list. Click a row, or **Open** in its **⋯** menu, to open the view.
 
 ## Build a draft
 
-1. Open **Semantics → Semantic Views** and click **New view**.
+1. Open **AI & ML → Semantic Views** and click **New view**.
 2. On **Tables**, enter a **Name**, choose the **Database** and select the
    tables the view reads. Only tables your active role can read are listed,
    each with its row count and key. Click **Next**.

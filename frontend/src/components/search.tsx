@@ -1,3 +1,4 @@
+import { shortcutLabel } from '@/lib/shortcut'
 import { SearchIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
@@ -23,7 +24,7 @@ export function Search({
     >
       <SearchIcon aria-hidden='true' className='size-[13px] shrink-0 text-muted-foreground' />
       <span className='min-w-0 flex-1 truncate type-body text-muted-foreground'>{placeholder}</span>
-      <Kbd className='hidden sm:inline-flex'>⌘K</Kbd>
+      <Kbd className='hidden sm:inline-flex'>{shortcutLabel('⌘K')}</Kbd>
     </button>
   )
 }

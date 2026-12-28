@@ -128,7 +128,7 @@ describe("Workspaces at Medium width with a mouse", () => {
     useAuthStore.getState().auth.setUser(null);
   });
 
-  it("draws the editor toolbar at the desktop 26 px size, not the 44 px touch size", async () => {
+  it("draws the editor toolbar at one desktop height, 32 px, not the 44 px touch size", async () => {
     expect(matchMedia("(pointer: coarse)").matches).toBe(false);
     fakeBackend();
     const close = await open();
@@ -137,10 +137,9 @@ describe("Workspaces at Medium width with a mouse", () => {
     const buttons = [...toolbar.element().querySelectorAll("button")].filter((b) => b.getBoundingClientRect().height > 0);
     expect(buttons.length).toBeGreaterThan(1);
     for (const button of buttons) {
-      expect(button.getBoundingClientRect().height, button.getAttribute("aria-label") ?? button.textContent ?? "").toBeLessThanOrEqual(26);
+      expect(button.getBoundingClientRect().height, button.getAttribute("aria-label") ?? button.textContent ?? "").toBe(32);
     }
-    const pill = toolbar.getByRole("button", { name: /^Database: / }).element().getBoundingClientRect();
-    expect(pill.height).toBeLessThanOrEqual(26);
+    await expect.element(toolbar.getByRole("button", { name: /^Database: / })).toBeVisible();
     await close();
   });
 

@@ -205,3 +205,44 @@ def test_prepare_ok_announces_parameters():
     assert struct.unpack("<I", payloads[0][1:5])[0] == 9
     assert struct.unpack("<H", payloads[0][7:9])[0] == 2
     assert len(payloads) == 1 + 2 + 1
+
+
+async def test_a_large_packet_before_sign_in_is_refused_before_it_is_read():
+    # A peer that has not signed in announces a command-sized "SSL request":
+    # the proxy refuses it from the header, never buffering the body.
+    import pytest
+
+    from app.proxy.connection import MAX_LOGIN_PACKET
+
+    reader = asyncio.StreamReader()
+    reader.feed_data((MAX_LOGIN_PACKET + 1).to_bytes(3, "little") + b"\x01")
+    connection = _connection(p.SERVER_CAPABILITIES, reader)
+    with pytest.raises(p.ProtocolError):
+        await connection._read_login_packet()
+
+
+async def test_a_silent_peer_before_sign_in_waits_only_the_login_timeout(monkeypatch):
+    import pytest
+
+    from app.proxy import connection as module
+
+    monkeypatch.setattr(module, "LOGIN_READ_TIMEOUT", 0.05)
+    connection = _connection(p.SERVER_CAPABILITIES, asyncio.StreamReader())
+    with pytest.raises(TimeoutError):
+        await connection._read_login_packet()
+
+
+def test_long_data_past_the_limit_or_for_a_missing_parameter_is_refused(monkeypatch):
+    from app.proxy import connection as module
+
+    monkeypatch.setattr(module, "MAX_COMMAND_SIZE", 10)
+    statement = module.PreparedStatement("SELECT ?", 1)
+    statement.add_long_data(0, b"12345")
+    statement.add_long_data(0, b"6789")
+    assert bytes(statement.long_data[0]) == b"123456789"
+    assert not statement.long_data_refused
+    statement.add_long_data(0, b"ab")
+    assert statement.long_data_refused and not statement.long_data
+    statement.reset_long_data()
+    statement.add_long_data(1, b"x")
+    assert statement.long_data_refused and not statement.long_data

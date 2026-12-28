@@ -600,6 +600,17 @@ pub async fn reconcile_refresh(
 ) -> Result<CommitReport> {
     let key = refresh_key(target, occurrence);
     match c.begin_idempotent(table, "dynamic-refresh", &key).await? {
+        // A writer that stopped (a statement timeout, a lost lease, a
+        // crash) leaves its intent OPEN or COMMITTING: resolve it from the
+        // table, or the refresh stays uncertain forever.
+        Begun::Existing(intent)
+            if !matches!(
+                intent.state,
+                crate::intent::TxnState::Done | crate::intent::TxnState::Aborted
+            ) =>
+        {
+            c.recover(&intent.txn_id).await
+        }
         Begun::Existing(intent) => Ok(crate::txn::report(&intent, 0)),
         Begun::New(mut unstarted) => {
             c.abort(

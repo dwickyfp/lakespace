@@ -19,6 +19,9 @@ use crate::objects::{Kind as ObjectKind, ObjectCatalog};
 use crate::static_policy::Built;
 use crate::{Principal, SessionFactory, Sessions};
 
+/// How long a stream pipeline check waits for one source's current snapshot.
+const PIPELINE_SOURCE_WAIT: Duration = Duration::from_secs(30);
+
 const LEASE_SECONDS: i32 = 30;
 const MAX_IN_FLIGHT: usize = 8;
 
@@ -137,7 +140,7 @@ impl Runner {
         store: &Arc<ObjectCatalog>,
         ddl: &Arc<crate::iceberg_source::IcebergDdl>,
     ) -> Result<()> {
-        for due in store.due_pipelines(database, 32).await? {
+        'pipelines: for due in store.due_pipelines(database, 32).await? {
             let moved = match &due.previous {
                 None => true,
                 Some(previous) => {
@@ -148,7 +151,33 @@ impl Runner {
                             name.schema.clone(),
                             name.name.clone(),
                         );
-                        let current = ddl.current_snapshot(&reference).await?;
+                        // One source that cannot be read (or a catalog
+                        // that stops answering) skips its own pipeline,
+                        // not every pipeline due after it, nor the
+                        // database's task loop.
+                        let current = match tokio::time::timeout(
+                            PIPELINE_SOURCE_WAIT,
+                            ddl.current_snapshot(&reference),
+                        )
+                        .await
+                        {
+                            Ok(Ok(current)) => current,
+                            Ok(Err(e)) => {
+                                log::warn!(
+                                    "stream pipeline {}: source {reference} not checked: {}",
+                                    due.object_id,
+                                    e.code.as_str()
+                                );
+                                continue 'pipelines;
+                            }
+                            Err(_) => {
+                                log::warn!(
+                                    "stream pipeline {}: source {reference} not checked in time",
+                                    due.object_id
+                                );
+                                continue 'pipelines;
+                            }
+                        };
                         if previous.get(id).is_none_or(|stamp| {
                             Some(stamp.table_uuid.as_str()) != current.0.as_deref()
                                 || stamp.snapshot_id != current.1

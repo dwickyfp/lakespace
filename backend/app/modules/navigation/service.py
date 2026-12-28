@@ -1,8 +1,8 @@
 """Which sidebar sections the active role may use, and the caller's own layout.
 
-A role sees only the sections it can use (RULES §10c): Governance and Admin
-hold pages that only an administration role can work in, so they are offered
-to those roles alone. The rule matches ``lakespace_meta.actor_is_administrator()``.
+A role sees only the sections it can use (RULES §10c): Admin holds pages
+that only an administration role can work in, so it is offered to those roles
+alone. The rule matches ``lakespace_meta.actor_is_administrator()``.
 Every other section is offered to every role; each page still checks access
 itself. Hiding a section or page in Customize sidebar is the person's own
 preference (``sidebar.layout``) and never widens what they can open.
@@ -26,13 +26,13 @@ from .schemas import SECTIONS, SectionId, Sidebar, SidebarLayout
 log = logging.getLogger(__name__)
 
 LAYOUT_KEY = "sidebar.layout"
-# OPS_ADMIN works in Monitor, Governance and Admin (frames S2/S3, coordinator
+# OPS_ADMIN works in Monitor and Admin (frames S2/S3, coordinator
 # decision 2026-12-05). Only which sections are drawn depends on this; every
 # page still checks the caller's own permission.
 ADMINISTRATION_ROLES = frozenset(
     {"ACCOUNTADMIN", "SECURITYADMIN", "OPS_ADMIN", "user_admin", "security_admin"}
 )
-ADMINISTRATION_SECTIONS = frozenset({"governance", "admin"})
+ADMINISTRATION_SECTIONS = frozenset({"admin"})
 
 
 class SidebarPreferencesUnavailable(LakeSpaceException):

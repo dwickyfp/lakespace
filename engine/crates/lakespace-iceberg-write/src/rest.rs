@@ -208,15 +208,23 @@ impl CommitPort for RestCommitPort {
                 text.chars().take(300).collect::<String>()
             )
         };
-        match status {
-            200..=299 => Ok(CommitOutcome::Committed),
-            409 => Ok(CommitOutcome::Conflict(detail())),
-            500 | 502 | 503 | 504 => Ok(CommitOutcome::Unknown(detail())),
-            _ => Err(Error::new(
-                ErrorKind::DataInvalid,
-                format!("commit rejected: {}", detail()),
-            )),
-        }
+        commit_outcome(status, detail())
+    }
+}
+
+/// What a commit response says about the commit.
+fn commit_outcome(status: u16, detail: String) -> Result<CommitOutcome> {
+    match status {
+        200..=299 => Ok(CommitOutcome::Committed),
+        409 => Ok(CommitOutcome::Conflict(detail)),
+        // A server error or a timeout may follow a commit that was applied:
+        // a proxy or load balancer (408, 499, 520-524) answers for a catalog
+        // it may already have forwarded the request to.
+        408 | 499 | 500..=599 => Ok(CommitOutcome::Unknown(detail)),
+        _ => Err(Error::new(
+            ErrorKind::DataInvalid,
+            format!("commit rejected: {detail}"),
+        )),
     }
 }
 
@@ -234,6 +242,9 @@ pub enum Fault {
     LandThenHang,
     /// Never forward and never answer.
     HangBeforeSend,
+    /// Forward the commit, then report a refusal (a proxy answering 4xx for
+    /// a catalog that applied it).
+    LandThenReject,
 }
 
 type Hook = Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
@@ -308,6 +319,17 @@ impl<P: CommitPort> CommitPort for FaultyPort<P> {
                     .unwrap()
                     .push(format!("landed {real:?}, then hung"));
                 futures::future::pending().await
+            }
+            Some(Fault::LandThenReject) => {
+                let real = self.inner.commit(ident, requirements, updates).await;
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("landed {real:?}, then refused"));
+                Err(Error::new(
+                    ErrorKind::DataInvalid,
+                    "commit rejected: injected after landing",
+                ))
             }
             Some(Fault::HangBeforeSend) => {
                 self.calls.lock().unwrap().push("hung before send".into());
@@ -384,6 +406,33 @@ impl crate::policy::PolicySource for RestCommitPort {
                 Some(n) if !n.is_empty() => page = Some(n),
                 _ => return Ok(out),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(status: u16) -> &'static str {
+        match commit_outcome(status, String::new()) {
+            Ok(CommitOutcome::Committed) => "committed",
+            Ok(CommitOutcome::Conflict(_)) => "conflict",
+            Ok(CommitOutcome::Unknown(_)) => "unknown",
+            Err(_) => "rejected",
+        }
+    }
+
+    #[test]
+    fn a_response_that_may_follow_an_applied_commit_is_unknown() {
+        for status in [408, 499, 500, 502, 503, 504, 507, 520, 522, 524] {
+            assert_eq!(outcome(status), "unknown", "HTTP {status}");
+        }
+        assert_eq!(outcome(200), "committed");
+        assert_eq!(outcome(204), "committed");
+        assert_eq!(outcome(409), "conflict");
+        for status in [400, 401, 403, 404, 422, 429] {
+            assert_eq!(outcome(status), "rejected", "HTTP {status}");
         }
     }
 }

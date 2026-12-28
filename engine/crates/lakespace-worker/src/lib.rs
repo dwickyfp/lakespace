@@ -85,9 +85,28 @@ pub struct WorkerConfig {
     /// table and files, no data or credentials), for acceptance checks.
     #[serde(default)]
     pub evidence_file: Option<String>,
+    /// Executor: seconds between its heartbeats to the scheduler (default
+    /// [`HEARTBEAT_SECS`]).
+    #[serde(default)]
+    pub heartbeat_secs: Option<u64>,
+    /// Scheduler: seconds without a heartbeat after which an executor counts
+    /// as lost and its running tasks run again elsewhere (default
+    /// [`EXECUTOR_TIMEOUT_SECS`]). Keep it a few heartbeats long.
+    #[serde(default)]
+    pub executor_timeout_secs: Option<u64>,
     /// Storage profiles by the names plans use (the gateway's `lake.<database>`).
     pub profiles: BTreeMap<String, ProfileConfig>,
 }
+
+/// Default executor heartbeat interval. Ballista's own default is a minute,
+/// with three minutes before a lost executor's tasks are retried: a query on
+/// a killed executor then waits that long. Heartbeats are a small gRPC call.
+pub const HEARTBEAT_SECS: u64 = 5;
+
+/// Default time without a heartbeat before an executor counts as lost: four
+/// missed heartbeats.
+pub const EXECUTOR_TIMEOUT_SECS: u64 = 20;
+const _: () = assert!(EXECUTOR_TIMEOUT_SECS >= 3 * HEARTBEAT_SECS);
 
 impl fmt::Debug for WorkerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -154,6 +173,12 @@ impl WorkerConfig {
         }
         if config.profiles.is_empty() {
             return Err("the worker configuration names no storage profile".into());
+        }
+        if config.heartbeat_secs == Some(0) {
+            return Err("heartbeat_secs must be at least 1".into());
+        }
+        if config.executor_timeout_secs.is_some_and(|t| t < 3) {
+            return Err("executor_timeout_secs must be at least 3".into());
         }
         for (name, p) in &config.profiles {
             if let Some(k) = SECRET_KEYS.iter().find(|k| p.storage.contains_key(**k)) {
@@ -240,8 +265,18 @@ pub async fn run_scheduler(config: WorkerConfig) -> Result<(), String> {
         .with_override_config_producer(producer)
         .with_override_session_builder(builder)
         .with_partition_sliceable_resolver(Arc::new(LakeSpaceWriteSliceableResolver));
+    let timeout = config
+        .executor_timeout_secs
+        .unwrap_or(EXECUTOR_TIMEOUT_SECS);
     let scheduler = SchedulerConfig {
         bind_host: config.bind_host.clone(),
+        executor_timeout_seconds: timeout,
+        // Checked a few times per timeout, so a lost executor is found soon
+        // after it times out.
+        expire_dead_executor_interval_seconds: (timeout / 4).max(1),
+        // At least the liveness window (Ballista's own rule), so an executor
+        // dropped by a transient failure can register again first.
+        no_executors_grace_period_seconds: timeout,
         override_logical_codec: Some(base.ballista_logical_extension_codec()),
         override_physical_codec: Some(base.ballista_physical_extension_codec()),
         ..scheduler
@@ -325,6 +360,7 @@ pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
         vcores: config.vcores.unwrap_or(defaults.vcores),
         work_dir: config.work_dir.clone(),
         memory_pool_size: memory_pool_bytes,
+        executor_heartbeat_interval_seconds: config.heartbeat_secs.unwrap_or(HEARTBEAT_SECS),
         override_config_producer: Some(producer),
         override_logical_codec: Some(base.ballista_logical_extension_codec()),
         override_physical_codec: Some(base.ballista_physical_extension_codec()),
@@ -507,6 +543,25 @@ mod tests {
         assert_eq!(c.bind_host, "0.0.0.0");
         let p = c.storage_profiles();
         assert!(p.root_uri("lake.sales").is_ok());
+    }
+
+    #[test]
+    fn liveness_settings_default_short_and_refuse_zero() {
+        let c = WorkerConfig::parse(VALID).unwrap();
+        assert_eq!(c.heartbeat_secs, None);
+        let set = VALID.replace(
+            "\"vcores\": 2,",
+            "\"vcores\": 2, \"heartbeat_secs\": 2, \"executor_timeout_secs\": 10,",
+        );
+        let c = WorkerConfig::parse(&set).unwrap();
+        assert_eq!(
+            (c.heartbeat_secs, c.executor_timeout_secs),
+            (Some(2), Some(10))
+        );
+        for bad in ["\"heartbeat_secs\": 0,", "\"executor_timeout_secs\": 2,"] {
+            let text = VALID.replace("\"vcores\": 2,", &format!("\"vcores\": 2, {bad}"));
+            assert!(WorkerConfig::parse(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

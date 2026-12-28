@@ -15,15 +15,14 @@ ANALYST = {"username": "dwicky", "active_role": "ANALYST"}
 ADMIN = {"username": "dwicky", "active_role": "ACCOUNTADMIN"}
 
 
-def test_governance_and_admin_are_offered_only_to_administration_roles():
-    assert service.available("ANALYST") == ["develop", "ai", "semantics", "ml", "monitor"]
+def test_admin_is_offered_only_to_administration_roles():
+    assert service.available("ANALYST") == ["develop", "ai", "monitor"]
     for role in ("ACCOUNTADMIN", "SECURITYADMIN", "OPS_ADMIN", "user_admin", "security_admin"):
-        assert service.available(role) == [
-            "develop", "ai", "semantics", "ml", "governance", "monitor", "admin"]
+        assert service.available(role) == ["develop", "ai", "monitor", "admin"]
     # A session folds its role to lower case; the role is the same one.
     assert "admin" in service.available("accountadmin")
     assert "admin" not in service.available("analyst")
-    assert "governance" not in service.available(None)
+    assert "admin" not in service.available(None)
 
 
 def test_a_layout_names_every_section_once_and_only_known_pages():
@@ -34,8 +33,8 @@ def test_a_layout_names_every_section_once_and_only_known_pages():
     # Cluster Monitor and Production Health are required pages (S5).
     with pytest.raises(ValidationError):
         SidebarLayout(hidden_pages=["/monitoring/health"])
-    layout = SidebarLayout(hidden=["ml", "ml"], hidden_pages=["/connections", "/connections"])
-    assert layout.hidden == ["ml"] and layout.hidden_pages == ["/connections"]
+    layout = SidebarLayout(hidden=["ai", "ai"], hidden_pages=["/connections", "/connections"])
+    assert layout.hidden == ["ai"] and layout.hidden_pages == ["/connections"]
 
 
 @pytest.fixture
@@ -67,13 +66,26 @@ def store(monkeypatch):
 async def test_the_layout_round_trips_and_a_bad_stored_value_falls_back(store):
     first = await service.get(ANALYST)
     assert first.layout == SidebarLayout() and first.role == "ANALYST"
-    saved = await service.put(ANALYST, SidebarLayout(hidden=["ml"], hidden_pages=["/connections"]))
-    assert json.loads(store["value"])["hidden"] == ["ml"]
+    saved = await service.put(ANALYST, SidebarLayout(hidden=["ai"], hidden_pages=["/connections"]))
+    assert json.loads(store["value"])["hidden"] == ["ai"]
     assert (await service.get(ANALYST)).layout == saved.layout
     # A hidden section the role cannot use stays stored; availability is the role's.
     assert "admin" in (await service.get(ADMIN)).available
     store["value"] = "{not json"
     assert (await service.get(ANALYST)).layout == SidebarLayout()
+
+
+async def test_a_layout_saved_with_the_seven_sections_keeps_the_persons_choices(store):
+    store["value"] = json.dumps({
+        "order": ["monitor", "ml", "develop", "ai", "governance", "semantics", "admin"],
+        "hidden": ["ml", "governance", "admin", "monitor"],
+        "hidden_pages": ["/connections", "/ml-models"],
+    })
+    layout = (await service.get(ADMIN)).layout
+    assert layout.order == ["monitor", "ai", "develop", "admin"]
+    # Both parts of Admin were hidden, only one part of AI & ML was.
+    assert layout.hidden == ["admin", "monitor"]
+    assert layout.hidden_pages == ["/connections", "/ml-models", "/entities", "/feature-store"]
 
 
 async def test_a_refused_save_says_the_update_is_missing(store):

@@ -52,12 +52,30 @@ def test_lists_roles_without_descriptions_when_the_catalog_fails(
 def test_a_new_session_records_when_it_signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
     written: dict = {}
 
-    class _Redis:
-        async def hset(self, key: str, mapping: dict) -> None:
+    class _Pipeline:
+        def __init__(self) -> None:
+            self.expires: list[int] = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc) -> None:
+            return None
+
+        def hset(self, key: str, mapping: dict) -> None:
             written.update(mapping)
 
-        async def expire(self, key: str, ttl: int) -> None:
-            return None
+        def expire(self, key: str, ttl: int) -> None:
+            self.expires.append(ttl)
+
+        async def execute(self) -> list:
+            assert self.expires, "the session's expiry is written with its fields"
+            return []
+
+    class _Redis:
+        def pipeline(self, transaction: bool = True) -> _Pipeline:
+            assert transaction
+            return _Pipeline()
 
     store = redis_module.SessionStore()
     monkeypatch.setattr(store, "_redis", _Redis())

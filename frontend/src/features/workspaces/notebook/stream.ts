@@ -50,6 +50,9 @@ export async function* readNotebookEvents(
   }
 }
 
+/** An empty stream shorter than this counts as a failed connection. */
+const MIN_STREAM_MS = 1000;
+
 /**
  * Follow a notebook's events while it is open. Reconnects after a dropped
  * connection and resumes after the last event seen, so output is never lost
@@ -83,13 +86,20 @@ export function useNotebookEvents(
           if (!response.ok || !response.body) {
             throw new Error(`events ${response.status}`);
           }
-          attempt = 0;
+          const opened = performance.now();
+          let received = false;
           for await (const event of readNotebookEvents(response.body)) {
+            received = true;
             if (event.id) lastId = event.id;
             handler.current(event);
           }
-          // The server ends each stream after a while; reconnect at once.
-          continue;
+          // The server ends each stream after a while; reconnect at once. One
+          // that ends right away with nothing in it waits like a failed one,
+          // or the page would reconnect without a pause.
+          if (received || performance.now() - opened >= MIN_STREAM_MS) {
+            attempt = 0;
+            continue;
+          }
         } catch {
           if (controller.signal.aborted) return;
         }
