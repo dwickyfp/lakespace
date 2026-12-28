@@ -263,6 +263,7 @@ impl LakeSpaceSession {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         let mut sources = BTreeMap::new();
         for name in views::table_names(spec.query) {

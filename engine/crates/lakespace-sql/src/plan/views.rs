@@ -90,7 +90,7 @@ pub fn source_id(name: &ObjectName) -> Option<String> {
 }
 
 /// The names of the CTEs a query defines, anywhere in it.
-pub(crate) fn cte_names(query: &Query) -> HashSet<String> {
+pub(crate) fn cte_names<T: Visit + ?Sized>(query: &T) -> HashSet<String> {
     struct Ctes(HashSet<String>);
     impl Visitor for Ctes {
         type Break = ();
@@ -115,9 +115,10 @@ pub(crate) fn is_cte(name: &ObjectName, ctes: &HashSet<String>) -> bool {
     }
 }
 
-/// The table names a query reads, as written, once each: not its CTEs,
+/// The table names a query (or any statement) reads, as written, once
+/// each: not its CTEs,
 /// table functions or `information_schema` views.
-pub fn table_names(query: &Query) -> Vec<ObjectName> {
+pub fn table_names<T: Visit + ?Sized>(query: &T) -> Vec<ObjectName> {
     struct Names<'a> {
         ctes: &'a HashSet<String>,
         seen: HashSet<String>,
@@ -153,7 +154,7 @@ pub fn table_names(query: &Query) -> Vec<ObjectName> {
 
 /// Replaces each table name `query` reads that `names` maps (by the name as
 /// written) with the mapped name.
-pub fn rename(query: &mut Query, names: &HashMap<String, ObjectName>) {
+pub fn rename<T: Visit + VisitMut + ?Sized>(query: &mut T, names: &HashMap<String, ObjectName>) {
     struct Rename<'a> {
         ctes: HashSet<String>,
         names: &'a HashMap<String, ObjectName>,
