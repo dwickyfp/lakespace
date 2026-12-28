@@ -2672,8 +2672,7 @@ export function WorkspacesPage() {
   }
 
   /** Other workspaces the person can edit, for the tab menu's "Move to workspace". */
-  function moveTargetsFor(id: string): { id: string; name: string }[] {
-    const from = locateEntry(id)?.space;
+  function moveTargetsFor(from: WorkspaceSpace | undefined): { id: string; name: string }[] {
     if (!from || !canEditSpace(from)) return [];
     const shared =
       queryClient.getQueryData<{ spaces?: WorkspaceSpace[] }>(["workspace-spaces"])?.spaces?.filter(
@@ -2759,15 +2758,23 @@ export function WorkspacesPage() {
   }
 
   /** The list every file menu shares; `rename` opens another name field than the dialog. */
-  function fileItemsFor(id: string, options: { rename?: () => void; keys?: { rename?: string; remove?: string } } = {}): MenuItem[] {
-    const located = locateEntry(id);
+  function fileItemsFor(
+    id: string,
+    options: {
+      rename?: () => void;
+      keys?: { rename?: string; remove?: string };
+      /** Known already in the file panel, which asks for every row. */
+      located?: { space: WorkspaceSpace; entry: WorkspaceEntry };
+    } = {},
+  ): MenuItem[] {
+    const located = options.located ?? locateEntry(id);
     const name = located?.entry.name ?? tabs[id]?.title ?? "";
     return fileMenuItems({
       name,
       writable: located ? canEditSpace(located.space) : !tabs[id]?.readOnly,
       located: Boolean(located),
       keys: options.keys,
-      moveTargets: moveTargetsFor(id),
+      moveTargets: moveTargetsFor(located?.space),
       onRename: options.rename ?? (() => located && explorer.open({ kind: "rename", ...located })),
       onDuplicate: () => void duplicateFile(id),
       onMove: () => located && explorer.open({ kind: "move", ...located }),
@@ -4099,7 +4106,7 @@ export function WorkspacesPage() {
               onNewSqlFile={(place) => void createNewFile(place)}
               onNewNotebook={(place) => void createNewNotebook(place)}
               onDeleted={closeDeletedTabs}
-              fileItems={(entry) => fileItemsFor(entry.id, { keys: { rename: "F2", remove: "⌫" } })}
+              fileItems={(entry, space) => fileItemsFor(entry.id, { located: { space, entry }, keys: { rename: "F2", remove: "⌫" } })}
               onOpenHistory={(space) => {
                 setPastVersion(null);
                 setHistoryPanel({ space, tab: "all" });
