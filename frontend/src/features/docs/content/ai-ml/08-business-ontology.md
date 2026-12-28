@@ -27,7 +27,7 @@ available for the default ontology only. For other ontologies the page opens
 
 ## Read the graph
 
-1. Open **Semantics → Business Ontology**. The page opens on **Graph**.
+1. Open **AI & ML → Business Ontology**. The page opens on **Graph**.
 2. Each shaded region is a domain, with its concept count and steward role.
    Domains that hold only metrics sit in a band below the others.
 3. Each card is a concept: its kind and domain, its definition (or its shorter

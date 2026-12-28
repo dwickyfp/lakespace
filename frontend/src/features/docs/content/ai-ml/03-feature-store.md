@@ -22,7 +22,7 @@ table, so it needs permission to create tables in the engine database.
 
 ## Create a Feature View
 
-1. Open **Machine learning → Feature Store**.
+1. Open **AI & ML → Feature Store**.
 2. Click **New feature view**. In the dialog, enter **Feature View name** and choose **Entity for new view**.
 3. Choose **Event timestamp column**: the time when the feature values were observed.
 4. Select **Feature columns**, then click **Create Feature View**. The dialog closes once the view is created.

@@ -20,6 +20,8 @@ const toggleVariants = cva(
         default: 'h-[22px] min-w-[22px] px-2',
         sm: 'h-5 min-w-5 px-1.5',
         lg: 'h-[26px] min-w-[26px] px-2.5',
+        // In its 2 px track the group is a 32 px shadcn control.
+        control: 'h-7 min-w-7 px-2.5',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

@@ -16,7 +16,7 @@ Your active role must be able to manage security, such as `ACCOUNTADMIN`.
 
 ## The Roles page
 
-In the sidebar, under **Governance**, click **Roles**. Each role is a row
+In the sidebar, under **Admin**, click **Roles**. Each role is a row
 with:
 
 | Part | Meaning |

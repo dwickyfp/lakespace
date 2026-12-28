@@ -1,3 +1,4 @@
+import { shortcutLabel } from "@/lib/shortcut";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -583,8 +584,8 @@ describe("cell", () => {
     await screen.getByRole("button", { name: "Cell actions" }).click();
     const items = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent);
     expect(items).toEqual([
-      "Run cell⇧↵", "Run cells above", "Run this and below", "Move up⌥↑", "Move down⌥↓",
-      "Duplicate", "Change to Python", "Collapse output", "Clear output", "Delete cell⌘⌫",
+      `Run cell${shortcutLabel("⇧↵")}`, "Run cells above", "Run this and below", `Move up${shortcutLabel("⌥↑")}`, `Move down${shortcutLabel("⌥↓")}`,
+      "Duplicate", "Change to Python", "Collapse output", "Clear output", `Delete cell${shortcutLabel("⌘⌫")}`,
     ]);
     await page.getByRole("menuitem", { name: "Change to Python" }).click();
     expect(onKind).toHaveBeenCalledWith("c1", "python");

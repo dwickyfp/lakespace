@@ -5,6 +5,7 @@
  * title and legend on the right. The data is the result already on screen,
  * never a second query.
  */
+import { SegmentedControl } from "./panel-controls";
 import { useColumnFormats, withFormat } from "./column-format";
 import { memo, useEffect, useMemo, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
 import {
@@ -603,29 +604,16 @@ export const ChartVisualization = memo(function ChartVisualization({
         <ScrollArea className="h-full w-[248px] shrink-0 border-r border-border">
           <div className="flex flex-col gap-3.5 p-3">
             <Group label="Chart type">
-              <div role="radiogroup" aria-label="Chart type" className="flex h-7 gap-0.5 rounded-lg bg-muted p-0.5">
-                {CHART_TYPES.map((option) => {
-                  const on = option.value === chartType;
-                  const Icon = option.icon;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      aria-label={option.label}
-                      title={option.label}
-                      onClick={() => setChartType(option.value)}
-                      className={cn(
-                        "flex h-6 flex-1 items-center justify-center rounded-md border outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        on ? "border-border bg-surface text-lake" : "border-transparent text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <Icon className="size-3.5" />
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl
+                label="Chart type"
+                value={chartType}
+                onChange={setChartType}
+                className="w-full [&>*]:flex-1"
+                options={CHART_TYPES.map(
+                  ({ value, label, icon: Icon }) =>
+                    [value, <Icon key={value} aria-hidden className="size-4" />, label] as const,
+                )}
+              />
             </Group>
             <Separator className="bg-divider" />
             <Group label="X axis" right={grain ?? undefined}>
@@ -671,7 +659,7 @@ export const ChartVisualization = memo(function ChartVisualization({
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-sm"
+                      size="icon-control"
                       aria-label={`Remove ${series.column || "series"}`}
                       onClick={() => setYSeries((current) => current.filter((_, i) => i !== index))}
                     >
@@ -745,7 +733,7 @@ export const ChartVisualization = memo(function ChartVisualization({
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size="icon-control"
               aria-label={settingsOpen ? "Hide chart settings" : "Chart settings"}
               aria-pressed={settingsOpen}
               onClick={() => setSettingsOpen((open) => !open)}

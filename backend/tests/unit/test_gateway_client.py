@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
@@ -122,6 +123,8 @@ class FakeGateway(flight.FlightServerBase):
         self.action_reply: dict[str, str] = {}
         # What each DoPut sent with its statement, batch by batch.
         self.put_tables: list[pa.Table] = []
+        # Seconds the result stream waits before each batch (a slow statement).
+        self.stream_delay = 0.0
         super().__init__(
             self.uri, auth_handler=_NoAuth(), middleware={"calls": _Calls(self)}
         )
@@ -157,7 +160,17 @@ class FakeGateway(flight.FlightServerBase):
 
     def do_get(self, context, ticket):
         table = self.results.pop(ticket.ticket)
-        return flight.RecordBatchStream(pa.Table.from_batches(table.to_batches(max_chunksize=2)))
+        batches = table.to_batches(max_chunksize=2)
+        if self.stream_delay:
+            delay = self.stream_delay
+
+            def slow():
+                for batch in batches:
+                    time.sleep(delay)
+                    yield batch
+
+            return flight.GeneratorStream(table.schema, slow())
+        return flight.RecordBatchStream(pa.Table.from_batches(batches))
 
     def do_put(self, context, descriptor, reader, writer):
         kind, query = _unpack(descriptor.command)
@@ -238,6 +251,19 @@ class _Watched:
 
     def __getattr__(self, name: str):
         return getattr(self.inner, name)
+
+
+def test_a_statement_may_run_longer_than_the_call_deadline(server) -> None:
+    # The short deadline is for sign-ins and actions; a result that streams
+    # for longer than it is not cancelled.
+    slow = GatewayClient(server.uri, timeout_seconds=0.5)
+    server.stream_delay = 0.4
+    try:
+        with slow.open_session(server.accepted_assertion) as session:
+            result = session.query("SELECT n FROM t")
+            assert sum(b.num_rows for b in result.batches) == 3
+    finally:
+        slow.close()
 
 
 def test_the_statement_client_never_holds_an_auth_handler(server, client) -> None:
