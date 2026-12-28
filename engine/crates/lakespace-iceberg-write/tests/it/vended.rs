@@ -372,8 +372,10 @@ async fn executors_load_their_own_vended_credentials() {
     // A scan opens each data file with the table's current credential, so a
     // partition that reads past its credential's life vends a fresh one: with
     // a margin longer than the lifetime, every file opened loads again.
-    let files = planner_catalog
-        .load_table(&iceberg::TableIdent::from_strs(src.split('.')).unwrap())
+    // Counted through the writer's coordinator: it holds vended access to
+    // the table's metadata files, which the planner's catalog client lacks.
+    let files = c
+        .load(&iceberg::TableIdent::from_strs(src.split('.')).unwrap())
         .await
         .unwrap()
         .scan()
