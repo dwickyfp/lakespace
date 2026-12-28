@@ -869,3 +869,72 @@ async fn rewrite_distributed(
     }
     Ok(files)
 }
+
+/// Compacts a managed refresh target as one refresh occurrence (a stream
+/// pipeline's automatic compaction, pipelines.md §7): the plan is
+/// [`plan_for`] with `o`, the rewrite is one `replace` commit under the
+/// occurrence's idempotency key, so a retry of the occurrence observes the
+/// first writer, and [`crate::actions::reconcile_refresh`] settles a lost
+/// one. `Ok(None)` when no group needs rewriting.
+pub async fn refresh_compaction(
+    c: &Coordinator,
+    table: &str,
+    base: crate::producer::RefreshBase,
+    occurrence: uuid::Uuid,
+    o: &CompactionOptions,
+) -> Result<Option<CommitReport>> {
+    let key = crate::actions::refresh_key(&base.table_uuid, occurrence);
+    let mut txn = match c.begin_idempotent(table, "dynamic-refresh", &key).await? {
+        crate::txn::Begun::New(txn) => *txn,
+        crate::txn::Begun::Existing(intent) => return Ok(Some(crate::txn::report(&intent, 0))),
+    };
+    if crate::producer::WriteBase::from_table(&txn.base) != base {
+        c.abort(&mut txn, "the refresh target changed before compaction")
+            .await?;
+        return Err(files::err("the refresh target changed before compaction"));
+    }
+    let lineage = txn.base.metadata().format_version() >= FormatVersion::V3;
+    let result = async {
+        let groups = plan_for(&txn.base, o).await?;
+        if groups.is_empty() {
+            return Ok(None);
+        }
+        let live = live_files(&txn.base).await?;
+        let scoped = scoped_deletes(&live.deletes);
+        let mut removed_data = BTreeSet::new();
+        let mut removed_deletes = BTreeSet::new();
+        for path in groups.iter().flat_map(|g| &g.data_files) {
+            removed_data.insert(path.clone());
+            for d in scoped.get(path).into_iter().flatten() {
+                removed_deletes.insert(delete_key(&d.file));
+            }
+        }
+        let keys = sort_keys(&txn.base, &o.sort)?;
+        let paths: Vec<String> = removed_data.iter().cloned().collect();
+        let added = rewrite_local(c, &txn, &paths, lineage, &keys).await?;
+        Ok(Some((added, removed_data, removed_deletes)))
+    }
+    .await;
+    let (added, removed_data, removed_deletes) = match result {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            c.abort(&mut txn, "nothing to compact").await?;
+            return Ok(None);
+        }
+        Err(e) => {
+            c.abort(&mut txn, &format!("compaction rewrite failed: {e}"))
+                .await?;
+            return Err(e);
+        }
+    };
+    let change = Change {
+        operation: Some(Operation::Replace),
+        validate_deletes_after: Some(txn.base.metadata().last_sequence_number()),
+        added_data: added,
+        removed_data,
+        removed_deletes,
+        write_base: Some(base),
+        ..Default::default()
+    };
+    c.commit(&mut txn, change).await.map(Some)
+}

@@ -1,4 +1,4 @@
-# Stage, stream, task and dynamic table grammar
+# Stage, stream, task, dynamic table and stream pipeline grammar
 
 Target grammar from [ADR-002](../ADR-002-lakespace-sql-dialect.md). Notation,
 lexical rules, names, `duration` and `property` are in
@@ -533,3 +533,71 @@ no new rows. A delete, replacement, expired range or changed source policy
 requires a full recomputation. AUTO can perform that recomputation. Explicit
 INCREMENTAL reports the unsupported range and preserves the previous result.
 DESCRIBE reports the requested strategy and the mode used by the last writer.
+
+## 7. Stream pipeline `[v1]`
+
+```ebnf
+create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] object_name
+                           [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
+                           [ PARTITION BY '(' list(partition_transform) ')' ]
+                           [ PRIMARY KEY '(' list(column_name) ')' ]
+                           property*
+                           AS query
+-- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
+--           AUTO_COMPACT = ON | OFF            (default ON)
+--           COMPACT_EVERY = integer            (default 32 commits)
+--           REFRESH_MODE = AUTO | FULL | INCREMENTAL (default AUTO)
+--           CHECK_INTERVAL = duration          (default 1 SECOND)
+--           RETENTION, COMMENT
+stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+```
+
+`ALTER STREAM PIPELINE`, `DROP STREAM PIPELINE`, `SHOW STREAM PIPELINES` and
+`DESCRIBE STREAM PIPELINE` take the pipeline by its target's name. `SET` takes
+`SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and `CHECK_INTERVAL`.
+
+A stream pipeline is a dynamic table that follows its sources' commits. The
+gateway records it as a dynamic table with pipeline options
+(`engine_dynamic_tables.pipeline`), so it has the same owner role, refresh
+receipts, publication and read rules as §6, the same privileges
+(`CREATE DYNAMIC TABLE` on the schema, `SELECT`, `OPERATE`, `MONITOR` on the
+pipeline) and the same read-only target. Creating one turns on change
+tracking for each base source (§4).
+
+Every `CHECK_INTERVAL` the gateway compares each source's current snapshot
+with the snapshots the visible publication read and queues a `change`
+occurrence when one moved; no occurrence is recorded while nothing moved.
+An occurrence reads each source's change records after the published
+snapshot, nets them by row value, and applies them by key in one
+merge-on-read commit:
+
+- `keyed`: filters, projections and inner joins with a declared
+  `PRIMARY KEY`. For each scan, the query runs with that scan reading the
+  removed rows and the others the old snapshot, and with the added rows and
+  the new snapshots. Both give the touched keys; the second gives their
+  current rows. Two different rows of one key fail the occurrence with
+  `LAKESPACE_CONSTRAINT_VIOLATION`.
+- `grouped`: `GROUP BY` over such a query whose grouping expressions are all
+  output columns. The same runs below the aggregate give the touched groups;
+  the query then runs over the new snapshots semi-joined (null-safe) to them,
+  so every deterministic aggregate is exact.
+- Otherwise §6 applies: one row-local source with appends only appends
+  (`incremental`), anything else recomputes (`full`). Outer joins, window
+  functions, subqueries, `UNION`, `LIMIT`, an aggregate without `GROUP BY`,
+  and a source that is itself a dynamic table or pipeline recompute.
+  `REFRESH_MODE = INCREMENTAL` refuses such a query at `CREATE`.
+
+A range the change records cannot account for (expired history, a commit
+without a change record), a changed source schema, policy or table UUID, or
+the first occurrence recomputes in `AUTO`.
+
+Schema evolution compares the query's output with the declared columns on
+each occurrence. A declared column the query no longer produces, or produces
+with another type, stops the pipeline; no target column is dropped. With
+`OFF`, new output columns are left out. With `ON`, they are added to the
+target (nullable) and the occurrence rebuilds it.
+
+With `AUTO_COMPACT = ON`, after `COMPACT_EVERY` publications the next
+occurrence is a `compact` one: a binpack rewrite of the target's small and
+delete-heavy files, published with the source snapshots of the visible
+publication, under the occurrence's idempotency key.

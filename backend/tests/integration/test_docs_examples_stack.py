@@ -132,6 +132,11 @@ def _privileges(section: str) -> tuple[list[dict], list[dict]]:
         elif kind == "dynamic_table":
             privileges += [{"kind": kind, "privilege": p, "on": name}
                            for p in ("ownership", "select")]
+        elif kind == "stream_pipeline":
+            # A stream pipeline is governed as the dynamic table it maintains.
+            grants.append({"table": name})
+            privileges += [{"kind": "dynamic_table", "privilege": p, "on": name}
+                           for p in ("ownership", "select", "operate", "monitor")]
         elif kind == "function":
             privileges += [{"kind": kind, "privilege": p, "on": name}
                            for p in ("ownership", "usage")]

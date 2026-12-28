@@ -78,7 +78,7 @@ fn store_kind(kind: ObjectKind) -> Option<&'static str> {
         ObjectKind::Table => "table",
         ObjectKind::View => "view",
         ObjectKind::Stream => "stream",
-        ObjectKind::DynamicTable => "dynamic_table",
+        ObjectKind::DynamicTable | ObjectKind::StreamPipeline => "dynamic_table",
         ObjectKind::Stage => "stage",
         ObjectKind::Task => "task",
         ObjectKind::Pipe => "pipe",
@@ -131,7 +131,9 @@ impl LakeSpaceSession {
                     ObjectKind::Task => Securable::Task(reference),
                     ObjectKind::Pipe => Securable::Pipe(reference),
                     ObjectKind::Stage => Securable::Stage(reference),
-                    ObjectKind::DynamicTable => Securable::DynamicTable(reference),
+                    ObjectKind::DynamicTable | ObjectKind::StreamPipeline => {
+                        Securable::DynamicTable(reference)
+                    }
                     ObjectKind::Table | ObjectKind::View | ObjectKind::Stream => {
                         Securable::Table(reference)
                     }

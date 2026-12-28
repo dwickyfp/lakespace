@@ -53,6 +53,7 @@ pub mod orphan;
 pub mod parquet_files;
 pub mod pg_connection;
 pub mod pins;
+pub mod pipeline;
 pub mod policy;
 pub mod producer;
 pub(crate) mod prune;

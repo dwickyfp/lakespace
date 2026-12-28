@@ -1,0 +1,352 @@
+//! Stream pipelines on the catalog stack (grammar/pipelines.md §7): the
+//! gateway follows its sources' commits and applies their changes by key,
+//! grouped or keyed, compacts the target and evolves its schema.
+
+use std::time::Duration;
+
+use iceberg::{Catalog, NamespaceIdent};
+use lakespace_iceberg::catalog;
+use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER, WRITER};
+use lakespace_testkit::write_support::WRITE_NS;
+use serde_json::json;
+
+use super::{Channel, FlightSqlServiceClient, Path, dir, password_hash, query, start};
+
+/// The occurrences of `target` so far: reason, state, writer mode, error.
+async fn runs(
+    pg: &tokio_postgres::Client,
+    target: &str,
+) -> Vec<(String, String, Option<String>, Option<String>)> {
+    let sql = "SELECT r.reason, r.state, r.refresh_mode, r.error_code
+               FROM lakespace_engine.engine_objects o
+               JOIN lakespace_engine.engine_dynamic_refreshes r USING (object_id)
+               WHERE o.database_name || '.' || o.schema_name || '.' || o.object_name = $1
+                 AND o.dropped_at IS NULL
+               ORDER BY r.created_at, r.run_id";
+    pg.query(sql, &[&target])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
+/// Waits for the `n`th succeeded occurrence of `target` (counting from 1)
+/// and returns its writer mode. A failed occurrence fails the test.
+async fn succeeded(pg: &tokio_postgres::Client, target: &str, n: usize) -> String {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let all = runs(pg, target).await;
+            if let Some(failed) = all.iter().find(|r| r.1 == "failed") {
+                panic!("an occurrence of {target} failed: {failed:?} (all: {all:?})");
+            }
+            let done: Vec<_> = all.iter().filter(|r| r.1 == "succeeded").collect();
+            if done.len() >= n {
+                return done[n - 1].2.clone().unwrap_or_default();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{target} did not publish occurrence {n}"))
+}
+
+async fn owner(
+    config: &Path,
+    settings: &serde_json::Value,
+) -> (super::Gateway, FlightSqlServiceClient<Channel>) {
+    std::fs::write(config, settings.to_string()).unwrap();
+    let (gateway, address) = start(config);
+    std::fs::remove_file(config).unwrap();
+    let channel = Channel::from_shared(format!("http://{address}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut client = FlightSqlServiceClient::new(channel);
+    client.handshake("owner", "owner-pw").await.unwrap();
+    (gateway, client)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn stream_pipelines_apply_source_changes_by_key_and_group() {
+    let stack = CatalogStack::load();
+    let read = stack.catalog_config(PLANNER);
+    let write = stack.catalog_config(WRITER);
+    let catalog = catalog::connect(&write).await.unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !catalog.namespace_exists(&ns).await.unwrap() {
+        catalog
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let suffix = uuid::Uuid::now_v7().simple();
+    let database = format!("pipe_{suffix}");
+    let schema = format!("{database}.{WRITE_NS}");
+    let orders = format!("{schema}.orders_{suffix}");
+    let customers = format!("{schema}.customers_{suffix}");
+    let revenue = format!("{schema}.revenue_{suffix}");
+    let lines = format!("{schema}.lines_{suffix}");
+    let evolving = format!("{schema}.evolving_{suffix}");
+    let frozen = format!("{schema}.frozen_{suffix}");
+    let settings = json!({
+        "listen": "127.0.0.1:0",
+        "coordinator": {"db":stack.engine_db_config(),"name":database},
+        "databases": [{"name": database, "iceberg": {
+            "uri": read.uri, "warehouse": read.warehouse, "credential": read.credential,
+            "scope": read.scope, "lake_root": stack.lake_root(),
+            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
+            "ddl_credential": write.credential, "engine_db": stack.engine_db_config()
+        }}],
+        "users": [
+            {"name": "owner", "salt": "0a0b", "password_sha256": password_hash("0a0b","owner-pw"),
+             "default_role": "builder", "roles": ["builder"]}
+        ],
+        "roles": [
+            {"name": "builder", "grants": [{"table": orders}, {"table": customers}, {"table": revenue},
+                {"table": lines}, {"table": evolving}, {"table": frozen}], "privileges": [
+                {"privilege": "create", "on": schema},
+                {"privilege": "create dynamic table", "on": schema},
+                {"privilege": "ownership", "on": orders},
+                {"privilege": "ownership", "on": customers},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": revenue},
+                {"kind": "dynamic_table", "privilege": "select", "on": revenue},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": lines},
+                {"kind": "dynamic_table", "privilege": "select", "on": lines},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": evolving},
+                {"kind": "dynamic_table", "privilege": "select", "on": evolving},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": frozen},
+                {"kind": "dynamic_table", "privilege": "select", "on": frozen}
+            ]}
+        ]
+    });
+    let (pg, connection) =
+        tokio_postgres::connect(&stack.engine_db_config(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let directory = dir();
+    let config = directory.join("gateway.json");
+    let (gateway, mut c) = owner(&config, &settings).await;
+    for sql in [
+        format!("CREATE TABLE {orders} (id BIGINT, customer_id BIGINT, amount BIGINT)"),
+        format!("CREATE TABLE {customers} (customer_id BIGINT, city VARCHAR)"),
+        format!("INSERT INTO {customers} VALUES (1,'Jakarta'),(2,'Bandung'),(3,NULL)"),
+        format!("INSERT INTO {orders} VALUES (10,1,100),(11,1,50),(12,2,70),(13,3,5)"),
+        format!(
+            "CREATE STREAM PIPELINE INTO {revenue} COMPACT_EVERY = 3 AS \
+             SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
+             FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city"
+        ),
+        format!(
+            "CREATE STREAM PIPELINE INTO {lines} PRIMARY KEY (id) AS \
+             SELECT o.id, o.amount, c.city FROM {orders} o \
+             JOIN {customers} c ON c.customer_id = o.customer_id WHERE o.amount > 10"
+        ),
+        format!(
+            "CREATE STREAM PIPELINE INTO {evolving} PRIMARY KEY (id) SCHEMA_EVOLUTION = ON AS \
+             SELECT * FROM {orders}"
+        ),
+        format!("CREATE STREAM PIPELINE INTO {frozen} PRIMARY KEY (id) AS SELECT * FROM {orders}"),
+    ] {
+        query(&mut c, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    for target in [&revenue, &lines, &evolving, &frozen] {
+        assert_eq!(succeeded(&pg, target, 1).await, "full", "{target}");
+    }
+    let grouped_query = format!(
+        "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
+         FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city \
+         ORDER BY c.city NULLS LAST"
+    );
+    let read_revenue = format!("SELECT * FROM {revenue} ORDER BY city NULLS LAST");
+    let keyed_query = format!(
+        "SELECT o.id, o.amount, c.city FROM {orders} o \
+         JOIN {customers} c ON c.customer_id = o.customer_id WHERE o.amount > 10 ORDER BY o.id"
+    );
+    let read_lines = format!("SELECT * FROM {lines} ORDER BY id");
+    assert_eq!(
+        query(&mut c, &read_revenue).await.unwrap(),
+        query(&mut c, &grouped_query).await.unwrap()
+    );
+
+    // Inserts, an update that moves the biggest order, a delete, a change
+    // of the joined side and a NULL group.
+    for sql in [
+        format!("INSERT INTO {orders} VALUES (14,2,30),(15,3,9)"),
+        format!("UPDATE {orders} SET amount = 20 WHERE id = 10"),
+        format!("DELETE FROM {orders} WHERE id = 12"),
+        format!("UPDATE {customers} SET city = 'Surabaya' WHERE customer_id = 2"),
+    ] {
+        query(&mut c, &sql).await.unwrap();
+    }
+    // One occurrence per check sees whatever committed before it; wait
+    // until the targets agree with the query over the current sources.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let grouped = query(&mut c, &read_revenue).await.unwrap();
+            let keyed = query(&mut c, &read_lines).await.unwrap();
+            if grouped == query(&mut c, &grouped_query).await.unwrap()
+                && keyed == query(&mut c, &keyed_query).await.unwrap()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the pipelines did not catch up with their sources");
+    assert_eq!(
+        query(&mut c, &read_revenue).await.unwrap(),
+        ["Jakarta|70|2|50", "Surabaya|30|1|30", "NULL|14|2|9"]
+    );
+    let modes: Vec<_> = runs(&pg, &revenue)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == "change")
+        .map(|r| r.2.unwrap_or_default())
+        .collect();
+    assert!(
+        !modes.is_empty() && modes.iter().all(|m| m == "grouped"),
+        "{modes:?}"
+    );
+    let modes: Vec<_> = runs(&pg, &lines)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == "change")
+        .map(|r| r.2.unwrap_or_default())
+        .collect();
+    assert!(
+        !modes.is_empty() && modes.iter().all(|m| m == "keyed"),
+        "{modes:?}"
+    );
+
+    // After COMPACT_EVERY publications the pipeline compacts its target.
+    for i in 0..4 {
+        query(
+            &mut c,
+            &format!("INSERT INTO {orders} VALUES ({},1,1)", 100 + i),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if runs(&pg, &revenue)
+                .await
+                .iter()
+                .any(|r| r.0 == "compact" && r.1 == "succeeded")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the pipeline did not compact its target");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if query(&mut c, &read_revenue).await.unwrap()
+                == query(&mut c, &grouped_query).await.unwrap()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the compacted pipeline lost rows");
+
+    // A new source column: ON adds it to the target, OFF leaves it out.
+    query(
+        &mut c,
+        &format!("ALTER TABLE {orders} ADD COLUMN note VARCHAR"),
+    )
+    .await
+    .unwrap();
+    query(
+        &mut c,
+        &format!("INSERT INTO {orders} VALUES (200,1,5,'rush')"),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let rows = query(
+                &mut c,
+                &format!("SELECT id, note FROM {evolving} WHERE id = 200"),
+            )
+            .await;
+            if rows.as_deref() == Ok(&["200|rush".to_owned()][..]) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("schema evolution did not add the new column");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let rows = query(&mut c, &format!("SELECT * FROM {frozen} WHERE id = 200")).await;
+            if rows.as_deref() == Ok(&["200|1|5".to_owned()][..]) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the frozen pipeline did not keep its columns");
+
+    let shown = query(&mut c, &format!("SHOW STREAM PIPELINES IN SCHEMA {schema}"))
+        .await
+        .unwrap();
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    let described = query(&mut c, &format!("DESCRIBE STREAM PIPELINE {lines}"))
+        .await
+        .unwrap();
+    assert!(
+        described.iter().any(|r| r.starts_with("primary_key|id")),
+        "{described:?}"
+    );
+    assert!(
+        query(&mut c, &format!("SHOW DYNAMIC TABLES IN SCHEMA {schema}"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    query(
+        &mut c,
+        &format!(
+            "ALTER STREAM PIPELINE {lines} SET SCHEMA_EVOLUTION = ON CHECK_INTERVAL = 2 SECONDS"
+        ),
+    )
+    .await
+    .unwrap();
+    query(&mut c, &format!("ALTER STREAM PIPELINE {lines} SUSPEND"))
+        .await
+        .unwrap();
+    // A source stays while a pipeline reads it.
+    assert!(
+        query(&mut c, &format!("DROP TABLE {orders}"))
+            .await
+            .is_err()
+    );
+    for target in [&revenue, &lines, &evolving, &frozen] {
+        query(&mut c, &format!("DROP STREAM PIPELINE {target}"))
+            .await
+            .unwrap();
+    }
+    query(&mut c, &format!("DROP TABLE {orders}"))
+        .await
+        .unwrap();
+    query(&mut c, &format!("DROP TABLE {customers}"))
+        .await
+        .unwrap();
+    drop(gateway);
+    std::fs::remove_dir(directory).unwrap();
+}

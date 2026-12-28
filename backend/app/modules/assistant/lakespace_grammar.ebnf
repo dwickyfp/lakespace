@@ -155,7 +155,7 @@ undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- 
 -- its RETENTION window. The target name must be free.
 
 -- source: ddl.md#1-common-object-forms
-kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM | TASK
+kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM PIPELINE | STREAM | TASK
        | STAGE | FUNCTION | PIPE | CONNECTION | ROLE | USER | MODEL | SEMANTIC VIEW
        | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
 
@@ -602,6 +602,23 @@ create_dynamic_table ::= CREATE [ OR REPLACE ] DYNAMIC TABLE [ IF NOT EXISTS ] o
 -- source: pipelines.md#6-dynamic-table-v1x
 dynamic_table_action ::= REFRESH | SUSPEND | RESUME
                        | SET property+ | UNSET list(property_key)
+
+-- source: pipelines.md#7-stream-pipeline-v1
+create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] object_name
+                           [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
+                           [ PARTITION BY '(' list(partition_transform) ')' ]
+                           [ PRIMARY KEY '(' list(column_name) ')' ]
+                           property*
+                           AS query
+-- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
+--           AUTO_COMPACT = ON | OFF            (default ON)
+--           COMPACT_EVERY = integer            (default 32 commits)
+--           REFRESH_MODE = AUTO | FULL | INCREMENTAL (default AUTO)
+--           CHECK_INTERVAL = duration          (default 1 SECOND)
+--           RETENTION, COMMENT
+
+-- source: pipelines.md#7-stream-pipeline-v1
+stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
 
 -- source: query.md#1-query-structure-v1
 query        ::= [ with_clause ] set_expr [ order_by ] [ limit_clause ]

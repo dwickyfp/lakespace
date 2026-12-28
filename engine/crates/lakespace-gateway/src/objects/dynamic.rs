@@ -16,6 +16,8 @@ pub struct Definition {
     pub requested_mode: String,
     pub chosen_mode: String,
     pub initialize: String,
+    /// A stream pipeline's options; `None` for a dynamic table.
+    pub pipeline: Option<lakespace_sql::plan::dynamic::PipelineOptions>,
 }
 
 pub(super) async fn reject_live_readers(
@@ -44,8 +46,14 @@ pub(super) async fn reserve_definition(
 ) -> Result<()> {
     let insert=format!("INSERT INTO {schema}.engine_dynamic_tables
         (object_id,creator,run_role,service_purpose,definition,output_columns,lifecycle,target_lag_seconds,
-         requested_mode,chosen_mode,initialize,target_template)
-        VALUES ($1::text::uuid,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11)");
+         requested_mode,chosen_mode,initialize,target_template,pipeline)
+        VALUES ($1::text::uuid,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12)");
+    let pipeline = definition
+        .pipeline
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| unreadable())?;
     tx.execute(
         &insert,
         &[
@@ -60,6 +68,7 @@ pub(super) async fn reserve_definition(
             &definition.chosen_mode,
             &definition.initialize,
             &definition.target_template,
+            &pipeline,
         ],
     )
     .await
@@ -82,6 +91,9 @@ pub(super) async fn reserve_definition(
 
 pub struct RefreshClaim {
     pub id: String,
+    /// Why the occurrence runs: `create`, `manual`, `lag`, `downstream`,
+    /// or for a stream pipeline `change`, `compact` or `evolve`.
+    pub reason: String,
     pub object_id: String,
     pub revision: i64,
     pub fence: i64,
@@ -96,6 +108,21 @@ pub struct RefreshDefinition {
     pub columns: serde_json::Value,
     pub sources: std::collections::BTreeMap<String, String>,
     pub requested: String,
+    pub chosen: String,
+    pub pipeline: Option<lakespace_sql::plan::dynamic::PipelineOptions>,
+}
+
+/// A stream pipeline whose sources are due to be checked.
+pub struct DuePipeline {
+    pub object_id: String,
+    pub revision: i64,
+    pub options: lakespace_sql::plan::dynamic::PipelineOptions,
+    pub commits_since_compaction: i64,
+    /// The source snapshots the visible publication read.
+    pub previous:
+        Option<std::collections::BTreeMap<String, crate::dynamic_refresh::SourceSnapshot>>,
+    /// Each source's object ID and current name.
+    pub sources: Vec<(String, ObjectName)>,
 }
 
 pub struct UncertainRefresh {
@@ -119,7 +146,7 @@ impl ObjectCatalog {
     ) -> Result<Vec<lakespace_sql::plan::dynamic::DynamicStatus>> {
         let sql=format!("SELECT o.object_id::text,o.schema_name,o.object_name,d.lifecycle,d.suspended,d.requested_mode,d.chosen_mode,
             d.target_lag_seconds,d.visible_snapshot,CASE WHEN d.source_changed_at IS NULL AND d.visible_snapshot IS NULL THEN NULL WHEN d.source_changed_at IS NULL THEN 0 ELSE greatest(0,extract(epoch FROM clock_timestamp()-d.source_changed_at)::bigint) END,
-            d.sla_breach_count,last.state,last.reason,last.refresh_mode FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
+            d.sla_breach_count,last.state,last.reason,last.refresh_mode,d.pipeline FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
             LEFT JOIN LATERAL (SELECT state,reason,refresh_mode FROM {runs} r WHERE r.object_id=d.object_id ORDER BY created_at DESC,run_id DESC LIMIT 1) last ON true
             WHERE o.database_name=$1 AND o.dropped_at IS NULL AND ($2::text IS NULL OR (o.schema_name=$2 AND o.object_name=$3)) ORDER BY o.schema_name,o.object_name",
             definitions=self.dynamic_tables(),objects=self.objects(),runs=self.refreshes());
@@ -154,6 +181,9 @@ impl ObjectCatalog {
                 last_state: r.get(11),
                 last_reason: r.get(12),
                 last_mode: r.get(13),
+                pipeline: r
+                    .get::<_, Option<serde_json::Value>>(14)
+                    .and_then(|v| serde_json::from_value(v).ok()),
             })
             .collect())
     }
@@ -414,7 +444,7 @@ impl ObjectCatalog {
             ORDER BY r.created_at,r.run_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
             UPDATE {runs} r SET state='running',fence=fence+1,started_at=clock_timestamp(),
                 lease_until=clock_timestamp()+$2::integer*interval '1 second' FROM candidate c WHERE r.run_id=c.run_id
-            RETURNING r.run_id::text,r.object_id::text,r.definition_revision,r.fence,r.owner_principal,r.run_role,c.schema_name,c.object_name,c.service_purpose");
+            RETURNING r.run_id::text,r.object_id::text,r.definition_revision,r.fence,r.owner_principal,r.run_role,c.schema_name,c.object_name,c.service_purpose,r.reason");
         let row = tx
             .query_opt(&sql, &[&database, &lease_seconds])
             .await
@@ -422,6 +452,7 @@ impl ObjectCatalog {
         tx.commit().await.map_err(pg)?;
         Ok(row.map(|r| RefreshClaim {
             id: r.get(0),
+            reason: r.get(9),
             object_id: r.get(1),
             revision: r.get(2),
             fence: r.get(3),
@@ -434,7 +465,7 @@ impl ObjectCatalog {
 
     pub async fn refresh_definition(&self, claim: &RefreshClaim) -> Result<RefreshDefinition> {
         let definitions = self.dynamic_tables();
-        let sql=format!("SELECT d.definition,d.output_columns,dep.written_name,dep.source_id::text,d.requested_mode FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
+        let sql=format!("SELECT d.definition,d.output_columns,dep.written_name,dep.source_id::text,d.requested_mode,d.chosen_mode,d.pipeline FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
             LEFT JOIN {schema}.engine_dynamic_sources dep ON dep.object_id=d.object_id WHERE d.object_id=$1::text::uuid AND o.dropped_at IS NULL AND o.revision=$2",
             objects=self.objects(),schema=self.schema);
         let client = self.client().await?;
@@ -455,12 +486,18 @@ impl ObjectCatalog {
             columns: first.get(1),
             sources: bound,
             requested: first.get(4),
+            chosen: first.get(5),
+            pipeline: first
+                .get::<_, Option<serde_json::Value>>(6)
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| unreadable())?,
         })
     }
 
     pub async fn schedule_refreshes(&self, database: &str) -> Result<u64> {
         let sql=format!("WITH due AS (SELECT d.object_id,d.creator,d.run_role,o.revision FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
-             WHERE o.database_name=$1 AND o.dropped_at IS NULL AND NOT d.suspended AND d.target_uuid IS NOT NULL AND d.next_check_at<=clock_timestamp()
+             WHERE o.database_name=$1 AND o.dropped_at IS NULL AND NOT d.suspended AND d.target_uuid IS NOT NULL AND d.next_check_at<=clock_timestamp() AND d.pipeline IS NULL
              AND NOT EXISTS(SELECT 1 FROM {runs} r WHERE r.object_id=d.object_id AND r.state IN ('pending','running','reconciling'))
              ORDER BY d.next_check_at LIMIT 32 FOR UPDATE OF d SKIP LOCKED),
              moved AS (UPDATE {definitions} d SET next_check_at=clock_timestamp()+GREATEST(1,LEAST(target_lag_seconds/2,60))*interval '1 second' FROM due WHERE d.object_id=due.object_id)
@@ -524,6 +561,161 @@ impl ObjectCatalog {
             == 1)
     }
 
+    /// Stream pipelines due for a look at their sources, at most `limit`.
+    /// Each one's next check moves on by its interval. A pipeline whose
+    /// last occurrence failed in the past 30 seconds waits.
+    pub async fn due_pipelines(&self, database: &str, limit: i64) -> Result<Vec<DuePipeline>> {
+        let (definitions, objects, runs) =
+            (self.dynamic_tables(), self.objects(), self.refreshes());
+        let sources = format!("{}.engine_dynamic_sources", self.schema);
+        let sql = format!("WITH due AS (SELECT d.object_id,o.revision,d.pipeline,d.commits_since_compaction,d.visible_snapshot,d.target_uuid
+              FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
+              WHERE o.database_name=$1 AND o.dropped_at IS NULL AND NOT d.suspended AND d.pipeline IS NOT NULL
+                AND d.target_uuid IS NOT NULL AND d.lifecycle='active' AND d.next_check_at<=clock_timestamp()
+                AND NOT EXISTS(SELECT 1 FROM {runs} r WHERE r.object_id=d.object_id AND r.state IN ('pending','running','reconciling'))
+                AND NOT EXISTS(SELECT 1 FROM {runs} r WHERE r.object_id=d.object_id AND r.state='failed'
+                  AND r.finished_at>clock_timestamp()-interval '30 seconds')
+              ORDER BY d.next_check_at LIMIT $2 FOR UPDATE OF d SKIP LOCKED),
+            moved AS (UPDATE {definitions} d SET next_check_at=clock_timestamp()+GREATEST(1,d.target_lag_seconds)*interval '1 second'
+              FROM due WHERE d.object_id=due.object_id)
+            SELECT due.object_id::text,due.revision,due.pipeline,due.commits_since_compaction,prior.source_snapshots,
+              COALESCE((SELECT jsonb_agg(jsonb_build_array(dep.source_id::text,so.schema_name,so.object_name))
+                FROM {sources} dep JOIN {objects} so ON so.object_id=dep.source_id WHERE dep.object_id=due.object_id AND so.dropped_at IS NULL),'[]'::jsonb)
+            FROM due LEFT JOIN LATERAL (SELECT r.source_snapshots FROM {runs} r WHERE r.object_id=due.object_id AND r.state='succeeded'
+              AND r.published_snapshot=due.visible_snapshot AND r.target_uuid=due.target_uuid ORDER BY r.finished_at DESC LIMIT 1) prior ON true");
+        let client = self.client().await?;
+        let rows = client.query(&sql, &[&database, &limit]).await.map_err(pg)?;
+        let mut due = Vec::with_capacity(rows.len());
+        for r in rows {
+            let options = serde_json::from_value(r.get(2)).map_err(|_| unreadable())?;
+            let previous = r
+                .get::<_, Option<serde_json::Value>>(4)
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| unreadable())?;
+            let listed: Vec<(String, String, String)> =
+                serde_json::from_value(r.get(5)).map_err(|_| unreadable())?;
+            due.push(DuePipeline {
+                object_id: r.get(0),
+                revision: r.get(1),
+                options,
+                commits_since_compaction: r.get(3),
+                previous,
+                sources: listed
+                    .into_iter()
+                    .map(|(id, schema, name)| (id, ObjectName::new(database, &schema, &name)))
+                    .collect(),
+            });
+        }
+        Ok(due)
+    }
+
+    /// Queues an occurrence of the pipeline `object_id` for `reason`
+    /// (`change` or `compact`), unless one is open. `false` when none was
+    /// queued.
+    pub async fn request_pipeline_run(
+        &self,
+        object_id: &str,
+        revision: i64,
+        reason: &str,
+    ) -> Result<bool> {
+        let sql = format!("INSERT INTO {runs}(run_id,object_id,definition_revision,reason,owner_principal,run_role,policy_revision,state)
+            SELECT gen_random_uuid(),d.object_id,o.revision,$3,d.creator,d.run_role,'awaiting admission','pending'
+            FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
+            WHERE d.object_id=$1::text::uuid AND o.revision=$2 AND o.dropped_at IS NULL AND d.pipeline IS NOT NULL
+              AND d.lifecycle='active' AND NOT d.suspended
+            ON CONFLICT DO NOTHING",
+            runs=self.refreshes(),definitions=self.dynamic_tables(),objects=self.objects());
+        let client = self.client().await?;
+        Ok(client
+            .execute(&sql, &[&object_id, &revision, &reason])
+            .await
+            .map_err(pg)?
+            == 1)
+    }
+
+    /// `ALTER STREAM PIPELINE ... SET`: records the pipeline's new options.
+    pub async fn set_pipeline(
+        &self,
+        object: &Object,
+        options: &lakespace_sql::plan::dynamic::PipelineOptions,
+    ) -> Result<()> {
+        let value = serde_json::to_value(options).map_err(|_| unreadable())?;
+        let sql = format!("UPDATE {definitions} d SET pipeline=$2,target_lag_seconds=$3,next_check_at=clock_timestamp()
+            FROM {objects} o WHERE o.object_id=$1::text::uuid AND d.object_id=o.object_id AND o.dropped_at IS NULL AND o.revision=$4
+              AND d.pipeline IS NOT NULL AND d.lifecycle IN ('provisioning','active')",
+            definitions=self.dynamic_tables(),objects=self.objects());
+        let client = self.client().await?;
+        if client
+            .execute(
+                &sql,
+                &[
+                    &object.id,
+                    &value,
+                    &options.check_interval,
+                    &object.revision,
+                ],
+            )
+            .await
+            .map_err(pg)?
+            != 1
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
+    /// Ends a held pipeline occurrence that writes nothing (a compaction
+    /// with nothing to rewrite): its row is removed, and with `compacted`
+    /// the count of commits since the last compaction starts again.
+    pub async fn finish_pipeline_run(&self, claim: &RefreshClaim, compacted: bool) -> Result<()> {
+        let sql = format!(
+            "{held} DELETE FROM {runs} r USING held WHERE r.run_id=held.run_id AND r.target_uuid IS NULL",
+            held = self.lock_refresh(),
+            runs = self.refreshes()
+        );
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(pg)?;
+        if tx
+            .execute(&sql, &[&claim.id, &claim.fence])
+            .await
+            .map_err(pg)?
+            != 1
+        {
+            return Err(conflict());
+        }
+        if compacted {
+            let sql = format!(
+                "UPDATE {} SET commits_since_compaction=0 WHERE object_id=$1::text::uuid",
+                self.dynamic_tables()
+            );
+            tx.execute(&sql, &[&claim.object_id]).await.map_err(pg)?;
+        }
+        tx.commit().await.map_err(pg)
+    }
+
+    /// Records the output columns a pipeline gained by schema evolution,
+    /// while the occurrence holds its lease.
+    pub async fn evolve_columns(
+        &self,
+        claim: &RefreshClaim,
+        columns: &serde_json::Value,
+    ) -> Result<()> {
+        let sql = format!("{held} UPDATE {definitions} d SET output_columns=$3 FROM held,{runs} r
+            WHERE r.run_id=held.run_id AND r.lease_until>clock_timestamp() AND d.object_id=r.object_id AND d.pipeline IS NOT NULL",
+            held=self.lock_refresh(),definitions=self.dynamic_tables(),runs=self.refreshes());
+        let client = self.client().await?;
+        if client
+            .execute(&sql, &[&claim.id, &claim.fence, columns])
+            .await
+            .map_err(pg)?
+            != 1
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
     fn lock_refresh(&self) -> String {
         format!(
             "WITH held AS MATERIALIZED (SELECT run_id FROM {} WHERE run_id=$1::text::uuid AND fence=$2 AND state='running' FOR UPDATE SKIP LOCKED)",
@@ -565,7 +757,7 @@ impl ObjectCatalog {
         claim: &RefreshClaim,
         prepared: &PreparedRefresh,
         base: &RefreshBase,
-        mode: lakespace_iceberg_write::actions::RefreshWrite,
+        mode: &str,
     ) -> Result<()> {
         let (actor, role, revision) = &prepared.context;
         if actor != &claim.owner || role != &claim.role {
@@ -592,10 +784,7 @@ impl ObjectCatalog {
                     &base.snapshot_id,
                     &base.schema_id,
                     revision,
-                    &match mode {
-                        lakespace_iceberg_write::actions::RefreshWrite::Append => "incremental",
-                        lakespace_iceberg_write::actions::RefreshWrite::Overwrite => "full",
-                    },
+                    &mode,
                 ],
             )
             .await
@@ -614,7 +803,7 @@ impl ObjectCatalog {
     ) -> Result<Vec<UncertainRefresh>> {
         let sql = format!(
             "SELECT r.run_id::text,r.object_id::text,r.definition_revision,r.fence,
-                r.owner_principal,r.run_role,r.target_uuid::text,o.schema_name,o.object_name
+                r.owner_principal,r.run_role,r.target_uuid::text,o.schema_name,o.object_name,r.reason
             FROM {runs} r JOIN {objects} o ON o.object_id=r.object_id
             WHERE o.database_name=$1 AND r.state='reconciling'
             ORDER BY r.started_at,r.run_id LIMIT $2",
@@ -630,6 +819,7 @@ impl ObjectCatalog {
             .map(|row| UncertainRefresh {
                 claim: RefreshClaim {
                     id: row.get(0),
+                    reason: row.get(9),
                     object_id: row.get(1),
                     revision: row.get(2),
                     fence: row.get(3),
@@ -749,11 +939,17 @@ impl ObjectCatalog {
         }
         let target = row.get::<_, String>("target_uuid");
         let expected = row.get::<_, Option<i64>>("expected_snapshot");
+        // A pipeline counts its publications since its target was last
+        // rewritten whole (a compaction or a full refresh).
         let sql=format!("UPDATE {definitions} SET lifecycle='active',visible_snapshot=$2,published_at=clock_timestamp(),
-            sla_breach_count=sla_breach_count+CASE WHEN clock_timestamp()-source_changed_at > target_lag_seconds*interval '1 second' THEN 1 ELSE 0 END,source_changed_at=NULL
+            sla_breach_count=sla_breach_count+CASE WHEN clock_timestamp()-source_changed_at > target_lag_seconds*interval '1 second' THEN 1 ELSE 0 END,source_changed_at=NULL,
+            commits_since_compaction=CASE WHEN (SELECT refresh_mode FROM {runs} WHERE run_id=$5::text::uuid) IN ('compact','full') THEN 0 ELSE commits_since_compaction+1 END
             WHERE object_id=$1::text::uuid AND target_uuid=$3::text::uuid AND visible_snapshot IS NOT DISTINCT FROM $4");
         if tx
-            .execute(&sql, &[&claim.object_id, &snapshot, &target, &expected])
+            .execute(
+                &sql,
+                &[&claim.object_id, &snapshot, &target, &expected, &claim.id],
+            )
             .await
             .map_err(pg)?
             != 1

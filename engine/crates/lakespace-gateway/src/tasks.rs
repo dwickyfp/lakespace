@@ -109,6 +109,9 @@ impl Runner {
             log::warn!("dynamic table provisioning: {}", error.code);
         }
         store.schedule_refreshes(database).await?;
+        if let Err(e) = self.pipeline_tick(database, store, ddl).await {
+            log::warn!("stream pipeline scheduling: {}", e.code);
+        }
         for run in store.uncertain_refreshes(database, 4).await? {
             if let Err(e) = ddl.reconcile_dynamic(store, &run).await {
                 log::warn!("dynamic refresh reconciliation: {}", e.code);
@@ -121,6 +124,55 @@ impl Runner {
             active.spawn(async move {
                 runner.run_refresh(&store, &ddl, &claim).await;
             });
+        }
+        Ok(())
+    }
+
+    /// Queues a run of each due stream pipeline whose sources moved past
+    /// the snapshots its visible publication read, and a compaction of one
+    /// that published `COMPACT_EVERY` times since its last.
+    async fn pipeline_tick(
+        &self,
+        database: &str,
+        store: &Arc<ObjectCatalog>,
+        ddl: &Arc<crate::iceberg_source::IcebergDdl>,
+    ) -> Result<()> {
+        for due in store.due_pipelines(database, 32).await? {
+            let moved = match &due.previous {
+                None => true,
+                Some(previous) => {
+                    let mut moved = false;
+                    for (id, name) in &due.sources {
+                        let reference = TableReference::full(
+                            name.database.clone(),
+                            name.schema.clone(),
+                            name.name.clone(),
+                        );
+                        let current = ddl.current_snapshot(&reference).await?;
+                        if previous.get(id).is_none_or(|stamp| {
+                            Some(stamp.table_uuid.as_str()) != current.0.as_deref()
+                                || stamp.snapshot_id != current.1
+                                || stamp.schema_id != current.2
+                        }) {
+                            moved = true;
+                            break;
+                        }
+                    }
+                    moved
+                }
+            };
+            // A compaction that is due goes first; the change it waits
+            // behind is the next tick's.
+            if due.options.auto_compact && due.commits_since_compaction >= due.options.compact_every
+            {
+                store
+                    .request_pipeline_run(&due.object_id, due.revision, "compact")
+                    .await?;
+            } else if moved {
+                store
+                    .request_pipeline_run(&due.object_id, due.revision, "change")
+                    .await?;
+            }
         }
         Ok(())
     }

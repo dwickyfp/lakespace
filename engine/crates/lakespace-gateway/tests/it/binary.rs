@@ -33,6 +33,7 @@ mod merge_recovery;
 mod read_only;
 mod row_change;
 mod spark_connect;
+mod stream_pipeline;
 mod transaction_rows;
 mod transaction_stream;
 mod transactions;
