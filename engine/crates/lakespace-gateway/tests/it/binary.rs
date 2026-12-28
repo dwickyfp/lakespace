@@ -7673,6 +7673,7 @@ mod iceberg_stack {
                                 {"privilege": "create task","on":format!("lake.{WRITE_NS}")},
                                 {"kind":"task","privilege":"ownership","on":task},
                                 {"privilege": "insert", "on": dst},
+                                {"privilege": "update", "on": dst},
                                 {"privilege": "delete", "on": dst}]}
             ]
         });
@@ -7834,6 +7835,55 @@ mod iceberg_stack {
             .await
             .unwrap(),
             ["20", "21"]
+        );
+
+        // A task body may change rows too: MERGE, UPDATE and DELETE run as
+        // the task's identity, bound to the tables they name.
+        let merge = format!(
+            "MERGE INTO {dst} d USING (SELECT id, region, qty FROM {src} WHERE id >= 20) s \
+             ON d.id = s.id WHEN MATCHED THEN UPDATE SET qty = s.qty + 100 \
+             WHEN NOT MATCHED THEN INSERT (id, region, qty) VALUES (s.id, s.region, s.qty)"
+        );
+        async fn run_task(
+            cy: &mut FlightSqlServiceClient<Channel>,
+            pg: &tokio_postgres::Client,
+            task: &str,
+            body: &str,
+        ) -> (String, Option<String>) {
+            query(cy, &format!("CREATE OR REPLACE TASK {task} AS {body}"))
+                .await
+                .unwrap();
+            let run = query(cy, &format!("EXECUTE TASK {task}")).await.unwrap();
+            await_run(pg, run[0].split('|').next_back().unwrap()).await
+        }
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &merge).await,
+            ("succeeded".into(), None)
+        );
+        let qty = format!("SELECT id, qty FROM {dst} WHERE id >= 20 ORDER BY id");
+        assert_eq!(query(&mut cy, &qty).await.unwrap(), ["20|120", "21|121"]);
+        let update = format!("UPDATE {dst} SET qty = 0 WHERE id = 20");
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &update).await,
+            ("succeeded".into(), None)
+        );
+        let delete = format!("DELETE FROM {dst} WHERE id = 21");
+        assert_eq!(
+            run_task(&mut cy, &pg, &task, &delete).await,
+            ("succeeded".into(), None)
+        );
+        assert_eq!(query(&mut cy, &qty).await.unwrap(), ["20|0"]);
+        // A change that reads a stream is refused when the task is created.
+        assert_eq!(
+            lakespace_code(
+                &mut cy,
+                &format!(
+                    "CREATE OR REPLACE TASK {task} AS DELETE FROM {dst} \
+                     USING {feed} f WHERE {dst}.id = f.id"
+                )
+            )
+            .await,
+            "LAKESPACE_FEATURE_UNSUPPORTED"
         );
         query(&mut cy, &format!("DROP TASK {task}")).await.unwrap();
 
