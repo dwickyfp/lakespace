@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:0.8.17@sha256:e4644cb5bd56fdc2c5ea3ee0525d9d21eed1603bccd6a21f887a938be7e85be1 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 FROM python:3.11.13-bookworm@sha256:4d88a40c18f95eacef39350c1162fa0b7846a8dd1c55311e1e5a60825b7cd6e6
 
 # The full Python image includes the libevent/OpenSSL headers and compiler.

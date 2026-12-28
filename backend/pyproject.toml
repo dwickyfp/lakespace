@@ -26,7 +26,8 @@ dependencies = [
     "flaml[automl]>=2.3.6",
     "statsforecast>=2.0.1",
     "pyod>=2.0.5",
-    "pandas>=2.2.3",
+    # statsforecast (through 2.1.1) supports pandas below 3 only.
+    "pandas>=2.2.3,<3",
     "pypdf>=6.21.4,<7.0",
     "pillow>=13.0,<14.0",
     "prometheus-client>=0.21,<1",
