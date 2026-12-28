@@ -16,6 +16,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use crate::iceberg_source::DEFAULT_RETENTION_DAYS;
 use lakespace_iceberg_write::pg_connection::Backoff;
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::tasks::TaskKind;
@@ -915,18 +916,31 @@ impl ObjectCatalog {
     }
 
     /// The offsets of the live streams on the table with Iceberg UUID
-    /// `table_uuid`: snapshot expiry keeps each of them and every later
-    /// snapshot of the table's main branch. `None` is an offset before the
-    /// table's first snapshot.
+    /// `table_uuid`, and the snapshot of it each live dynamic table or
+    /// stream pipeline last refreshed from (its next incremental refresh
+    /// reads the changes after it): snapshot expiry keeps each of them and
+    /// every later snapshot of the table's main branch. `None` is an offset
+    /// before the table's first snapshot.
     pub async fn stream_offsets(&self, table_uuid: &str) -> Result<Vec<Option<i64>>> {
         let client = self.client().await?;
         let rows = client
             .query(
                 &format!(
-                    "SELECT s.offset_snapshot_id FROM {} s JOIN {} o ON o.object_id = s.stream_id \
-                     WHERE s.source_table_uuid = $1::text::uuid AND o.dropped_at IS NULL",
-                    self.streams(),
-                    self.objects()
+                    "SELECT s.offset_snapshot_id FROM {streams} s JOIN {objects} o \
+                       ON o.object_id = s.stream_id \
+                     WHERE s.source_table_uuid = $1::text::uuid AND o.dropped_at IS NULL \
+                     UNION ALL \
+                     SELECT (e.value->>'snapshot_id')::bigint FROM {runs} r \
+                     JOIN {dynamic} d ON d.object_id = r.object_id \
+                       AND r.published_snapshot = d.visible_snapshot AND r.target_uuid = d.target_uuid \
+                     JOIN {objects} o ON o.object_id = d.object_id \
+                     CROSS JOIN LATERAL jsonb_each(r.source_snapshots) e \
+                     WHERE r.state = 'succeeded' AND o.dropped_at IS NULL \
+                       AND lower(e.value->>'table_uuid') = lower($1::text)",
+                    streams = self.streams(),
+                    objects = self.objects(),
+                    runs = self.refreshes(),
+                    dynamic = self.dynamic_tables(),
                 ),
                 &[&table_uuid],
             )
@@ -2106,14 +2120,85 @@ impl ObjectCatalog {
         }
         Ok(out)
     }
+
+    /// How far back time travel on the live table `schema.name` of
+    /// `database` (Iceberg UUID `table_uuid`) reaches: its `RETENTION`,
+    /// else its schema's, else [`DEFAULT_RETENTION_DAYS`]. A table without
+    /// a record takes its schema's. Several records of the UUID take the
+    /// longest.
+    pub async fn table_retention(
+        &self,
+        database: &str,
+        schema: &str,
+        table_uuid: &str,
+    ) -> Result<Duration> {
+        let client = self.reader().await?;
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT {COLUMNS} FROM {} WHERE table_uuid = $1::text::uuid \
+                     AND dropped_at IS NULL",
+                    self.objects()
+                ),
+                &[&table_uuid],
+            )
+            .await
+            .map_err(pg)?;
+        let records = rows.iter().map(read).collect::<Result<Vec<_>>>()?;
+        let mut schemas: Vec<(String, String)> = vec![];
+        let mut days: Vec<i32> = vec![];
+        for o in &records {
+            match o.retention_days {
+                Some(d) => days.push(d),
+                None => schemas.push((o.name.database.clone(), o.name.schema.clone())),
+            }
+        }
+        if records.is_empty() {
+            schemas.push((database.to_owned(), schema.to_owned()));
+        }
+        for (database, schema) in schemas {
+            let d = self
+                .schema(&database, &schema)
+                .await?
+                .and_then(|s| s.retention_days)
+                .unwrap_or(DEFAULT_RETENTION_DAYS as i32);
+            days.push(d);
+        }
+        let days = days
+            .into_iter()
+            .max()
+            .unwrap_or(DEFAULT_RETENTION_DAYS as i32);
+        Ok(Duration::from_secs(
+            u64::try_from(days.max(0)).unwrap_or(0) * 86_400,
+        ))
+    }
 }
 
-/// Snapshot expiry keeps the offsets of the live streams on a table.
+/// What snapshot expiry of one database's tables keeps: the streams' and
+/// incremental readers' offsets and each table's retention.
+pub struct ExpiryGuard {
+    pub objects: ObjectCatalog,
+    pub database: String,
+}
+
+fn guard_error(e: LakeSpaceError) -> iceberg::Error {
+    iceberg::Error::new(iceberg::ErrorKind::Unexpected, e.message)
+}
+
 #[async_trait::async_trait]
-impl lakespace_iceberg_write::maintenance::StreamOffsets for ObjectCatalog {
+impl lakespace_iceberg_write::maintenance::StreamOffsets for ExpiryGuard {
     async fn stream_offsets(&self, table_uuid: &str) -> iceberg::Result<Vec<Option<i64>>> {
-        ObjectCatalog::stream_offsets(self, table_uuid)
+        self.objects
+            .stream_offsets(table_uuid)
             .await
-            .map_err(|e| iceberg::Error::new(iceberg::ErrorKind::Unexpected, e.message))
+            .map_err(guard_error)
+    }
+
+    async fn retention(&self, table: &str, table_uuid: &str) -> iceberg::Result<Duration> {
+        let schema = table.split_once('.').map_or(table, |(s, _)| s);
+        self.objects
+            .table_retention(&self.database, schema, table_uuid)
+            .await
+            .map_err(guard_error)
     }
 }

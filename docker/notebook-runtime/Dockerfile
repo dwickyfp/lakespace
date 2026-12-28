@@ -4,7 +4,7 @@
 # DuckDB with its preinstalled extensions, the dataframe stack and the trusted
 # lakespace_runtime bootstrap. OpenSandbox injects execd at start; execd drives the
 # kernel through the loopback Jupyter server. See docs/arch-20-lakespace-notebook.md.
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

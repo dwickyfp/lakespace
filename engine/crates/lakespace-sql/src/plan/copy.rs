@@ -793,6 +793,7 @@ impl LakeSpaceSession {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         match ddl.create_table(reference, &definition).await {
             Ok(created) => {

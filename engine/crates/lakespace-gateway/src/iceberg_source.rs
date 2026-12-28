@@ -1264,9 +1264,10 @@ async fn maintenance_service(
         floors: SafetyFloors::default(),
         scheduler: Arc::new(scheduler),
         pool,
-        streams: Some(Arc::new(
-            ObjectCatalog::connect(db).await.map_err(|_| engine_db())?,
-        )),
+        streams: Some(Arc::new(crate::objects::ExpiryGuard {
+            objects: ObjectCatalog::connect(db).await.map_err(|_| engine_db())?,
+            database: config.name.clone(),
+        })),
         shared: Some(Arc::new(
             crate::clones::CloneShares::connect(db, &config.name)
                 .await
@@ -1330,12 +1331,34 @@ impl IcebergMaintenance {
 
     /// Runs `per_database` workers for each database until the process
     /// ends. A worker leases ready jobs one at a time and waits a moment
-    /// when there are none.
+    /// when there are none. A database with workers is also swept every
+    /// [`AUTO_SWEEP`]: each table's health is measured and the maintenance
+    /// it recommends that deletes nothing is queued ([`sweep`]).
     pub fn run_workers(&self, per_database: impl Fn(&str) -> u32) {
         for (database, source) in self.sources.iter() {
             let Some(m) = &source.maintenance else {
                 continue;
             };
+            if per_database(&database) > 0 {
+                let (m, source, name) = (m.clone(), source.clone(), database.clone());
+                tokio::spawn(async move {
+                    // Gateways start together; spread their sweeps out.
+                    let jitter =
+                        uuid::Uuid::now_v7().as_u128() as u64 % AUTO_SWEEP_JITTER.as_secs().max(1);
+                    tokio::time::sleep(AUTO_SWEEP_FIRST + std::time::Duration::from_secs(jitter))
+                        .await;
+                    loop {
+                        match sweep(&source, &m).await {
+                            Ok(queued) if queued > 0 => {
+                                log::info!("maintenance sweep of {name}: {queued} job(s) queued")
+                            }
+                            Ok(_) => {}
+                            Err(e) => log_warn(&format!("maintenance sweep of {name}: {e}")),
+                        }
+                        tokio::time::sleep(AUTO_SWEEP).await;
+                    }
+                });
+            }
             for i in 0..per_database(&database) {
                 let (m, owner) = (
                     m.clone(),
@@ -1355,6 +1378,79 @@ impl IcebergMaintenance {
             }
         }
     }
+}
+
+/// How often a database's tables are swept for automatic maintenance.
+const AUTO_SWEEP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// The first sweep runs this long after start, plus up to
+/// [`AUTO_SWEEP_JITTER`].
+const AUTO_SWEEP_FIRST: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const AUTO_SWEEP_JITTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// One automatic maintenance sweep of `source`'s tables, one table at a
+/// time: measures each table's health and queues what it recommends that
+/// deletes nothing; the health that led to a new job is recorded, as
+/// `SHOW TABLE HEALTH` shows it. A dynamic
+/// table is refreshed by its own fenced writer and is skipped. Queuing is
+/// idempotent: a kind already open on a table is not queued twice, so
+/// gateways sweeping together queue each job once. Returns the jobs queued.
+async fn sweep(source: &IcebergSource, m: &Maintenance) -> Result<usize, String> {
+    let namespaces = source
+        .catalog
+        .list_namespaces(None)
+        .await
+        .map_err(|_| "the database's schemas cannot be listed".to_owned())?;
+    let mut queued = 0;
+    for ns in namespaces {
+        let tables = match source.catalog.list_tables(&ns).await {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        for ident in tables {
+            let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+            let Ok(loaded) = m.coordinator.load(&ident).await else {
+                continue;
+            };
+            if lakespace_iceberg::legacy::contains(
+                loaded.metadata().properties(),
+                lakespace_iceberg_write::producer::DYNAMIC_OBJECT,
+            ) {
+                continue;
+            }
+            // Measured, not recorded: a sweep that queues nothing leaves the
+            // health history as `SHOW TABLE HEALTH` left it.
+            let health = match lakespace_iceberg_write::health::collect_health(
+                &m.coordinator,
+                &name,
+                &lakespace_iceberg_write::health::HealthOptions::default(),
+            )
+            .await
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    log::debug!("maintenance sweep: health of {name}: {e}");
+                    continue;
+                }
+            };
+            match m.enqueue_automatic(&health).await {
+                Ok(jobs) => {
+                    let new = jobs
+                        .iter()
+                        .filter(|(_, e)| {
+                            matches!(e, lakespace_iceberg_write::scheduler::Enqueued::New(_))
+                        })
+                        .count();
+                    if new > 0 {
+                        // The health that led to the jobs.
+                        let _ = m.coordinator.store.record_health(&health).await;
+                    }
+                    queued += new;
+                }
+                Err(e) => log::debug!("maintenance sweep: queue for {name}: {e}"),
+            }
+        }
+    }
+    Ok(queued)
 }
 
 /// How often each database's writer runs the transaction recovery sweep.
@@ -1819,20 +1915,232 @@ pub fn iceberg_schema_declared(columns: &[NewColumn]) -> LakeSpaceResult<(Schema
     Ok((schema, declared))
 }
 
+/// The partition field of one transform: its source column, its field
+/// name (the column, plus a suffix for a non-identity transform) and its
+/// Iceberg transform. `CREATE TABLE` and `ALTER TABLE ... PARTITION BY`
+/// name fields the same way.
+fn partition_field(p: &Partition) -> (&str, String, Transform) {
+    let (column, suffix, transform) = match p {
+        Partition::Identity(c) => (c, "", Transform::Identity),
+        Partition::Year(c) => (c, "_year", Transform::Year),
+        Partition::Month(c) => (c, "_month", Transform::Month),
+        Partition::Day(c) => (c, "_day", Transform::Day),
+        Partition::Hour(c) => (c, "_hour", Transform::Hour),
+        Partition::Bucket(n, c) => (c, "_bucket", Transform::Bucket(*n)),
+        Partition::Truncate(w, c) => (c, "_trunc", Transform::Truncate(*w)),
+    };
+    (column.as_str(), format!("{column}{suffix}"), transform)
+}
+
+/// `ALTER TABLE ... ADD CONSTRAINT name CHECK (...)`: added once no live
+/// row breaks it ([`lakespace_iceberg_write::alter::add_check`]).
+async fn add_check(
+    writer: &Writer,
+    table: &TableReference,
+    name: &str,
+    check: &lakespace_sql::plan::checks::NewCheck,
+) -> LakeSpaceResult<()> {
+    let rule = lakespace_iceberg_write::checks::CheckRule {
+        name: check.name.clone(),
+        sql: check.sql.clone(),
+    };
+    lakespace_iceberg_write::alter::add_check(&writer.coordinator, name, &rule)
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let text = e.to_string();
+            match text.split_once(INVALID_ALTER) {
+                Some((_, why)) => {
+                    let why = why.trim_start_matches(':').trim().replace('\'', "");
+                    let code = if why.ends_with("already exists") {
+                        ErrorCode::ObjectExists
+                    } else if why.starts_with("existing rows") {
+                        ErrorCode::ConstraintViolation
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {why}"))
+                }
+                None if text.contains(lakespace_iceberg_write::producer::CONFLICT) => {
+                    LakeSpaceError::new(
+                        ErrorCode::CatalogConflict,
+                        "the table kept changing while its rows were checked; run the statement again",
+                    )
+                }
+                None => unavailable("change the table"),
+            }
+        })
+}
+
+/// Refuses renaming or dropping a column a `CHECK` constraint reads: the
+/// constraint would then read another column, or none.
+async fn checked_column(
+    writer: &Writer,
+    table: &TableReference,
+    ident: &TableIdent,
+    column: &str,
+) -> LakeSpaceResult<()> {
+    let loaded = writer
+        .coordinator
+        .load(ident)
+        .await
+        .map_err(|_| unavailable("load the table"))?;
+    let rules = lakespace_iceberg_write::checks::rules(loaded.metadata().properties())
+        .map_err(|_| unavailable("read the table's constraints"))?;
+    for rule in rules {
+        let reads = lakespace_sql::plan::checks::stored_columns(&rule.sql)
+            .is_none_or(|columns| columns.iter().any(|c| c == column));
+        if reads {
+            return Err(LakeSpaceError::new(
+                ErrorCode::DependentObjects,
+                format!(
+                    "constraint {} of table {table} reads column {column}",
+                    rule.name
+                ),
+            )
+            .with_hint("drop the constraint first with ALTER TABLE ... DROP CONSTRAINT"));
+        }
+    }
+    Ok(())
+}
+
+/// `ALTER TABLE ... PARTITION BY (...)`: replaces the default partition
+/// spec with `partition_by` in one metadata commit. Fields the table keeps
+/// (same column and transform) keep their field IDs; the others are
+/// removed and added. Data files are not rewritten: each keeps the spec it
+/// was written with, which scans prune by, and new files take the new spec.
+async fn evolve_partitioning(
+    writer: &Writer,
+    table: &TableReference,
+    ident: &TableIdent,
+    name: &str,
+    partition_by: &[Partition],
+) -> LakeSpaceResult<()> {
+    use lakespace_iceberg_write::alter::{SpecChange, alter_partitioning};
+    let loaded = writer
+        .coordinator
+        .load(ident)
+        .await
+        .map_err(|_| unavailable("load the table"))?;
+    let md = loaded.metadata();
+    let schema = md.current_schema();
+    let wanted: Vec<(&str, String, Transform)> = partition_by.iter().map(partition_field).collect();
+    for (i, (column, field, _)) in wanted.iter().enumerate() {
+        if schema.field_by_name(column).is_none() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ColumnNotFound,
+                format!("the table has no column {column} to partition by"),
+            ));
+        }
+        if wanted[..i].iter().any(|(_, f, _)| f == field) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::PropertyConflict,
+                "the partition transforms conflict",
+            ));
+        }
+    }
+    let current: Vec<(String, String, Transform)> = md
+        .default_partition_spec()
+        .fields()
+        .iter()
+        .map(|f| {
+            let source = schema
+                .name_by_field_id(f.source_id)
+                .unwrap_or_default()
+                .to_owned();
+            (source, f.name.clone(), f.transform)
+        })
+        .collect();
+    let keeps = |source: &str, transform: Transform| {
+        wanted
+            .iter()
+            .any(|(c, _, t)| *c == source && *t == transform)
+    };
+    let mut changes: Vec<SpecChange> = current
+        .iter()
+        .filter(|(source, _, transform)| !keeps(source, *transform))
+        .map(|(_, field, _)| SpecChange::RemoveField {
+            name: field.clone(),
+        })
+        .collect();
+    // A field name an earlier spec gave another field (`id_bucket` with
+    // another width, say) is not reused: readers of old files resolve
+    // partition fields by ID, but a name that meant two things confuses
+    // people reading the table's history.
+    let used: Vec<(String, i32, Transform)> = md
+        .partition_specs_iter()
+        .flat_map(|spec| {
+            spec.fields()
+                .iter()
+                .map(|f| (f.name.clone(), f.source_id, f.transform))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (column, field, transform) in &wanted {
+        if current
+            .iter()
+            .any(|(s, _, t)| s == column && t == transform)
+        {
+            continue;
+        }
+        let source_id = schema.field_id_by_name(column);
+        let taken = |name: &str| {
+            used.iter()
+                .any(|(n, s, t)| n == name && (Some(*s) != source_id || t != transform))
+        };
+        let mut name = field.clone();
+        let mut k = 2;
+        while taken(&name) {
+            name = format!("{field}_{k}");
+            k += 1;
+        }
+        changes.push(SpecChange::AddField {
+            source: (*column).to_owned(),
+            name,
+            transform: *transform,
+        });
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    alter_partitioning(&writer.coordinator, name, &changes)
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let text = e.to_string();
+            match text.split_once(INVALID_ALTER) {
+                Some((_, why)) => {
+                    let why = why.trim_start_matches(':').trim().replace('\'', "");
+                    let code = if why.starts_with("no column") {
+                        ErrorCode::ColumnNotFound
+                    } else if why.contains("already") {
+                        ErrorCode::PropertyConflict
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {why}"))
+                }
+                None if text.contains(lakespace_iceberg_write::producer::CONFLICT) => {
+                    LakeSpaceError::new(
+                        ErrorCode::CatalogConflict,
+                        "another change to the table landed first; run the statement again",
+                    )
+                }
+                None => LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    "a column cannot be partitioned that way",
+                )
+                .with_hint("each transform takes the column types the table format allows"),
+            }
+        })
+}
+
 fn partition_spec(schema: &Schema, partition_by: &[Partition]) -> LakeSpaceResult<PartitionSpec> {
     let mut spec = PartitionSpec::builder(schema.clone());
     for p in partition_by {
-        let (column, suffix, transform) = match p {
-            Partition::Identity(c) => (c, String::new(), Transform::Identity),
-            Partition::Year(c) => (c, "_year".into(), Transform::Year),
-            Partition::Month(c) => (c, "_month".into(), Transform::Month),
-            Partition::Day(c) => (c, "_day".into(), Transform::Day),
-            Partition::Hour(c) => (c, "_hour".into(), Transform::Hour),
-            Partition::Bucket(n, c) => (c, "_bucket".into(), Transform::Bucket(*n)),
-            Partition::Truncate(w, c) => (c, "_trunc".into(), Transform::Truncate(*w)),
-        };
+        let (column, field, transform) = partition_field(p);
         spec = spec
-            .add_partition_field(column, format!("{column}{suffix}"), transform)
+            .add_partition_field(column, field, transform)
             .map_err(|_| {
                 LakeSpaceError::new(
                     ErrorCode::TypeMismatch,
@@ -2016,6 +2324,36 @@ fn creation(
         properties.push((
             lakespace_iceberg_write::clustering::CLUSTER_PROPERTY.to_owned(),
             lakespace_iceberg_write::clustering::property(&ids),
+        ));
+    }
+    if !definition.checks.is_empty() {
+        use lakespace_iceberg_write::checks::{CHECKS, CheckRule, compile, property};
+        let rules: Vec<CheckRule> = definition
+            .checks
+            .iter()
+            .map(|c| CheckRule {
+                name: c.name.clone(),
+                sql: c.sql.clone(),
+            })
+            .collect();
+        // Refuse here a condition the writer could not evaluate.
+        let arrow = lakespace_iceberg_write::files::arrow_schema(&schema)
+            .map_err(|_| unavailable("create the table"))?;
+        for rule in &rules {
+            compile(std::slice::from_ref(rule), &arrow).map_err(|_| {
+                LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "constraint {} is not a condition on the table's columns",
+                        rule.name
+                    ),
+                )
+                .with_hint("a CHECK condition is TRUE, FALSE or NULL for each row")
+            })?;
+        }
+        properties.push((
+            CHECKS.to_owned(),
+            property(&rules).expect("one rule at least"),
         ));
     }
     let location = format!(
@@ -2540,6 +2878,31 @@ impl TableDdl for IcebergDdl {
                 .map(|_| ())
                 .map_err(|_| unavailable("change the table"));
             }
+            TableChange::PartitionBy(partition_by) => {
+                return evolve_partitioning(writer, table, &ident, &name, partition_by).await;
+            }
+            TableChange::AddCheck(check) => {
+                return add_check(writer, table, &name, check).await;
+            }
+            TableChange::DropConstraint {
+                name: check,
+                if_exists,
+            } => {
+                let dropped =
+                    lakespace_iceberg_write::alter::drop_check(&writer.coordinator, &name, check)
+                        .await
+                        .map_err(|_| unavailable("change the table"))?;
+                if !dropped && !if_exists {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::ObjectNotFound,
+                        format!("table {table} has no constraint {check}"),
+                    ));
+                }
+                return Ok(());
+            }
+            TableChange::RenameColumn { from: column, .. } | TableChange::DropColumn(column) => {
+                checked_column(writer, table, &ident, column).await?;
+            }
             TableChange::DropClusterBy => {
                 return lakespace_iceberg_write::alter::remove_properties(
                     &writer.coordinator,
@@ -2582,7 +2945,10 @@ impl TableDdl for IcebergDdl {
             TableChange::DropNotNull(name) => SchemaChange::MakeOptional { name: name.clone() },
             TableChange::SetProperties(_)
             | TableChange::ClusterBy(_)
-            | TableChange::DropClusterBy => unreachable!("handled above"),
+            | TableChange::DropClusterBy
+            | TableChange::PartitionBy(_)
+            | TableChange::AddCheck(_)
+            | TableChange::DropConstraint { .. } => unreachable!("handled above"),
         };
         alter_schema(&writer.coordinator, &name, &[change])
             .await
@@ -2935,6 +3301,7 @@ impl TableDdl for IcebergDdl {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         let object_id = crate::lineage::new_target("create_table_clone").await?;
         record_created(writer, target, &ident, &uuid, &definition, object_id).await
@@ -4312,6 +4679,7 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             Refusal::DuplicateKey => ErrorCode::ConstraintViolation,
             Refusal::OutOfRange => ErrorCode::NumericOutOfRange,
             Refusal::TooLong => ErrorCode::ValueTooLong,
+            Refusal::Check => ErrorCode::ConstraintViolation,
         };
         return LakeSpaceError::new(code, rule);
     }
@@ -5239,6 +5607,7 @@ mod creation_tests {
             parquet_compression: None,
             primary_key: vec![],
             cluster_by: vec![],
+            checks: vec![],
         };
         let key = TableProperties::PROPERTY_PARQUET_COMPRESSION_CODEC;
         for name in ["events", "events_lakespace_creating_fixture"] {
