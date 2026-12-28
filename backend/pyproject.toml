@@ -117,7 +117,9 @@ plugins = ["pydantic.mypy"]
 # These pinned third-party packages do not ship type information. Keep this
 # exception at their import boundary; application modules remain checked.
 [[tool.mypy.overrides]]
-module = ["asyncmy", "asyncmy.*", "sklearn", "sklearn.*", "statsforecast", "statsforecast.*", "pyod", "pyod.*", "joblib", "joblib.*", "tavily", "tavily.*"]
+# pyarrow 24 shipped a placeholder stub that typed every name as Any; 25 and
+# later ship none, so this keeps the same Any at the import boundary.
+module = ["asyncmy", "asyncmy.*", "sklearn", "sklearn.*", "statsforecast", "statsforecast.*", "pyod", "pyod.*", "joblib", "joblib.*", "tavily", "tavily.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
