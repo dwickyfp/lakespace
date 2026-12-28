@@ -89,7 +89,7 @@ other engine's warm p50 divided by LakeSpace's, per query and as a geometric
 mean (above 1 means LakeSpace was faster). Timings are reported, never gated.
 
 CI's "Engine TPC-H SF1 benchmark (gateway, Ballista, StarRocks baseline)" job
-runs it with `--ballista 2`, `--duckdb-iceberg` and StarRocks 4.2.0 pinned
+runs it with `--ballista 2`, `--duckdb-iceberg` and StarRocks 4.2.1 pinned
 by digest, on release
 builds of the gateway and the worker, and keeps the output as the
 `tpch-sf1-gateway` artifact.

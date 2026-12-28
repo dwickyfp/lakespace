@@ -56,8 +56,8 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      # The same pinned StarRocks 4.2.0 all-in-one image as CI's engine-tpch job.
-      STARROCKS_IMAGE: starrocks/allin1-ubuntu@sha256:2c7afcae44e549b9e79655984f39fef23107645dc18ed2b81636eeb0a5027984
+      # The same pinned StarRocks 4.2.1 all-in-one image as CI's engine-tpch job.
+      STARROCKS_IMAGE: starrocks/allin1-ubuntu:4.2.1@sha256:70cebd049fbdc9b557b233841f51131b24f30ede0c3682122ee7a1dc69a2506d
       SCALE: ${{ inputs.scale || '5' }}
       WARM: ${{ inputs.warm || '3' }}
     steps:
