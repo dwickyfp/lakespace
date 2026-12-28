@@ -18,7 +18,7 @@ table can see it too, and the owner role still manages it.
 
 ## Create an entity
 
-1. Open **Machine learning → Entities** in the sidebar and click **New entity**.
+1. Open **AI & ML → Entities** in the sidebar and click **New entity**.
    A dialog opens; **Cancel** closes it without saving.
 2. Enter a **Name**, for example `customer`, and a **Description**.
 3. Under **Key columns**, enter the column that identifies a record and pick

@@ -351,8 +351,8 @@ LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its side
 
 ## 10c. Sidebar sections
 
-- The sidebar has seven sections, in this order: Develop (Workspaces, Database Explorer, Tasks, Connections), AI (Agents, Skills, Tools, AI Search), Semantics (Semantic Views, Business Ontology), Machine learning (Entities, Feature Store, ML Models), Governance (Users, Roles, Data Access, Audit), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (AI Providers, Admin Settings, Migration).
-- A section label is Caption in muted grey with a chevron. Develop, AI and the section of the current page are open; the others show only their label.
+- The sidebar has four sections, in this order (owner decision, 28 December 2026; the frames draw seven): Develop (Workspaces, Database Explorer, Tasks, Connections), AI & ML (Agents, Skills, Tools, AI Search, Semantic Views, Business Ontology, ML Models, Feature Store, Entities), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (Users, Roles, Data Access, Audit, AI Providers, Admin Settings, Migration).
+- A section label is Caption in muted grey with a chevron. Develop, AI & ML and the section of the current page are open; the others show only their label.
 - A role sees only the sections it can use. A hidden section is not drawn at all, never greyed out. People can hide more for themselves in Customize sidebar.
 - Collapsed, the sidebar is a 48 px rail with one icon per section. Hovering shows a tooltip, and clicking opens the section as a flyout.
 

@@ -28,7 +28,7 @@ In the sidebar, click **Monitor**. The section opens with these pages:
 | **Cluster Monitor** | Are the query engine and LakeSpace's background services up? | [Cluster Monitor](/docs/monitoring/cluster-monitor) |
 | **Production Health** | Are any alerts firing, and is this cluster ready for production? | [Production Health](/docs/monitoring/production-health) |
 
-To see who did what, and when, open **Audit** under **Governance**. See
+To see who did what, and when, open **Audit** under **Admin**. See
 [Audit trail](/docs/access-control/audit).
 
 Every page has a **Refresh** button or refreshes itself. Tables can be
