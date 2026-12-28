@@ -325,7 +325,7 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
         yield "127.0.0.1:1"
 
     @contextmanager
-    def fake_ballista(values, database, executors, work):
+    def fake_ballista(values, database, executors, work, cache_bytes=0):
         evidence = work / "evidence"
         evidence.mkdir()
         yield "127.0.0.1:2", evidence

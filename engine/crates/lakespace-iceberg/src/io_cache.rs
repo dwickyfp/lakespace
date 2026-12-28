@@ -346,6 +346,8 @@ fn data() -> Option<&'static Cache<BlockKey, Block>> {
             Cache::builder()
                 .name("lakespace-parquet-data")
                 .max_capacity(limit)
+                // Least recently used, as the decoded cache.
+                .eviction_policy(moka::policy::EvictionPolicy::lru())
                 .time_to_live(settings().max_age)
                 .weigher(|k: &BlockKey, v: &Block| weight(k.0.len(), v.bytes.len()))
                 // Evicted for room: to the disk tier, when there is one.
@@ -571,6 +573,12 @@ fn decoded() -> Option<&'static Cache<DecodedKey, ArrayRef>> {
                 Cache::builder()
                     .name("lakespace-parquet-decoded")
                     .max_capacity(limit)
+                    // Least recently used, not TinyLFU: a scan's chunks are
+                    // read once per statement, so a new query's chunks never
+                    // reached the frequency of the previous queries' and were
+                    // refused on every pass (TPC-H SF5 Q13 missed the same
+                    // 48 chunks on each warm pass).
+                    .eviction_policy(moka::policy::EvictionPolicy::lru())
                     .time_to_live(settings().max_age)
                     .weigher(|k: &DecodedKey, v: &ArrayRef| {
                         weight(k.0.len(), v.get_array_memory_size())

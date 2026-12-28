@@ -319,11 +319,12 @@ def private_file(directory: Path, name: str, content: dict[str, Any]) -> Path:
 
 @contextmanager
 def ballista(values: dict[str, str], database: str, executors: int,
-             work: Path) -> Iterator[tuple[str, Path]]:
+             work: Path, cache_bytes: int = 0) -> Iterator[tuple[str, Path]]:
     """A Ballista scheduler (planner principal) and ``executors`` executors
     (executor principal, 2 task slots each) as ``lakespace-worker``
     processes on loopback. Yields the scheduler address and the directory of
-    the executors' scan evidence (one line per scan partition run)."""
+    the executors' scan evidence (one line per scan partition run). Each
+    executor keeps ``cache_bytes`` of data cache (0: off)."""
     binary = os.environ["LAKESPACE_WORKER_BIN"]
     private = Path(tempfile.mkdtemp(prefix="tpch-workers-"))
     evidence = work / "ballista-evidence"
@@ -348,7 +349,7 @@ def ballista(values: dict[str, str], database: str, executors: int,
             "bind_host": "127.0.0.1", "external_host": "127.0.0.1", "port": free_port(),
             "grpc_port": free_port(), "scheduler": f"127.0.0.1:{scheduler_port}",
             "executor_id": f"exec-{i}", "vcores": 2, "work_dir": str(shuffle),
-            "evidence_file": str(evidence / f"exec-{i}.jsonl"), "data_cache_bytes": 0,
+            "evidence_file": str(evidence / f"exec-{i}.jsonl"), "data_cache_bytes": cache_bytes,
             "profiles": profile("EXECUTOR")})))
     processes: list[subprocess.Popen] = []
     logs = []
@@ -617,6 +618,8 @@ CONTRACTS: dict[int, Contract] = {
 
 TRACKS = ("iceberg", "parquet")
 BALLISTA_TRACK = "iceberg_ballista"
+#: The Ballista track again with each executor's data cache on.
+BALLISTA_CACHE_TRACK = "iceberg_ballista_cache"
 #: The Iceberg track again through a gateway with its Parquet data block
 #: cache on; every other track runs with it off, so they compare with
 #: earlier runs.
@@ -1005,6 +1008,10 @@ COMPARISONS = (
     ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
+    ("LakeSpace on Ballista with executor caches vs StarRocks native tables",
+     BALLISTA_CACHE_TRACK, "starrocks_native"),
+    ("LakeSpace on Ballista with executor caches vs the gateway with its cache",
+     BALLISTA_CACHE_TRACK, DATA_CACHE_TRACK),
     ("LakeSpace with the data block cache vs without it", DATA_CACHE_TRACK, "iceberg"),
     ("LakeSpace with a 64 MiB data block cache: its disk tier on vs off", DATA_DISK_TRACK,
      SMALL_CACHE_TRACK),
@@ -1067,6 +1074,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ballista", type=int, default=0, metavar="EXECUTORS",
                         help="also run the Iceberg track on a Ballista cluster of this many "
                              "executors (needs LAKESPACE_WORKER_BIN)")
+    parser.add_argument("--ballista-cache", type=int, default=0, metavar="BYTES",
+                        help="with --ballista, run the Ballista track again with this much "
+                             "data cache on each executor")
     parser.add_argument("--starrocks-image", metavar="IMAGE",
                         help="also run StarRocks (this all-in-one image, pinned by digest) as "
                              "a CI-only baseline on the same data")
@@ -1144,7 +1154,8 @@ def main() -> int:
     }
 
     required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
-                + ([BALLISTA_TRACK] if args.ballista else []))
+                + ([BALLISTA_TRACK] if args.ballista else [])
+                + ([BALLISTA_CACHE_TRACK] if args.ballista and args.ballista_cache else []))
     baselines = ((list(BASELINE_TRACKS) if args.starrocks_image else [])
                  + ([DUCKDB_TRACK] if args.duckdb_iceberg else [])
                  + ([TRINO_TRACK] if args.trino_image else []))
@@ -1364,22 +1375,41 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
                  answers: list[list[tuple]], positions: list[list[int]], raw: Any,
                  tracks: dict[str, Any], cache_hits: dict[str, int]) -> None:
     """The Iceberg track again through a second gateway whose reads of the
-    same database go to a Ballista cluster; the first gateway stays idle."""
-    with ballista(values, database, args.ballista, out) as (scheduler, evidence):
+    same database go to a Ballista cluster; the first gateway stays idle.
+    With ``--ballista-cache``, again on a cluster whose executors keep that
+    many bytes of data cache each (``iceberg_ballista_cache``)."""
+    runs = [(BALLISTA_TRACK, 0, "ballista")]
+    if args.ballista_cache:
+        runs.append((BALLISTA_CACHE_TRACK, args.ballista_cache, "ballista_cache"))
+    for track, cache_bytes, hits_key in runs:
+        run_ballista_track(config, values, args, out, database, lake, queries, answers,
+                           positions, raw, tracks, cache_hits, track=track,
+                           cache_bytes=cache_bytes, hits_key=hits_key)
+
+
+def run_ballista_track(config: dict[str, Any], values: dict[str, str], args: argparse.Namespace,
+                       out: Path, database: str, lake: str, queries: list[str],
+                       answers: list[list[tuple]], positions: list[list[int]], raw: Any,
+                       tracks: dict[str, Any], cache_hits: dict[str, int], *, track: str,
+                       cache_bytes: int, hits_key: str) -> None:
+    (out / hits_key).mkdir(parents=True, exist_ok=True)
+    with ballista(values, database, args.ballista, out / hits_key, cache_bytes) \
+            as (scheduler, evidence):
         distributed = config | {
-            "coordinator": config["coordinator"] | {"name": config["coordinator"]["name"] + "-d"},
+            "coordinator": config["coordinator"]
+            | {"name": config["coordinator"]["name"] + "-" + hits_key.replace("_", "-")},
             "metrics_listen": f"127.0.0.1:{free_port()}",
             "distributed": {"scheduler": scheduler, "databases": [database], "partitions": 8},
         }
-        with gateway(distributed, out, "gateway-ballista.log") as address:
+        with gateway(distributed, out, f"gateway-{hits_key}.log") as address:
             client = GatewayClient("grpc://" + address, timeout_seconds=1800)
             session = open_session(client, database)
             try:
                 hits = result_cache_hits(distributed["metrics_listen"])
-                tracks[BALLISTA_TRACK] = run_track(
-                    on_schema(session, lake), BALLISTA_TRACK, lake, queries, answers, positions,
+                tracks[track] = run_track(
+                    on_schema(session, lake), track, lake, queries, answers, positions,
                     args.warm, raw, evidence=evidence)
-                cache_hits["ballista"] = result_cache_hits(distributed["metrics_listen"]) - hits
+                cache_hits[hits_key] = result_cache_hits(distributed["metrics_listen"]) - hits
             finally:
                 session.close()
                 client.close()
@@ -1865,7 +1895,7 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
                               for t, e in tables.items()) + "."]
     for name, track in summary["tracks"].items():
         totals = "Totals" if track["totals"] == "complete" else "PARTIAL totals (attempted queries)"
-        cluster = name == BALLISTA_TRACK
+        cluster = name in (BALLISTA_TRACK, BALLISTA_CACHE_TRACK)
         lines += ["", f"## {name} track", "",
                   f"Passed {track['passed']} of {track['expected']}, errors {track['errors']}, "
                   f"mismatches {track['mismatches']}; {track['ties_reordered']} with tied rows "
