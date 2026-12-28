@@ -208,8 +208,8 @@ describe("Studio navigation material integration", () => {
       await screen
         .getByRole("button", { name: "Collapse sidebar", exact: true })
         .click();
-      // SPEC "Sidebar · collapsed": a 44 px rail.
-      await expect.poll(() => document.querySelector("aside")!.getBoundingClientRect().width).toBe(44);
+      // SPEC "Sidebar · collapsed": a 48 px rail.
+      await expect.poll(() => document.querySelector("aside")!.getBoundingClientRect().width).toBe(48);
       expectMaterialBoundary();
       const news = screen.getByRole("button", { name: "News", exact: true });
       await userEvent.hover(news);

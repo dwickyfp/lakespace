@@ -163,7 +163,7 @@ Shell tenang dan datar: satu kanvas, tanpa gradien, tanpa glass (RULES.md §5).
 
 | Lapisan | Token | Aturan |
 |---|---|---|
-| Kanvas | `--background` (`bg/canvas`) | Di belakang sidebar (212px) dan top bar (44px); keduanya tanpa panel, border atau blur |
+| Kanvas | `--background` (`bg/canvas`) | Di belakang sidebar (248px) dan top bar (44px); keduanya tanpa panel, border atau blur |
 | Permukaan konten | `--card`, radius 12 (`rounded-2xl`), border `border/shell`, `--shadow-surface` | Satu per layar; inspector adalah kolom kanan di dalamnya |
 | Kartu dan baris list | `--card`, radius 12 (`rounded-xl`), border `--border`, tanpa bayangan | Di dalam permukaan |
 | Lapisan mengambang | popover `--shadow-popover`, dialog `--shadow-dialog` di atas `--scrim-dialog` | Hanya ini yang punya bayangan |
@@ -286,7 +286,7 @@ salah walau sesuai SPEC. Desainer diminta mengadopsinya di generator.
 | Chevron pohon Workspaces dan Database Explorer | Statis | Tanpa animasi rotasi 200 ms | Sama dengan chevron sidebar |
 | Grafik kolom/bar satu seri di Results chart (02h) | Lebar bar 14 | Maksimal 30 bila hanya satu seri | 14 adalah lebar bar berkelompok (dua seri); satu seri dengan sedikit kategori tampil seperti jarum |
 | Kartu Storage and writes (04) tanpa tulisan | Selalu grafik batang | Teks "No rows written in the last 30 days." | Tiga puluh batang 2 px tampil seperti garis putus-putus, bukan "tidak ada tulisan" |
-| LakeStudio · tombol New chat di sidebar (SPEC "LakeStudio · Studio sidebar") | 30, radius 8, padding 8 | 26, radius 7, padding 7 + border 1 | Sama tinggi dengan item nav 26 di bawahnya; ikon dan label sekarang satu kolom dengan News, Dashboards dan seterusnya |
+| LakeStudio · tombol New chat di sidebar (SPEC "LakeStudio · Studio sidebar") | 30, radius 8, padding 8 | 32, radius 7, padding 7 + border 1 | Sama tinggi dengan item nav 32 di bawahnya; ikon dan label sekarang satu kolom dengan News, Dashboards dan seterusnya |
 | LakeStudio · baris Role di menu akun (L11) | 32 | 28 | Sama dengan Appearance, Memory dan Sign out di menu yang sama (menu item 28) |
 | Dashboards · bintang favorit di kartu dan header (D1, D2) | 24, radius 6 | 22, radius 8 | Sama tinggi dan sudut dengan tombol ikon ghost 22 (⋯, Refresh, Comments) yang berdiri di sebelahnya |
 | LakeStudio · My files kosong (F1b) | Start a chat tombol primary, Upload primary di header | Start a chat secondary | Satu tombol primary per tampilan (RULES §4); Upload di header tetap primary |
@@ -319,6 +319,7 @@ salah walau sesuai SPEC. Desainer diminta mengadopsinya di generator.
 | Queries · Autopilot, bagian Workload di bawah saran (51c) | Tidak digambar | Bagian Workload (mode, versi policy, Overview, Families, Regressions, Experiments, Activity) dengan Refresh dan Policies di kanan judulnya | Frame hanya menggambar saran; kemampuan halaman lama tetap ada tanpa menambah tombol di header frame |
 | Queries · Autopilot, konfirmasi Dismiss dan Apply (51c) | Dismiss langsung di kartu; dialog tidak digambar | Dialog konfirmasi (pola 51e: tile, Cancel Ghost, aksi Primary, catatan Audit) sebelum Dismiss suggestion dan Apply change | Saran yang di-dismiss tidak bisa dibuka lagi dan apply mengubah tabel; RULES §9a meminta konfirmasi untuk aksi yang tidak bisa dibatalkan |
 | Queries · Autopilot, kartu saran di Compact (51c) | Tidak digambar | Statistik dua kolom, judul boleh dua baris, aksi rata kanan di baris sendiri | Tiga statistik 160 px tidak muat di 390 px; halaman tidak boleh bergulir ke samping (RULES §5b) |
+| Ukuran sidebar utama dan LakeStudio (01, S2, L1) | Lebar 212/224, rail 44, item 26, label grup 22, jarak 1, ikon 14, Body 12, kartu akun 38 berbingkai | Ukuran sidebar shadcn: lebar 248 (16rem termasuk margin kanvas 8), rail 48, item dan label grup 32, jarak 4, padding 8, ikon 16, teks 14 dan label 12 (`type-compact`), baris akun 48 tanpa bingkai dengan avatar 32; header 44 sejajar top bar. Rail tablet berlabel tetap | Pemilik, 2026-12-28: padding dan jarak sidebar tidak proporsional; mengikuti standar shadcn |
 | Item aktif di sidebar, rail ikon dan rail berlabel (utama dan LakeStudio) | Pill putih (rail berlabel 52 × 30 radius 15 dengan border; nav item putih dengan bayangan) | Garis lake 3 px di tepi kiri dan isian `bg-emphasis` tanpa bayangan; rail berlabel memakai kotak ikon 32 px radius 8 | Pemilik, 2026-12-12: pill putih terasa aneh; mengikuti contoh garis aksen yang dia berikan |
 | Header Semantic Views (14) | Ask Astro dan New view | Import Ossie YAML pindah ke menu ⋯ di header | Header mengikuti frame; impor tetap tersedia |
 | Toolbar Concepts di Business Ontology (16) | Satu aksi New concept | Tombol sekunder "Propose a metric" membuka dialog semua jenis konsep (metric, measure, unit, grain) | New concept (16a) hanya entitas bisnis; fitur metric tidak dihapus, labelnya dibedakan |

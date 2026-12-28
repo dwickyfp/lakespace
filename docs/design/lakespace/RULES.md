@@ -138,7 +138,7 @@ Every component, the shell and the patterns are measured in `SPEC.md` (generated
   - table row 34 (compact 28, header 30)
   - nav item 26
   - menu item 28 (40 with a description)
-- **Shell:** sidebar 212 (LakeStudio 224), top bar 44, collapsed rail 44.
+- **Shell:** sidebar 248 (LakeStudio the same), top bar 44, collapsed rail 48. Sidebar rows, spacing and icons use the shadcn sizes (DESIGN.md §2.8).
 - **Radius by role:**
   - 3–4 for checkboxes, progress and small bars
   - 5–6 for keys, chips, segments and menu rows
@@ -185,7 +185,7 @@ These are built after the reference "Your automations" rows:
 - **Tabs**: inactive tabs are secondary Regular. The active tab is primary Medium with a 2 px ink underline.
 - **Navigation**: the active item is a white pill with a lake icon and primary Medium text. Inactive items are secondary Regular with muted icons.
 - **App shell**:
-  - The sidebar (212 px) and the top bar (44 px) sit directly on the grey canvas.
+  - The sidebar (248 px) and the top bar (44 px) sit directly on the grey canvas.
   - The sidebar shows Home and Studio, then one group per area (Data, Intelligence, Access, Operations, Admin). Only the current area is open. Docs, Profile and the account card are at the bottom.
   - The top bar has the breadcrumb, search (⌘K), the role switcher, Astro and notifications. Every top-bar control is quiet: Caption Regular in the secondary colour, 26 px tall. The role switcher is a white pill with a green dot, the role name and a chevron. Astro is a ghost button with an icon and a Caption label.
   - All page content sits on one white surface. An inspector, when there is one, is a right column inside that surface.
@@ -195,7 +195,7 @@ These are built after the reference "Your automations" rows:
   - empty: icon tile, Title/Section, Caption and one action
   - loading: skeleton rows of the same height
   - error: a danger callout that says what happened and what to do next
-- **Collapsed sidebar**: a 44 px icon rail. Hovering an icon shows a tooltip in `ink`. Hovering a group opens a flyout menu with its pages and a check on the current page.
+- **Collapsed sidebar**: a 48 px icon rail. Hovering an icon shows a tooltip in `ink`. Hovering a group opens a flyout menu with its pages and a check on the current page.
 - **Notifications**: a 360 px popover under the bell.
   - It has All, Unread and Mentions filters, with Today and Earlier groups.
   - Unread items have a lake dot. A failed run carries View run and Retry inline.
@@ -354,7 +354,7 @@ LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its side
 - The sidebar has seven sections, in this order: Develop (Workspaces, Database Explorer, Tasks, Connections), AI (Agents, Skills, Tools, AI Search), Semantics (Semantic Views, Business Ontology), Machine learning (Entities, Feature Store, ML Models), Governance (Users, Roles, Data Access, Audit), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (AI Providers, Admin Settings, Migration).
 - A section label is Caption in muted grey with a chevron. Develop, AI and the section of the current page are open; the others show only their label.
 - A role sees only the sections it can use. A hidden section is not drawn at all, never greyed out. People can hide more for themselves in Customize sidebar.
-- Collapsed, the sidebar is a 44 px rail with one icon per section. Hovering shows a tooltip, and clicking opens the section as a flyout.
+- Collapsed, the sidebar is a 48 px rail with one icon per section. Hovering shows a tooltip, and clicking opens the section as a flyout.
 
 ## 10d. Astro
 

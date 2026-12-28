@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import {
   BookOpen,
   Check,
-  ChevronDown,
+  ChevronsUpDown,
   KeyRound,
   LogOut,
   Monitor,
@@ -29,7 +29,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useSidebar } from '@/components/ui/sidebar'
+import { sidebarMenuButtonVariants, useSidebar } from '@/components/ui/sidebar'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { RoleMenuItems } from './role-menu'
 import { ROLE_SHORTCUT_LABEL } from './role-shortcut'
@@ -112,22 +112,22 @@ export function NavUser({ user, large = false }: NavUserProps & {
               className={cn(
                 'flex items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none',
                 // A 44 px touch target round the 32 px avatar on the tablet rail (RULES §5b).
-                large ? 'size-11' : 'size-6'
+                large ? 'size-11' : 'size-8'
               )}
             >
-              <UserAvatar name={name} className={large ? 'size-8' : undefined} />
+              <UserAvatar name={name} className='size-8' />
             </button>
           ) : (
             <button
               type='button'
-              className='flex h-[38px] w-full min-w-0 items-center gap-2 rounded-[9px] border border-shell px-2 text-start transition-colors hover:bg-emphasis focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none data-[state=open]:bg-surface'
+              className={cn(sidebarMenuButtonVariants({ size: 'lg' }), 'data-[state=open]:bg-sidebar-accent')}
             >
-              <UserAvatar name={name} />
+              <UserAvatar name={name} className='size-8' />
               <span className='flex min-w-0 flex-1 flex-col'>
                 <span className='truncate type-body-medium text-foreground'>{name}</span>
                 <span className='truncate type-caption text-muted-foreground'>{activeRole}</span>
               </span>
-              <ChevronDown aria-hidden='true' className='size-3 shrink-0 text-muted-foreground' />
+              <ChevronsUpDown aria-hidden='true' />
             </button>
           )}
         </DropdownMenuTrigger>
