@@ -16,7 +16,9 @@
 //!   with the reason, and values a statement asks for never go below LakeSpace's
 //!   safety floors.
 //! - [`Maintenance::enqueue_recommended`] schedules what the table's health
-//!   recommends (the automatic path).
+//!   recommends; [`Maintenance::enqueue_automatic`] schedules the part of it
+//!   that deletes nothing, which the gateway's hourly sweep queues for every
+//!   table without being asked.
 //! - [`Maintenance::health`] collects and records a table's health, as a
 //!   `SHOW TABLE HEALTH` row; [`Maintenance::history`] lists jobs and their
 //!   audited runs.
@@ -478,6 +480,34 @@ impl Maintenance {
                     log::warn!("no maintenance job for recommendation {other}");
                     continue;
                 }
+            };
+            let action = Action::default_for(kind);
+            if bind(&action, &p, &self.floors, now).is_err() {
+                continue;
+            }
+            let mut spec = JobSpec::new(&h.table, kind, &self.pool);
+            spec.params = to_json(&action);
+            out.push((kind, self.scheduler.enqueue(&spec).await?));
+        }
+        Ok(out)
+    }
+
+    /// Queues the maintenance the table's health recommends that keeps
+    /// every row and every snapshot: `OPTIMIZE`, delete-file and manifest
+    /// rewrites and statistics. Snapshot expiry and orphan removal delete
+    /// files for good, so they stay a statement someone runs. Returns the
+    /// jobs (new or already open).
+    pub async fn enqueue_automatic(&self, h: &TableHealth) -> Result<Vec<(JobKind, Enqueued)>> {
+        let p = self.policy(&h.table).await?;
+        let now = now_ms();
+        let mut out = Vec::new();
+        for r in recommend(h) {
+            let kind = match r.action.as_str() {
+                "OPTIMIZE" => JobKind::RewriteDataFiles,
+                "REWRITE DELETE FILES" => JobKind::RewriteDeleteFiles,
+                "REWRITE MANIFESTS" => JobKind::RewriteManifests,
+                "REFRESH STATISTICS" => JobKind::RefreshStatistics,
+                _ => continue,
             };
             let action = Action::default_for(kind);
             if bind(&action, &p, &self.floors, now).is_err() {

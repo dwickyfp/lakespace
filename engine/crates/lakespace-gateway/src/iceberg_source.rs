@@ -1330,12 +1330,34 @@ impl IcebergMaintenance {
 
     /// Runs `per_database` workers for each database until the process
     /// ends. A worker leases ready jobs one at a time and waits a moment
-    /// when there are none.
+    /// when there are none. A database with workers is also swept every
+    /// [`AUTO_SWEEP`]: each table's health is measured and the maintenance
+    /// it recommends that deletes nothing is queued ([`sweep`]).
     pub fn run_workers(&self, per_database: impl Fn(&str) -> u32) {
         for (database, source) in self.sources.iter() {
             let Some(m) = &source.maintenance else {
                 continue;
             };
+            if per_database(&database) > 0 {
+                let (m, source, name) = (m.clone(), source.clone(), database.clone());
+                tokio::spawn(async move {
+                    // Gateways start together; spread their sweeps out.
+                    let jitter =
+                        uuid::Uuid::now_v7().as_u128() as u64 % AUTO_SWEEP_JITTER.as_secs().max(1);
+                    tokio::time::sleep(AUTO_SWEEP_FIRST + std::time::Duration::from_secs(jitter))
+                        .await;
+                    loop {
+                        match sweep(&source, &m).await {
+                            Ok(queued) if queued > 0 => {
+                                log::info!("maintenance sweep of {name}: {queued} job(s) queued")
+                            }
+                            Ok(_) => {}
+                            Err(e) => log_warn(&format!("maintenance sweep of {name}: {e}")),
+                        }
+                        tokio::time::sleep(AUTO_SWEEP).await;
+                    }
+                });
+            }
             for i in 0..per_database(&database) {
                 let (m, owner) = (
                     m.clone(),
@@ -1355,6 +1377,79 @@ impl IcebergMaintenance {
             }
         }
     }
+}
+
+/// How often a database's tables are swept for automatic maintenance.
+const AUTO_SWEEP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// The first sweep runs this long after start, plus up to
+/// [`AUTO_SWEEP_JITTER`].
+const AUTO_SWEEP_FIRST: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const AUTO_SWEEP_JITTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// One automatic maintenance sweep of `source`'s tables, one table at a
+/// time: measures each table's health and queues what it recommends that
+/// deletes nothing; the health that led to a new job is recorded, as
+/// `SHOW TABLE HEALTH` shows it. A dynamic
+/// table is refreshed by its own fenced writer and is skipped. Queuing is
+/// idempotent: a kind already open on a table is not queued twice, so
+/// gateways sweeping together queue each job once. Returns the jobs queued.
+async fn sweep(source: &IcebergSource, m: &Maintenance) -> Result<usize, String> {
+    let namespaces = source
+        .catalog
+        .list_namespaces(None)
+        .await
+        .map_err(|_| "the database's schemas cannot be listed".to_owned())?;
+    let mut queued = 0;
+    for ns in namespaces {
+        let tables = match source.catalog.list_tables(&ns).await {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        for ident in tables {
+            let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+            let Ok(loaded) = m.coordinator.load(&ident).await else {
+                continue;
+            };
+            if lakespace_iceberg::legacy::contains(
+                loaded.metadata().properties(),
+                lakespace_iceberg_write::producer::DYNAMIC_OBJECT,
+            ) {
+                continue;
+            }
+            // Measured, not recorded: a sweep that queues nothing leaves the
+            // health history as `SHOW TABLE HEALTH` left it.
+            let health = match lakespace_iceberg_write::health::collect_health(
+                &m.coordinator,
+                &name,
+                &lakespace_iceberg_write::health::HealthOptions::default(),
+            )
+            .await
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    log::debug!("maintenance sweep: health of {name}: {e}");
+                    continue;
+                }
+            };
+            match m.enqueue_automatic(&health).await {
+                Ok(jobs) => {
+                    let new = jobs
+                        .iter()
+                        .filter(|(_, e)| {
+                            matches!(e, lakespace_iceberg_write::scheduler::Enqueued::New(_))
+                        })
+                        .count();
+                    if new > 0 {
+                        // The health that led to the jobs.
+                        let _ = m.coordinator.store.record_health(&health).await;
+                    }
+                    queued += new;
+                }
+                Err(e) => log::debug!("maintenance sweep: queue for {name}: {e}"),
+            }
+        }
+    }
+    Ok(queued)
 }
 
 fn log_warn(msg: &str) {

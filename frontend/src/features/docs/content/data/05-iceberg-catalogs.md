@@ -193,6 +193,20 @@ ALTER TABLE iceberg_demo.sales.orders EXPIRE SNAPSHOTS OLDER THAN 30 DAYS DRY RU
   why.
 - Values below LakeSpace's safety limits are raised to them.
 
+### Automatic maintenance
+
+LakeSpace also looks after tables without being asked. About once an hour
+it checks the health of every table and queues the work its
+`recommended_action` names when that work keeps every row and every
+version: `OPTIMIZE`, rewriting delete files and file lists, and
+`REFRESH STATISTICS`. A job already queued for a table is not queued twice,
+and the table's maintenance policy still decides what may run.
+
+`EXPIRE SNAPSHOTS` and `REMOVE ORPHAN FILES` delete history for good, so
+LakeSpace never runs them on its own: run them yourself when the
+`recommended_action` names them. Dynamic tables are maintained by their own
+refreshes and are left out.
+
 ## Limits and errors
 
 | Message | What it means |

@@ -173,6 +173,23 @@ async fn maintenance_service_end_to_end() {
             duplicate: true
         }
     );
+    // The automatic sweep queues the same OPTIMIZE, and never a kind that
+    // deletes files.
+    let automatic = m.enqueue_automatic(&health).await.unwrap();
+    assert!(
+        automatic.contains(&(
+            JobKind::RewriteDataFiles,
+            Enqueued::Duplicate(optimize_job.clone())
+        )),
+        "{automatic:?}"
+    );
+    assert!(
+        automatic.iter().all(|(k, _)| !matches!(
+            k,
+            JobKind::ExpireSnapshots | JobKind::RemoveOrphans | JobKind::RowTtl
+        )),
+        "{automatic:?}"
+    );
     let recommended = m.enqueue_recommended(&health).await.unwrap();
     assert!(
         recommended.contains(&(
