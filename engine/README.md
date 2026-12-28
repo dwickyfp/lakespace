@@ -122,9 +122,10 @@ Warnings from the engine go to standard error, one line each;
   (every value `?`; absent when the audit does not show the statement). A
   record never holds a password, a token, an assertion, a statement's text as
   written or a value it reads or writes.
-- `data_cache_bytes` is the memory for 1 MiB Parquet data blocks (default:
-  the smaller of 512 MiB and a tenth of the `default` pool's memory; 0 turns
-  it off). It and the metadata caches (each the smaller of its size and an
+- `data_cache_bytes` is the memory for 256 KiB Parquet data blocks
+  (default: the larger of the smaller of 512 MiB and a tenth of the
+  `default` pool's memory, and half of that memory beyond 2 GiB; 0
+  turns it off). A 2 GiB pool keeps about 205 MiB, an 8 GiB pool 3 GiB. It and the metadata caches (each the smaller of its size and an
   eighth of that memory) are taken from the `default` pool's memory; the
   gateway refuses to start when they would take more than half of it. Only
   blocks of files a query's scan planned, at the size their manifest
@@ -350,8 +351,9 @@ Warnings from the engine go to standard error, one line each;
 - `pools` (optional) are workload pools; a user's `pool` names one, and a
   user without one, or a principal signed in by assertion and not listed,
   is in `default`. Without `pools`, everyone shares a built-in `default`
-  (16 at once, 64 queued for up to 30 s, 2 GiB memory, 16 GiB spill, no
-  statement timeout); with them, one must be named `default`. A pool runs
+  (16 at once, 64 queued for up to 30 s, half of the memory the process may
+  use (its cgroup's limit, else the machine's) and at least 2 GiB, 16 GiB
+  spill, no statement timeout); with them, one must be named `default`. A pool runs
   at most `max_concurrent` statements (1 to 1024). A statement holds its
   place from planning until its rows are read to the end, the client stops
   reading or the session drops them; a session keeps at most 8 unread

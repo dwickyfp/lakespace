@@ -165,11 +165,24 @@ pub(crate) fn read(
         footer_hint,
     });
     let output_for_pieces = output.clone();
+    let for_groups = shared.clone();
     let batches = stream::iter(ranges)
-        .then(move |range| {
+        .map(move |range| {
             let shared = shared.clone();
-            async move { range_batches(&shared, &range).await }
+            async move { open_range(&shared, &range).await }
         })
+        .buffered(RANGE_PREFETCH)
+        .map_ok(move |opened| {
+            let shared = for_groups.clone();
+            let opened = Arc::new(opened);
+            stream::iter(opened.kept.clone())
+                .map(move |rg| {
+                    let (shared, opened) = (shared.clone(), opened.clone());
+                    async move { read_group(&shared, &opened, rg).await }
+                })
+                .buffered(GROUP_PREFETCH)
+        })
+        .try_flatten()
         .map_ok(move |pieces| {
             let output = output_for_pieces.clone();
             stream::iter(pieces.into_iter().map(move |piece| piece.widen(&output)))
@@ -288,6 +301,83 @@ impl RowFilter {
                 < self.kind.keep_dropping() * seen as f64
     }
 
+    /// The filter evaluated with its dictionary-kept string columns as they
+    /// are kept: comparisons and IN lists look at each distinct value once.
+    /// The other columns are widened. `None` when no column is a dictionary,
+    /// or the filter cannot take one (it is then evaluated on plain strings).
+    fn on_dictionaries(
+        &self,
+        current: &Arc<dyn PhysicalExpr>,
+        arrays: &[ArrayRef],
+        rows: usize,
+    ) -> Option<ArrayRef> {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        if !self
+            .columns
+            .iter()
+            .any(|&i| matches!(arrays[i].data_type(), DataType::Dictionary(..)))
+        {
+            return None;
+        }
+        // A filter on one dictionary column: evaluated once per distinct
+        // value (and once on a null, for rows without a value), then looked
+        // up by each row's key. This holds for any deterministic expression
+        // of that column, as the scan's predicate and dynamic filters are.
+        if let [i] = self.columns[..]
+            && let Some(dict) = arrays[i].as_any_dictionary_opt()
+            && dict.values().data_type() == self.keys.field(0).data_type()
+        {
+            use datafusion::arrow::array::{UInt32Array, new_null_array};
+            let distinct = dict.values().len();
+            let values = concat(&[
+                dict.values().as_ref(),
+                new_null_array(dict.values().data_type(), 1).as_ref(),
+            ])
+            .ok()?;
+            let values = RecordBatch::try_new(self.keys.clone(), vec![values]).ok()?;
+            let per_value = current
+                .evaluate(&values)
+                .ok()?
+                .into_array(distinct + 1)
+                .ok()?;
+            if per_value.data_type() != &DataType::Boolean {
+                return None;
+            }
+            let keys = cast(dict.keys(), &DataType::UInt32).ok()?;
+            let keys = keys.as_primitive::<datafusion::arrow::datatypes::UInt32Type>();
+            let at: UInt32Array = keys
+                .iter()
+                .map(|k| Some(k.unwrap_or(distinct as u32)))
+                .collect();
+            let keep = datafusion::arrow::compute::take(per_value.as_ref(), &at, None).ok()?;
+            return (keep.len() == rows).then_some(keep);
+        }
+        let mut fields = Vec::with_capacity(self.columns.len());
+        let mut keys = Vec::with_capacity(self.columns.len());
+        for (field, &i) in self.keys.fields().iter().zip(&self.columns) {
+            let array = match arrays[i].data_type() {
+                DataType::Dictionary(_, value) if value.as_ref() == field.data_type() => {
+                    arrays[i].clone()
+                }
+                _ => widen(arrays[i].clone(), field.data_type()).ok()?,
+            };
+            fields.push(Field::new(
+                field.name(),
+                array.data_type().clone(),
+                field.is_nullable(),
+            ));
+            keys.push(array);
+        }
+        let batch = RecordBatch::try_new_with_options(
+            Arc::new(Schema::new(fields)),
+            keys,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .ok()?;
+        let keep = current.evaluate(&batch).ok()?.into_array(rows).ok()?;
+        (keep.data_type() == &DataType::Boolean && keep.len() == rows).then_some(keep)
+    }
+
     /// Which of the `rows` rows of `arrays` (cached chunks, in output
     /// order) the filters' current value keeps (a null is not kept, as in
     /// a filter); `None` while it keeps every row.
@@ -306,18 +396,23 @@ impl RowFilter {
         {
             return Ok(None);
         }
-        let keys = self
-            .columns
-            .iter()
-            .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
-            .collect::<Result<Vec<_>>>()?;
-        let batch = RecordBatch::try_new_with_options(
-            self.keys.clone(),
-            keys,
-            &RecordBatchOptions::new().with_row_count(Some(rows)),
-        )?;
         let started = std::time::Instant::now();
-        let keep = current.evaluate(&batch)?.into_array(rows)?;
+        let keep = match self.on_dictionaries(&current, arrays, rows) {
+            Some(keep) => keep,
+            None => {
+                let keys = self
+                    .columns
+                    .iter()
+                    .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
+                    .collect::<Result<Vec<_>>>()?;
+                let batch = RecordBatch::try_new_with_options(
+                    self.keys.clone(),
+                    keys,
+                    &RecordBatchOptions::new().with_row_count(Some(rows)),
+                )?;
+                current.evaluate(&batch)?.into_array(rows)?
+            }
+        };
         let (_, evaluated, micros) = self.kind.counters();
         add(evaluated, rows as u64);
         add(micros, started.elapsed().as_micros() as u64);
@@ -366,6 +461,7 @@ fn compact(array: ArrayRef) -> ArrayRef {
             return cast(&array, &target).unwrap_or(array);
         }
         DataType::Int64 => array.clone(),
+        DataType::Utf8 => return dictionary(array),
         _ => return array,
     };
     let as64 = match cast(&ints, &DataType::Int64) {
@@ -392,6 +488,30 @@ fn compact(array: ArrayRef) -> ArrayRef {
     cast(&as64, &narrowest).unwrap_or(ints)
 }
 
+/// Distinct values a string chunk may have to be kept as a dictionary.
+const DICTIONARY_VALUES: usize = 256;
+
+/// A string chunk with few distinct values (a TPC-H ship mode, brand or
+/// market segment) kept as a dictionary of them with one-byte keys: a filter
+/// on it compares each distinct value once and maps the keys
+/// ([`RowFilter::keep`]), instead of comparing every row's bytes, and it
+/// takes about a byte a row. Any other string chunk is kept as it is.
+fn dictionary(array: ArrayRef) -> ArrayRef {
+    use std::collections::HashSet;
+    let strings = array.as_string::<i32>();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for value in strings.iter().flatten() {
+        if seen.insert(value) && seen.len() > DICTIONARY_VALUES {
+            return array;
+        }
+    }
+    cast(
+        &array,
+        &DataType::Dictionary(Box::new(DataType::UInt8), Box::new(DataType::Utf8)),
+    )
+    .unwrap_or(array)
+}
+
 /// A kept chunk as the scan reads it ([`compact`] undone, then cast).
 fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
     if array.data_type() == to {
@@ -409,6 +529,11 @@ fn widen(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
 }
 
 fn widen_numeric(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
+    if to == &DataType::Utf8
+        && let Some(strings) = expand_dictionary(&array)
+    {
+        return Ok(strings);
+    }
     if let Some(width) = to.primitive_width() {
         add(Counter::DecodedWidenBytes, (width * array.len()) as u64);
     }
@@ -435,6 +560,89 @@ fn widen_numeric(array: ArrayRef, to: &DataType) -> Result<ArrayRef> {
             ..Default::default()
         },
     )?)
+}
+
+/// A kept string dictionary ([`dictionary`]) as plain strings: each row's
+/// value bytes copied straight from the dictionary into one buffer. The
+/// general cast goes through a `take` per row, which costs a scan more than
+/// the filter on the dictionary saved.
+fn expand_dictionary(array: &ArrayRef) -> Option<ArrayRef> {
+    use datafusion::arrow::array::{DictionaryArray, StringArray};
+    use datafusion::arrow::buffer::{OffsetBuffer, ScalarBuffer};
+    use datafusion::arrow::datatypes::UInt8Type;
+    let dict = array
+        .as_any()
+        .downcast_ref::<DictionaryArray<UInt8Type>>()?;
+    let values = dict.values().as_string_opt::<i32>()?;
+    if values.null_count() > 0 {
+        return None;
+    }
+    let keys = dict.keys().values();
+    let value_offsets = values.value_offsets();
+    let value_bytes = values.value_data();
+    let distinct = values.len();
+    if distinct == 0 {
+        return None;
+    }
+    // A null row's key is not read for its value, but it may hold any byte;
+    // it is read as the first value, whose bytes the null mask hides.
+    let at = |k: u8| {
+        if (k as usize) < distinct {
+            k as usize
+        } else {
+            0
+        }
+    };
+    let width = |k: usize| (value_offsets[k + 1] - value_offsets[k]) as usize;
+    let uniform = (1..distinct)
+        .all(|k| width(k) == width(0))
+        .then(|| width(0));
+    let (offsets, bytes): (Vec<i32>, Vec<u8>) = match uniform {
+        // Flags and codes of one byte: a lookup per row.
+        Some(1) => {
+            let mut table = [0u8; 256];
+            for (k, slot) in table.iter_mut().enumerate().take(distinct) {
+                *slot = value_bytes[value_offsets[k] as usize];
+            }
+            let rows = i32::try_from(keys.len()).ok()?;
+            (
+                (0..=rows).collect(),
+                keys.iter().map(|&k| table[k as usize]).collect(),
+            )
+        }
+        Some(w) => {
+            let rows = i32::try_from(keys.len()).ok()?;
+            let w32 = i32::try_from(w).ok()?;
+            rows.checked_mul(w32)?;
+            let mut bytes = Vec::with_capacity(keys.len() * w);
+            for &k in keys.iter() {
+                let start = value_offsets[at(k)] as usize;
+                bytes.extend_from_slice(&value_bytes[start..start + w]);
+            }
+            ((0..=rows).map(|i| i * w32).collect(), bytes)
+        }
+        None => {
+            let total: usize = keys.iter().map(|&k| width(at(k))).sum();
+            i32::try_from(total).ok()?;
+            let mut offsets = Vec::with_capacity(keys.len() + 1);
+            let mut bytes = Vec::with_capacity(total);
+            offsets.push(0i32);
+            for &k in keys.iter() {
+                let k = at(k);
+                let start = value_offsets[k] as usize;
+                bytes.extend_from_slice(&value_bytes[start..start + width(k)]);
+                offsets.push(bytes.len() as i32);
+            }
+            (offsets, bytes)
+        }
+    };
+    let strings = StringArray::try_new(
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        bytes.into(),
+        dict.keys().nulls().cloned(),
+    )
+    .ok()?;
+    Some(Arc::new(strings))
 }
 
 /// One output batch of a range, its columns still as the cache keeps them
@@ -511,7 +719,45 @@ fn same_string_key(
         && matches!(info.logical_type_ref(), Some(LogicalType::String))
 }
 
+/// One range with its footer read and its row groups chosen: the kept row
+/// groups are read by [`read_group`], a few at a time.
+struct Opened {
+    range: Range,
+    metadata: Arc<datafusion::parquet::file::metadata::ParquetMetaData>,
+    schema_descr: datafusion::parquet::schema::types::SchemaDescPtr,
+    kept: Vec<usize>,
+    /// Each output column's index in the file.
+    columns: Vec<usize>,
+    file_key: Option<(Arc<str>, u64, u64)>,
+    scope: io_cache::Scope,
+    /// The file's Arrow reader metadata, built by the first row group that
+    /// decodes.
+    decode_meta: std::sync::OnceLock<ArrowReaderMetadata>,
+}
+
+/// Row groups of one range read at once: the next one's bytes are fetched
+/// while the current one is decoded and filtered, so a cold scan does not
+/// wait on the object store between row groups.
+const GROUP_PREFETCH: usize = 3;
+/// Ranges of one partition opened at once: the next range's footer is read
+/// while the current one's row groups go up.
+const RANGE_PREFETCH: usize = 2;
+
+/// The pieces of `range` in order, its row groups read one after another
+/// (tests; [`read`] pipelines them).
+#[cfg(test)]
 async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
+    let opened = open_range(shared, range).await?;
+    let mut out = Vec::new();
+    for &rg in &opened.kept {
+        out.extend(read_group(shared, &opened, rg).await?);
+    }
+    Ok(out)
+}
+
+/// Reads `range`'s footer and keeps the row groups the range owns that the
+/// scan's predicate and dynamic filters cannot skip.
+async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     let mut footer = FileIoReader::new(
         shared.file_io.clone(),
         range.path.clone(),
@@ -601,181 +847,197 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let file_key = covers
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));
+    let kept = kept.to_vec();
+    Ok(Opened {
+        range: range.clone(),
+        scope: io_cache::scope(shared.file_io.io.config()),
+        metadata,
+        schema_descr,
+        kept,
+        columns,
+        file_key,
+        decode_meta: std::sync::OnceLock::new(),
+    })
+}
 
-    let mut scope = None;
+/// The pieces of row group `rg` of an opened range: each projected column
+/// from the decoded cache or decoded whole and kept, then the scan's
+/// predicate and dynamic filters drop rows before the batches go up.
+async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<Piece>> {
+    // A row group served from the cache never waits on storage, so a scan
+    // of cached chunks never returns to the runtime by itself: one worker
+    // thread could run several partitions' scans in turn while the others
+    // sat idle (a fully cached GROUP BY took 140, 250, 380 or 500 ms by
+    // how many partitions shared a thread). Yielding once per row group
+    // lets idle workers take the other partitions.
+    tokio::task::yield_now().await;
+    let (range, metadata, schema_descr) = (&opened.range, &opened.metadata, &opened.schema_descr);
+    let (columns, file_key) = (opened.columns.as_slice(), &opened.file_key);
+    let groups = metadata.row_groups();
     let mut out = Vec::new();
-    let mut decode_meta: Option<ArrowReaderMetadata> = None;
-    for rg in kept {
-        let rows = groups[rg].num_rows() as usize;
-        if rows == 0 {
-            continue;
-        }
-        let key = |column: usize| {
-            file_key.as_ref().map(|(k, size, generation)| {
-                (k.clone(), *size, rg as u32, column as u32, *generation)
-            })
-        };
-        let mut arrays: Vec<Option<ArrayRef>> = columns
-            .iter()
-            .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
-            .collect();
+    let rows = groups[rg].num_rows() as usize;
+    if rows == 0 {
+        return Ok(out);
+    }
+    let key = |column: usize| {
+        file_key
+            .as_ref()
+            .map(|(k, size, generation)| (k.clone(), *size, rg as u32, column as u32, *generation))
+    };
+    let mut arrays: Vec<Option<ArrayRef>> = columns
+        .iter()
+        .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
+        .collect();
 
-        let mut missing: Vec<usize> = columns
-            .iter()
-            .zip(&arrays)
-            .filter(|(_, a)| a.is_none())
-            .map(|(&c, _)| c)
-            .collect();
-        missing.sort_unstable();
-        missing.dedup();
-        // A waiter receives no data or error from another request. After
-        // notification it probes its own eligible keys, then reads any misses.
-        let mut leader = None;
-        if let Some(&first) = missing.first()
-            && let Some(chunk) = key(first)
-            && let Some(turn) = fills::claim(
-                *scope.get_or_insert_with(|| io_cache::scope(shared.file_io.io.config())),
-                chunk,
-                &missing,
-            )
-        {
-            match turn {
-                fills::Turn::Read(guard) => leader = Some(guard),
-                fills::Turn::Wait(mut done) => {
-                    // A paused upstream consumer may stop polling the leader.
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), done.changed())
-                        .await;
-                }
+    let mut missing: Vec<usize> = columns
+        .iter()
+        .zip(&arrays)
+        .filter(|(_, a)| a.is_none())
+        .map(|(&c, _)| c)
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    // A waiter receives no data or error from another request. After
+    // notification it probes its own eligible keys, then reads any misses.
+    let mut leader = None;
+    if let Some(&first) = missing.first()
+        && let Some(chunk) = key(first)
+        && let Some(turn) = fills::claim(opened.scope, chunk, &missing)
+    {
+        match turn {
+            fills::Turn::Read(guard) => leader = Some(guard),
+            fills::Turn::Wait(mut done) => {
+                // A paused upstream consumer may stop polling the leader.
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), done.changed()).await;
             }
-            for (slot, &c) in arrays.iter_mut().zip(&columns) {
-                if slot.is_none() {
-                    *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
-                }
-            }
-            missing.retain(|c| {
-                columns
-                    .iter()
-                    .zip(&arrays)
-                    .any(|(col, a)| col == c && a.is_none())
-            });
         }
-        let hits = arrays.iter().filter(|a| a.is_some()).count();
-        add(Counter::DecodedCacheHits, hits as u64);
+        for (slot, &c) in arrays.iter_mut().zip(columns) {
+            if slot.is_none() {
+                *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
+            }
+        }
+        missing.retain(|c| {
+            columns
+                .iter()
+                .zip(&arrays)
+                .any(|(col, a)| col == c && a.is_none())
+        });
+    }
+    let hits = arrays.iter().filter(|a| a.is_some()).count();
+    add(Counter::DecodedCacheHits, hits as u64);
+    add(
+        if hits == 0 {
+            Counter::DecodedColdGroups
+        } else if missing.is_empty() {
+            Counter::DecodedFullGroups
+        } else {
+            Counter::DecodedPartialGroups
+        },
+        1,
+    );
+    if !missing.is_empty() {
+        add(Counter::DecodedCacheMisses, missing.len() as u64);
+        let read_started = std::time::Instant::now();
+        add(Counter::RowsDecoded, rows as u64);
+        let meta = match opened.decode_meta.get() {
+            Some(m) => m.clone(),
+            None => {
+                let file = parquet_to_arrow_schema(
+                    schema_descr,
+                    metadata.file_metadata().key_value_metadata(),
+                )
+                .map_err(parquet)?;
+                let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
+                let m = ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
+                opened.decode_meta.get_or_init(|| m).clone()
+            }
+        };
+        let reader = FileIoReader::new(
+            shared.file_io.clone(),
+            range.path.clone(),
+            range.size,
+            Some(shared.footer_hint),
+        )
+        .with_metadata(metadata.clone());
+        let decoded: Vec<RecordBatch> =
+            ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
+                .with_row_groups(vec![rg])
+                .with_projection(ProjectionMask::roots(schema_descr, missing.clone()))
+                .with_batch_size(rows)
+                .build()
+                .map_err(parquet)?
+                .try_collect()
+                .await
+                .map_err(parquet)?;
         add(
-            if hits == 0 {
-                Counter::DecodedColdGroups
-            } else if missing.is_empty() {
-                Counter::DecodedFullGroups
-            } else {
-                Counter::DecodedPartialGroups
-            },
-            1,
+            Counter::DecodedReadMicros,
+            read_started.elapsed().as_micros() as u64,
         );
-        if !missing.is_empty() {
-            add(Counter::DecodedCacheMisses, missing.len() as u64);
-            let read_started = std::time::Instant::now();
-            add(Counter::RowsDecoded, rows as u64);
-            let meta = match &decode_meta {
-                Some(m) => m.clone(),
-                None => {
-                    let file = parquet_to_arrow_schema(
-                        &schema_descr,
-                        metadata.file_metadata().key_value_metadata(),
-                    )
-                    .map_err(parquet)?;
-                    let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
-                    let m =
-                        ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
-                    decode_meta = Some(m.clone());
-                    m
-                }
-            };
-            let reader = FileIoReader::new(
-                shared.file_io.clone(),
-                range.path.clone(),
-                range.size,
-                Some(shared.footer_hint),
-            )
-            .with_metadata(metadata.clone());
-            let decoded: Vec<RecordBatch> =
-                ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
-                    .with_row_groups(vec![rg])
-                    .with_projection(ProjectionMask::roots(&schema_descr, missing.clone()))
-                    .with_batch_size(rows)
-                    .build()
-                    .map_err(parquet)?
-                    .try_collect()
-                    .await
-                    .map_err(parquet)?;
-            add(
-                Counter::DecodedReadMicros,
-                read_started.elapsed().as_micros() as u64,
-            );
-            let compact_started = std::time::Instant::now();
-            for (i, &column) in missing.iter().enumerate() {
-                let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
-                let array = compact(match parts.as_slice() {
-                    [one] => datafusion::arrow::array::make_array(one.to_data()),
-                    _ => concat(&parts)?,
-                });
-                if array.len() != rows {
-                    return Err(DataFusionError::Internal(format!(
-                        "row group {rg} of {} decoded {} rows of {rows}",
-                        range.path,
-                        array.len()
-                    )));
-                }
-                for (slot, _) in arrays
-                    .iter_mut()
-                    .zip(&columns)
-                    .filter(|(slot, c)| slot.is_none() && **c == column)
-                {
-                    *slot = Some(array.clone());
-                }
-                if let Some(k) = key(column) {
-                    io_cache::decoded_put(&range.path, k, array);
-                }
-            }
-            add(
-                Counter::DecodedCompactMicros,
-                compact_started.elapsed().as_micros() as u64,
-            );
-        }
-        drop(leader);
-        let mut arrays: Vec<ArrayRef> = arrays
-            .into_iter()
-            .map(|a| a.expect("every column decoded or cached"))
-            .collect();
-        let mut rows = rows;
-        // The scan's predicate first: it holds no state to wait for and
-        // usually drops more than a join's keys.
-        for row_filter in [&shared.static_rows, &shared.dynamic_rows]
-            .into_iter()
-            .flatten()
-        {
-            if rows == 0 {
-                break;
-            }
-            if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
-                let kept = keep.true_count();
-                add(row_filter.kind.counters().0, (rows - kept) as u64);
-                arrays = arrays
-                    .iter()
-                    .map(|a| filter_array(a.as_ref(), &keep))
-                    .collect::<std::result::Result<_, _>>()?;
-                rows = kept;
-            }
-        }
-        add(Counter::RowsOut, rows as u64);
-        let mut offset = 0;
-        while offset < rows {
-            let n = shared.batch_size.min(rows - offset);
-            out.push(Piece {
-                arrays: arrays.iter().map(|a| a.slice(offset, n)).collect(),
-                rows: n,
+        let compact_started = std::time::Instant::now();
+        for (i, &column) in missing.iter().enumerate() {
+            let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
+            let array = compact(match parts.as_slice() {
+                [one] => datafusion::arrow::array::make_array(one.to_data()),
+                _ => concat(&parts)?,
             });
-            offset += n;
+            if array.len() != rows {
+                return Err(DataFusionError::Internal(format!(
+                    "row group {rg} of {} decoded {} rows of {rows}",
+                    range.path,
+                    array.len()
+                )));
+            }
+            for (slot, _) in arrays
+                .iter_mut()
+                .zip(columns)
+                .filter(|(slot, c)| slot.is_none() && **c == column)
+            {
+                *slot = Some(array.clone());
+            }
+            if let Some(k) = key(column) {
+                io_cache::decoded_put(&range.path, k, array);
+            }
         }
+        add(
+            Counter::DecodedCompactMicros,
+            compact_started.elapsed().as_micros() as u64,
+        );
+    }
+    drop(leader);
+    let mut arrays: Vec<ArrayRef> = arrays
+        .into_iter()
+        .map(|a| a.expect("every column decoded or cached"))
+        .collect();
+    let mut rows = rows;
+    // The scan's predicate first: it holds no state to wait for and
+    // usually drops more than a join's keys.
+    for row_filter in [&shared.static_rows, &shared.dynamic_rows]
+        .into_iter()
+        .flatten()
+    {
+        if rows == 0 {
+            break;
+        }
+        if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
+            let kept = keep.true_count();
+            add(row_filter.kind.counters().0, (rows - kept) as u64);
+            arrays = arrays
+                .iter()
+                .map(|a| filter_array(a.as_ref(), &keep))
+                .collect::<std::result::Result<_, _>>()?;
+            rows = kept;
+        }
+    }
+    add(Counter::RowsOut, rows as u64);
+    let mut offset = 0;
+    while offset < rows {
+        let n = shared.batch_size.min(rows - offset);
+        out.push(Piece {
+            arrays: arrays.iter().map(|a| a.slice(offset, n)).collect(),
+            rows: n,
+        });
+        offset += n;
     }
     Ok(out)
 }
@@ -1025,9 +1287,89 @@ mod tests {
             &widen(compact(small.clone()), &DataType::Int32).unwrap(),
             &small
         );
-        // Other types are kept as decoded.
-        let text: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
-        assert_eq!(compact(text.clone()).data_type(), &DataType::Utf8);
+        // Strings with few distinct values become a dictionary and widen
+        // back to the same strings; the rest are kept as decoded.
+        let text: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), None, Some("b")]));
+        let kept = compact(text.clone());
+        assert!(matches!(kept.data_type(), DataType::Dictionary(..)));
+        assert_eq!(&widen(kept.clone(), &DataType::Utf8).unwrap(), &text);
+        // A piece is a slice of the cached chunk.
+        assert_eq!(
+            &widen(kept.slice(1, 2), &DataType::Utf8).unwrap(),
+            &text.slice(1, 2)
+        );
+        // Values of one width, and of several.
+        for values in [
+            vec![Some("MAIL"), Some("SHIP"), None, Some("MAIL")],
+            vec![Some("AIR"), None, Some("REG AIR"), Some(""), Some("AIR")],
+        ] {
+            let text: ArrayRef = Arc::new(StringArray::from(values));
+            let kept = compact(text.clone());
+            assert!(matches!(kept.data_type(), DataType::Dictionary(..)));
+            assert_eq!(&widen(kept.clone(), &DataType::Utf8).unwrap(), &text);
+            assert_eq!(
+                &widen(kept.slice(1, 3), &DataType::Utf8).unwrap(),
+                &text.slice(1, 3)
+            );
+        }
+        let many: ArrayRef = Arc::new(StringArray::from(
+            (0..300).map(|i| i.to_string()).collect::<Vec<_>>(),
+        ));
+        assert_eq!(compact(many).data_type(), &DataType::Utf8);
+    }
+
+    #[test]
+    fn filters_on_dictionary_chunks_match_plain_strings() {
+        use datafusion::arrow::datatypes::{Field, Schema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, InListExpr, lit};
+        let modes: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("MAIL"),
+            Some("SHIP"),
+            None,
+            Some("AIR"),
+            Some("MAIL"),
+        ]));
+        let output = Arc::new(Schema::new(vec![Field::new("mode", DataType::Utf8, true)]));
+        let column = Arc::new(Column::new("mode", 0)) as Arc<dyn PhysicalExpr>;
+        let filters: Vec<Arc<dyn PhysicalExpr>> = vec![
+            Arc::new(BinaryExpr::new(column.clone(), Operator::Eq, lit("MAIL"))),
+            Arc::new(
+                InListExpr::try_new(
+                    column.clone(),
+                    vec![lit("SHIP"), lit("AIR")],
+                    false,
+                    &output,
+                )
+                .unwrap(),
+            ),
+        ];
+        for filter in filters {
+            let plain = RowFilter::new(
+                filter.clone(),
+                &output,
+                Arc::new(FilterTrial::default()),
+                FilterKind::Static,
+            )
+            .unwrap();
+            let expected = plain
+                .keep(std::slice::from_ref(&modes), &output, 5)
+                .unwrap();
+            let kept = compact(modes.clone());
+            assert!(matches!(kept.data_type(), DataType::Dictionary(..)));
+            let on_dictionary = plain
+                .on_dictionaries(
+                    &snapshot_physical_expr(filter).unwrap(),
+                    std::slice::from_ref(&kept),
+                    5,
+                )
+                .expect("evaluated on the dictionary");
+            assert_eq!(
+                on_dictionary.as_boolean(),
+                &expected.unwrap(),
+                "{on_dictionary:?}"
+            );
+        }
     }
 }
 

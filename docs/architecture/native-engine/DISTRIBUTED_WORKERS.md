@@ -68,8 +68,13 @@ Worker (`lakespace-worker scheduler|executor --config <file>`): `port`,
 `profiles` (one per `lake.<database>`: `uri`, `warehouse`, `credential`,
 `lake_root`, non-secret `storage`), and for executors `scheduler`,
 `grpc_port`, optional `executor_id` (default: a new id), `vcores` (default:
-CPUs), `work_dir`, `memory_pool_bytes`. `external_host` defaults to the
-process's `HOSTNAME`, a container's own name on a Compose network.
+CPUs), `work_dir`, `memory_pool_bytes`, `heartbeat_secs` (default 5).
+The scheduler takes `executor_timeout_secs` (default 20, at least 3): an
+executor without a heartbeat for that long counts as lost, and the tasks it
+was running run again on the others. Ballista's own defaults (a heartbeat a
+minute, three minutes to time out) left a query on a killed executor waiting
+about three minutes. `external_host` defaults to the process's `HOSTNAME`, a
+container's own name on a Compose network.
 
 Compose: the `lakespace-cluster` profile in
 [docker/lakespace-engine/README.md](../../../docker/lakespace-engine/README.md#distributed-reads-lakespace-cluster-opt-in).
@@ -84,7 +89,15 @@ executor can stay idle until the others' slots are taken (the gateway test
 runs three queries at once to show it takes tasks). Nothing
 restarts (gateway acceptance); joining in the middle of a running query is
 shown in-process (`ballista_scaling`). There is no autoscaler, drain or rebalancing (non-goals of this
-delivery). Removing an executor while a query uses it is not tested.
+delivery). An executor killed while a query uses it is lost after
+`executor_timeout_secs`; the query still returns the same rows, and the
+executor takes tasks again when it starts again (`cluster::executors_join_a_running_cluster`).
+When the lost executor held output that a finished stage already produced,
+the cluster cannot rerun that stage yet; the job fails and the gateway runs
+the statement itself (TPC-H Q21 at SF1: 24 s instead of 1 s, same rows).
+With every executor gone, the scheduler keeps new jobs queued until one
+registers, so a statement waits for an executor to start again; the
+production Compose files restart executors (`restart: unless-stopped`).
 
 ## Measured effect
 
