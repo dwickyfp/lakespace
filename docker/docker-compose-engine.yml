@@ -45,7 +45,7 @@ services:
   # Published on the host for processes started by ../dev.sh.
   lakespace-lake:
     logging: *default-logging
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     container_name: lakespace-lake
     ports:
       - "${LAKESPACE_OBJECT_STORE_API_PORT:-9000}:9000"
@@ -80,7 +80,7 @@ services:
   # long-lived key for tables; the gateway gets vended STS credentials.
   lakespace-lake-init:
     logging: *default-logging
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     depends_on:
       lakespace-lake: { condition: service_healthy }
     environment:
@@ -127,7 +127,7 @@ services:
   # ── Redis (session store + cache) ─────────────────────────────────
   redis:
     logging: *default-logging
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: lakespace-redis
     ports:
       - "${REDIS_PORT:-6379}:6379"
@@ -151,7 +151,7 @@ services:
   # The passwords are local test fixtures; override them in docker/.env.
   catalog-test-postgres:
     logging: *default-logging
-    image: postgres:16.10-alpine
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     container_name: lakespace-catalog-test-postgres
     hostname: catalog-test-postgres
     profiles: ["catalog-test"]
@@ -180,7 +180,7 @@ services:
   lakespace-catalog-db:
     logging: *default-logging
     profiles: ["lakespace-engine"]
-    image: postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
     environment:
       POSTGRES_DB: polaris
       POSTGRES_USER: catalog_admin
@@ -206,7 +206,7 @@ services:
   lakespace-polaris-bootstrap:
     logging: *default-logging
     profiles: ["lakespace-engine"]
-    image: apache/polaris-admin-tool@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
+    image: apache/polaris-admin-tool:1.10.0@sha256:b56c48d12b462833e15753cadf0ce2bf63be1aa2f52cce0970224cea3b5134cc
     depends_on:
       lakespace-catalog-db: { condition: service_healthy }
     environment:
@@ -227,7 +227,7 @@ services:
   lakespace-polaris:
     logging: *default-logging
     profiles: ["lakespace-engine"]
-    image: apache/polaris@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
+    image: apache/polaris:1.10.0@sha256:995bc8a05662032b966fb8de4e4fc0c20e08e10eb7cc0f48ee98eb9b1994c101
     depends_on:
       lakespace-polaris-bootstrap: { condition: service_completed_successfully }
       lakespace-lake-init: { condition: service_completed_successfully }

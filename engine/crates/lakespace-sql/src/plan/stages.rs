@@ -734,6 +734,18 @@ impl LakeSpaceSession {
         storage.list(stage).await
     }
 
+    /// File notification: a file was just written to `stage` through
+    /// LakeSpace, so the started pipes that load from it run now rather
+    /// than at their next scheduled look. The file is written either way:
+    /// a pipe that cannot be woken still finds it on its schedule.
+    pub(super) async fn wake_stage_pipes(&self, stage: &ResolvedStage) {
+        let (Some(ddl), Some(database)) = (&self.table_ddl, stage.name.catalog()) else {
+            return;
+        };
+        // A pipe that is not woken finds the file at its next look.
+        let _ = ddl.wake_pipes(database, &stage.id).await;
+    }
+
     /// The store `stage`'s files are read from, through the session's stage
     /// storage.
     pub async fn stage_store(&self, stage: &ResolvedStage) -> Result<StageStore> {
@@ -1156,6 +1168,7 @@ impl LakeSpaceSession {
                 )
                 .with_hint("run the statement again")
             })?;
+        self.wake_stage_pipes(&resolved).await;
         RecordBatch::try_new(
             Arc::new(Schema::new(vec![
                 Field::new("source", DataType::Utf8, false),

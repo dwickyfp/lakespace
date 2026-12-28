@@ -164,12 +164,17 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
                 | FORCE '=' boolean_literal           -- reload already loaded files
                 | MAX_FILE_SIZE '=' integer_literal   -- unload only, bytes
                 | MAX_FILES_PER_RUN '=' integer_literal
-                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS | RESCUE
-                                            | FAIL_ON_NEW_COLUMNS | NONE )
+                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS
+                                            | ADD_NEW_COLUMNS_WITH_TYPE_WIDENING
+                                            | RESCUE | FAIL_ON_NEW_COLUMNS | NONE )
                 | SCHEMA_HINTS '=' string_literal     -- 'name type, ...'
                 | INFER_COLUMN_TYPES '=' boolean_literal
                 | RESCUED_DATA_COLUMN '=' column_name
                 | INCLUDE_METADATA '=' boolean_literal
+                | PARTITION_COLUMNS '=' '(' list(string_literal) ')'
+                | CLEAN_SOURCE '=' ( OFF | DELETE | MOVE )
+                | CLEAN_SOURCE_MOVE_TO '=' string_literal   -- a folder of the stage
+                | CLEAN_SOURCE_RETENTION '=' duration
 ```
 
 - Loading records the files it loaded; the same file is not loaded twice
@@ -308,11 +313,55 @@ it) an Auto Loader load (`lakespace-sql` `plan/autoload.rs`):
 - **File metadata.** `INCLUDE_METADATA = TRUE` fills `_file_path`
   (`VARCHAR`, the path below the stage) and `_file_modified`
   (`TIMESTAMPTZ`).
+- **Type widening.** `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING` is
+  `ADD_NEW_COLUMNS`, and when the files give their types (Parquet, or
+  JSON with `INFER_COLUMN_TYPES = TRUE`) a column whose file type is wider
+  and promotable in place (`ALTER COLUMN ... SET DATA TYPE`: `SMALLINT` to
+  `INT` or `BIGINT`, `INT` to `BIGINT`, `REAL` to `DOUBLE`, `DECIMAL` to a
+  larger precision of the same scale) takes the wider type before the rows
+  load. Several files widen a column to the widest of their types. Any
+  other change of type is rescued as a value that does not cast.
+- **Partition columns.** Hive-style folders (`name=value`) of a file's path
+  below the folder the load reads become columns: every key of the sampled
+  files for a table that inference creates (`BIGINT` for whole numbers and
+  `DATE` for `YYYY-MM-DD` with `INFER_COLUMN_TYPES = TRUE`, else
+  `VARCHAR`), and later the keys the table has a column of.
+  `PARTITION_COLUMNS = ('k', ...)` names the keys instead, and with
+  `ADD_NEW_COLUMNS` adds those the table lacks. Names and values are
+  percent-decoded; an empty value and `__HIVE_DEFAULT_PARTITION__` are
+  `NULL`; a column of the file itself keeps the file's value. The table is
+  not partitioned by them.
 - **Columns the load fills.** A rescued data or metadata column the table
   lacks is added before the rows load, like a new column. Adding any
   column needs `ALTER` on the table (or its ownership), checked only when
-  there is one to add; the statement's notice names the columns added. The
-  load then commits on the table version that has them.
+  there is one to add; the statement's notice names the columns added and
+  widened. The load then commits on the table version that has them.
+
+### Cleaning loaded files
+
+`CLEAN_SOURCE` (with or without `SCHEMA_EVOLUTION_MODE`) removes or moves the
+files the table has loaded, once they are `CLEAN_SOURCE_RETENTION` old (30
+days unless given):
+
+- `OFF` (the default) keeps them. `DELETE` removes them; `MOVE` writes each
+  to `CLEAN_SOURCE_MOVE_TO`, keeping its path below the folder the load
+  reads, then removes it. `MOVE` needs the load to read a folder, and the
+  destination outside it (`LAKESPACE_INVALID_PROPERTY` otherwise), so a
+  moved file is never loaded again. An external stage is read-only
+  (`LAKESPACE_FEATURE_UNSUPPORTED`). It needs `WRITE` on the stage, checked
+  before any file is read.
+- Only files of the load's folder and `PATTERN` whose `file_key` an earlier
+  commit of this table's kept history records go, and only once that
+  commit is the retention old. A file whose load is no longer known after
+  snapshot expiry, and a file the statement loads (again), stay. Files go
+  after the statement's own commit (or when it has nothing to load), with
+  the stage checked unchanged first.
+- A cleaned file's result row says so in its note (`already loaded;
+  deleted`, `already loaded; moved to <path>`). A file that cannot be moved
+  or removed stays for the next load, and the statement's notice counts it;
+  the load itself is not undone.
+- Another table loading the same files does not keep them: it finds them
+  gone.
 
 ## 3. Pipe `[v1.x]`
 
@@ -340,7 +389,14 @@ A pipe runs its `COPY INTO` as files arrive. It runs as its owner role.
   needs the pipe's ownership. `COPY INTO` loads each file once, so a look
   that finds nothing new commits nothing. Without `MAX_FILES_PER_RUN`, a
   pipe's load takes `MAX_FILES_PER_RUN = 1000`, so a backlog loads over
-  several runs. A pipe with Auto Loader options (§2) whose table does not
+  several runs.
+- File notification: a statement that writes a file to a stage, `PUT` (the
+  app's **Upload**) and `COPY INTO @stage` with at least one file, brings
+  the next run of each started pipe of the stage's database whose load is
+  bound to that stage forward to now (`wake_pipes`), so it loads within the
+  scheduler's next tick; its schedule then goes on. A suspended pipe stays
+  suspended. A failed wake does not fail the write. Files written to an
+  external stage's storage outside LakeSpace are found on the schedule. A pipe with Auto Loader options (§2) whose table does not
   exist creates it at `CREATE PIPE` from the stage's files and binds to
   it. `AUTO_INGEST = TRUE` starts the pipe when it is created;
   otherwise it waits for `RESUME`. `REFRESH` queues one load now, even while

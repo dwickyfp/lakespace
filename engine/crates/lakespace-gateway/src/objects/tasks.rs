@@ -724,6 +724,26 @@ impl ObjectCatalog {
         Ok(rows.len())
     }
 
+    /// Brings the next run of each started pipe of `database` whose load
+    /// reads the stage `stage_id` forward to now, so the scheduler queues
+    /// its load at its next tick: a file was just written to the stage. A
+    /// pipe whose run is already due keeps its time.
+    pub async fn wake_pipes(&self, database: &str, stage_id: &str) -> Result<u64> {
+        let (tasks, objects) = (self.tasks(), self.objects());
+        let client = self.client().await?;
+        let sql = format!(
+            "UPDATE {tasks} t SET next_run_at=clock_timestamp() FROM {objects} o
+             WHERE o.object_id=t.task_id AND o.database_name=$1 AND o.kind='pipe'
+               AND o.dropped_at IS NULL AND t.state='started'
+               AND (t.next_run_at IS NULL OR t.next_run_at>clock_timestamp())
+               AND EXISTS (SELECT 1 FROM jsonb_each_text(t.body_bindings) b WHERE b.value=$2)"
+        );
+        client
+            .execute(&sql, &[&database, &stage_id])
+            .await
+            .map_err(pg)
+    }
+
     /// Claim under a task-row lock, including when two gateways share a database.
     pub async fn claim_task(
         &self,

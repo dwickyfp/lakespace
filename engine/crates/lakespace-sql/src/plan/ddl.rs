@@ -535,6 +535,14 @@ pub trait TableDdl: Debug + Send + Sync {
     }
 
     /// Drops `task`; pending runs are cancelled.
+    /// Brings the next run of every started pipe of `database` that loads
+    /// from the stage `stage_id` forward to now: a file was just written
+    /// to the stage through LakeSpace. Returns how many pipes it woke.
+    async fn wake_pipes(&self, database: &str, stage_id: &str) -> Result<u64> {
+        let _ = (database, stage_id);
+        Ok(0)
+    }
+
     async fn drop_task(&self, task: &TableReference, id: &str) -> Result<()> {
         let _ = (task, id);
         Err(unsupported("DROP TASK"))
@@ -1074,7 +1082,7 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
 
 /// Checks a type change: only the promotions the table format makes
 /// without a rewrite.
-fn promotable(column: &str, from: &LakeSpaceType, to: &LakeSpaceType) -> Result<()> {
+pub(super) fn promotable(column: &str, from: &LakeSpaceType, to: &LakeSpaceType) -> Result<()> {
     let ok = match (from, to) {
         (LakeSpaceType::SmallInt, LakeSpaceType::Int | LakeSpaceType::BigInt)
         | (LakeSpaceType::Varchar(Some(_)), LakeSpaceType::Varchar(None))

@@ -62,6 +62,7 @@ impl PolicyProvider for Grants {
             (Privilege::Create | Privilege::CreatePipe, Securable::Schema { .. }) => loader,
             (Privilege::Alter, Securable::Table(_)) => loader,
             (Privilege::Ownership, Securable::Pipe(_)) => loader,
+            (Privilege::Write, Securable::Stage(_)) => loader,
             _ => false,
         })
     }
@@ -145,8 +146,17 @@ impl StageStorage for Files {
             .collect())
     }
 
-    async fn remove(&self, _: &ResolvedStage, _: &[String]) -> Result<u64> {
-        unreachable!()
+    async fn remove(&self, _: &ResolvedStage, paths: &[String]) -> Result<u64> {
+        for p in paths {
+            self.store
+                .delete(&Path::from(format!("stages/stage-1/{p}")))
+                .await
+                .unwrap();
+        }
+        let mut files = self.files.lock().unwrap();
+        let before = files.len();
+        files.retain(|f| !paths.contains(&f.path));
+        Ok((before - files.len()) as u64)
     }
 
     async fn store(&self, _: &ResolvedStage) -> Result<StageStore> {
@@ -166,9 +176,11 @@ struct Store {
     added: Mutex<Vec<String>>,
     rows: Mutex<Vec<RecordBatch>>,
     loaded: Mutex<BTreeSet<String>>,
+    loaded_at: Mutex<std::collections::BTreeMap<String, SystemTime>>,
     commits: Mutex<i64>,
     pipes: Mutex<Vec<(String, NewTask)>>,
     changes: Mutex<Vec<TaskChange>>,
+    woken: Mutex<Vec<(String, String)>>,
 }
 
 fn insert_column(name: &str, t: &lakespace_sql::types::LakeSpaceType) -> InsertColumn {
@@ -242,6 +254,7 @@ impl TableWrite for Store {
             },
             columns,
             loaded: self.loaded.lock().unwrap().clone(),
+            loaded_at: self.loaded_at.lock().unwrap().clone(),
             complete: true,
             since: None,
         }))
@@ -262,6 +275,12 @@ impl TableWrite for Store {
         *self.commits.lock().unwrap() += 1;
         let count = batches.iter().map(|b| b.num_rows() as u64).sum();
         self.rows.lock().unwrap().extend(batches);
+        self.loaded_at.lock().unwrap().extend(
+            files
+                .keys()
+                .into_iter()
+                .map(|k| (k, SystemTime::UNIX_EPOCH)),
+        );
         self.loaded.lock().unwrap().extend(files.keys());
         Ok(count)
     }
@@ -301,6 +320,26 @@ impl TableDdl for Store {
     }
 
     async fn alter_table(&self, _: &TableReference, change: &TableChange) -> Result<()> {
+        if let TableChange::SetDataType { column, to } = change {
+            let mut columns = self.columns.lock().unwrap();
+            let columns = columns.as_mut().unwrap();
+            let i = columns.iter().position(|c| &c.name == column).unwrap();
+            columns[i] = insert_column(column, to);
+            let schema = Arc::new(arrow::datatypes::Schema::new(
+                columns.iter().map(InsertColumn::field).collect::<Vec<_>>(),
+            ));
+            let rows = std::mem::take(&mut *self.rows.lock().unwrap());
+            *self.rows.lock().unwrap() = rows
+                .into_iter()
+                .map(|b| {
+                    let mut cols = b.columns().to_vec();
+                    cols[i] = arrow::compute::cast(&cols[i], schema.field(i).data_type()).unwrap();
+                    RecordBatch::try_new(schema.clone(), cols).unwrap()
+                })
+                .collect();
+            self.added.lock().unwrap().push(format!("{column} {to}"));
+            return Ok(());
+        }
         let TableChange::AddColumn(c) = change else {
             unreachable!("{change:?}")
         };
@@ -395,6 +434,14 @@ impl TableDdl for Store {
             .collect())
     }
 
+    async fn wake_pipes(&self, database: &str, stage_id: &str) -> Result<u64> {
+        self.woken
+            .lock()
+            .unwrap()
+            .push((database.to_owned(), stage_id.to_owned()));
+        Ok(1)
+    }
+
     async fn alter_task(&self, _: &TableReference, id: &str, change: &TaskChange) -> Result<()> {
         assert_eq!(id, "pipe-1");
         self.changes.lock().unwrap().push(change.clone());
@@ -427,11 +474,26 @@ impl Fixture {
         s
     }
 
-    /// Runs `sql` as `loader`: the load's result rows and its notice.
+    /// Runs `sql` as `loader`: the load's result rows and its notice. A
+    /// statement that runs a query plans deeper than a test thread's stack
+    /// in a debug build, so it runs on a thread of its own.
     async fn run(&self, sql: &str) -> Result<(Vec<String>, Option<String>)> {
         let mut s = self.session("loader");
-        let out = s.execute(sql).await?;
-        Ok((text(&out), s.notice()))
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 << 20)
+                .spawn_scoped(scope, move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    let out = rt.block_on(s.execute(sql))?;
+                    Ok((text(&out), s.notice()))
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        })
     }
 }
 
@@ -822,4 +884,283 @@ async fn an_auto_loader_pipe_creates_its_table_and_takes_a_schedule() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::ObjectNotFound, "{e:?}");
     assert!(e.message.contains("no file to infer"), "{}", e.message);
+}
+
+impl Files {
+    fn paths(&self) -> Vec<String> {
+        let mut p: Vec<String> = self
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        p.sort();
+        p
+    }
+}
+
+const NONE_LOAD: &str = "copy into sales.public.events from @sales.public.landing/events \
+                         format = (type = json) schema_evolution_mode = none";
+
+/// `CLEAN_SOURCE = DELETE` removes the files the table loaded once their
+/// retention has passed, at the next load, and says so in their note; a
+/// file still within its retention stays.
+#[tokio::test]
+async fn clean_source_deletes_loaded_files_after_their_retention() {
+    let f = Fixture::new(Store::with_table(&[("id", "BIGINT")]));
+    f.files.put("events/a.json", "{\"id\": 1}\n", 1).await;
+    f.files.put("other/keep.json", "{\"id\": 9}\n", 1).await;
+    let clean = format!("{NONE_LOAD} clean_source = delete");
+    // The first load loads a.json; nothing was loaded before, so nothing goes.
+    let (out, _) = f.run(&clean).await.unwrap();
+    assert_eq!(out, ["events/a.json|LOADED|1|0|NULL"]);
+    assert_eq!(f.files.paths(), ["events/a.json", "other/keep.json"]);
+
+    // Within a long retention it stays.
+    f.run(&format!("{clean} clean_source_retention = 100000 days"))
+        .await
+        .unwrap();
+    assert_eq!(f.files.paths(), ["events/a.json", "other/keep.json"]);
+
+    // Its retention has passed (the store dates every load at 1970).
+    f.files.put("events/b.json", "{\"id\": 2}\n", 2).await;
+    let (out, _) = f.run(&clean).await.unwrap();
+    assert_eq!(
+        out,
+        [
+            "events/a.json|SKIPPED|0|0|already loaded; deleted",
+            "events/b.json|LOADED|1|0|NULL"
+        ]
+    );
+    // b.json loaded in this statement waits for the next one.
+    assert_eq!(f.files.paths(), ["events/b.json", "other/keep.json"]);
+    assert_eq!(f.store.rows(), ["1", "2"]);
+}
+
+/// `CLEAN_SOURCE = MOVE` moves a loaded file to a folder outside the one
+/// the load reads, keeping its path below the folder; the options are
+/// checked before any file is read, and need `WRITE` on the stage.
+#[tokio::test]
+async fn clean_source_moves_files_out_of_the_load() {
+    let f = Fixture::new(Store::with_table(&[("id", "BIGINT")]));
+    f.files.put("events/2026/a.json", "{\"id\": 1}\n", 1).await;
+    f.run(NONE_LOAD).await.unwrap();
+    let (out, _) = f
+        .run(&format!(
+            "{NONE_LOAD} clean_source = move clean_source_move_to = 'archive/events'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        ["events/2026/a.json|SKIPPED|0|0|already loaded; moved to archive/events/2026/a.json"]
+    );
+    // The move wrote the file's bytes under the new path.
+    let moved = f
+        .files
+        .store
+        .get(&Path::from("stages/stage-1/archive/events/2026/a.json"))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(moved.as_ref(), b"{\"id\": 1}\n");
+    assert!(
+        f.files
+            .store
+            .get(&Path::from("stages/stage-1/events/2026/a.json"))
+            .await
+            .is_err()
+    );
+
+    let base = "copy into sales.public.events from @sales.public.landing/events \
+                format = (type = json)";
+    for (extra, text) in [
+        ("clean_source = move", "needs CLEAN_SOURCE_MOVE_TO"),
+        (
+            "clean_source_move_to = 'x'",
+            "goes with CLEAN_SOURCE = MOVE",
+        ),
+        (
+            "clean_source_retention = 1 days",
+            "goes with CLEAN_SOURCE = DELETE or MOVE",
+        ),
+        (
+            "clean_source = move clean_source_move_to = 'events/done'",
+            "is inside the folder events",
+        ),
+    ] {
+        let e = f.run(&format!("{base} {extra}")).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidProperty, "{extra}: {e:?}");
+        assert!(e.message.contains(text), "{extra}: {}", e.message);
+    }
+    let e = f
+        .run(
+            "copy into sales.public.events from @sales.public.landing format = (type = json) \
+             clean_source = move clean_source_move_to = 'archive'",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        e.message.contains("needs the load to read a folder"),
+        "{}",
+        e.message
+    );
+    // A role that may only read the stage cannot clean it.
+    let e = f
+        .session("inserter")
+        .execute(&format!("{base} clean_source = delete"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.code,
+            ErrorCode::PermissionDenied | ErrorCode::ObjectNotFound
+        ),
+        "{e:?}"
+    );
+}
+
+/// `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING` promotes a column whose files give
+/// a wider type in place, and the file loads in the same statement.
+#[tokio::test]
+async fn type_widening_promotes_a_column_in_place() {
+    let f = Fixture::new(Store::with_table(&[("id", "INT"), ("price", "REAL")]));
+    f.files
+        .put("events/a.json", "{\"id\": 5000000000, \"price\": 1.5}\n", 1)
+        .await;
+    let (out, notice) = f
+        .run(
+            "copy into sales.public.events from @sales.public.landing/events \
+             format = (type = json) infer_column_types = true \
+             schema_evolution_mode = add_new_columns_with_type_widening",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out, ["events/a.json|LOADED|1|0|NULL"]);
+    let notice = notice.unwrap();
+    assert!(
+        notice.contains("widened id to BIGINT, price to DOUBLE"),
+        "{notice}"
+    );
+    assert_eq!(f.store.rows(), ["5000000000|1.5|NULL"]);
+}
+
+/// Hive-style folders (`name=value`) below the load's folder become
+/// columns of a table made from the files, typed with
+/// `INFER_COLUMN_TYPES`; a later load fills the ones the table has, and
+/// `PARTITION_COLUMNS` adds a new one.
+#[tokio::test]
+async fn partition_columns_come_from_the_path() {
+    let f = Fixture::new(Store::default());
+    f.files
+        .put(
+            "events/event_date=2026-12-28/region=ID/a.json",
+            "{\"id\": 1}\n",
+            1,
+        )
+        .await;
+    let load = "copy into sales.public.events from @sales.public.landing/events \
+                format = (type = json) infer_column_types = true \
+                schema_evolution_mode = add_new_columns";
+    f.run(load).await.unwrap();
+    let created = f.store.created.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        created
+            .columns
+            .iter()
+            .map(|c| format!("{} {}", c.name, c.data_type))
+            .collect::<Vec<_>>(),
+        [
+            "id BIGINT",
+            "event_date DATE",
+            "region VARCHAR",
+            "_rescued_data VARCHAR"
+        ]
+    );
+    assert_eq!(f.store.rows(), ["1|2026-12-28|ID|NULL"]);
+
+    // A new folder level is filled only when PARTITION_COLUMNS names it.
+    f.files
+        .put(
+            "events/event_date=2026-12-29/region=SG/hour=07/b.json",
+            "{\"id\": 2}\n",
+            2,
+        )
+        .await;
+    f.run(load).await.unwrap();
+    assert_eq!(
+        f.store.column_names(),
+        ["id", "event_date", "region", "_rescued_data"]
+    );
+    f.files
+        .put(
+            "events/event_date=2026-12-29/region=SG/hour=08/c.json",
+            "{\"id\": 3}\n",
+            3,
+        )
+        .await;
+    f.run(&format!("{load} partition_columns = ('hour')"))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store.column_names(),
+        ["id", "event_date", "region", "_rescued_data", "hour"]
+    );
+    assert_eq!(
+        f.store.rows(),
+        [
+            "1|2026-12-28|ID|NULL|NULL",
+            "2|2026-12-29|SG|NULL|NULL",
+            "3|2026-12-29|SG|NULL|08"
+        ]
+    );
+}
+
+/// File notification: a file written to a stage through LakeSpace wakes
+/// the pipes that load from it.
+#[tokio::test]
+async fn writing_to_a_stage_wakes_its_pipes() {
+    let f = Fixture::new(Store::with_table(&[("id", "BIGINT")]));
+    f.run("copy into @sales.public.landing/events/ from (select 1 as id) format = (type = json)")
+        .await
+        .unwrap();
+    assert_eq!(
+        *f.store.woken.lock().unwrap(),
+        [("sales".to_owned(), "stage-1".to_owned())]
+    );
+    // A Hive-style folder in the stage path, as the docs write one.
+    use datafusion::object_store::ObjectStore as _;
+    f.run(
+        "copy into @sales.public.landing/sales/region=ID/ from (select 1 as id) \
+         format = (type = json)",
+    )
+    .await
+    .unwrap();
+    let written = f
+        .files
+        .store
+        .list(Some(&Path::from("stages/stage-1/sales")));
+    let written: Vec<_> = futures::StreamExt::collect::<Vec<_>>(written).await;
+    assert_eq!(written.len(), 1);
+    assert!(
+        written[0]
+            .as_ref()
+            .unwrap()
+            .location
+            .as_ref()
+            .starts_with("stages/stage-1/sales/region=ID/"),
+        "{written:?}"
+    );
+    f.store.woken.lock().unwrap().pop();
+    // A query without rows writes no file and wakes nothing.
+    f.run(
+        "copy into @sales.public.landing/events/ from (select 1 as id where false) \
+         format = (type = json)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.store.woken.lock().unwrap().len(), 1);
 }

@@ -1,6 +1,6 @@
 # Engine catalog stack: production-shaped Polaris for the LakeSpace engine.
 #
-#   Polaris 1.9.1 (Iceberg REST catalog) with PostgreSQL 17 persistence,
+#   Polaris 1.10.0 (Iceberg REST catalog) with PostgreSQL 17 persistence,
 #   an S3 object store (RustFS) with STS for credential vending, one Polaris principal per engine
 #   function. Lane C wires this into the product Compose file (docker/); this
 #   file is its tested template and the engine's M1 acceptance stack.
@@ -30,7 +30,7 @@ x-logging: &logging
 
 services:
   catalog-db:
-    image: postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
     environment:
       POSTGRES_DB: polaris
       POSTGRES_USER: catalog_admin
@@ -54,7 +54,7 @@ services:
     networks: [catalog]
 
   object-store:
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     environment:
       RUSTFS_ACCESS_KEY: ${LAKESPACE_OBJECT_STORE_ROOT_USER:?run ./init-env.sh}
       RUSTFS_SECRET_KEY: ${LAKESPACE_OBJECT_STORE_ROOT_PASSWORD:?run ./init-env.sh}
@@ -80,7 +80,7 @@ services:
   # vendor's key covers the lake's _stages/ folder only. Engines get vended
   # STS credentials.
   object-store-init:
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     depends_on:
       object-store: { condition: service_healthy }
     environment:
@@ -100,7 +100,7 @@ services:
   # One-shot, idempotent: creates the Polaris tables and bootstraps the realm
   # with the root principal, as the schema owner.
   polaris-bootstrap:
-    image: apache/polaris-admin-tool@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
+    image: apache/polaris-admin-tool:1.10.0@sha256:b56c48d12b462833e15753cadf0ce2bf63be1aa2f52cce0970224cea3b5134cc
     depends_on:
       catalog-db: { condition: service_healthy }
     environment:
@@ -117,7 +117,7 @@ services:
     networks: [catalog]
 
   polaris:
-    image: apache/polaris@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
+    image: apache/polaris:1.10.0@sha256:995bc8a05662032b966fb8de4e4fc0c20e08e10eb7cc0f48ee98eb9b1994c101
     depends_on:
       polaris-bootstrap: { condition: service_completed_successfully }
       object-store-init: { condition: service_completed_successfully }
