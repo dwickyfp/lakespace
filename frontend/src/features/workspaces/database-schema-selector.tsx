@@ -85,7 +85,7 @@ export const DatabaseSchemaSelector = memo(function DatabaseSchemaSelector({
             type='button'
             aria-label={`Database: ${label}`}
             title='Role and database the query runs in'
-            className='flex h-[26px] min-w-0 items-center gap-1.5 rounded-md border border-border px-2 outline-none hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:px-3'
+            className='flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-border px-2.5 outline-none hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring tablet-tap:h-11 tablet-tap:rounded-[10px] tablet-tap:px-3'
           >
             <span aria-hidden className='size-1.5 shrink-0 rounded-full bg-status-success' />
             <span className='truncate type-body text-foreground'>
@@ -98,20 +98,20 @@ export const DatabaseSchemaSelector = memo(function DatabaseSchemaSelector({
           type='button'
           aria-label={`Database: ${label}`}
           title='Catalog and database the query runs in'
-          className='flex h-6 min-w-0 items-center gap-[5px] rounded-sm px-1.5 outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted'
+          className='flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted'
         >
-          <Database aria-hidden className='size-3 shrink-0 text-muted-foreground' />
-          <span className='truncate type-caption text-ink-secondary'>{label}</span>
-          <ChevronDown aria-hidden className='size-[11px] shrink-0 text-muted-foreground' />
+          <Database aria-hidden className='size-4 shrink-0 text-muted-foreground' />
+          <span className='truncate type-body text-ink-secondary'>{label}</span>
+          <ChevronDown aria-hidden className='size-4 shrink-0 text-muted-foreground @max-[500px]/editor:hidden' />
         </button>
         )}
       </PopoverTrigger>
 
       <PopoverContent align='end' className='w-[440px] p-0' sideOffset={4}>
         <div>
-          {/* The kit's search row is 30 px with its bottom stroke inside. */}
-          <div className='flex h-[30px] items-center gap-1.5 border-b border-border px-2'>
-            <Search aria-hidden className='size-[13px] shrink-0 text-muted-foreground' />
+          {/* The search row is 36 px with its bottom stroke inside. */}
+          <div className='flex h-9 items-center gap-1.5 border-b border-border px-2'>
+            <Search aria-hidden className='size-4 shrink-0 text-muted-foreground' />
             <input
               autoFocus
               aria-label='Search catalogs and databases'

@@ -145,7 +145,7 @@ For a model trained with `SERIES`, pick one series with
 
 `MODEL` names one of your models in the current database, at its current
 version, or one of your aliases there. Create an alias in
-**Machine learning → ML Models → Aliases** to point it at a chosen version;
+**AI & ML → ML Models → Aliases** to point it at a chosen version;
 queries that use the alias keep working while you train new versions.
 
 ## Clean up

@@ -88,5 +88,4 @@ export const notebookApi = {
       relative_path: string;
     }>(`${base(id)}/files`, form);
   },
-  exportUrl: (id: string) => `${base(id)}/export`,
 };

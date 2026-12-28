@@ -1,8 +1,10 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { WorkspaceEntry } from "../types";
-import type { WorkspaceSpace } from "./api";
+import { workspaceApi, type WorkspaceSpace } from "./api";
+import { WorkspaceExplorer } from "./workspace-explorer";
 import type { ExplorerController } from "./controller";
 import { NewItemButton } from "./new-item-button";
 import { childrenOf, filterEntries, freeName, moveTargets, subtree } from "./tree-data";
@@ -119,5 +121,49 @@ describe("NewItemButton", () => {
       .element(page.getByRole("menuitem", { name: "Shared workspace" }))
       .not.toBeInTheDocument();
     expect(onSqlFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkspaceExplorer keys", () => {
+  function showTree(permission: WorkspaceSpace["permission"]) {
+    const control = controller(permission);
+    vi.spyOn(workspaceApi, "spaces").mockResolvedValue({ spaces: [] });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkspaceExplorer
+          personal={{ ...space(permission), id: "personal", kind: "personal" }}
+          personalEntries={[entry("scratch.sql")]}
+          search=""
+          activeEntryId={null}
+          controller={control}
+          fileItems={() => []}
+          onOpenFile={vi.fn()}
+          onNewSqlFile={vi.fn()}
+          onNewNotebook={vi.fn()}
+          onDeleted={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    return control;
+  }
+
+  it("renames a file with F2 and deletes it with Delete, as its menu says", async () => {
+    const control = showTree("owner");
+    const row = page.getByRole("button", { name: "scratch.sql", exact: true });
+    await expect.element(row).toBeVisible();
+    (row.element() as HTMLElement).focus();
+    await userEvent.keyboard("{F2}");
+    expect(control.open).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "rename", entry: entry("scratch.sql") }));
+    await userEvent.keyboard("{Delete}");
+    expect(control.open).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "delete", entry: entry("scratch.sql") }));
+  });
+
+  it("does neither in a workspace the person can only view", async () => {
+    const control = showTree("view");
+    const row = page.getByRole("button", { name: "scratch.sql", exact: true });
+    await expect.element(row).toBeVisible();
+    (row.element() as HTMLElement).focus();
+    await userEvent.keyboard("{F2}{Delete}");
+    expect(control.open).not.toHaveBeenCalled();
   });
 });

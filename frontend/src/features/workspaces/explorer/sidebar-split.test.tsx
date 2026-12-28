@@ -62,9 +62,9 @@ describe("workspace panel split", () => {
     await userEvent.click(handle);
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(handle).toHaveAttribute("aria-valuenow", String(200 + SPLIT_KEY_STEP));
-    await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
-    await expect.element(handle).toHaveAttribute("aria-valuenow", String(200 + SPLIT_KEY_STEP - SPLIT_KEY_STEP * 4));
-    expect(readSidebarSplit("priya").filesHeight).toBe(200 + SPLIT_KEY_STEP - SPLIT_KEY_STEP * 4);
+    await userEvent.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    await expect.element(handle).toHaveAttribute("aria-valuenow", String(200 + SPLIT_KEY_STEP * 5));
+    expect(readSidebarSplit("priya").filesHeight).toBe(200 + SPLIT_KEY_STEP * 5);
 
     await userEvent.keyboard("{Home}");
     await expect.element(handle).toHaveAttribute("aria-valuenow", String(FILES_MIN_HEIGHT));

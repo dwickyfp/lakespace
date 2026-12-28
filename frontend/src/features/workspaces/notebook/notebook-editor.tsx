@@ -19,11 +19,9 @@ import {
   ChevronDown,
   Code,
   Database,
-  Download,
   Ellipsis,
   FileText,
   Keyboard,
-  Link,
   ListTree,
   MessageSquare,
   PanelBottom,
@@ -31,7 +29,6 @@ import {
   Play,
   RotateCcw,
   Settings,
-  Trash2,
   Type,
   Variable,
   X,
@@ -39,7 +36,6 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { formatDistanceToNowStrict } from "date-fns";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import { RoleMenuItems } from "@/components/layout/role-menu";
 import { UserAvatar } from "@/components/layout/nav-user";
 import { useAuthStore } from "@/stores/auth-store";
@@ -64,15 +60,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
-import { api, apiBase, authHeaders } from "@/lib/api-client";
+import { api } from "@/lib/api-client";
 import { AddToDatavizButton } from "@/features/studio/dataviz/add-to-dataviz";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import { RewriteReview } from "../rewrite-review";
 import { notebookApi } from "./api";
 import { cellForFile, columnKind, controlOwnsKey, isLive, LAKESPACE_TABLE_MIME } from "./helpers";
 import { notebookHtml, notebookTaskSql } from "./export";
 import { ShareDialog } from "../explorer/share-dialog";
-import { workspaceApi } from "../explorer/api";
+import { MenuItems, type MenuItem } from "../file-menu";
 import { DescribedItem } from "../explorer/new-item-button";
 import { NotebookCellView, type CellCommand } from "./cell";
 import type { CellKeyAction } from "./cell-editor";
@@ -113,14 +110,14 @@ export function NotebookEditor({
   notebookId,
   filePanelOpen = true,
   onToggleFilePanel,
-  onDeleted,
+  fileItems,
 }: {
   notebookId: string;
   /** Whether the workspace file panel is open, for the status bar toggle. */
   filePanelOpen?: boolean;
   onToggleFilePanel?: () => void;
-  /** Called with the notebook's id after it is deleted, so its tab closes. */
-  onDeleted?: (entryIds: string[]) => void;
+  /** What the person can do with the file: the list every file menu shares. */
+  fileItems: MenuItem[];
 }) {
   const model = useNotebook(notebookId);
   const queryClient = useQueryClient();
@@ -146,7 +143,6 @@ export function NotebookEditor({
   const [proposal, setProposal] = useState<CellProposal | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastKey = useRef<{ key: string; at: number } | null>(null);
@@ -515,25 +511,6 @@ export function NotebookEditor({
     [addCell, insertIndexFromEvent, model, notebookId],
   );
 
-  async function exportNotebook() {
-    try {
-      await model.flush();
-      const response = await fetch(`${apiBase()}${notebookApi.exportUrl(notebookId)}`, {
-        headers: authHeaders(),
-      });
-      if (!response.ok) throw new Error("export");
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = model.title || "notebook.ipynb";
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      toast.error("The notebook could not be exported");
-    }
-  }
-
   async function restartAndRunAll() {
     try {
       await model.restartRuntime();
@@ -553,13 +530,13 @@ export function NotebookEditor({
     URL.revokeObjectURL(url);
   }
 
-  function copyLink() {
-    const url = new URL(window.location.href);
-    url.search = "";
-    url.searchParams.set("file", notebookId);
-    void navigator.clipboard.writeText(url.toString());
-    toast.success("Link copied");
-  }
+  /** The file's items read the stored notebook, so the last edits are saved first. */
+  const savedFirst = (items: MenuItem[]): MenuItem[] =>
+    items.map((item) =>
+      item.kind === "item"
+        ? { ...item, onSelect: () => void model.flush().catch(() => undefined).then(item.onSelect) }
+        : item,
+    );
 
   async function scheduleAsTask() {
     await model.flush();
@@ -577,20 +554,6 @@ export function NotebookEditor({
       to: "/workspaces",
       search: { q: notebookTaskSql(model.title, cells, packages) },
     });
-  }
-
-  async function deleteNotebook() {
-    try {
-      await model.flush();
-      await workspaceApi.remove(notebookId);
-      if (model.space) {
-        await queryClient.invalidateQueries({ queryKey: ["workspace-space-tree", model.space.id] });
-      }
-      toast.success(`${model.title} deleted`);
-      onDeleted?.([notebookId]);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "The notebook could not be deleted");
-    }
   }
 
   const focusCell = useCallback(
@@ -812,7 +775,7 @@ export function NotebookEditor({
               <DropdownMenuItem disabled={!canRun || !cells.length} onSelect={() => void runCells("all")}>
                 <Play />
                 Run all
-                <DropdownMenuShortcut>⇧⌘↵</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcutLabel("⇧⌘↵")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!canRun || !cells.length || !ready}
@@ -830,17 +793,9 @@ export function NotebookEditor({
                 <CalendarClock />
                 Schedule as a task
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void exportNotebook()}>
-                <Download />
-                Export as .ipynb
-              </DropdownMenuItem>
               <DropdownMenuItem onSelect={exportHtml}>
                 <FileText />
                 Export as HTML
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={copyLink}>
-                <Link />
-                Copy link
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
@@ -848,14 +803,7 @@ export function NotebookEditor({
                 Notebook settings
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={!canEdit}
-                onSelect={() => setDeleteOpen(true)}
-              >
-                <Trash2 />
-                Delete notebook
-              </DropdownMenuItem>
+              <MenuItems items={savedFirst(fileItems)} menu="dropdown" />
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -1107,18 +1055,6 @@ export function NotebookEditor({
           setShortcutsOpen(true);
         }}
       />
-      <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        destructive
-        title={`Delete ${model.title}?`}
-        desc="The notebook and its saved outputs are deleted, and its runtime stops. This cannot be undone."
-        confirmText="Delete notebook"
-        handleConfirm={() => {
-          setDeleteOpen(false);
-          void deleteNotebook();
-        }}
-      />
       {shareOpen ? (
         <ShareDialog space={model.space} onOpenChange={(open) => !open && setShareOpen(false)} />
       ) : null}
@@ -1270,7 +1206,7 @@ function InsertBar({
             <DropdownMenuItem onSelect={onAskAstro}>
               <MessageSquare />
               Ask Astro to write a cell
-              <DropdownMenuShortcut>⌘J</DropdownMenuShortcut>
+              <DropdownMenuShortcut>{shortcutLabel("⌘J")}</DropdownMenuShortcut>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

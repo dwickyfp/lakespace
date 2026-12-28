@@ -49,16 +49,15 @@ The sidebar on the left lists every area of LakeSpace:
 
 - At the top, **Home** and **Studio**. **Studio** opens LakeStudio in a new
   browser tab so the page you were on stays open.
-- Below them, the sections **Develop**, **AI**, **Semantics**,
-  **Machine learning**, **Governance**, **Monitor**, and **Admin**. Click a
-  section name to show or hide its pages. **Develop** and **AI** start open,
-  and the section that holds the page you are on opens by itself.
+- Below them, the sections **Develop**, **AI & ML**, **Monitor**, and
+  **Admin**. Click a section name to show or hide its pages. **Develop** and
+  **AI & ML** start open, and the section that holds the page you are on opens
+  by itself.
 - At the bottom, **Docs** opens this documentation in a new browser tab.
 
-Your role decides which sections you see. **Governance** and **Admin** show
-only while your active role is an administration role, such as
-`ACCOUNTADMIN`, `SECURITYADMIN` or `OPS_ADMIN`; with any other role they are not drawn at
-all. Switching role updates the sidebar.
+Your role decides which sections you see. **Admin** shows only while your
+active role is an administration role, such as `ACCOUNTADMIN`,
+`SECURITYADMIN` or `OPS_ADMIN`; with any other role it is not drawn at all. Switching role updates the sidebar.
 
 To hide more for yourself, right-click the sidebar and choose **Customize
 sidebar**, or search for **Customize sidebar** in the search menu (see
@@ -74,13 +73,12 @@ Click the panel button at the top (**Collapse sidebar**) to shrink the sidebar
 to a narrow strip of icons, one per section; click a section icon to pick one
 of its pages. **Expand sidebar** brings the names back.
 
-On a tablet-width window the sidebar is a strip of eight labelled items:
-**Home**, **Workspaces**, **Explorer**, **Agents**, **Semantics**, **Monitor**,
-**Govern**, and **Admin**. **Home** and **Workspaces** open their page; the
+On a tablet-width window the sidebar is a strip of six labelled items:
+**Home**, **Workspaces**, **Explorer**, **AI & ML**, **Monitor**, and
+**Admin**. **Home** and **Workspaces** open their page; the
 others open a menu of their pages. **Explorer** holds **Database Explorer**,
-**Tasks**, and **Connections**; **Agents** holds **Studio** and the AI pages;
-**Semantics** also holds the machine learning pages. **Govern** and **Admin**
-appear only for an administration role, and an item whose pages you all hid
+**Tasks**, and **Connections**; **AI & ML** also holds **Studio**. **Admin**
+appears only for an administration role, and an item whose pages you all hid
 is left out. **Docs** is in your account menu.
 
 On a tablet's touch screen, buttons, fields and list rows are larger so they

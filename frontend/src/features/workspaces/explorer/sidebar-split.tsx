@@ -139,9 +139,9 @@ export function DatabaseExplorerBar({ onExpand }: { onExpand: () => void }) {
       className="mt-auto flex h-9 w-full shrink-0 items-center gap-1 border-t border-border pr-2 pl-3 text-left outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
       <span className="min-w-0 flex-1 truncate type-title-section text-foreground">Database explorer</span>
-      {/* The chevron sits where the header's 22 px "–" button was. */}
-      <span aria-hidden className="flex size-[22px] shrink-0 items-center justify-center text-muted-foreground">
-        <ChevronUp className="size-3.5" />
+      {/* The chevron sits where the header's 24 px "–" button was. */}
+      <span aria-hidden className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
+        <ChevronUp className="size-4" />
       </span>
     </button>
   );
