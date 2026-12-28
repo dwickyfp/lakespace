@@ -44,7 +44,9 @@ pub async fn check(settings: &str, schema: &str) -> Result<(), String> {
     {
         return Err("the engine database schema name is not plain".into());
     }
-    let (client, connection) = tokio_postgres::connect(settings, tokio_postgres::NoTls)
+    let (client, connection) = lakespace_iceberg_write::pg_connection::bounded(settings)
+        .map_err(|_| "the engine database settings are malformed".to_owned())?
+        .connect(tokio_postgres::NoTls)
         .await
         .map_err(|_| "the engine database cannot be reached".to_owned())?;
     tokio::spawn(connection);

@@ -479,9 +479,10 @@ impl Sessions {
         // A panic elsewhere must not leave sign-ins returning tokens that
         // were never stored: the map holds no invariant across entries.
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        open.retain(|_, s| s.expires > Instant::now());
+        let expired = take_expired(&mut open);
         open.insert(token.clone(), session);
         drop(open);
+        end_expired(expired);
         token
     }
 
@@ -505,9 +506,21 @@ impl Sessions {
         let session = open.get(token)?.clone();
         if session.expires <= Instant::now() {
             open.remove(token);
+            drop(open);
+            end_expired(vec![session]);
             return None;
         }
         Some(session)
+    }
+
+    /// Ends every session past its expiry; returns how many. Sign-ins and
+    /// lookups end expired sessions too, and the gateway also runs this
+    /// periodically so a session nobody uses again is still freed.
+    pub fn end_expired(&self) -> usize {
+        let expired = take_expired(&mut self.open.lock().unwrap_or_else(PoisonError::into_inner));
+        let n = expired.len();
+        end_expired(expired);
+        n
     }
 
     /// Closes a session; its unread results are dropped. Returns the
@@ -596,6 +609,33 @@ impl Sessions {
 /// Whether `stmt` opens a transaction.
 pub(crate) fn is_begin(stmt: &lakespace_sql::ast::ParsedStatement) -> bool {
     matches!(stmt.statement, lakespace_sql::ast::Statement::Begin)
+}
+
+/// Removes the sessions past their expiry from `open`.
+fn take_expired(open: &mut HashMap<String, Arc<GatewaySession>>) -> Vec<Arc<GatewaySession>> {
+    let now = Instant::now();
+    let tokens: Vec<String> = open
+        .iter()
+        .filter(|(_, s)| s.expires <= now)
+        .map(|(t, _)| t.clone())
+        .collect();
+    tokens.iter().filter_map(|t| open.remove(t)).collect()
+}
+
+/// Ends sessions no longer in the open map, outside its lock. A kept result
+/// holds its pool place and refers back to its session, so removing the
+/// entry alone would keep both (and any open transaction) until the
+/// process ends: its statements are cancelled and its unread rows dropped.
+fn end_expired(sessions: Vec<Arc<GatewaySession>>) {
+    for s in sessions {
+        s.cancel_all(cancel::SESSION_CLOSED);
+        let kept = s
+            .results
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default();
+        drop(kept);
+    }
 }
 
 #[cfg(test)]
@@ -766,6 +806,33 @@ mod tests {
         };
         let rows = admission.hold_with(Box::pin(futures::stream::pending()), None, cancel, record);
         s.keep(handle.to_owned(), Arc::new(Schema::empty()), rows);
+    }
+
+    /// An expired session whose result was never read is ended: its kept
+    /// rows refer back to it (as a real statement's audit does), so only
+    /// dropping it from the map would keep it and its pool place forever.
+    #[test]
+    fn an_expired_session_with_an_unread_result_is_freed() {
+        let live = Sessions::new(Duration::from_millis(20));
+        let token = live.open(alice(), LakeSpaceSession::new());
+        let s = live.find(&token).unwrap();
+        let cancel = Arc::new(crate::cancel::Cancel::default());
+        s.track("q".into(), &cancel);
+        let admission = futures::executor::block_on(s.pool.admit()).unwrap();
+        let back = s.clone();
+        let record = move |_| {
+            let _ = &back;
+        };
+        let rows = admission.hold_with(Box::pin(futures::stream::pending()), None, cancel, record);
+        s.keep("q".into(), Arc::new(Schema::empty()), rows);
+        let weak = Arc::downgrade(&s);
+        drop(s);
+        assert_eq!(live.pools().busy(), 1);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(live.end_expired(), 1);
+        assert!(weak.upgrade().is_none(), "the session is freed");
+        assert_eq!(live.pools().busy(), 0, "its pool place is free");
+        assert!(live.find(&token).is_none());
     }
 
     /// A kept result is cancelled by its handle, only by its own principal,
