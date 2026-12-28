@@ -304,6 +304,9 @@ pub async fn serve(
 ) {
     loop {
         let Ok((mut socket, _)) = listener.accept().await else {
+            // Out of file descriptors, say: waiting gives them back rather
+            // than spinning on the error.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             continue;
         };
         let (metrics, sessions, coordinator) =

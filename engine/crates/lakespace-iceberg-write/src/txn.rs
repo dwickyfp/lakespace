@@ -561,6 +561,52 @@ impl Coordinator {
         committing_after: Duration,
         open_after: Duration,
     ) -> Result<Vec<Recovered>> {
+        self.sweep(committing_after, open_after, false).await
+    }
+
+    /// The recovery sweep one database's writer runs periodically:
+    /// [`Self::recover_unfinished`] limited to transactions on this
+    /// coordinator's tables. Databases can share one intent store, and a
+    /// table name can exist in several of them, so a transaction is
+    /// recovered only when its write prefix is under this coordinator's
+    /// storage root and its bound table loads here with the same identity.
+    /// Intents without a bound identity (older releases) are left alone.
+    pub async fn recover_owned(
+        &self,
+        committing_after: Duration,
+        open_after: Duration,
+    ) -> Result<Vec<Recovered>> {
+        self.sweep(committing_after, open_after, true).await
+    }
+
+    /// Whether `intent` is a transaction on one of this coordinator's
+    /// tables (see [`Self::recover_owned`]).
+    async fn owns(&self, intent: &Intent) -> bool {
+        let Some(uuid) = intent.table_uuid.as_deref() else {
+            return false;
+        };
+        if self
+            .profiles
+            .check_location(&self.profile, &intent.write_prefix)
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(ident) = parse_ident(&intent.table) else {
+            return false;
+        };
+        match self.load(&ident).await {
+            Ok(table) => table.metadata().uuid().to_string() == uuid,
+            Err(_) => false,
+        }
+    }
+
+    async fn sweep(
+        &self,
+        committing_after: Duration,
+        open_after: Duration,
+        owned_only: bool,
+    ) -> Result<Vec<Recovered>> {
         // A dispatch whose transaction is DONE or ABORTED has a known
         // outcome; a coordinator that died before resolving it must not
         // freeze the table forever.
@@ -583,6 +629,9 @@ impl Coordinator {
         );
         let mut out = Vec::with_capacity(todo.len());
         for intent in todo {
+            if owned_only && !self.owns(&intent).await {
+                continue;
+            }
             let outcome = self
                 .recover(&intent.txn_id)
                 .await
@@ -847,16 +896,47 @@ impl Coordinator {
             let attempt = intent.attempts.last_mut().unwrap();
             if !matches!(outcome, Ok(CommitOutcome::Unknown(_))) {
                 // A known outcome: the next dispatch (or another transaction) may go.
-                self.store
+                if let Err(e) = self
+                    .store
                     .resolve(&intent.table, &intent.txn_id, lease)
-                    .await?;
+                    .await
+                {
+                    // An accepted commit stays accepted: the dispatch the
+                    // store could not resolve is unfrozen by the recovery
+                    // sweep once the intent is terminal.
+                    if !matches!(outcome, Ok(CommitOutcome::Committed)) {
+                        return Err(e);
+                    }
+                    log::warn!(
+                        "commit gate of {} not resolved after {} landed: {e}",
+                        intent.table,
+                        intent.txn_id
+                    );
+                }
             }
             match outcome {
                 Ok(CommitOutcome::Committed) => {
                     attempt.outcome = "COMMITTED".into();
-                    return self
-                        .mark_committed(intent, produced.snapshot_id, "catalog accepted")
-                        .await;
+                    let snapshot_id = produced.snapshot_id;
+                    return match self
+                        .mark_committed(intent, snapshot_id, "catalog accepted")
+                        .await
+                    {
+                        Ok(report) => Ok(report),
+                        // The snapshot is on main whatever the store says:
+                        // reporting a failure would invite a second write.
+                        // The intent stays COMMITTING until the recovery
+                        // sweep finds its marker.
+                        Err(e) => {
+                            log::warn!(
+                                "{} committed as snapshot {snapshot_id}; its record waits for recovery: {e}",
+                                intent.txn_id
+                            );
+                            intent.committed_snapshot_id = Some(snapshot_id);
+                            intent.state = TxnState::Committed;
+                            Ok(report(intent, 0))
+                        }
+                    };
                 }
                 Ok(CommitOutcome::Conflict(m)) => {
                     attempt.outcome =
@@ -866,7 +946,9 @@ impl Coordinator {
                 Ok(CommitOutcome::Unknown(m)) => {
                     attempt.outcome = format!("UNKNOWN {m}");
                     intent.transition(TxnState::Unknown, "commit outcome unknown");
-                    self.store.put(intent).await?;
+                    // The attempt may have landed: a store failure here is
+                    // an unknown outcome, never a retryable error.
+                    self.store.put(intent).await.map_err(outcome_unknown)?;
                     // Reconcile: the next loop iteration reloads and looks for the
                     // marker before producing anything new.
                     let t = self.reload_intent(ident, intent).await?;
@@ -879,14 +961,29 @@ impl Coordinator {
                             .abort_if_safe(intent, &t, "explicit COMMIT has an uncertain outcome")
                             .await;
                     }
+                    if let Some(id) = landed {
+                        if let Err(e) = self
+                            .store
+                            .resolve(&intent.table, &intent.txn_id, lease)
+                            .await
+                        {
+                            log::warn!(
+                                "commit gate of {} not resolved after {} landed: {e}",
+                                intent.table,
+                                intent.txn_id
+                            );
+                        }
+                        return self
+                            .mark_committed(intent, id, "reconciled: landed")
+                            .await
+                            .map_err(outcome_unknown);
+                    }
                     self.store
                         .resolve(&intent.table, &intent.txn_id, lease)
-                        .await?;
-                    if let Some(id) = landed {
-                        return self.mark_committed(intent, id, "reconciled: landed").await;
-                    }
+                        .await
+                        .map_err(outcome_unknown)?;
                     intent.transition(TxnState::Committing, "reconciled: not on main");
-                    self.store.put(intent).await?;
+                    self.store.put(intent).await.map_err(outcome_unknown)?;
                 }
                 Err(e) => {
                     attempt.outcome = format!("REJECTED {e}");
@@ -974,6 +1071,14 @@ impl Coordinator {
         table: &Table,
         reason: &str,
     ) -> Result<CommitReport> {
+        // An earlier attempt may have landed before this refusal (its
+        // response lost, or a load balancer answering for a catalog that
+        // applied it): its files are on main and must not be deleted.
+        if let Some(id) = find_txn_snapshot(table, &intent.txn_id) {
+            return self
+                .mark_committed(intent, id, "reconciled: landed before the refusal")
+                .await;
+        }
         let main = table
             .metadata()
             .snapshot_for_ref(MAIN_BRANCH)
@@ -1023,6 +1128,17 @@ impl Coordinator {
         }
         self.abort_intent(&mut txn.intent, reason).await
     }
+}
+
+/// A store failure after a dispatch that may have landed: the outcome is
+/// unknown, so the statement must not be run again blindly.
+fn outcome_unknown(e: Error) -> Error {
+    if e.to_string().contains(OUTCOME_UNKNOWN) {
+        return e;
+    }
+    err(format!(
+        "{OUTCOME_UNKNOWN}: the commit was sent but its record could not be written: {e}"
+    ))
 }
 
 pub(crate) fn report(intent: &Intent, removed: usize) -> CommitReport {

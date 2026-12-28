@@ -194,6 +194,19 @@ async fn run() -> Result<(), String> {
     coordinator.listening();
     println!("lakespace-gateway listening on {address}");
 
+    // A session nobody signs in or looks up again is still ended once it
+    // expires: its unread results hold pool places.
+    {
+        let sessions = sessions.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                every.tick().await;
+                sessions.end_expired();
+            }
+        });
+    }
+
     // SIGINT or SIGTERM drains: not ready, no new statement, running ones
     // get `drain_secs`, then the rest are cancelled. A newer instance
     // fencing this one cancels at once. Either way the server then stops
