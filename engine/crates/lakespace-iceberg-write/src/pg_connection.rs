@@ -211,7 +211,8 @@ mod tests {
         let c = super::bounded("host=db user=u connect_timeout=3 keepalives_idle=5").unwrap();
         assert_eq!(c.get_connect_timeout(), Some(&Duration::from_secs(3)));
         assert_eq!(c.get_keepalives_idle(), Duration::from_secs(5));
-        let c = super::bounded("postgresql://u@db/d?tcp_user_timeout=7").unwrap();
+        // As in libpq, tcp_user_timeout is in milliseconds.
+        let c = super::bounded("postgresql://u@db/d?tcp_user_timeout=7000").unwrap();
         assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(7)));
     }
 
