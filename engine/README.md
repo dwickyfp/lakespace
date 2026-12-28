@@ -124,8 +124,8 @@ Warnings from the engine go to standard error, one line each;
   written or a value it reads or writes.
 - `data_cache_bytes` is the memory for 256 KiB Parquet data blocks
   (default: the larger of the smaller of 512 MiB and a tenth of the
-  `default` pool's memory, and a quarter of that memory beyond 2 GiB; 0
-  turns it off). A 2 GiB pool keeps about 205 MiB, an 8 GiB pool 1.5 GiB. It and the metadata caches (each the smaller of its size and an
+  `default` pool's memory, and half of that memory beyond 2 GiB; 0
+  turns it off). A 2 GiB pool keeps about 205 MiB, an 8 GiB pool 3 GiB. It and the metadata caches (each the smaller of its size and an
   eighth of that memory) are taken from the `default` pool's memory; the
   gateway refuses to start when they would take more than half of it. Only
   blocks of files a query's scan planned, at the size their manifest

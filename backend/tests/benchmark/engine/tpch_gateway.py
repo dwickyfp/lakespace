@@ -479,6 +479,8 @@ IO_COLUMNS = ("catalog_loads", "metadata_reads", "manifest_list_reads", "manifes
 STARROCKS_SESSION = {"enable_query_cache": "false", "enable_scan_datacache": "false",
                      "enable_populate_datacache": "false", "query_timeout": "3600"}
 STARROCKS_PORT = 9030
+#: Open files the StarRocks container gets where the host allows it.
+STARROCKS_FILES = 655350
 
 
 @contextmanager
@@ -489,8 +491,20 @@ def starrocks(image: str, work: Path, secrets: list[str]) -> Iterator[Any]:
     import pymysql  # supplied with ``uv run --with pymysql``
 
     name = f"lakespace-bench-starrocks-{uuid4().hex[:8]}"
-    subprocess.run(["docker", "run", "-d", "--rm", "--network", "host", "--name", name, image],
-                   check=True, capture_output=True)
+    # StarRocks' backend refuses to start below 60,000 open files. Where this
+    # host cannot give a container that many, the backend is told the limit
+    # it gets instead of being left without a live node.
+    import resource
+
+    files = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    command = ["docker", "run", "-d", "--rm", "--network", "host", "--name", name]
+    if files == resource.RLIM_INFINITY or files >= STARROCKS_FILES:
+        command += ["--ulimit", f"nofile={STARROCKS_FILES}:{STARROCKS_FILES}", image]
+    else:
+        command += [image, "sh", "-c",
+                    f"echo min_file_descriptor_number={files} >> starrocks/be/conf/be.conf"
+                    " && exec ./entrypoint.sh"]
+    subprocess.run(command, check=True, capture_output=True)
     connection = None
     try:
         deadline = time.monotonic() + 900
@@ -1274,7 +1288,8 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
                            tracks, baseline, secrets)
             if loaded_all and args.trino_image:
                 try:
-                    run_trino(args.trino_image, values, out, lake, starrocks_queries(queries),
+                    run_trino(args.trino_image, values, out, lake,
+                              [trino_sql(sql) for sql in queries],
                               answers, positions, args.warm, raw, counts, tracks, baseline,
                               secrets)
                 except Exception as failure:  # a baseline that fails leaves the others to run
@@ -1669,7 +1684,8 @@ TRINO_PORT = 18080
 
 
 @contextmanager
-def trino(image: str, work: Path, values: dict[str, str], secrets: list[str]) -> Iterator[Any]:
+def trino(image: str, work: Path, values: dict[str, str], secrets: list[str],
+          schema: str) -> Iterator[Any]:
     """A Trino container on the host network with one ``lake`` catalog: the
     Iceberg connector on the same Polaris REST catalog as the planner
     principal, with vended credentials and the native S3 file system. Yields
@@ -1719,7 +1735,8 @@ def trino(image: str, work: Path, values: dict[str, str], secrets: list[str]) ->
         while connection is None:
             try:
                 candidate = trino_client.dbapi.connect(host="127.0.0.1", port=TRINO_PORT,
-                                                       user="bench", catalog="lake")
+                                                       user="bench", catalog="lake",
+                                                       schema=schema)
                 cursor = candidate.cursor()
                 cursor.execute("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")
                 if cursor.fetchone()[0] >= 1:
@@ -1739,6 +1756,12 @@ def trino(image: str, work: Path, values: dict[str, str], secrets: list[str]) ->
         shutil.rmtree(etc, ignore_errors=True)
 
 
+def trino_sql(query: str) -> str:
+    """The TPC-H text for Trino: StarRocks' form without the trailing
+    semicolon, which Trino's statement API refuses."""
+    return starrocks_sql(query).strip().rstrip(";")
+
+
 def run_trino(image: str, values: dict[str, str], out: Path, lake: str, queries: list[str],
               answers: list[list[tuple]], positions: list[list[int]], warm: int, raw: Any,
               counts: dict[str, int], tracks: dict[str, Any], baseline: dict[str, Any],
@@ -1747,7 +1770,7 @@ def run_trino(image: str, values: dict[str, str], out: Path, lake: str, queries:
     (the planner principal's vended credentials). Nothing writes the tables
     after the load, so it reads the snapshot LakeSpace read."""
     schema = lake.split(".")[1]
-    with trino(image, out, values, secrets) as connection:
+    with trino(image, out, values, secrets, schema) as connection:
         def run(sql: str) -> list[tuple]:
             cursor = connection.cursor()
             cursor.execute(sql)
@@ -1759,7 +1782,6 @@ def run_trino(image: str, values: dict[str, str], out: Path, lake: str, queries:
                              "reads": "Iceberg connector, REST catalog on the same Polaris, "
                                       "vended credentials, native S3 file system; result "
                                       "and file caches off (defaults)"}
-        connection.schema = schema
         baseline.setdefault("load", {})[TRINO_TRACK] = {
             table: {"rows": row_count(run, f"lake.{schema}.{table}"), "expected": counts[table]}
             for table in TABLES}
