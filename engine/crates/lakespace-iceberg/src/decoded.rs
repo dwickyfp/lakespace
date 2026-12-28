@@ -165,11 +165,24 @@ pub(crate) fn read(
         footer_hint,
     });
     let output_for_pieces = output.clone();
+    let for_groups = shared.clone();
     let batches = stream::iter(ranges)
-        .then(move |range| {
+        .map(move |range| {
             let shared = shared.clone();
-            async move { range_batches(&shared, &range).await }
+            async move { open_range(&shared, &range).await }
         })
+        .buffered(RANGE_PREFETCH)
+        .map_ok(move |opened| {
+            let shared = for_groups.clone();
+            let opened = Arc::new(opened);
+            stream::iter(opened.kept.clone())
+                .map(move |rg| {
+                    let (shared, opened) = (shared.clone(), opened.clone());
+                    async move { read_group(&shared, &opened, rg).await }
+                })
+                .buffered(GROUP_PREFETCH)
+        })
+        .try_flatten()
         .map_ok(move |pieces| {
             let output = output_for_pieces.clone();
             stream::iter(pieces.into_iter().map(move |piece| piece.widen(&output)))
@@ -511,7 +524,45 @@ fn same_string_key(
         && matches!(info.logical_type_ref(), Some(LogicalType::String))
 }
 
+/// One range with its footer read and its row groups chosen: the kept row
+/// groups are read by [`read_group`], a few at a time.
+struct Opened {
+    range: Range,
+    metadata: Arc<datafusion::parquet::file::metadata::ParquetMetaData>,
+    schema_descr: datafusion::parquet::schema::types::SchemaDescPtr,
+    kept: Vec<usize>,
+    /// Each output column's index in the file.
+    columns: Vec<usize>,
+    file_key: Option<(Arc<str>, u64, u64)>,
+    scope: io_cache::Scope,
+    /// The file's Arrow reader metadata, built by the first row group that
+    /// decodes.
+    decode_meta: std::sync::OnceLock<ArrowReaderMetadata>,
+}
+
+/// Row groups of one range read at once: the next one's bytes are fetched
+/// while the current one is decoded and filtered, so a cold scan does not
+/// wait on the object store between row groups.
+const GROUP_PREFETCH: usize = 3;
+/// Ranges of one partition opened at once: the next range's footer is read
+/// while the current one's row groups go up.
+const RANGE_PREFETCH: usize = 2;
+
+/// The pieces of `range` in order, its row groups read one after another
+/// (tests; [`read`] pipelines them).
+#[cfg(test)]
 async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
+    let opened = open_range(shared, range).await?;
+    let mut out = Vec::new();
+    for &rg in &opened.kept {
+        out.extend(read_group(shared, &opened, rg).await?);
+    }
+    Ok(out)
+}
+
+/// Reads `range`'s footer and keeps the row groups the range owns that the
+/// scan's predicate and dynamic filters cannot skip.
+async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     let mut footer = FileIoReader::new(
         shared.file_io.clone(),
         range.path.clone(),
@@ -601,181 +652,197 @@ async fn range_batches(shared: &Shared, range: &Range) -> Result<Vec<Piece>> {
     let file_key = covers
         .as_ref()
         .and_then(|c| io_cache::decoded_file(c, &range.path));
+    let kept = kept.to_vec();
+    Ok(Opened {
+        range: range.clone(),
+        scope: io_cache::scope(shared.file_io.io.config()),
+        metadata,
+        schema_descr,
+        kept,
+        columns,
+        file_key,
+        decode_meta: std::sync::OnceLock::new(),
+    })
+}
 
-    let mut scope = None;
+/// The pieces of row group `rg` of an opened range: each projected column
+/// from the decoded cache or decoded whole and kept, then the scan's
+/// predicate and dynamic filters drop rows before the batches go up.
+async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<Piece>> {
+    // A row group served from the cache never waits on storage, so a scan
+    // of cached chunks never returns to the runtime by itself: one worker
+    // thread could run several partitions' scans in turn while the others
+    // sat idle (a fully cached GROUP BY took 140, 250, 380 or 500 ms by
+    // how many partitions shared a thread). Yielding once per row group
+    // lets idle workers take the other partitions.
+    tokio::task::yield_now().await;
+    let (range, metadata, schema_descr) = (&opened.range, &opened.metadata, &opened.schema_descr);
+    let (columns, file_key) = (opened.columns.as_slice(), &opened.file_key);
+    let groups = metadata.row_groups();
     let mut out = Vec::new();
-    let mut decode_meta: Option<ArrowReaderMetadata> = None;
-    for rg in kept {
-        let rows = groups[rg].num_rows() as usize;
-        if rows == 0 {
-            continue;
-        }
-        let key = |column: usize| {
-            file_key.as_ref().map(|(k, size, generation)| {
-                (k.clone(), *size, rg as u32, column as u32, *generation)
-            })
-        };
-        let mut arrays: Vec<Option<ArrayRef>> = columns
-            .iter()
-            .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
-            .collect();
+    let rows = groups[rg].num_rows() as usize;
+    if rows == 0 {
+        return Ok(out);
+    }
+    let key = |column: usize| {
+        file_key
+            .as_ref()
+            .map(|(k, size, generation)| (k.clone(), *size, rg as u32, column as u32, *generation))
+    };
+    let mut arrays: Vec<Option<ArrayRef>> = columns
+        .iter()
+        .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
+        .collect();
 
-        let mut missing: Vec<usize> = columns
-            .iter()
-            .zip(&arrays)
-            .filter(|(_, a)| a.is_none())
-            .map(|(&c, _)| c)
-            .collect();
-        missing.sort_unstable();
-        missing.dedup();
-        // A waiter receives no data or error from another request. After
-        // notification it probes its own eligible keys, then reads any misses.
-        let mut leader = None;
-        if let Some(&first) = missing.first()
-            && let Some(chunk) = key(first)
-            && let Some(turn) = fills::claim(
-                *scope.get_or_insert_with(|| io_cache::scope(shared.file_io.io.config())),
-                chunk,
-                &missing,
-            )
-        {
-            match turn {
-                fills::Turn::Read(guard) => leader = Some(guard),
-                fills::Turn::Wait(mut done) => {
-                    // A paused upstream consumer may stop polling the leader.
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), done.changed())
-                        .await;
-                }
+    let mut missing: Vec<usize> = columns
+        .iter()
+        .zip(&arrays)
+        .filter(|(_, a)| a.is_none())
+        .map(|(&c, _)| c)
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    // A waiter receives no data or error from another request. After
+    // notification it probes its own eligible keys, then reads any misses.
+    let mut leader = None;
+    if let Some(&first) = missing.first()
+        && let Some(chunk) = key(first)
+        && let Some(turn) = fills::claim(opened.scope, chunk, &missing)
+    {
+        match turn {
+            fills::Turn::Read(guard) => leader = Some(guard),
+            fills::Turn::Wait(mut done) => {
+                // A paused upstream consumer may stop polling the leader.
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), done.changed()).await;
             }
-            for (slot, &c) in arrays.iter_mut().zip(&columns) {
-                if slot.is_none() {
-                    *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
-                }
-            }
-            missing.retain(|c| {
-                columns
-                    .iter()
-                    .zip(&arrays)
-                    .any(|(col, a)| col == c && a.is_none())
-            });
         }
-        let hits = arrays.iter().filter(|a| a.is_some()).count();
-        add(Counter::DecodedCacheHits, hits as u64);
+        for (slot, &c) in arrays.iter_mut().zip(columns) {
+            if slot.is_none() {
+                *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
+            }
+        }
+        missing.retain(|c| {
+            columns
+                .iter()
+                .zip(&arrays)
+                .any(|(col, a)| col == c && a.is_none())
+        });
+    }
+    let hits = arrays.iter().filter(|a| a.is_some()).count();
+    add(Counter::DecodedCacheHits, hits as u64);
+    add(
+        if hits == 0 {
+            Counter::DecodedColdGroups
+        } else if missing.is_empty() {
+            Counter::DecodedFullGroups
+        } else {
+            Counter::DecodedPartialGroups
+        },
+        1,
+    );
+    if !missing.is_empty() {
+        add(Counter::DecodedCacheMisses, missing.len() as u64);
+        let read_started = std::time::Instant::now();
+        add(Counter::RowsDecoded, rows as u64);
+        let meta = match opened.decode_meta.get() {
+            Some(m) => m.clone(),
+            None => {
+                let file = parquet_to_arrow_schema(
+                    schema_descr,
+                    metadata.file_metadata().key_value_metadata(),
+                )
+                .map_err(parquet)?;
+                let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
+                let m = ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
+                opened.decode_meta.get_or_init(|| m).clone()
+            }
+        };
+        let reader = FileIoReader::new(
+            shared.file_io.clone(),
+            range.path.clone(),
+            range.size,
+            Some(shared.footer_hint),
+        )
+        .with_metadata(metadata.clone());
+        let decoded: Vec<RecordBatch> =
+            ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
+                .with_row_groups(vec![rg])
+                .with_projection(ProjectionMask::roots(schema_descr, missing.clone()))
+                .with_batch_size(rows)
+                .build()
+                .map_err(parquet)?
+                .try_collect()
+                .await
+                .map_err(parquet)?;
         add(
-            if hits == 0 {
-                Counter::DecodedColdGroups
-            } else if missing.is_empty() {
-                Counter::DecodedFullGroups
-            } else {
-                Counter::DecodedPartialGroups
-            },
-            1,
+            Counter::DecodedReadMicros,
+            read_started.elapsed().as_micros() as u64,
         );
-        if !missing.is_empty() {
-            add(Counter::DecodedCacheMisses, missing.len() as u64);
-            let read_started = std::time::Instant::now();
-            add(Counter::RowsDecoded, rows as u64);
-            let meta = match &decode_meta {
-                Some(m) => m.clone(),
-                None => {
-                    let file = parquet_to_arrow_schema(
-                        &schema_descr,
-                        metadata.file_metadata().key_value_metadata(),
-                    )
-                    .map_err(parquet)?;
-                    let options = ArrowReaderOptions::new().with_schema(Arc::new(file));
-                    let m =
-                        ArrowReaderMetadata::try_new(metadata.clone(), options).map_err(parquet)?;
-                    decode_meta = Some(m.clone());
-                    m
-                }
-            };
-            let reader = FileIoReader::new(
-                shared.file_io.clone(),
-                range.path.clone(),
-                range.size,
-                Some(shared.footer_hint),
-            )
-            .with_metadata(metadata.clone());
-            let decoded: Vec<RecordBatch> =
-                ParquetRecordBatchStreamBuilder::new_with_metadata(reader, meta)
-                    .with_row_groups(vec![rg])
-                    .with_projection(ProjectionMask::roots(&schema_descr, missing.clone()))
-                    .with_batch_size(rows)
-                    .build()
-                    .map_err(parquet)?
-                    .try_collect()
-                    .await
-                    .map_err(parquet)?;
-            add(
-                Counter::DecodedReadMicros,
-                read_started.elapsed().as_micros() as u64,
-            );
-            let compact_started = std::time::Instant::now();
-            for (i, &column) in missing.iter().enumerate() {
-                let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
-                let array = compact(match parts.as_slice() {
-                    [one] => datafusion::arrow::array::make_array(one.to_data()),
-                    _ => concat(&parts)?,
-                });
-                if array.len() != rows {
-                    return Err(DataFusionError::Internal(format!(
-                        "row group {rg} of {} decoded {} rows of {rows}",
-                        range.path,
-                        array.len()
-                    )));
-                }
-                for (slot, _) in arrays
-                    .iter_mut()
-                    .zip(&columns)
-                    .filter(|(slot, c)| slot.is_none() && **c == column)
-                {
-                    *slot = Some(array.clone());
-                }
-                if let Some(k) = key(column) {
-                    io_cache::decoded_put(&range.path, k, array);
-                }
-            }
-            add(
-                Counter::DecodedCompactMicros,
-                compact_started.elapsed().as_micros() as u64,
-            );
-        }
-        drop(leader);
-        let mut arrays: Vec<ArrayRef> = arrays
-            .into_iter()
-            .map(|a| a.expect("every column decoded or cached"))
-            .collect();
-        let mut rows = rows;
-        // The scan's predicate first: it holds no state to wait for and
-        // usually drops more than a join's keys.
-        for row_filter in [&shared.static_rows, &shared.dynamic_rows]
-            .into_iter()
-            .flatten()
-        {
-            if rows == 0 {
-                break;
-            }
-            if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
-                let kept = keep.true_count();
-                add(row_filter.kind.counters().0, (rows - kept) as u64);
-                arrays = arrays
-                    .iter()
-                    .map(|a| filter_array(a.as_ref(), &keep))
-                    .collect::<std::result::Result<_, _>>()?;
-                rows = kept;
-            }
-        }
-        add(Counter::RowsOut, rows as u64);
-        let mut offset = 0;
-        while offset < rows {
-            let n = shared.batch_size.min(rows - offset);
-            out.push(Piece {
-                arrays: arrays.iter().map(|a| a.slice(offset, n)).collect(),
-                rows: n,
+        let compact_started = std::time::Instant::now();
+        for (i, &column) in missing.iter().enumerate() {
+            let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
+            let array = compact(match parts.as_slice() {
+                [one] => datafusion::arrow::array::make_array(one.to_data()),
+                _ => concat(&parts)?,
             });
-            offset += n;
+            if array.len() != rows {
+                return Err(DataFusionError::Internal(format!(
+                    "row group {rg} of {} decoded {} rows of {rows}",
+                    range.path,
+                    array.len()
+                )));
+            }
+            for (slot, _) in arrays
+                .iter_mut()
+                .zip(columns)
+                .filter(|(slot, c)| slot.is_none() && **c == column)
+            {
+                *slot = Some(array.clone());
+            }
+            if let Some(k) = key(column) {
+                io_cache::decoded_put(&range.path, k, array);
+            }
         }
+        add(
+            Counter::DecodedCompactMicros,
+            compact_started.elapsed().as_micros() as u64,
+        );
+    }
+    drop(leader);
+    let mut arrays: Vec<ArrayRef> = arrays
+        .into_iter()
+        .map(|a| a.expect("every column decoded or cached"))
+        .collect();
+    let mut rows = rows;
+    // The scan's predicate first: it holds no state to wait for and
+    // usually drops more than a join's keys.
+    for row_filter in [&shared.static_rows, &shared.dynamic_rows]
+        .into_iter()
+        .flatten()
+    {
+        if rows == 0 {
+            break;
+        }
+        if let Some(keep) = row_filter.keep(&arrays, &shared.output, rows)? {
+            let kept = keep.true_count();
+            add(row_filter.kind.counters().0, (rows - kept) as u64);
+            arrays = arrays
+                .iter()
+                .map(|a| filter_array(a.as_ref(), &keep))
+                .collect::<std::result::Result<_, _>>()?;
+            rows = kept;
+        }
+    }
+    add(Counter::RowsOut, rows as u64);
+    let mut offset = 0;
+    while offset < rows {
+        let n = shared.batch_size.min(rows - offset);
+        out.push(Piece {
+            arrays: arrays.iter().map(|a| a.slice(offset, n)).collect(),
+            rows: n,
+        });
+        offset += n;
     }
     Ok(out)
 }

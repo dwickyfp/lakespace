@@ -55,6 +55,7 @@ from tests.benchmark.engine.tpch_gateway import (
     gateway,
     iceberg_config,
     key_positions,
+    load_tpch,
     on_schema,
     open_session,
     result_cache_hits,
@@ -207,7 +208,7 @@ def generate(duckdb: Any, scale: float, directory: Path, *, store_sales: bool = 
             con.execute("INSTALL tpcds; LOAD tpcds")
             con.execute(f"CALL dsdgen(sf={scale})")
         else:
-            con.execute("INSTALL tpch; LOAD tpch")
+            load_tpch(con)
             con.execute(f"CALL dbgen(sf={scale})")
         for table in tables:
             path = str(directory / f"{table}.parquet").replace("'", "''")

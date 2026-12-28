@@ -135,8 +135,9 @@ BASELINE.
   Revisit if iceberg-rust's `FileRead` exposes read metadata.
 - **Memory: taken from the query pool at start.** The pool gets its memory
   minus the caches; the gateway refuses to start when the caches would take
-  more than half. The data cache defaults to the smaller of 512 MiB and a
-  tenth of the pool. Built.
+  more than half. The data cache defaults to the larger of (the smaller of
+  512 MiB and a tenth of the pool) and a quarter of the pool beyond 2 GiB,
+  so a server-sized pool keeps a working set of several GiB. Built.
 - **Writes do not fill.** The scans of CTAS, INSERT, UPDATE, DELETE and
   MERGE are served blocks but add none. Built.
 - Credential leakage across tables: handled by the covers check; tested with

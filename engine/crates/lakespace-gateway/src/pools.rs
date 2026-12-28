@@ -42,6 +42,41 @@ use crate::config::PoolConfig;
 /// The pool every user without a configured pool is in.
 pub const DEFAULT_POOL: &str = "default";
 
+/// The built-in `default` pool's memory at least.
+const BUILTIN_MEMORY_BYTES: u64 = 2 << 30;
+
+/// The memory this process may use: the smallest of its cgroup's limit
+/// (v2, then v1) and the machine's memory; `None` when none can be read.
+pub fn host_memory() -> Option<u64> {
+    fn number(path: &str) -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+    let total = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| {
+        m.lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|v| v.trim().strip_suffix("kB"))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|kib| kib * 1024)
+    });
+    [
+        number("/sys/fs/cgroup/memory.max"),
+        number("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+        total,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|&m| m > 0)
+    .min()
+}
+
+/// The built-in `default` pool's memory: half of what the process may use
+/// ([`host_memory`]), at least 2 GiB. A gateway with no pool configured
+/// uses the machine it runs on, as a database server does, rather than a
+/// fixed 2 GiB; configured pools keep their own sizes.
+pub fn builtin_memory_bytes() -> u64 {
+    host_memory().map_or(BUILTIN_MEMORY_BYTES, |m| (m / 2).max(BUILTIN_MEMORY_BYTES))
+}
+
 /// The built-in `default` pool, when none is configured.
 pub fn builtin_default() -> PoolConfig {
     PoolConfig {
@@ -49,7 +84,7 @@ pub fn builtin_default() -> PoolConfig {
         max_concurrent: 16,
         queue_len: 64,
         queue_timeout_ms: 30_000,
-        memory_bytes: 2 << 30,
+        memory_bytes: builtin_memory_bytes(),
         spill_bytes: 16 << 30,
         statement_timeout_ms: 0,
     }

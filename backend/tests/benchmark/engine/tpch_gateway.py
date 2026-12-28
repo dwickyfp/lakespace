@@ -126,12 +126,21 @@ def iceberg_config(values: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def load_tpch(con: Any) -> None:
+    """DuckDB's tpch extension: it is built into the Python package, so it
+    loads without a download; an install is tried only when it does not."""
+    try:
+        con.execute("LOAD tpch")
+    except Exception:
+        con.execute("INSTALL tpch; LOAD tpch")
+
+
 def generate(duckdb: Any, scale: float, directory: Path) -> tuple[Any, dict[str, int], list[str]]:
     """The TPC-H Parquet files, their row counts and the 22 queries; the
     DuckDB connection answers over the same files."""
     directory.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
-    con.execute("INSTALL tpch; LOAD tpch")
+    load_tpch(con)
     con.execute(f"CALL dbgen(sf={scale})")
     counts = {}
     for table in TABLES:
@@ -598,8 +607,11 @@ BALLISTA_TRACK = "iceberg_ballista"
 #: cache on; every other track runs with it off, so they compare with
 #: earlier runs.
 DATA_CACHE_TRACK = "iceberg_data_cache"
-#: The gateway's own default (512 MiB).
+#: A fixed data cache size, for the same-run A/B and SSB's cache track.
 DATA_CACHE_BYTES = 512 * 1024 * 1024
+#: The cache track's data cache: the gateway's own default (``None``), sized
+#: from the memory the gateway's default pool gets on this host.
+DEFAULT_DATA_CACHE = None
 #: The disk tier on and off with the same small memory tier, smaller than a
 #: pass reads, so warm passes find evicted blocks on disk or nowhere.
 SMALL_CACHE_TRACK = "iceberg_small_cache"
@@ -608,7 +620,7 @@ SMALL_CACHE_BYTES = 64 * 1024 * 1024
 DATA_DISK_BYTES = 2 * 1024 * 1024 * 1024
 #: (track, memory tier bytes, disk tier bytes, result cache hits key).
 CACHE_TRACKS = (
-    (DATA_CACHE_TRACK, DATA_CACHE_BYTES, 0, "data_cache"),
+    (DATA_CACHE_TRACK, DEFAULT_DATA_CACHE, 0, "data_cache"),
     (SMALL_CACHE_TRACK, SMALL_CACHE_BYTES, 0, "small_cache"),
     (DATA_DISK_TRACK, SMALL_CACHE_BYTES, DATA_DISK_BYTES, "data_disk"),
 )
@@ -616,6 +628,8 @@ CACHE_TRACKS = (
 #: comparison.
 BASELINE_TRACKS = ("starrocks_iceberg", "starrocks_native")
 DUCKDB_TRACK = "duckdb_iceberg"
+#: Trino's Iceberg connector on the same Polaris (a CI-only baseline).
+TRINO_TRACK = "trino_iceberg"
 #: The same-run A/B: rounds per query, each running the warm passes on the
 #: change's gateway and on its base's, in alternating order.
 AB_ROUNDS = 4
@@ -817,7 +831,7 @@ def run_track(run: Callable[[str], list[tuple]], name: str, source: str, queries
             if evidence is not None:
                 offsets = {p: p.stat().st_size for p in evidence.glob("exec-*.jsonl")}
             io_before = io() if io else None
-            window = (contextlib.nullcontext() if name == DUCKDB_TRACK
+            window = (contextlib.nullcontext() if name in (DUCKDB_TRACK, TRINO_TRACK)
                       else resources.attempt(record, engine))
             try:
                 with window:
@@ -971,6 +985,9 @@ COMPARISONS = (
     ("LakeSpace (gateway) vs StarRocks on the same Iceberg tables", "iceberg", "starrocks_iceberg"),
     ("LakeSpace (gateway) vs StarRocks native tables", "iceberg", "starrocks_native"),
     ("LakeSpace (gateway) vs DuckDB on the same Iceberg tables", "iceberg", DUCKDB_TRACK),
+    ("LakeSpace (gateway) vs Trino on the same Iceberg tables", "iceberg", TRINO_TRACK),
+    ("LakeSpace with the data block cache vs StarRocks native tables", DATA_CACHE_TRACK,
+     "starrocks_native"),
     ("LakeSpace on Ballista vs StarRocks on the same Iceberg tables", BALLISTA_TRACK,
      "starrocks_iceberg"),
     ("LakeSpace on Ballista vs LakeSpace on the gateway", BALLISTA_TRACK, "iceberg"),
@@ -1042,6 +1059,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duckdb-iceberg", action="store_true",
                         help="also run DuckDB's iceberg extension on the same Iceberg tables "
                              "as a CI-only baseline")
+    parser.add_argument("--trino-image", metavar="IMAGE",
+                        help="also run Trino (this image, pinned) on the same Iceberg tables "
+                             "through its REST catalog connector as a CI-only baseline")
     parser.add_argument("--iceberg-codec", choices=ICEBERG_CODECS, action="append",
                         help="request Parquet compression on Iceberg CTAS only (once)")
     args = parser.parse_args()
@@ -1112,7 +1132,8 @@ def main() -> int:
     required = (list(TRACKS) + [t[0] for t in CACHE_TRACKS]
                 + ([BALLISTA_TRACK] if args.ballista else []))
     baselines = ((list(BASELINE_TRACKS) if args.starrocks_image else [])
-                 + ([DUCKDB_TRACK] if args.duckdb_iceberg else []))
+                 + ([DUCKDB_TRACK] if args.duckdb_iceberg else [])
+                 + ([TRINO_TRACK] if args.trino_image else []))
     load: dict[str, Any] = {}
     tracks: dict[str, Any] = {}
     cache_hits: dict[str, int] = {}
@@ -1160,6 +1181,8 @@ def main() -> int:
                      if args.starrocks_image else None,
         "duckdb": baseline.get("duckdb", {"version": duckdb.__version__})
                   if args.duckdb_iceberg else None,
+        "trino": ({"image": args.trino_image} | baseline.get("trino", {}))
+                 if args.trino_image else None,
         "sign_off": "pending: coordinator under owner delegation",
     }
     if args.iceberg_codec is not None:
@@ -1249,6 +1272,14 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             if loaded_all and args.duckdb_iceberg:
                 run_duckdb(values, lake, queries, answers, positions, args.warm, raw, counts,
                            tracks, baseline, secrets)
+            if loaded_all and args.trino_image:
+                try:
+                    run_trino(args.trino_image, values, out, lake, starrocks_queries(queries),
+                              answers, positions, args.warm, raw, counts, tracks, baseline,
+                              secrets)
+                except Exception as failure:  # a baseline that fails leaves the others to run
+                    baseline["trino_error"] = scrub(str(failure).splitlines()[0][:300], secrets)
+                    print(f"trino: {baseline['trino_error']}", file=sys.stderr, flush=True)
             if loaded_all and args.starrocks_image:
                 run_starrocks(args, values, out, lake, starrocks_queries(queries), answers,
                               positions, raw, counts, tracks, baseline, secrets)
@@ -1342,12 +1373,13 @@ def run_ballista(config: dict[str, Any], values: dict[str, str], args: argparse.
 def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
                    queries: list[str], answers: list[list[tuple]], positions: list[list[int]],
                    args: argparse.Namespace, raw: Any, tracks: dict[str, Any],
-                   cache_hits: dict[str, int], *, track: str, memory: int, disk: int,
+                   cache_hits: dict[str, int], *, track: str, memory: int | None, disk: int,
                    hits_key: str, contracts: dict[int, Contract] | None = None,
                    query_ids: list[int] | None = None) -> None:
     """The Iceberg track again through another gateway with the Parquet
-    data cache on (``memory`` bytes, and ``disk`` bytes of disk tier when not
-    0): its cold pass fills the cache, warm passes read from it. The main
+    data cache on (``memory`` bytes, the gateway's default size when
+    ``None``, and ``disk`` bytes of disk tier when not 0): its cold pass
+    fills the cache, warm passes read from it. The main
     cache track splits ``memory`` as the gateway does by default, a quarter
     for data blocks and three quarters for decoded column chunks.
     The first gateway stays idle. The disk tier has no key file: a random
@@ -1356,8 +1388,11 @@ def run_data_cache(config: dict[str, Any], out: Path, database: str, lake: str,
         "coordinator": config["coordinator"]
         | {"name": f"{config['coordinator']['name']}-{hits_key.replace('_', '-')}"},
         "metrics_listen": f"127.0.0.1:{free_port()}",
-        "data_cache_bytes": memory,
     }
+    if memory is None:
+        cached.pop("data_cache_bytes", None)
+    else:
+        cached["data_cache_bytes"] = memory
     if track != DATA_CACHE_TRACK:
         # The small and disk tiers measure data blocks alone: no decoded
         # column cache takes a share of their memory.
@@ -1630,6 +1665,108 @@ def run_duckdb(values: dict[str, str], lake: str, queries: list[str],
         con.close()
 
 
+TRINO_PORT = 18080
+
+
+@contextmanager
+def trino(image: str, work: Path, values: dict[str, str], secrets: list[str]) -> Iterator[Any]:
+    """A Trino container on the host network with one ``lake`` catalog: the
+    Iceberg connector on the same Polaris REST catalog as the planner
+    principal, with vended credentials and the native S3 file system. Yields
+    a DB-API connection; removes the container."""
+    import trino as trino_client  # supplied with ``uv run --with trino``
+
+    iceberg = iceberg_config(values)
+    endpoint = values["LAKESPACE_CATALOG_S3_ENDPOINT"]
+    etc = Path(tempfile.mkdtemp(prefix="lakespace-bench-trino-"))
+    (etc / "catalog").mkdir()
+    (etc / "config.properties").write_text(
+        "coordinator=true\nnode-scheduler.include-coordinator=true\n"
+        f"http-server.http.port={TRINO_PORT}\ndiscovery.uri=http://127.0.0.1:{TRINO_PORT}\n"
+        "query.max-memory=5GB\nquery.max-memory-per-node=5GB\n")
+    (etc / "jvm.config").write_text(
+        "-server\n-Xmx8G\n-XX:+UseG1GC\n-XX:+ExplicitGCInvokesConcurrent\n"
+        "-XX:+ExitOnOutOfMemoryError\n-XX:-OmitStackTraceInFastThrow\n"
+        "-XX:ReservedCodeCacheSize=512M\n-Djdk.attach.allowAttachSelf=true\n"
+        "-Dfile.encoding=UTF-8\n-XX:+EnableDynamicAgentLoading\n")
+    (etc / "node.properties").write_text(
+        "node.environment=bench\nnode.id=bench-1\nnode.data-dir=/data/trino\n")
+    catalog = {
+        "connector.name": "iceberg",
+        "iceberg.catalog.type": "rest",
+        "iceberg.rest-catalog.uri": iceberg["uri"],
+        "iceberg.rest-catalog.warehouse": iceberg["warehouse"],
+        "iceberg.rest-catalog.security": "OAUTH2",
+        "iceberg.rest-catalog.oauth2.credential": iceberg["credential"],
+        "iceberg.rest-catalog.oauth2.scope": "PRINCIPAL_ROLE:ALL",
+        "iceberg.rest-catalog.vended-credentials-enabled": "true",
+        "fs.native-s3.enabled": "true",
+        "s3.endpoint": endpoint,
+        "s3.region": "us-east-1",
+        "s3.path-style-access": "true",
+    }
+    (etc / "catalog" / "lake.properties").write_text(
+        "".join(f"{k}={v}\n" for k, v in catalog.items()))
+    for path in etc.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    etc.chmod(0o755)
+    name = f"lakespace-bench-trino-{uuid4().hex[:8]}"
+    subprocess.run(["docker", "run", "-d", "--rm", "--network", "host", "--name", name,
+                    "-v", f"{etc}:/etc/trino:ro", image], check=True, capture_output=True)
+    connection = None
+    try:
+        deadline = time.monotonic() + 600
+        while connection is None:
+            try:
+                candidate = trino_client.dbapi.connect(host="127.0.0.1", port=TRINO_PORT,
+                                                       user="bench", catalog="lake")
+                cursor = candidate.cursor()
+                cursor.execute("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")
+                if cursor.fetchone()[0] >= 1:
+                    connection = candidate
+                    break
+            except Exception:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("Trino did not start within 10 minutes")
+            time.sleep(3)
+        yield connection
+    finally:
+        logs = subprocess.run(["docker", "logs", "--tail", "300", name],
+                              capture_output=True, text=True)
+        (work / "trino.log").write_text(scrub(logs.stdout + logs.stderr, secrets))
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        shutil.rmtree(etc, ignore_errors=True)
+
+
+def run_trino(image: str, values: dict[str, str], out: Path, lake: str, queries: list[str],
+              answers: list[list[tuple]], positions: list[list[int]], warm: int, raw: Any,
+              counts: dict[str, int], tracks: dict[str, Any], baseline: dict[str, Any],
+              secrets: list[str]) -> None:
+    """Trino over the same Iceberg tables through its REST catalog connector
+    (the planner principal's vended credentials). Nothing writes the tables
+    after the load, so it reads the snapshot LakeSpace read."""
+    schema = lake.split(".")[1]
+    with trino(image, out, values, secrets) as connection:
+        def run(sql: str) -> list[tuple]:
+            cursor = connection.cursor()
+            cursor.execute(sql)
+            rows = cursor.fetchall()
+            return [tuple(canonical(v) for v in row) for row in rows]
+
+        version = run("SELECT node_version FROM system.runtime.nodes LIMIT 1")
+        baseline["trino"] = {"version": version[0][0] if version else None,
+                             "reads": "Iceberg connector, REST catalog on the same Polaris, "
+                                      "vended credentials, native S3 file system; result "
+                                      "and file caches off (defaults)"}
+        connection.schema = schema
+        baseline.setdefault("load", {})[TRINO_TRACK] = {
+            table: {"rows": row_count(run, f"lake.{schema}.{table}"), "expected": counts[table]}
+            for table in TABLES}
+        tracks[TRINO_TRACK] = run_track(run, TRINO_TRACK, f"lake.{schema}", queries, answers,
+                                        positions, warm, raw)
+
+
 def row_count(run: Callable[[str], list[tuple]], table: str) -> int | str:
     try:
         return run(f"SELECT count(*) FROM {table}")[0][0]
@@ -1698,7 +1835,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
         lines += ["", f"Statistics (ALTER TABLE ... REFRESH STATISTICS): {state}, "
                       f"{stats.get('seconds')} s."]
     for kind, tables in summary.get("baseline_load", {}).items():
-        engine = "DuckDB Iceberg" if kind == DUCKDB_TRACK else f"StarRocks {kind}"
+        engine = ("DuckDB Iceberg" if kind == DUCKDB_TRACK else "Trino Iceberg"
+                  if kind == TRINO_TRACK else f"StarRocks {kind}")
         lines += ["", f"{engine} tables: "
                   + ", ".join(f"{t} {e.get('rows', e.get('error'))}"
                               + ("" if e.get("rows") == e.get("expected") else " (SHORT)")
@@ -1752,7 +1890,8 @@ def report(environment: dict[str, Any], summary: dict[str, Any]) -> str:
 
 
 #: (column, track) of the engines table, in this order.
-ENGINES = (("LakeSpace", "iceberg"), ("DuckDB on Iceberg", DUCKDB_TRACK),
+ENGINES = (("LakeSpace", "iceberg"), ("LakeSpace, cache on", DATA_CACHE_TRACK),
+           ("DuckDB on Iceberg", DUCKDB_TRACK), ("Trino on Iceberg", TRINO_TRACK),
            ("StarRocks on Iceberg", "starrocks_iceberg"), ("StarRocks native", "starrocks_native"))
 
 
