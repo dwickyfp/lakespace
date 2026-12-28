@@ -4300,9 +4300,6 @@ impl IcebergSource {
     }
 }
 
-/// Rows an `INSERT` buffers before it writes them as data files.
-const INSERT_BUFFER_BYTES: usize = 64 << 20;
-
 /// A failed write: a value its column's type refuses is a constraint
 /// violation; a commit whose outcome is unknown says so; a conflict the
 /// coordinator could not resolve is retryable; anything else is the store
@@ -5122,48 +5119,43 @@ async fn claim_consumed(
     .await
 }
 
-/// Writes `rows` under `txn` in chunks of about [`INSERT_BUFFER_BYTES`];
-/// returns the files and the row count. A failed write or a failed row
-/// aborts `txn`: nothing is committed.
+/// Writes `rows` under `txn` through one rolling writer for the whole
+/// statement, so data files roll at the table's target file size and row
+/// groups fill to their row limit; returns the files and the row count. A
+/// failed write or a failed row aborts `txn`: nothing is committed.
+///
+/// Each file used to be closed after about 64 MiB of buffered Arrow memory,
+/// which left a large `INSERT` or `CREATE TABLE AS SELECT` as hundreds of
+/// files of about 3 MB with one row group each: every scan then paid a
+/// footer read and several small object store requests per file.
 async fn write_rows(
     c: &lakespace_iceberg_write::txn::Coordinator,
     txn: &mut lakespace_iceberg_write::txn::Txn,
     mut rows: SendableRecordBatchStream,
 ) -> LakeSpaceResult<(Vec<lakespace_iceberg_write::producer::SpecFile>, u64)> {
-    let mut files = vec![];
-    let mut buffered = vec![];
-    let (mut bytes, mut count, mut part) = (0usize, 0u64, 0usize);
+    let mut count = 0u64;
+    let mut writer = None;
     loop {
         let next = rows.next().await;
-        let flush = match &next {
-            Some(Ok(_)) => bytes >= INSERT_BUFFER_BYTES,
-            _ => true,
-        };
-        if flush && !buffered.is_empty() {
-            let written = c
-                .write_local(
-                    txn,
-                    &format!("insert{part}"),
-                    false,
-                    std::mem::take(&mut buffered),
-                )
-                .await;
-            match written {
-                Ok(f) => files.extend(f),
-                Err(e) => {
-                    let _ = c.abort(txn, "the INSERT could not write its rows").await;
-                    return Err(write_failed(&e));
-                }
-            }
-            part += 1;
-            bytes = 0;
-        }
         match next {
             Some(Ok(b)) => {
-                if b.num_rows() > 0 {
-                    count += b.num_rows() as u64;
-                    bytes += b.get_array_memory_size();
-                    buffered.push(b);
+                if b.num_rows() == 0 {
+                    continue;
+                }
+                count += b.num_rows() as u64;
+                if writer.is_none() {
+                    match c.statement_writer(txn, "insert", false).await {
+                        Ok(w) => writer = Some(w),
+                        Err(e) => {
+                            let _ = c.abort(txn, "the INSERT could not write its rows").await;
+                            return Err(write_failed(&e));
+                        }
+                    }
+                }
+                let w = writer.as_mut().expect("opened above");
+                if let Err(e) = w.write(&b).await {
+                    let _ = c.abort(txn, "the INSERT could not write its rows").await;
+                    return Err(write_failed(&e));
                 }
             }
             Some(Err(e)) => {
@@ -5175,7 +5167,23 @@ async fn write_rows(
             None => break,
         }
     }
-    Ok((files, count))
+    let Some(w) = writer else {
+        return Ok((Vec::new(), count));
+    };
+    let spec_id = w.spec_id();
+    match w.close().await {
+        Ok(files) => Ok((
+            files
+                .into_iter()
+                .map(|file| lakespace_iceberg_write::producer::SpecFile { file, spec_id })
+                .collect(),
+            count,
+        )),
+        Err(e) => {
+            let _ = c.abort(txn, "the INSERT could not write its rows").await;
+            Err(write_failed(&e))
+        }
+    }
 }
 
 /// Whether a commit report shows the write on the table.

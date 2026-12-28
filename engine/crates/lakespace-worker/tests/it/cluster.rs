@@ -7,7 +7,9 @@
 //! Executors 2, 3 and 4 then join one at a time, the third while a query
 //! runs, without restarting the scheduler or any executor. After each join
 //! the query runs again and must return the rows the local engine returns,
-//! and the newest executor must have run scan tasks.
+//! and the newest executor must have run scan tasks. Last, one executor is
+//! killed while a query runs (the query must still return the same rows)
+//! and started again (it must take tasks again).
 //!
 //! All processes share this host's CPUs, memory and disk, so the timings show
 //! how work spreads over executor processes, not cross-host scaling.
@@ -365,6 +367,45 @@ async fn executors_join_a_running_cluster() {
             processes.exited()
         );
     }
+    // An executor killed while a query runs: the scheduler finds it lost
+    // within its executor timeout (20 s by default, four 5 s heartbeats) and
+    // runs its tasks on the others, so the query still returns the local rows
+    // without waiting for Ballista's own three minutes.
+    let running = {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { timed(&ctx).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_, mut killed) = processes.0.remove(1);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let (ms, rows) = running.await.unwrap();
+    assert_eq!(rows, expected, "the query running while exec-0 was killed");
+    assert!(
+        ms < 90_000.0,
+        "the query waited {ms} ms for the lost executor"
+    );
+    results.push(
+        serde_json::json!({"engine": "ballista-processes", "event": "exec-0 killed",
+                                    "query_ms": ms}),
+    );
+    // The same executor starts again and takes tasks.
+    start_executor(&mut processes, 0);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    clear(&dir);
+    for _ in 0..REPS {
+        let (_, rows) = timed(&ctx).await;
+        assert_eq!(rows, expected, "after exec-0 restarted");
+    }
+    assert!(
+        executors_in(&dir).contains("exec-0"),
+        "the restarted exec-0 took no scan task"
+    );
+    assert!(
+        processes.exited().is_empty(),
+        "a worker stopped: {:?}",
+        processes.exited()
+    );
     println!(
         "{}",
         serde_json::json!({"measurement": "worker_cluster", "rows": ROWS, "files": FILES,

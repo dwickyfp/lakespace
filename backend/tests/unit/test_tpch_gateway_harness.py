@@ -325,7 +325,7 @@ def run_main(tmp_path, monkeypatch, faults, gateway_starts: bool = True,
         yield "127.0.0.1:1"
 
     @contextmanager
-    def fake_ballista(values, database, executors, work):
+    def fake_ballista(values, database, executors, work, cache_bytes=0):
         evidence = work / "evidence"
         evidence.mkdir()
         yield "127.0.0.1:2", evidence
@@ -456,7 +456,8 @@ def test_main_runs_ballista_and_starrocks_after_the_gateway(tmp_path, monkeypatc
     assert labels == sorted([
         ("iceberg", "starrocks_iceberg", 21), ("iceberg", "starrocks_native", 21),
         ("iceberg_ballista", "starrocks_iceberg", 21), ("iceberg_ballista", "iceberg", 22),
-        ("iceberg_data_cache", "iceberg", 22), ("iceberg_data_disk", "iceberg_small_cache", 22)])
+        ("iceberg_data_cache", "iceberg", 22), ("iceberg_data_cache", "starrocks_native", 21),
+        ("iceberg_data_disk", "iceberg_small_cache", 22)])
     assert summary["baseline_load"]["native"]["lineitem"]["rows"] == 10
     assert summary["result_cache_hits"] == {"gateway": 0, "data_cache": 0, "small_cache": 0,
                                             "data_disk": 0, "ballista": 0}
@@ -567,7 +568,8 @@ def test_duckdb_reads_the_same_iceberg_tables_as_a_baseline(tmp_path, monkeypatc
     assert "duckdb" not in summary["tracks"]["iceberg"]["queries"]["Q1"]["memory"]["rss_peak_mib"]
     report = (tmp_path / "out" / "report.md").read_text()
     assert "## Every engine, warm p50 ms" in report
-    assert ("| Query | LakeSpace | DuckDB on Iceberg | StarRocks on Iceberg | "
+    assert ("| Query | LakeSpace | LakeSpace, cache on | DuckDB on Iceberg | "
+            "StarRocks on Iceberg | "
             "StarRocks native | Fastest |") in report
     assert "| Q3 | " in report and "LakeSpace (gateway) vs DuckDB on the same Iceberg" in report
     assert "DuckDB (CI-only baseline): version fake, iceberg extension abc123" in report
