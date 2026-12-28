@@ -16,7 +16,10 @@
 //!   with the reason, and values a statement asks for never go below LakeSpace's
 //!   safety floors.
 //! - [`Maintenance::enqueue_recommended`] schedules what the table's health
-//!   recommends (the automatic path).
+//!   recommends; [`Maintenance::enqueue_automatic`] schedules the part of it
+//!   that keeps every row and every version inside the table's retention
+//!   (snapshot expiry only under the object catalog's guard), which the
+//!   gateway's hourly sweep queues for every table without being asked.
 //! - [`Maintenance::health`] collects and records a table's health, as a
 //!   `SHOW TABLE HEALTH` row; [`Maintenance::history`] lists jobs and their
 //!   audited runs.
@@ -170,14 +173,23 @@ pub struct History {
     pub runs: Vec<MaintenanceRun>,
 }
 
-/// The offsets of the streams on a table, which snapshot expiry keeps
-/// (with every later snapshot of `main`). Implemented by the engine object
-/// catalog; an error fails the expiry rather than expire unprotected.
+/// What snapshot expiry keeps besides the table's own settings: the
+/// offsets of the streams and incremental readers on a table (each with
+/// every later snapshot of `main`) and the table's time-travel retention.
+/// Implemented by the engine object catalog; an error fails the expiry
+/// rather than expire unprotected.
 #[async_trait::async_trait]
 pub trait StreamOffsets: Send + Sync {
-    /// The offset of each live stream on the table with Iceberg UUID
-    /// `table_uuid`; `None` is an offset before the table's first snapshot.
+    /// The offset of each live stream, and the source snapshot each live
+    /// dynamic table or stream pipeline last read, on the table with
+    /// Iceberg UUID `table_uuid`; `None` is an offset before the table's
+    /// first snapshot.
     async fn stream_offsets(&self, table_uuid: &str) -> Result<Vec<Option<i64>>>;
+
+    /// How far back time travel on `table` (`schema.name`, Iceberg UUID
+    /// `table_uuid`) reaches, its `RETENTION`; expiry keeps every version
+    /// a read inside it can see.
+    async fn retention(&self, table: &str, table_uuid: &str) -> Result<Duration>;
 }
 
 /// The maintenance service of one engine process.
@@ -347,6 +359,36 @@ impl Maintenance {
         .await
     }
 
+    /// Adds what the object catalog protects to an expiry of `table`: the
+    /// stream and incremental-reader offsets and the table's retention.
+    /// Returns the metadata it read them for.
+    async fn guard(
+        &self,
+        table: &str,
+        o: &mut ExpireOptions,
+        now: i64,
+    ) -> Result<Option<iceberg::table::Table>> {
+        let Some(streams) = &self.streams else {
+            return Ok(None);
+        };
+        let loaded = self
+            .coordinator
+            .load(&crate::txn::parse_ident(table)?)
+            .await?;
+        let md = loaded.metadata();
+        let uuid = md.uuid().to_string();
+        for offset in streams.stream_offsets(&uuid).await? {
+            if let Some(id) = offset.or_else(|| crate::changes::main_root(md)) {
+                o.consumer_snapshots.push(id);
+            }
+        }
+        let since = now.saturating_sub(
+            i64::try_from(streams.retention(table, &uuid).await?.as_millis()).unwrap_or(i64::MAX),
+        );
+        o.retain_since_ms = Some(o.retain_since_ms.map_or(since, |s| s.min(since)));
+        Ok(Some(loaded))
+    }
+
     /// Runs a bound action. Returns its report.
     async fn execute(
         &self,
@@ -367,15 +409,7 @@ impl Maintenance {
             }
             Bound::Expire(mut o) => {
                 o.dry_run = dry_run;
-                if let Some(streams) = &self.streams {
-                    let md = c.load(&crate::txn::parse_ident(table)?).await?;
-                    let md = md.metadata();
-                    for offset in streams.stream_offsets(&md.uuid().to_string()).await? {
-                        if let Some(id) = offset.or_else(|| crate::changes::main_root(md)) {
-                            o.consumer_snapshots.push(id);
-                        }
-                    }
-                }
+                self.guard(table, &mut o, now).await?;
                 to_json(&expire_snapshots(c, &self.pins, table, &o).await?)
             }
             Bound::Orphans(mut o) => {
@@ -488,6 +522,60 @@ impl Maintenance {
             out.push((kind, self.scheduler.enqueue(&spec).await?));
         }
         Ok(out)
+    }
+
+    /// Queues the maintenance the table's health recommends and its policy
+    /// allows, with no statement: `OPTIMIZE`, delete-file and manifest
+    /// rewrites, statistics, and snapshot expiry. Expiry is queued only
+    /// where the object catalog guards it ([`Self::guard`]) and only when
+    /// it would remove a snapshot outside the table's retention, its
+    /// streams' and incremental readers' offsets and its refs. Orphan
+    /// removal and row TTL delete data for good, so they stay a statement
+    /// someone runs. Returns the jobs (new or already open).
+    pub async fn enqueue_automatic(&self, h: &TableHealth) -> Result<Vec<(JobKind, Enqueued)>> {
+        let p = self.policy(&h.table).await?;
+        let now = now_ms();
+        let mut out = Vec::new();
+        for r in recommend(h) {
+            let kind = match r.action.as_str() {
+                "OPTIMIZE" => JobKind::RewriteDataFiles,
+                "REWRITE DELETE FILES" => JobKind::RewriteDeleteFiles,
+                "REWRITE MANIFESTS" => JobKind::RewriteManifests,
+                "REFRESH STATISTICS" => JobKind::RefreshStatistics,
+                "EXPIRE SNAPSHOTS" => JobKind::ExpireSnapshots,
+                _ => continue,
+            };
+            let action = Action::default_for(kind);
+            let Ok(bound) = bind(&action, &p, &self.floors, now) else {
+                continue;
+            };
+            if let Bound::Expire(mut o) = bound {
+                match self.expiry_due(&h.table, &mut o, now).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    // Unguarded expiry never runs; the other kinds still do.
+                    Err(e) => {
+                        log::warn!("automatic expiry of {}: {e}", h.table);
+                        continue;
+                    }
+                }
+            }
+            let mut spec = JobSpec::new(&h.table, kind, &self.pool);
+            spec.params = to_json(&action);
+            out.push((kind, self.scheduler.enqueue(&spec).await?));
+        }
+        Ok(out)
+    }
+
+    /// Whether a guarded expiry of `table` with `o` would remove a
+    /// snapshot now. Never without the object catalog's guard.
+    async fn expiry_due(&self, table: &str, o: &mut ExpireOptions, now: i64) -> Result<bool> {
+        let Some(loaded) = self.guard(table, o, now).await? else {
+            return Ok(false);
+        };
+        Ok(!crate::expire::candidates(loaded.metadata(), now, o)?
+            .candidates
+            .is_empty())
     }
 
     /// The table's jobs and audited runs, newest first.

@@ -198,6 +198,10 @@ column_option ::= NOT NULL
 table_constraint ::= [ CONSTRAINT identifier ] PRIMARY KEY '(' list(column_name) ')'
                    -- informational only: not enforced, used by the optimizer and
                    -- semantic views; NOT ENFORCED is implied and not written
+                   | [ CONSTRAINT identifier ] CHECK '(' expr ')'
+                   -- enforced on every write; the condition reads the table's
+                   -- columns, literals, comparisons, arithmetic, AND/OR/NOT,
+                   -- IS NULL, IN, BETWEEN, LIKE, LENGTH/LOWER/UPPER/ABS/COALESCE
 
 -- source: ddl.md#3-table-v1
 table_clause  ::= PARTITION BY '(' list(partition_transform) ')'
@@ -213,6 +217,8 @@ partition_transform ::= column_name
 -- source: ddl.md#3-table-v1
 table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | DROP COLUMN [ IF EXISTS ] column_name
+               | ADD CONSTRAINT identifier CHECK '(' expr ')'
+               | DROP CONSTRAINT [ IF EXISTS ] identifier
                | RENAME COLUMN column_name TO column_name
                | ALTER COLUMN column_name column_change
                | PARTITION BY '(' list(partition_transform) ')'   -- partition evolution

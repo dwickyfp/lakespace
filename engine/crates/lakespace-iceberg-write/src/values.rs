@@ -37,6 +37,8 @@ pub enum Refusal {
     OutOfRange,
     /// A string longer than its declared length.
     TooLong,
+    /// A row that breaks a `CHECK` constraint ([`crate::checks`]).
+    Check,
 }
 
 impl Refusal {
@@ -45,6 +47,7 @@ impl Refusal {
             Refusal::DuplicateKey => "key",
             Refusal::OutOfRange => "range",
             Refusal::TooLong => "length",
+            Refusal::Check => "check",
         }
     }
 }
@@ -63,10 +66,27 @@ fn refuse(refusal: Refusal, column: &str, rule: &str) -> Error {
 pub fn refusal(message: &str) -> Option<(Refusal, &str)> {
     let rest = message.strip_prefix(INVALID_VALUE)?.strip_prefix('[')?;
     let (tag, text) = rest.split_once(']')?;
-    let refusal = [Refusal::DuplicateKey, Refusal::OutOfRange, Refusal::TooLong]
-        .into_iter()
-        .find(|r| r.tag() == tag)?;
+    let refusal = [
+        Refusal::DuplicateKey,
+        Refusal::OutOfRange,
+        Refusal::TooLong,
+        Refusal::Check,
+    ]
+    .into_iter()
+    .find(|r| r.tag() == tag)?;
     Some((refusal, text.trim_start_matches(':').trim()))
+}
+
+/// A row that breaks the `CHECK` constraint `name`. Names the constraint,
+/// never the row.
+pub(crate) fn refuse_check(name: &str) -> Error {
+    Error::new(
+        ErrorKind::DataInvalid,
+        format!(
+            "{INVALID_VALUE}[{}]: row breaks CHECK constraint {name}",
+            Refusal::Check.tag()
+        ),
+    )
 }
 
 /// Checks every column of `batch`, whose fields carry their Iceberg field

@@ -66,6 +66,8 @@ pub struct WriteOptions {
     /// Declared types narrower than their Iceberg type, checked on every
     /// write ([`crate::values`]).
     pub declared: crate::values::DeclaredTypes,
+    /// `CHECK` constraints every written row meets ([`crate::checks`]).
+    pub checks: Arc<Vec<crate::checks::CheckRule>>,
 }
 
 impl Default for WriteOptions {
@@ -74,6 +76,7 @@ impl Default for WriteOptions {
             compression: DEFAULT_COMPRESSION,
             target_file_size: DEFAULT_TARGET_FILE_SIZE,
             declared: crate::values::DeclaredTypes::new(),
+            checks: Arc::new(vec![]),
         }
     }
 }
@@ -100,6 +103,7 @@ impl WriteOptions {
                 .map_err(|e| err(format!("write.target-file-size-bytes: {e}")))?;
         }
         o.declared = crate::values::declared_types(props)?;
+        o.checks = Arc::new(crate::checks::rules(props)?);
         Ok(o)
     }
 
@@ -248,6 +252,7 @@ pub struct DataWriter {
     inner: Inner,
     target: ArrowSchemaRef,
     declared: crate::values::DeclaredTypes,
+    checks: Vec<crate::checks::Compiled>,
     pub rows: u64,
 }
 
@@ -277,6 +282,7 @@ impl DataWriter {
         partition: Option<PartitionKey>,
     ) -> Result<Self> {
         let target = arrow_schema(&schema)?;
+        let checks = crate::checks::compile(&opts.checks, &target)?;
         let rolling = RollingFileWriterBuilder::new(
             crate::parquet_files::ParquetFiles::new(opts.parquet(), schema),
             opts.target_file_size,
@@ -288,6 +294,7 @@ impl DataWriter {
             inner: DataFileWriterBuilder::new(rolling).build(partition).await?,
             target,
             declared: opts.declared.clone(),
+            checks,
             rows: 0,
         })
     }
@@ -298,6 +305,7 @@ impl DataWriter {
         if batch.num_rows() > 0 {
             let batch = conform(batch, &self.target)?;
             crate::values::check(&batch, &self.declared)?;
+            crate::checks::check(&batch, &self.checks)?;
             self.rows += batch.num_rows() as u64;
             self.inner.write(batch).await?;
         }

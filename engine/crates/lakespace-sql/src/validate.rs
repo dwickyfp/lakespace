@@ -261,6 +261,9 @@ impl Validator<'_> {
                 for col in &t.columns {
                     self.column(col)?;
                 }
+                for check in &t.checks {
+                    self.expr(&check.expr)?;
+                }
                 if let Some(q) = &t.as_query {
                     self.query(q)?;
                 }
@@ -319,6 +322,7 @@ impl Validator<'_> {
             AlterAction::Maintenance(Maintenance::Optimize {
                 filter: Some(e), ..
             }) => self.expr(e),
+            AlterAction::Table(TableAction::AddCheck { expr, .. }) => self.expr(expr),
             _ => Ok(()),
         }
     }
