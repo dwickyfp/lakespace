@@ -53,6 +53,8 @@ use lakespace_sql::plan::dynamic::PipelineOptions;
 
 use crate::dynamic_refresh::{BoundSource, PreparedRefresh, SourceSnapshot};
 
+pub(crate) mod state;
+
 /// How a stream pipeline applies its sources' changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Strategy {
@@ -63,6 +65,13 @@ pub(crate) enum Strategy {
     /// Groups: the aggregate `depth` nodes below the root, and for each of
     /// its grouping expressions the output column that holds it.
     Grouped { depth: usize, keys: Vec<usize> },
+    /// Groups whose aggregates follow from running totals the target keeps
+    /// ([`state`]): as `Grouped`, with the kind of each aggregate.
+    Aggregate {
+        depth: usize,
+        keys: Vec<usize>,
+        kinds: Vec<state::Kind>,
+    },
     /// Full recomputation, and why.
     Full(String),
 }
@@ -74,6 +83,7 @@ impl Strategy {
             Strategy::Append => "incremental",
             Strategy::Keyed(_) => "keyed",
             Strategy::Grouped { .. } => "grouped",
+            Strategy::Aggregate { .. } => "aggregate",
             Strategy::Full(_) => "full",
         }
     }
@@ -220,6 +230,18 @@ pub(crate) fn analyze(
                         );
                     }
                 }
+            }
+            // A target that keeps aggregate state plans with its hidden
+            // columns ([`state::augment`]); without them it is created
+            // grouped, and CREATE then adds them where they apply.
+            if plan
+                .schema()
+                .fields()
+                .iter()
+                .any(|f| f.name() == state::ROWS)
+                && let Some((depth, kinds)) = state::stateful(plan)
+            {
+                return Strategy::Aggregate { depth, keys, kinds };
             }
             Strategy::Grouped {
                 depth: chain.len() - 1,
@@ -554,6 +576,7 @@ impl super::IcebergDdl {
     }
 
     /// The change of one keyed or grouped run, `Ok(None)` to recompute.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn pipeline_change(
         &self,
         session: &LakeSpaceSession,
@@ -562,6 +585,7 @@ impl super::IcebergDdl {
         expected: &BTreeMap<TableReference, BoundSource>,
         strategy: &Strategy,
         output: &SchemaRef,
+        target: Option<Arc<dyn TableProvider>>,
     ) -> LakeSpaceResult<Option<KeyedChange>> {
         let plan = &prepared.plan;
         let scans = occurrences(session, plan);
@@ -585,6 +609,15 @@ impl super::IcebergDdl {
         else {
             return Ok(None);
         };
+        if let Strategy::Aggregate { depth, keys, kinds } = strategy {
+            let Some(target) = target else {
+                return Ok(None);
+            };
+            return state::change(
+                session, plan, *depth, keys, kinds, &scans, &changed, target, output,
+            )
+            .await;
+        }
         let old: HashMap<TableReference, Arc<dyn TableProvider>> = changed
             .iter()
             .map(|(name, (_, provider))| (name.clone(), provider.clone()))
@@ -863,11 +896,24 @@ impl super::IcebergDdl {
             .filter_map(|k| names.iter().position(|n| n == k))
             .collect();
         let strategy = analyze(&prepared.plan, &key, expected);
-        if !matches!(strategy, Strategy::Keyed(_) | Strategy::Grouped { .. }) {
+        if !matches!(
+            strategy,
+            Strategy::Keyed(_) | Strategy::Grouped { .. } | Strategy::Aggregate { .. }
+        ) {
             return Ok(false);
         }
+        // An aggregate run adds to the totals the visible publication left.
+        let target = match (&strategy, base.snapshot_id) {
+            (Strategy::Aggregate { .. }, Some(snapshot)) => Some(
+                self.pipeline_target(writer, &claim.name.database, ident, snapshot)
+                    .await?,
+            ),
+            _ => None,
+        };
         let Some(change) = self
-            .pipeline_change(session, prepared, previous, expected, &strategy, output)
+            .pipeline_change(
+                session, prepared, previous, expected, &strategy, output, target,
+            )
             .await?
         else {
             return Ok(false);
@@ -900,6 +946,44 @@ impl super::IcebergDdl {
         }
         publish(writer, claim, &report).await?;
         Ok(true)
+    }
+}
+
+impl super::IcebergDdl {
+    /// The stream pipeline target at `snapshot`, as stored (its hidden
+    /// state columns included).
+    async fn pipeline_target(
+        &self,
+        writer: &Writer,
+        database: &str,
+        ident: &iceberg::TableIdent,
+        snapshot: i64,
+    ) -> LakeSpaceResult<Arc<dyn TableProvider>> {
+        let table = writer
+            .coordinator
+            .load(ident)
+            .await
+            .map_err(|_| super::unavailable("load the stream pipeline target"))?;
+        let location = table
+            .metadata_location()
+            .ok_or_else(crate::dynamic_refresh::unverifiable)?;
+        let source = self
+            .sources
+            .get(database)
+            .ok_or_else(crate::dynamic_refresh::unverifiable)?;
+        let provider = source
+            .bind_at(
+                &table_name(ident),
+                location,
+                &BindOptions {
+                    snapshot_id: Some(snapshot),
+                    schema: ReadSchema::Current,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| super::unavailable("read the stream pipeline target"))?;
+        Ok(Arc::new(provider))
     }
 }
 
