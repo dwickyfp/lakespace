@@ -286,6 +286,7 @@ impl LakeSpaceSession {
                 return Ok(());
             };
             let mut found: HashMap<String, (Query, Vec<String>)> = HashMap::new();
+            let mut named = Vec::new();
             for written in table_names(query) {
                 if source_id(&written).is_some() {
                     continue;
@@ -293,7 +294,32 @@ impl LakeSpaceSession {
                 let Ok(reference) = self.full_name(&written) else {
                     continue;
                 };
-                let Some(view) = hook.view(&reference).await? else {
+                named.push((written, reference));
+            }
+            // Each name is a catalog lookup: ask for all of them at once, then
+            // go through the answers in the query's order (the first failure
+            // in that order is the one reported).
+            let mut distinct: Vec<&TableReference> = Vec::new();
+            for (_, reference) in &named {
+                if !distinct.contains(&reference) {
+                    distinct.push(reference);
+                }
+            }
+            let answers = futures::future::join_all(distinct.iter().map(|r| hook.view(r))).await;
+            let mut views: HashMap<TableReference, Result<Option<ViewDefinition>>> =
+                distinct.into_iter().cloned().zip(answers).collect();
+            for (written, reference) in named {
+                let view = match views.get(&reference) {
+                    Some(Ok(view)) => view.clone(),
+                    Some(Err(_)) => {
+                        if let Some(Err(e)) = views.remove(&reference) {
+                            return Err(e);
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                let Some(view) = view else {
                     continue;
                 };
                 if depth >= MAX_DEPTH {

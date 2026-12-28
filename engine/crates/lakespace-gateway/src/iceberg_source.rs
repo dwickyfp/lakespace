@@ -401,9 +401,10 @@ impl IcebergSource {
         let Some(writer) = &self.writer else {
             return Ok(false);
         };
+        // Asked again while a replace runs: the record as it is now.
         let object = writer
             .objects
-            .get(&ObjectName::new(&self.database, namespace, name))
+            .get_now(&ObjectName::new(&self.database, namespace, name))
             .await
             .map_err(lakespace)?;
         Ok(object.is_some_and(|o| o.kind == lakespace_objects::Kind::Table))

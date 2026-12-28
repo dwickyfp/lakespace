@@ -66,6 +66,11 @@ pub const CATALOG_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// How long a catalog request may take in all.
 pub const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How many loaded tables a catalog connection keeps for ETag checks.
+pub const TABLE_CACHE_ENTRIES: u64 = 1024;
+/// How long a kept table may go without a full load from the catalog.
+pub const TABLE_CACHE_KEEP: std::time::Duration = std::time::Duration::from_secs(3600);
+
 async fn connect_with(
     config: &RestCatalogConfig,
     delegation: Option<&str>,
@@ -77,6 +82,18 @@ async fn connect_with(
         ("uri".to_string(), config.uri.clone()),
         ("warehouse".to_string(), config.warehouse.clone()),
     ]);
+    // Table loads answer `304 Not Modified` from the catalog's ETag while the
+    // table is unchanged, so a kept table is always checked before use and
+    // keeping it longer costs only memory: a statement then gets the cheap
+    // answer instead of the whole metadata again every five minutes.
+    props.insert(
+        iceberg_catalog_rest::REST_CATALOG_PROP_TABLE_CACHE_MAX_ENTRIES.to_string(),
+        TABLE_CACHE_ENTRIES.to_string(),
+    );
+    props.insert(
+        iceberg_catalog_rest::REST_CATALOG_PROP_TABLE_CACHE_EXPIRE_AFTER_WRITE_MS.to_string(),
+        TABLE_CACHE_KEEP.as_millis().to_string(),
+    );
     if let Some(mode) = delegation {
         props.insert(
             "header.X-Iceberg-Access-Delegation".to_string(),

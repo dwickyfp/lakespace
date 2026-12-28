@@ -250,6 +250,7 @@ pub(crate) async fn in_pool<T>(
         work,
     );
     let work = crate::query_history::capture(coordinator, work);
+    let work = crate::objects::memo::scope(work);
     let run = async {
         tokio::select! {
             biased;

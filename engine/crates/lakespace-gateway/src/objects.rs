@@ -31,6 +31,69 @@ pub mod loads;
 pub mod stages;
 pub mod tasks;
 
+/// The object records one statement has read, by name. A statement asks for
+/// the same name several times while it plans (is it a view? a stream? the
+/// table's record), and each ask was a round trip to the engine database.
+/// Inside [`memo::scope`] the first answer is kept for the rest of the
+/// statement; any write to the catalog in the statement forgets them all, so
+/// the statement reads its own changes. Outside a scope nothing is kept.
+pub(crate) mod memo {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use super::{Object, ObjectName};
+
+    tokio::task_local! {
+        static SEEN: RefCell<HashMap<ObjectName, Option<Object>>>;
+    }
+
+    /// Runs `work` with a fresh record memo.
+    pub(crate) async fn scope<F: std::future::Future>(work: F) -> F::Output {
+        SEEN.scope(RefCell::new(HashMap::new()), work).await
+    }
+
+    /// The record kept for `name`: `None` when nothing is kept (or outside a
+    /// scope), `Some(None)` when the statement found no object of that name.
+    pub(crate) fn get(name: &ObjectName) -> Option<Option<Object>> {
+        SEEN.try_with(|seen| seen.borrow().get(name).cloned())
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn keep(name: &ObjectName, object: &Option<Object>) {
+        let _ = SEEN.try_with(|seen| {
+            seen.borrow_mut().insert(name.clone(), object.clone());
+        });
+    }
+
+    /// Forgets every kept record: the statement is about to change the catalog.
+    pub(crate) fn forget() {
+        let _ = SEEN.try_with(|seen| seen.borrow_mut().clear());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_statement_keeps_what_it_read_until_it_writes() {
+            let name = ObjectName::new("d", "s", "t");
+            assert_eq!(get(&name), None, "nothing is kept outside a statement");
+            keep(&name, &None);
+            assert_eq!(get(&name), None);
+            scope(async {
+                assert_eq!(get(&name), None);
+                keep(&name, &None);
+                assert_eq!(get(&name), Some(None), "a missing object is kept too");
+                forget();
+                assert_eq!(get(&name), None, "a write forgets it");
+            })
+            .await;
+            scope(async { assert_eq!(get(&name), None, "each statement starts empty") }).await;
+        }
+    }
+}
+
 /// A transaction that loses a serialization race is run again this often
 /// before the change is reported as a conflict.
 const SERIALIZATION_RETRIES: usize = 3;
@@ -554,6 +617,9 @@ impl ObjectCatalog {
     /// again first when the engine database closed it. A failed reconnect is
     /// not tried again until its backoff passes.
     pub(crate) async fn client(&self) -> Result<RwLockWriteGuard<'_, Client>> {
+        // Every change goes through this connection: what the statement read
+        // before it may no longer hold.
+        memo::forget();
         let mut client = self.client.write().await;
         if !client.is_closed() {
             return Ok(client);
@@ -660,8 +726,20 @@ impl ObjectCatalog {
         Err(last)
     }
 
-    /// The live object of `name`, if any.
+    /// The live object of `name`, if any. Within a statement's
+    /// [`memo::scope`], the record it already read.
     pub async fn get(&self, name: &ObjectName) -> Result<Option<Object>> {
+        if let Some(kept) = memo::get(name) {
+            return Ok(kept);
+        }
+        let object = self.get_now(name).await?;
+        memo::keep(name, &object);
+        Ok(object)
+    }
+
+    /// The live object of `name` as the engine database holds it now, past
+    /// any record the statement kept.
+    pub async fn get_now(&self, name: &ObjectName) -> Result<Option<Object>> {
         let client = self.reader().await?;
         let row = client
             .query_opt(&self.sql.get, &[&name.database, &name.schema, &name.name])
