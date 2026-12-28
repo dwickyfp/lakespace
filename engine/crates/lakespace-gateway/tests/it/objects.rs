@@ -2127,6 +2127,11 @@ async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
 
     with_schema(|stack, schema| async move {
         let c = app(&stack, &schema).await;
+        // A task's bindings name live objects: a table and two stand-ins
+        // for the stages (the wake matches the bound object ID alone).
+        let target = c.create(&table("t")).await.unwrap().id;
+        let stage_a = c.create(&table("inbox_a")).await.unwrap().id;
+        let stage_b = c.create(&table("inbox_b")).await.unwrap().id;
         let pipe = |n: &str, stage: &str| {
             let mut new = table(n);
             new.kind = NewKind::Task(Box::new(NewTask {
@@ -2138,7 +2143,7 @@ async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
                 run_role: "builder".into(),
                 body: vec!["COPY INTO lake.s.t FROM @lake.s.inbox".into()],
                 bindings: [
-                    ("lake.s.t".to_owned(), "table-1".to_owned()),
+                    ("lake.s.t".to_owned(), target.clone()),
                     ("lake.s.inbox".to_owned(), stage.to_owned()),
                 ]
                 .into(),
@@ -2152,15 +2157,15 @@ async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
             }));
             new
         };
-        let feed = c.create(&pipe("feed", "stage-a")).await.unwrap();
+        let feed = c.create(&pipe("feed", &stage_a)).await.unwrap();
         c.alter_task(&feed, &TaskChange::Resume).await.unwrap();
-        let other = c.create(&pipe("other", "stage-b")).await.unwrap();
+        let other = c.create(&pipe("other", &stage_b)).await.unwrap();
         c.alter_task(&other, &TaskChange::Resume).await.unwrap();
-        c.create(&pipe("paused", "stage-a")).await.unwrap();
+        c.create(&pipe("paused", &stage_a)).await.unwrap();
         // Nothing is due within the hour.
         assert_eq!(c.schedule_tasks("lake").await.unwrap(), 0);
-        assert_eq!(c.wake_pipes("lake", "stage-a").await.unwrap(), 1);
-        assert_eq!(c.wake_pipes("other_db", "stage-a").await.unwrap(), 0);
+        assert_eq!(c.wake_pipes("lake", &stage_a).await.unwrap(), 1);
+        assert_eq!(c.wake_pipes("other_db", &stage_a).await.unwrap(), 0);
         assert_eq!(c.schedule_tasks("lake").await.unwrap(), 1);
         let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
         assert_eq!(run.task_id, feed.id);
