@@ -614,6 +614,15 @@ statements with side effects it is `LAKESPACE_FEATURE_UNSUPPORTED` in v1, so an
 masking policy applies to the active role. Policy expressions are left out,
 not shown in a redacted form.
 
+`EXPLAIN ANALYZE <query>` runs the governed query on the gateway, discards
+its rows and returns an `analyzed_plan` row (one line per physical operator,
+children indented, each with `rows=`, `time=` and any spills), a `summary`
+row (rows returned, total time) and the `lakespace_policy` rows. Operators
+are shown by name only: no expressions, files or locations. Under a policy
+the row counts of each scan and of the pass-through operators directly
+above it are `rows=not shown`, since they may count rows the role cannot
+see.
+
 ## 10. SQL function `[v1]`
 
 ```ebnf
