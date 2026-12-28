@@ -64,6 +64,8 @@ COPY INTO loaded_orders
 | `ON_ERROR = SKIP_FILE` | Leave out each file that has a bad value; load the others. |
 | `ON_ERROR = CONTINUE` | Leave out each row with a bad value; load the rest. |
 | `FORCE = TRUE` | Load files again even if this table loaded them before. |
+| `MAX_FILES_PER_RUN = <n>` | Load at most `n` new files, the oldest first; the others wait for the next load. From 1 to 1000. |
+| `SCHEMA_EVOLUTION_MODE = ...` | Create the table from the files, handle new columns and keep values that do not fit. See [Auto Loader](/docs/sql/auto-loader). |
 
 Load Parquet files by column name:
 
@@ -121,7 +123,8 @@ DECIMAL(10,2)`. The values themselves are never shown. The same rows are in
 ## Load new files as they arrive
 
 A [pipe](/docs/sql/pipes) runs a `COPY INTO` every minute and loads each new
-file once.
+file once. [Auto Loader](/docs/sql/auto-loader) also creates the table from
+the files and keeps up with new columns.
 
 ## Limits and errors
 
@@ -131,8 +134,9 @@ file once.
 | `file_format is not a LakeSpace property` | Write `FORMAT`, not `FILE_FORMAT`. |
 | `load is not a LakeSpace statement` | Broker Load (`LOAD LABEL ...`) is not LakeSpace SQL. Use `COPY INTO` or a pipe. |
 
-- At most 1000 files load in one `COPY INTO`. Use `PATTERN` or a folder to load
-  fewer at a time.
+- At most 1000 new files load in one `COPY INTO`; files it loaded before do
+  not count. Use `PATTERN`, a folder or `MAX_FILES_PER_RUN` to load fewer at a
+  time.
 - Loading from a query over a stage (`COPY INTO t FROM (SELECT ... FROM @stage)`),
   and `AVRO` or `ORC` files, are not available yet. Use `INSERT ... SELECT`
   instead.
