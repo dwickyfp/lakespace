@@ -36,6 +36,7 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
             "sql/03-querying-data.md",
             "sql/04-changing-data.md",
             "sql/05-views-and-materialized-views.md",
+            "sql/13-stream-pipelines.md",
             "sql/08-lakespace-sql-reference.md",
             "sql/01-sql-workspace.md",
             "sql/09-mysql-clients.md",
@@ -68,6 +69,7 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
             "sql/07-load-data-from-files.md",
             "sql/11-unload-data-to-stages.md",
             "sql/12-pipes.md",
+            "sql/16-auto-loader.md",
         ),
     ),
 }
@@ -126,9 +128,11 @@ def queues_work(sql: str) -> bool:
 _STATEMENT = re.compile(
     r"\bUSE\s+(?P<use>SCHEMA|DATABASE)\s+(?P<used>[\w.]+)"
     r"|\bCREATE\s+(?:OR\s+REPLACE\s+)?"
-    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE|FUNCTION)\s+"
-    r"(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[\w.]+)"
-    r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)",
+    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM\s+PIPELINE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE"
+    r"|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:INTO\s+)?(?P<name>[\w.]+)"
+    r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)"
+    # An Auto Loader load creates its table when it does not exist.
+    r"|\bCOPY\s+INTO\s+(?P<loaded>[\w.]+)(?=[^;]*\bSCHEMA_EVOLUTION_MODE\b)",
     re.I,
 )
 
@@ -143,9 +147,10 @@ def section_scope(section: str) -> tuple[str, str]:
 
 def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of each database, schema, table, view, dynamic table,
-    stream, stage, task, pipe and function a script creates, or renames a
-    table or view to, read in order from the current ``database.schema``
-    (``USE`` in the script moves it). Names are fully qualified and lower
+    stream pipeline, stream, stage, task, pipe and function a script creates
+    (an Auto Loader ``COPY INTO`` creates its table), or renames a table or
+    view to, read in order from the current ``database.schema`` (``USE`` in
+    the script moves it). Names are fully qualified and lower
     case; ``kind`` is lowercase with ``_`` for a space (``dynamic_table``)."""
     found = []
     current = [database.lower(), schema.lower()]
@@ -157,8 +162,8 @@ def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str
             else:
                 current = [*current[: 2 - len(parts)], *parts][-2:]
             continue
-        kind = "_".join((match["kind"] or match["renamed"]).lower().split())
-        parts = (match["name"] or match["target"]).lower().split(".")
+        kind = "_".join((match["kind"] or match["renamed"] or "table").lower().split())
+        parts = (match["name"] or match["target"] or match["loaded"]).lower().split(".")
         if kind == "database":
             found.append((kind, parts[-1]))
         elif kind == "schema":

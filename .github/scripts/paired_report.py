@@ -24,6 +24,7 @@ def report(root):
     ratios = {query: [] for query in QUERIES}
     trials = []
     identity = None
+    not_comparable = set()
     for trial, path in enumerate(inputs, 1):
         commits = json.loads((path / "commits.json").read_text())
         env = json.loads((path / "environment.json").read_text())
@@ -37,9 +38,14 @@ def report(root):
             or any(hits != 0 for hits in summary["result_cache_hits"].values())
         ):
             raise ValueError(f"{path.name} failed correctness or used cached results")
+        dataset = env["dataset"]
+        if isinstance(ab.get("not_comparable"), str) and not ab.get("error"):
+            # The base refused the engine database this change migrated.
+            not_comparable.add(ab["not_comparable"])
+            trials.append({"host": env["host"], "not_comparable": ab["not_comparable"]})
+            continue
         if ab.get("error") or set(ab["queries"]) != set(QUERIES):
             raise ValueError(f"{path.name} lacks a complete paired result")
-        dataset = env["dataset"]
         current = {
             "base": commits["base"],
             "candidate": commits["candidate"],
@@ -84,6 +90,12 @@ def report(root):
                 "geomean_ratio": ab["geomean_ratio"],
             }
         )
+    if not_comparable:
+        if len(not_comparable) != 1 or len(trials) != len(inputs) or any(
+            "not_comparable" not in t for t in trials
+        ):
+            raise ValueError("the paired trials disagree on whether the base is comparable")
+        return {"not_comparable": not_comparable.pop(), "trials": trials}
     return {
         "inputs": identity,
         "trials": trials,

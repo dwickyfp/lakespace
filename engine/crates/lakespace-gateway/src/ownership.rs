@@ -413,7 +413,10 @@ fn matches_kind(record: Kind, requested: ObjectKind) -> bool {
             | (Kind::Stream, ObjectKind::Stream)
             | (Kind::Stage, ObjectKind::Stage)
             | (Kind::Task, ObjectKind::Task)
-            | (Kind::DynamicTable, ObjectKind::DynamicTable)
+            | (
+                Kind::DynamicTable,
+                ObjectKind::DynamicTable | ObjectKind::StreamPipeline
+            )
             | (Kind::Function, ObjectKind::Function)
             | (Kind::Pipe, ObjectKind::Pipe)
     )

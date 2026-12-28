@@ -33,6 +33,7 @@ mod merge_recovery;
 mod read_only;
 mod row_change;
 mod spark_connect;
+mod stream_pipeline;
 mod transaction_rows;
 mod transaction_stream;
 mod transactions;
@@ -5429,6 +5430,9 @@ mod iceberg_stack {
                 .unwrap();
         }
         let base = format!("insert_{}", uuid::Uuid::now_v7().simple());
+        // A database of its own: a gateway of another test serving "lake"
+        // would claim this test's refreshes and refuse its principals.
+        let database = format!("{base}_db");
         let src_name = format!("{base}_src");
         let dst_name = format!("{base}_dst");
         fresh_table(&writer, &src_name, FormatVersion::V3).await;
@@ -5436,8 +5440,8 @@ mod iceberg_stack {
         // Ids 0..8; north are 0 and 4.
         append(&c, &format!("{WRITE_NS}.{src_name}"), 0..8).await;
         let (src, dst) = (
-            format!("lake.{WRITE_NS}.{src_name}"),
-            format!("lake.{WRITE_NS}.{dst_name}"),
+            format!("{database}.{WRITE_NS}.{src_name}"),
+            format!("{database}.{WRITE_NS}.{dst_name}"),
         );
         let feed = format!("{dst}_feed");
         let history = format!("{dst}_history");
@@ -5453,7 +5457,7 @@ mod iceberg_stack {
         let text = serde_json::json!({
             "listen": "127.0.0.1:0",
             "coordinator": {"db": stack.engine_db_config(), "name": base, "heartbeat_secs": 1},
-            "databases": [{"name": "lake", "iceberg": {
+            "databases": [{"name": database, "iceberg": {
                 "uri": read.uri, "warehouse": read.warehouse,
                 "credential": read.credential, "scope": read.scope,
                 "lake_root": stack.lake_root(),
@@ -5482,7 +5486,7 @@ mod iceberg_stack {
                                                {"table": balances}, {"table": delta}],
                  "privileges": [{"privilege": "insert", "on": dst},
                                 {"privilege": "delete", "on": dst},
-                                {"privilege": "create", "on": format!("lake.{WRITE_NS}")},
+                                {"privilege": "create", "on": format!("{database}.{WRITE_NS}")},
                                 {"privilege": "ownership", "on": dst},
                                 {"privilege": "ownership", "on": feed},
                                 {"privilege": "ownership", "on": history},
@@ -5493,7 +5497,7 @@ mod iceberg_stack {
                                 {"privilege": "delete", "on": balances},
                                 {"privilege": "ownership", "on": delta},
                                 {"privilege": "insert", "on": delta},
-                                {"privilege": "create dynamic table", "on": format!("lake.{WRITE_NS}")},
+                                {"privilege": "create dynamic table", "on": format!("{database}.{WRITE_NS}")},
                                 {"kind": "dynamic_table", "privilege": "ownership", "on": published},
                                 {"kind": "dynamic_table", "privilege": "select", "on": published},
                                 {"privilege": "insert", "on": published},
@@ -6079,7 +6083,7 @@ mod iceberg_stack {
             profiles: writer.profiles.clone(),
             profile: writer.profile.clone(),
         };
-        let ident = restored.strip_prefix("lake.").unwrap();
+        let ident = restored.split_once('.').unwrap().1;
         let pins = writer.store.snapshot_pins().unwrap();
         expire_snapshots(
             &maintenance,

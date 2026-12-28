@@ -19,7 +19,18 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { Sidebar, useSidebar } from '@/components/ui/sidebar'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-mobile'
 import { activeNavLink, sidebarData, tabletRail } from './data/sidebar-data'
@@ -32,16 +43,6 @@ import { type NavLink, type NavSection } from './types'
 const focusRing =
   'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none'
 
-/** SPEC "Nav item": 26 high, padding 0 8, gap 8, radius 7, 14 px icon. */
-const navItemClass = cn(
-  'relative flex h-[26px] w-full min-w-0 items-center gap-2 rounded-(--radius-nav) px-2 type-body text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground',
-  '[&>svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-muted-foreground',
-  // The current page: a lake bar at the left edge on a quiet fill, no raised white pill (owner, 12 Dec).
-  'data-[active=true]:bg-emphasis data-[active=true]:type-body-medium data-[active=true]:text-foreground data-[active=true]:[&>svg]:text-lake',
-  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:left-0 data-[active=true]:before:h-3.5",
-  focusRing
-)
-
 function NavItem({ item, active }: { item: NavLink; active: boolean }) {
   const { setOpenMobile } = useSidebar()
   const body = (
@@ -53,28 +54,26 @@ function NavItem({ item, active }: { item: NavLink; active: boolean }) {
       ) : null}
     </>
   )
-  return item.newTab ? (
-    <a
-      href={String(item.url)}
-      target='_blank'
-      rel='noopener noreferrer'
-      className={navItemClass}
-      onClick={() => setOpenMobile(false)}
-    >
-      {body}
-      <span className='sr-only'>(opens in a new tab)</span>
-    </a>
-  ) : (
-    <Link
-      to={item.url}
-      activeOptions={{ exact: true, includeSearch: false }}
-      aria-current={active ? 'page' : undefined}
-      data-active={active}
-      className={navItemClass}
-      onClick={() => setOpenMobile(false)}
-    >
-      {body}
-    </Link>
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={active}>
+        {item.newTab ? (
+          <a href={String(item.url)} target='_blank' rel='noopener noreferrer' onClick={() => setOpenMobile(false)}>
+            {body}
+            <span className='sr-only'>(opens in a new tab)</span>
+          </a>
+        ) : (
+          <Link
+            to={item.url}
+            activeOptions={{ exact: true, includeSearch: false }}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => setOpenMobile(false)}
+          >
+            {body}
+          </Link>
+        )}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   )
 }
 
@@ -98,54 +97,60 @@ function NavSectionGroup({
     if (defaultOpen) setOpen(true)
   }
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className='flex flex-col gap-px pt-[7px]'>
-      <CollapsibleTrigger
-        className={cn(
-          'flex h-[22px] w-full items-center gap-1 rounded-(--radius-nav) px-2 text-start type-caption text-muted-foreground hover:text-foreground',
-          focusRing
-        )}
-      >
-        <span className='min-w-0 flex-1 truncate'>{section.title}</span>
-        {/* SPEC "Section": chevron-down when open, chevron-right when closed. */}
-        {open ? (
-          <ChevronDown aria-hidden='true' data-slot='nav-group-chevron' className='size-[11px] text-disabled' />
-        ) : (
-          <ChevronRight aria-hidden='true' data-slot='nav-group-chevron' className='size-[11px] text-disabled rtl:rotate-180' />
-        )}
-      </CollapsibleTrigger>
-      {/* SPEC "Sidebar": the group's rows sit flush under its label, 1 px apart. */}
-      <CollapsibleContent data-slot='nav-group-items' className='flex flex-col gap-px'>
-        {section.items.map((item) => (
-          <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
-        ))}
-      </CollapsibleContent>
+    <Collapsible asChild open={open} onOpenChange={setOpen}>
+      <SidebarGroup className='py-1'>
+        <SidebarGroupLabel asChild>
+          <CollapsibleTrigger className='w-full gap-2 text-start hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'>
+            <span className='min-w-0 flex-1 truncate'>{section.title}</span>
+            {/* Chevron-down when open, chevron-right when closed. */}
+            {open ? (
+              <ChevronDown aria-hidden='true' data-slot='nav-group-chevron' />
+            ) : (
+              <ChevronRight aria-hidden='true' data-slot='nav-group-chevron' className='rtl:rotate-180' />
+            )}
+          </CollapsibleTrigger>
+        </SidebarGroupLabel>
+        <CollapsibleContent data-slot='nav-group-items'>
+          <SidebarMenu>
+            {section.items.map((item) => (
+              <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
+            ))}
+          </SidebarMenu>
+        </CollapsibleContent>
+      </SidebarGroup>
     </Collapsible>
   )
 }
 
-/** SPEC "Sidebar": 212 wide on the canvas, padding 10 4 4 4, gap 1. */
+/**
+ * The shadcn sidebar on the canvas: header, scrolling groups, footer, each
+ * with 8 px padding. The header is as high as the top bar beside it.
+ */
 function ExpandedSidebar({ activeUrl, activeSection }: { activeUrl: string | null; activeSection: string | null }) {
   const { toggleSidebar, isMobile } = useSidebar()
   const user = useAuthStore((state) => state.auth.user)
   const sections = useNavSections()
   return (
-    <nav aria-label='Main' className='flex h-full min-h-0 flex-col gap-px px-1 pt-2.5 pb-1'>
-      <div className='flex h-7 shrink-0 items-center ps-1.5'>
-        <Link to='/' activeOptions={{ exact: true }} className={cn('flex rounded-md', focusRing)} aria-label='LakeSpace home'>
-          <Wordmark />
+    <nav aria-label='Main' className='type-compact flex h-full min-h-0 flex-col'>
+      <SidebarHeader className='h-11 shrink-0 flex-row items-center py-0 ps-3'>
+        <Link to='/' activeOptions={{ exact: true }} className={cn('flex min-w-0 rounded-md', focusRing)} aria-label='LakeSpace home'>
+          <Wordmark nameClassName='type-body-medium' />
         </Link>
         <span className='flex-1' />
         {isMobile ? null : (
-          <Button variant='ghost' size='icon-sm' onClick={toggleSidebar} aria-label='Collapse sidebar'>
-            <PanelLeft />
+          <Button variant='ghost' size='icon-sm' className='size-7' onClick={toggleSidebar} aria-label='Collapse sidebar'>
+            <PanelLeft className='size-4' />
           </Button>
         )}
-      </div>
-      <div className='h-2 shrink-0' />
-      <div className='flex min-h-0 flex-1 flex-col gap-px overflow-y-auto'>
-        {sidebarData.top.map((item) => (
-          <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
-        ))}
+      </SidebarHeader>
+      <SidebarContent className='gap-0'>
+        <SidebarGroup className='pb-1'>
+          <SidebarMenu>
+            {sidebarData.top.map((item) => (
+              <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
+            ))}
+          </SidebarMenu>
+        </SidebarGroup>
         {sections.map((section) => (
           <NavSectionGroup
             key={section.key}
@@ -154,28 +159,28 @@ function ExpandedSidebar({ activeUrl, activeSection }: { activeUrl: string | nul
             defaultOpen={!!section.defaultOpen || section.key === activeSection}
           />
         ))}
-        <div className='min-h-1.5 flex-1' />
-        {sidebarData.bottom.map((item) => (
-          <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
-        ))}
-      </div>
-      <div className='h-1.5 shrink-0' />
-      <div className='shrink-0'>
+      </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          {sidebarData.bottom.map((item) => (
+            <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
+          ))}
+        </SidebarMenu>
         <NavUser user={user} />
-      </div>
+      </SidebarFooter>
     </nav>
   )
 }
 
 /**
- * A 32 x 28 rail button with an ink tooltip (RULES §9, collapsed sidebar).
+ * A 32 px rail button with an ink tooltip (RULES §9, collapsed sidebar).
  * A touch pointer gets the 44 px target of RULES §5b.
  */
 const railItemClass = cn(
-  'relative flex h-7 w-8 shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground [&>svg]:size-[15px]',
+  'relative flex size-8 shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground [&>svg]:size-4',
   'pointer-coarse:h-11 pointer-coarse:w-11',
   'data-[active=true]:bg-emphasis data-[active=true]:text-lake',
-  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:-left-1.5 data-[active=true]:before:h-4 pointer-coarse:data-[active=true]:before:-left-0.5",
+  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:left-0 data-[active=true]:before:h-4",
   focusRing
 )
 
@@ -251,7 +256,7 @@ function RailSection({ section, activeUrl, labelled }: { section: NavSection; ac
           <RailBody icon={section.icon} label={section.title} labelled={labelled} />
         </DropdownMenuTrigger>
       </RailTip>
-      <DropdownMenuContent side='right' align='start' sideOffset={8} alignOffset={-4} className='w-[212px]'>
+      <DropdownMenuContent side='right' align='start' sideOffset={8} alignOffset={-4} className='w-56'>
         <DropdownMenuLabel>{section.title}</DropdownMenuLabel>
         {section.items.map((item) => {
           const active = String(item.url) === activeUrl
@@ -277,7 +282,7 @@ function RailSection({ section, activeUrl, labelled }: { section: NavSection; ac
   )
 }
 
-/** Collapsed: a 44 px icon rail, one icon per section (S2, S3). */
+/** Collapsed: the shadcn 48 px icon rail, one icon per section (S2, S3). */
 function RailSidebar({ activeUrl }: { activeUrl: string | null }) {
   const { toggleSidebar } = useSidebar()
   const user = useAuthStore((state) => state.auth.user)
@@ -302,11 +307,11 @@ function RailSidebar({ activeUrl }: { activeUrl: string | null }) {
     <nav
       aria-label='Main'
       className={cn(
-        'flex h-full min-h-0 flex-col items-center pt-2.5 pb-1',
-        labelled ? 'gap-1 overflow-y-auto pt-2 pb-3' : 'gap-0.5'
+        'flex h-full min-h-0 flex-col items-center gap-1',
+        labelled ? 'overflow-y-auto pt-2 pb-3' : 'pt-1.5 pb-2'
       )}
     >
-      <Link to='/' activeOptions={{ exact: true }} aria-label='LakeSpace home' className={cn('flex h-7 w-8 shrink-0 items-center justify-center rounded-md', labelled && 'size-11', focusRing)}>
+      <Link to='/' activeOptions={{ exact: true }} aria-label='LakeSpace home' className={cn('flex size-8 shrink-0 items-center justify-center rounded-md', labelled && 'size-11', focusRing)}>
         <Logo />
       </Link>
       {wide ? (

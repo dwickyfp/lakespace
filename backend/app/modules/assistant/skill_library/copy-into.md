@@ -2,7 +2,7 @@
 name: copy-into
 title: Load data from a stage
 summary: Load stage files into a table with COPY INTO, list and remove stage files, and unload query results to a stage.
-triggers: copy into, load, ingest, export, unload, import data, muat data, ekspor, list stage, remove files
+triggers: copy into, load, ingest, export, unload, import data, muat data, ekspor, list stage, remove files, auto loader, autoloader, schema evolution
 source: docs/architecture/native-engine/grammar/pipelines.md
 ---
 
@@ -36,6 +36,19 @@ COPY INTO sales.public.events FROM @sales.public.landing/events
   FORMAT = (TYPE = JSON) MATCH_BY_NAME = TRUE;
 ```
 
+Auto Loader: create the table from the files when it does not exist, add new
+file columns, and keep values that do not fit in `_rescued_data` (needs
+`CREATE` on the schema for a new table and `ALTER` on the table to add
+columns):
+
+```sql
+COPY INTO sales.public.events_bronze FROM @sales.public.landing/events
+  FORMAT = (TYPE = JSON)
+  SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS
+  INFER_COLUMN_TYPES = TRUE
+  INCLUDE_METADATA = TRUE;
+```
+
 Load with a projection or a filter instead:
 
 ```sql
@@ -67,6 +80,11 @@ REMOVE @sales.public.landing/2026 LIKE '%.csv';
 - `ON_ERROR = ABORT` (default) fails at the first error; `SKIP_FILE` skips a
   file with an error; `CONTINUE` skips bad rows and reports them.
 - `FORCE = TRUE` loads files again that were already loaded.
+- `MAX_FILES_PER_RUN = n` loads the `n` oldest new files; the rest wait.
+- `SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS | RESCUE | FAIL_ON_NEW_COLUMNS | NONE`
+  turns on Auto Loader, with `SCHEMA_HINTS = 'col TYPE, ...'`,
+  `INFER_COLUMN_TYPES`, `RESCUED_DATA_COLUMN` and `INCLUDE_METADATA`. CSV needs
+  `HEADER = TRUE`. In a pipe it creates the table at `CREATE PIPE`.
 
 ## Notes
 

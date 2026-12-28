@@ -94,6 +94,15 @@ pub(crate) const COPY_PROPERTIES: Table = &[
     ("MATCH_BY_NAME", ValueKind::Bool),
     ("FORCE", ValueKind::Bool),
     ("MAX_FILE_SIZE", ValueKind::Int),
+    (
+        "SCHEMA_EVOLUTION_MODE",
+        ValueKind::Enum(&["ADD_NEW_COLUMNS", "RESCUE", "FAIL_ON_NEW_COLUMNS", "NONE"]),
+    ),
+    ("SCHEMA_HINTS", ValueKind::Str),
+    ("INFER_COLUMN_TYPES", ValueKind::Bool),
+    ("RESCUED_DATA_COLUMN", ValueKind::Name),
+    ("INCLUDE_METADATA", ValueKind::Bool),
+    ("MAX_FILES_PER_RUN", ValueKind::Int),
 ];
 
 pub(crate) const OPTIMIZE_OPTIONS: Table = &[
@@ -130,6 +139,18 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             RETENTION,
             COMMENT,
         ],
+        ObjectKind::StreamPipeline => &[
+            ("SCHEMA_EVOLUTION", ValueKind::Enum(&["ON", "OFF"])),
+            ("AUTO_COMPACT", ValueKind::Enum(&["ON", "OFF"])),
+            ("COMPACT_EVERY", ValueKind::Int),
+            (
+                "REFRESH_MODE",
+                ValueKind::Enum(&["AUTO", "FULL", "INCREMENTAL"]),
+            ),
+            ("CHECK_INTERVAL", ValueKind::Duration),
+            RETENTION,
+            COMMENT,
+        ],
         ObjectKind::Stream => &[
             ("MODE", ValueKind::Enum(&["ALL", "APPEND_ONLY"])),
             ("INITIAL_ROWS", ValueKind::Bool),
@@ -155,6 +176,7 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
         ],
         ObjectKind::Pipe => &[
             ("AUTO_INGEST", ValueKind::Bool),
+            ("SCHEDULE", ValueKind::Schedule),
             ("RUN_AS_USER", ValueKind::Name),
             COMMENT,
         ],

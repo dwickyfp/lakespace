@@ -314,6 +314,10 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
         .with_hint("keep one of them")
         .at(location(&create_tok)));
     }
+    if kind == ObjectKind::StreamPipeline {
+        // `CREATE STREAM PIPELINE INTO target`: the pipeline is named by its target.
+        eat(p, "INTO");
+    }
     let name = parse_object_name(p)?;
     if kind == ObjectKind::Role && or_replace {
         protected_role(&name, &create_tok)?;
@@ -366,6 +370,31 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 columns,
                 partition_by,
                 cluster_by,
+                properties,
+                query: parse_query(p)?,
+            })
+        }
+        ObjectKind::StreamPipeline => {
+            let columns = parse_view_columns(p)?;
+            let (partition_by, cluster_by) = parse_table_clauses(p)?;
+            if !cluster_by.is_empty() {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::FeatureUnsupported,
+                    "CLUSTER BY on a stream pipeline is not supported",
+                )
+                .with_hint("use PARTITION BY"));
+            }
+            let primary_key = if eat_all(p, &["PRIMARY", "KEY"]) {
+                parse_paren_ident_list(p)?
+            } else {
+                vec![]
+            };
+            let properties = parse_properties(p, table)?;
+            expect_word(p, "AS")?;
+            CreateBody::StreamPipeline(CreateStreamPipeline {
+                columns,
+                partition_by,
+                primary_key,
                 properties,
                 query: parse_query(p)?,
             })
@@ -1129,13 +1158,21 @@ fn parse_alter(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             ObjectKind::Task if eat_all(p, &["REMOVE", "AFTER"]) => {
                 AlterAction::RemoveAfter(parse_name_list(p)?)
             }
-            ObjectKind::DynamicTable | ObjectKind::Pipe if eat(p, "REFRESH") => {
+            ObjectKind::DynamicTable | ObjectKind::StreamPipeline | ObjectKind::Pipe
+                if eat(p, "REFRESH") =>
+            {
                 AlterAction::Refresh(None)
             }
-            ObjectKind::DynamicTable | ObjectKind::Pipe if eat(p, "SUSPEND") => {
+            ObjectKind::DynamicTable | ObjectKind::StreamPipeline | ObjectKind::Pipe
+                if eat(p, "SUSPEND") =>
+            {
                 AlterAction::Suspend
             }
-            ObjectKind::DynamicTable | ObjectKind::Pipe if eat(p, "RESUME") => AlterAction::Resume,
+            ObjectKind::DynamicTable | ObjectKind::StreamPipeline | ObjectKind::Pipe
+                if eat(p, "RESUME") =>
+            {
+                AlterAction::Resume
+            }
             ObjectKind::Database if eat(p, "REFRESH") => {
                 ctx.use_feature("ddl.database_refresh", &tok)?;
                 AlterAction::Refresh(if eat(p, "SCHEMA") {
@@ -1379,6 +1416,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["TABLES"], None),
     (&["VIEWS"], None),
     (&["DYNAMIC", "TABLES"], Some("pipeline.dynamic_table")),
+    (&["STREAM", "PIPELINES"], Some("pipeline.stream_pipeline")),
     (&["STREAMS"], Some("pipeline.stream")),
     (&["TASKS"], Some("pipeline.task")),
     (&["TASK", "RUNS"], Some("pipeline.task")),
@@ -1657,7 +1695,9 @@ fn privileges_for(kind: Option<ObjectKind>) -> &'static [&'static str] {
             | ObjectKind::SemanticView
             | ObjectKind::SecureView,
         ) => &["SELECT"],
-        Some(ObjectKind::DynamicTable) => &["SELECT", "OPERATE", "MONITOR"],
+        Some(ObjectKind::DynamicTable | ObjectKind::StreamPipeline) => {
+            &["SELECT", "OPERATE", "MONITOR"]
+        }
         Some(ObjectKind::Stage) => &["READ", "WRITE", "USAGE"],
         Some(ObjectKind::Task | ObjectKind::Pipe) => &["OPERATE", "MONITOR"],
         Some(ObjectKind::Connection | ObjectKind::Model | ObjectKind::Function) => &["USAGE"],

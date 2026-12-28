@@ -127,7 +127,13 @@ jobs:
           TRIAL: ${{ matrix.trial }}
         run: |
           cd "$RUNNER_TEMP/tpch"
-          jq -e '(.queries | length) == 22 and (.geomean_ratio > 0) and (.error == null)' ab.json
+          # A base that cannot open the engine database this change migrated
+          # records why (tpch_gateway.newer_schema); any other gap fails.
+          if jq -e '.not_comparable | strings' ab.json > /dev/null; then
+            echo "::notice::Paired A/B not comparable: $(jq -r .not_comparable ab.json)"
+          else
+            jq -e '(.queries | length) == 22 and (.geomean_ratio > 0) and (.error == null)' ab.json
+          fi
           jq -n --arg base "$BASE_SHA" --arg candidate "$GITHUB_SHA" --arg trial "$TRIAL" \
             '{base: $base, candidate: $candidate, trial: $trial}' > commits.json
 

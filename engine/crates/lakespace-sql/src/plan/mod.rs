@@ -19,6 +19,7 @@ mod aggregates;
 pub mod ai_functions;
 mod arrays;
 mod asof;
+pub mod autoload;
 mod clones;
 pub mod cluster;
 pub mod connections;
@@ -1602,6 +1603,33 @@ impl LakeSpaceSession {
                     self.show_limit,
                 )?))
             }
+            Statement::Show(show) if show.kind == ["STREAM", "PIPELINES"] => {
+                let listed = self.pipeline_rows(Some(show), None).await?;
+                Ok(rows_of(discovery::limited(
+                    listed,
+                    show.limit,
+                    self.show_limit,
+                )?))
+            }
+            Statement::Describe(Describe::Object(crate::ast::ObjectKind::StreamPipeline, name)) => {
+                let described = self.pipeline_rows(None, Some(name)).await?;
+                Ok(rows_of(discovery::properties(
+                    &described,
+                    dynamic::PIPELINE_GIVEN,
+                )?))
+            }
+            Statement::Alter(a) if a.kind == crate::ast::ObjectKind::StreamPipeline => {
+                self.change_pipeline(&a.name, &a.action, a.if_exists)
+                    .await?;
+                Ok(Output::Done)
+            }
+            Statement::Drop(d) if d.kind == crate::ast::ObjectKind::StreamPipeline => {
+                if matches!(d.behavior, Some(crate::ast::DropBehavior::Cascade)) {
+                    return Err(ddl::unsupported("DROP STREAM PIPELINE CASCADE"));
+                }
+                self.change_maintained_drop(&d.name, d.if_exists).await?;
+                Ok(Output::Done)
+            }
             Statement::Describe(Describe::Object(crate::ast::ObjectKind::DynamicTable, name)) => {
                 let described = self.dynamic_rows(None, Some(name)).await?;
                 Ok(rows_of(discovery::properties(&described, dynamic::GIVEN)?))
@@ -1777,7 +1805,13 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(Output::Done)
             }
-            Statement::Create(c) if matches!(c.body, crate::ast::CreateBody::DynamicTable(_)) => {
+            Statement::Create(c)
+                if matches!(
+                    c.body,
+                    crate::ast::CreateBody::DynamicTable(_)
+                        | crate::ast::CreateBody::StreamPipeline(_)
+                ) =>
+            {
                 self.create_dynamic(c)
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;

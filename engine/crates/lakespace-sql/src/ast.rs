@@ -226,6 +226,8 @@ pub enum ObjectKind {
     Table,
     View,
     DynamicTable,
+    /// A continuously maintained target table (pipelines.md §7).
+    StreamPipeline,
     Stream,
     Task,
     Stage,
@@ -250,6 +252,8 @@ impl ObjectKind {
         ObjectKind::Table,
         ObjectKind::View,
         ObjectKind::DynamicTable,
+        // STREAM PIPELINE must win over STREAM.
+        ObjectKind::StreamPipeline,
         ObjectKind::Stream,
         ObjectKind::Task,
         ObjectKind::Stage,
@@ -274,6 +278,7 @@ impl ObjectKind {
             ObjectKind::Table => &["TABLE"],
             ObjectKind::View => &["VIEW"],
             ObjectKind::DynamicTable => &["DYNAMIC", "TABLE"],
+            ObjectKind::StreamPipeline => &["STREAM", "PIPELINE"],
             ObjectKind::Stream => &["STREAM"],
             ObjectKind::Task => &["TASK"],
             ObjectKind::Stage => &["STAGE"],
@@ -295,6 +300,7 @@ impl ObjectKind {
     pub fn feature(self) -> Option<&'static str> {
         match self {
             ObjectKind::DynamicTable => Some("pipeline.dynamic_table"),
+            ObjectKind::StreamPipeline => Some("pipeline.stream_pipeline"),
             ObjectKind::Stream => Some("pipeline.stream"),
             ObjectKind::Task => Some("pipeline.task"),
             ObjectKind::Pipe => Some("pipeline.pipe"),
@@ -459,6 +465,7 @@ impl Create {
             CreateBody::View { secure: false, .. } => ObjectKind::View,
             CreateBody::View { secure: true, .. } => ObjectKind::SecureView,
             CreateBody::DynamicTable(_) => ObjectKind::DynamicTable,
+            CreateBody::StreamPipeline(_) => ObjectKind::StreamPipeline,
             CreateBody::Stream { .. } => ObjectKind::Stream,
             CreateBody::Task(_) => ObjectKind::Task,
             CreateBody::Stage { .. } => ObjectKind::Stage,
@@ -494,6 +501,7 @@ pub enum CreateBody {
         query: Box<Query>,
     },
     DynamicTable(CreateDynamicTable),
+    StreamPipeline(CreateStreamPipeline),
     Stream {
         on_table: ObjectName,
         at: Option<Point>,
@@ -647,6 +655,18 @@ pub struct CreateDynamicTable {
     pub columns: Vec<ViewColumn>,
     pub partition_by: Vec<PartitionTransform>,
     pub cluster_by: Vec<Ident>,
+    pub properties: Vec<Property>,
+    pub query: Box<Query>,
+}
+
+/// `CREATE STREAM PIPELINE [IF NOT EXISTS] [INTO] target [(columns)]
+/// [PARTITION BY (...)] [PRIMARY KEY (...)] properties AS query`
+/// (pipelines.md §7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateStreamPipeline {
+    pub columns: Vec<ViewColumn>,
+    pub partition_by: Vec<PartitionTransform>,
+    pub primary_key: Vec<Ident>,
     pub properties: Vec<Property>,
     pub query: Box<Query>,
 }
@@ -1462,11 +1482,16 @@ impl fmt::Display for Create {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CREATE {}{} {}{}",
+            "CREATE {}{} {}{}{}",
             if self.or_replace { "OR REPLACE " } else { "" },
             self.kind(),
             if self.if_not_exists {
                 "IF NOT EXISTS "
+            } else {
+                ""
+            },
+            if self.kind() == ObjectKind::StreamPipeline {
+                "INTO "
             } else {
                 ""
             },
@@ -1542,6 +1567,19 @@ impl fmt::Display for Create {
                 }
                 if !d.cluster_by.is_empty() {
                     write!(f, " CLUSTER BY ({})", comma(&d.cluster_by))?;
+                }
+                props(f, &d.properties)?;
+                write!(f, " AS {}", d.query)
+            }
+            CreateBody::StreamPipeline(d) => {
+                if !d.columns.is_empty() {
+                    write!(f, " ({})", comma(&d.columns))?;
+                }
+                if !d.partition_by.is_empty() {
+                    write!(f, " PARTITION BY ({})", comma(&d.partition_by))?;
+                }
+                if !d.primary_key.is_empty() {
+                    write!(f, " PRIMARY KEY ({})", comma(&d.primary_key))?;
                 }
                 props(f, &d.properties)?;
                 write!(f, " AS {}", d.query)

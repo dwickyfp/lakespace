@@ -6,6 +6,7 @@
 mod ai_functions;
 mod analyze;
 mod asof;
+mod autoload;
 mod conformance_registry;
 mod connections;
 mod copy;
@@ -35,6 +36,7 @@ mod session;
 mod sql_functions;
 mod stage_reads;
 mod stages;
+mod stream_pipelines;
 mod streams;
 mod support;
 mod travel;

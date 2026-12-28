@@ -1,4 +1,4 @@
-# Stage, stream, task and dynamic table grammar
+# Stage, stream, task, dynamic table and stream pipeline grammar
 
 Target grammar from [ADR-002](../ADR-002-lakespace-sql-dialect.md). Notation,
 lexical rules, names, `duration` and `property` are in
@@ -163,6 +163,13 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
                 | MATCH_BY_NAME '=' boolean_literal
                 | FORCE '=' boolean_literal           -- reload already loaded files
                 | MAX_FILE_SIZE '=' integer_literal   -- unload only, bytes
+                | MAX_FILES_PER_RUN '=' integer_literal
+                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS | RESCUE
+                                            | FAIL_ON_NEW_COLUMNS | NONE )
+                | SCHEMA_HINTS '=' string_literal     -- 'name type, ...'
+                | INFER_COLUMN_TYPES '=' boolean_literal
+                | RESCUED_DATA_COLUMN '=' column_name
+                | INCLUDE_METADATA '=' boolean_literal
 ```
 
 - Loading records the files it loaded; the same file is not loaded twice
@@ -177,8 +184,11 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
   `LAKESPACE_INVALID_PROPERTY`. CSV (`HEADER`, `DELIMITER`, `QUOTE`,
   `NULL_IF`; values read as text and cast to the column), Parquet and JSON
   (one record per line) are read. `PATTERN` must match the whole path
-  below the stage. At most 1000 files load per statement
-  (`LAKESPACE_RESOURCE_EXHAUSTED` otherwise). Columns go by position onto
+  below the stage. At most 1000 files not loaded before load per statement
+  (`LAKESPACE_RESOURCE_EXHAUSTED` otherwise; files loaded before do not
+  count). `MAX_FILES_PER_RUN = n` (1 to 1000) loads the `n` oldest of them
+  by modification time, then path, and leaves the others for the next
+  statement, saying how many wait in the statement's notice. Columns go by position onto
   the listed columns (all without a list; another count is
   `LAKESPACE_TYPE_MISMATCH`), or by name ignoring case with
   `MATCH_BY_NAME = TRUE`. A column the files do not fill is `NULL`.
@@ -256,13 +266,62 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
   over a stage, `AVRO` and `ORC`, and `SKIP_ROWS`, a non-UTF8 `ENCODING`
   and `STRIP_OUTER_ARRAY = TRUE` when loading.
 
+### Auto Loader options
+
+`SCHEMA_EVOLUTION_MODE` makes a `COPY INTO` table (and the pipe that runs
+it) an Auto Loader load (`lakespace-sql` `plan/autoload.rs`):
+
+- The files' columns go to the table's by name, ignoring case, as with
+  `MATCH_BY_NAME = TRUE`; `MATCH_BY_NAME = FALSE` is
+  `LAKESPACE_PROPERTY_CONFLICT`, a column list is
+  `LAKESPACE_FEATURE_UNSUPPORTED`, and CSV needs `HEADER = TRUE`.
+  `SCHEMA_HINTS`, `INFER_COLUMN_TYPES`, `RESCUED_DATA_COLUMN` and
+  `INCLUDE_METADATA` without it are `LAKESPACE_INVALID_PROPERTY`.
+- **Inference.** A table that does not exist is created from up to 100 of
+  the files the load would read, oldest first, its columns in the order the
+  files first give them. CSV and JSON columns are `VARCHAR` unless
+  `INFER_COLUMN_TYPES = TRUE`; Parquet columns keep their types, widened to
+  a stored type (`TINYINT` to `SMALLINT`, unsigned to the next signed type,
+  second and millisecond timestamps to microseconds); a type no table
+  stores becomes `VARCHAR`. `SCHEMA_HINTS = 'name type, ...'` sets a
+  column's type, or adds the column when no file has it. Creating needs
+  `CREATE` on the schema, and the active role owns the table; a table made
+  meanwhile by another load is kept. No file and no hint is
+  `LAKESPACE_OBJECT_NOT_FOUND`.
+- **New columns.** For a file column the table lacks, `ADD_NEW_COLUMNS`
+  adds it (nullable, its hinted or inferred type; a new CSV column is
+  `VARCHAR` unless hinted) and loads the file in the same statement;
+  `RESCUE` keeps its values in the rescued data column;
+  `FAIL_ON_NEW_COLUMNS` fails the file with `LAKESPACE_TYPE_MISMATCH`,
+  under `ON_ERROR` (a file left out is tried again by the next load);
+  `NONE` leaves it out. A column never changes its type and is never
+  dropped.
+- **Rescued data.** Under `ADD_NEW_COLUMNS` and `RESCUE`, and under any
+  mode that names `RESCUED_DATA_COLUMN`, the table has a `VARCHAR` column
+  (`_rescued_data` unless named). Per row it holds a JSON object of the
+  values that did not fit, a value that does not cast to its column and a
+  column the table does not take, with the file's path as `_file_path`;
+  numbers and booleans stay JSON numbers and booleans, other values are
+  their text. A row with nothing rescued has `NULL`. A rescued value no
+  longer fails the row, so `ON_ERROR` sees only what remains (a `NOT NULL`
+  column left empty).
+- **File metadata.** `INCLUDE_METADATA = TRUE` fills `_file_path`
+  (`VARCHAR`, the path below the stage) and `_file_modified`
+  (`TIMESTAMPTZ`).
+- **Columns the load fills.** A rescued data or metadata column the table
+  lacks is added before the rows load, like a new column. Adding any
+  column needs `ALTER` on the table (or its ownership), checked only when
+  there is one to add; the statement's notice names the columns added. The
+  load then commits on the table version that has them.
+
 ## 3. Pipe `[v1.x]`
 
 ```ebnf
 create_pipe ::= CREATE [ OR REPLACE ] PIPE [ IF NOT EXISTS ] object_name
                 property* AS copy_stmt
--- properties: AUTO_INGEST = boolean, COMMENT
+-- properties: AUTO_INGEST = boolean, SCHEDULE = schedule, COMMENT
 pipe_action ::= RESUME | SUSPEND | REFRESH
+              | SET ( SCHEDULE = schedule | COMMENT = string_literal )+
 ```
 
 A pipe runs its `COPY INTO` as files arrive. It runs as its owner role.
@@ -276,8 +335,14 @@ A pipe runs its `COPY INTO` as files arrive. It runs as its owner role.
   gateway's task runner runs each load as the creating user under the role
   that created it, both checked again before every load.
 - The stage has no event feed, so a running pipe looks for new files every
-  minute; `COPY INTO` loads each file once, so a look that finds nothing new
-  commits nothing. `AUTO_INGEST = TRUE` starts the pipe when it is created;
+  minute, or as often as its `SCHEDULE` says (`EVERY` at least 10 seconds,
+  or `CRON`); `ALTER PIPE ... SET SCHEDULE | COMMENT` changes them and
+  needs the pipe's ownership. `COPY INTO` loads each file once, so a look
+  that finds nothing new commits nothing. Without `MAX_FILES_PER_RUN`, a
+  pipe's load takes `MAX_FILES_PER_RUN = 1000`, so a backlog loads over
+  several runs. A pipe with Auto Loader options (§2) whose table does not
+  exist creates it at `CREATE PIPE` from the stage's files and binds to
+  it. `AUTO_INGEST = TRUE` starts the pipe when it is created;
   otherwise it waits for `RESUME`. `REFRESH` queues one load now, even while
   the pipe is suspended, and names the run in the statement's notice.
 - The body is `COPY INTO table FROM @stage[/path]` with the options of §2
@@ -533,3 +598,71 @@ no new rows. A delete, replacement, expired range or changed source policy
 requires a full recomputation. AUTO can perform that recomputation. Explicit
 INCREMENTAL reports the unsupported range and preserves the previous result.
 DESCRIBE reports the requested strategy and the mode used by the last writer.
+
+## 7. Stream pipeline `[v1]`
+
+```ebnf
+create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] object_name
+                           [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
+                           [ PARTITION BY '(' list(partition_transform) ')' ]
+                           [ PRIMARY KEY '(' list(column_name) ')' ]
+                           property*
+                           AS query
+-- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
+--           AUTO_COMPACT = ON | OFF            (default ON)
+--           COMPACT_EVERY = integer            (default 32 commits)
+--           REFRESH_MODE = AUTO | FULL | INCREMENTAL (default AUTO)
+--           CHECK_INTERVAL = duration          (default 1 SECOND)
+--           RETENTION, COMMENT
+stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+```
+
+`ALTER STREAM PIPELINE`, `DROP STREAM PIPELINE`, `SHOW STREAM PIPELINES` and
+`DESCRIBE STREAM PIPELINE` take the pipeline by its target's name. `SET` takes
+`SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and `CHECK_INTERVAL`.
+
+A stream pipeline is a dynamic table that follows its sources' commits. The
+gateway records it as a dynamic table with pipeline options
+(`engine_dynamic_tables.pipeline`), so it has the same owner role, refresh
+receipts, publication and read rules as §6, the same privileges
+(`CREATE DYNAMIC TABLE` on the schema, `SELECT`, `OPERATE`, `MONITOR` on the
+pipeline) and the same read-only target. Creating one turns on change
+tracking for each base source (§4).
+
+Every `CHECK_INTERVAL` the gateway compares each source's current snapshot
+with the snapshots the visible publication read and queues a `change`
+occurrence when one moved; no occurrence is recorded while nothing moved.
+An occurrence reads each source's change records after the published
+snapshot, nets them by row value, and applies them by key in one
+merge-on-read commit:
+
+- `keyed`: filters, projections and inner joins with a declared
+  `PRIMARY KEY`. For each scan, the query runs with that scan reading the
+  removed rows and the others the old snapshot, and with the added rows and
+  the new snapshots. Both give the touched keys; the second gives their
+  current rows. Two different rows of one key fail the occurrence with
+  `LAKESPACE_CONSTRAINT_VIOLATION`.
+- `grouped`: `GROUP BY` over such a query whose grouping expressions are all
+  output columns. The same runs below the aggregate give the touched groups;
+  the query then runs over the new snapshots semi-joined (null-safe) to them,
+  so every deterministic aggregate is exact.
+- Otherwise §6 applies: one row-local source with appends only appends
+  (`incremental`), anything else recomputes (`full`). Outer joins, window
+  functions, subqueries, `UNION`, `LIMIT`, an aggregate without `GROUP BY`,
+  and a source that is itself a dynamic table or pipeline recompute.
+  `REFRESH_MODE = INCREMENTAL` refuses such a query at `CREATE`.
+
+A range the change records cannot account for (expired history, a commit
+without a change record), a changed source schema, policy or table UUID, or
+the first occurrence recomputes in `AUTO`.
+
+Schema evolution compares the query's output with the declared columns on
+each occurrence. A declared column the query no longer produces, or produces
+with another type, stops the pipeline; no target column is dropped. With
+`OFF`, new output columns are left out. With `ON`, they are added to the
+target (nullable) and the occurrence rebuilds it.
+
+With `AUTO_COMPACT = ON`, after `COMPACT_EVERY` publications the next
+occurrence is a `compact` one: a binpack rewrite of the target's small and
+delete-heavy files, published with the source snapshots of the visible
+publication, under the occurrence's idempotency key.

@@ -761,3 +761,34 @@ lakespace_gateway_pool_rejected_total{pool="default"} 1
 """
     monkeypatch.setattr(tpch.urllib.request, "urlopen", lambda url, timeout: BytesIO(payload))
     assert tpch.pool_gauges("gateway") == (100, 7, 1, {"data": 30, "decoded": 50})
+
+
+def test_a_base_refusing_the_changes_migrations_is_not_comparable(tmp_path):
+    migrations = tmp_path / "lakespace-gateway" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "0042_stream_pipelines.sql").write_text("")
+    refusal = RuntimeError(
+        "the gateway exited before listening:\nlakespace-gateway: the engine database has "
+        "migrations this gateway does not know: lakespace-gateway/0042_stream_pipelines.sql; "
+        "use a compatible gateway build or restore a verified compatible checkpoint")
+    assert tpch.newer_schema(refusal, tmp_path) == ["lakespace-gateway/0042_stream_pipelines.sql"]
+
+
+@pytest.mark.parametrize("named", [
+    "lakespace-gateway/0099_elsewhere.sql",
+    "lakespace-gateway/../0042_stream_pipelines.sql",
+    "0042_stream_pipelines.sql",
+])
+def test_any_other_base_refusal_still_fails_the_ab(tmp_path, named):
+    migrations = tmp_path / "lakespace-gateway" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "0042_stream_pipelines.sql").write_text("")
+    refusal = RuntimeError(
+        f"the engine database has migrations this gateway does not know: {named}; use ...")
+    assert tpch.newer_schema(refusal, tmp_path) is None
+    assert tpch.newer_schema(RuntimeError("the gateway exited before listening:"),
+                             tmp_path) is None
+
+
+def test_the_checkouts_engine_crates_hold_the_gateway_migrations():
+    assert (tpch.ENGINE_CRATES / "lakespace-gateway" / "migrations").is_dir()
