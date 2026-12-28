@@ -4683,8 +4683,10 @@ mod iceberg_stack {
                                                {"table": format!("{m}_cs1")}, {"table": format!("{m}_ccc")},
                                                {"table": format!("lake.{sch}.va")},
                                                {"table": format!("lake.{sch}_c.a")},
-                                               {"table": format!("lake.{sch}_c.va")}],
+                                               {"table": format!("lake.{sch}_c.va")},
+                                               {"table": p}, {"table": format!("{p}_checked")}],
                  "privileges": [{"privilege": "create", "on": format!("lake.{WRITE_NS}")},
+                                {"privilege": "ownership", "on": format!("{p}_checked")},
                                 {"privilege": "create", "on": "lake"},
                                 {"privilege": "create", "on": format!("lake.{sch}")},
                                 {"privilege": "insert", "on": sa},
@@ -8017,9 +8019,12 @@ mod iceberg_stack {
             task: &str,
             body: &str,
         ) -> (String, Option<String>) {
-            query(cy, &format!("CREATE OR REPLACE TASK {task} AS {body}"))
-                .await
-                .unwrap();
+            query(
+                cy,
+                &format!("CREATE OR REPLACE TASK {task} SCHEDULE = EVERY 1 DAY AS {body}"),
+            )
+            .await
+            .unwrap();
             let run = query(cy, &format!("EXECUTE TASK {task}")).await.unwrap();
             await_run(pg, run[0].split('|').next_back().unwrap()).await
         }
@@ -8045,7 +8050,7 @@ mod iceberg_stack {
             lakespace_code(
                 &mut cy,
                 &format!(
-                    "CREATE OR REPLACE TASK {task} AS DELETE FROM {dst} \
+                    "CREATE OR REPLACE TASK {task} SCHEDULE = EVERY 1 DAY AS DELETE FROM {dst} \
                      USING {feed} f WHERE {dst}.id = f.id"
                 )
             )
