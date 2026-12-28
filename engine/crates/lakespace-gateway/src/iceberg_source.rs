@@ -1764,20 +1764,160 @@ pub fn iceberg_schema_declared(columns: &[NewColumn]) -> LakeSpaceResult<(Schema
     Ok((schema, declared))
 }
 
+/// The partition field of one transform: its source column, its field
+/// name (the column, plus a suffix for a non-identity transform) and its
+/// Iceberg transform. `CREATE TABLE` and `ALTER TABLE ... PARTITION BY`
+/// name fields the same way.
+fn partition_field(p: &Partition) -> (&str, String, Transform) {
+    let (column, suffix, transform) = match p {
+        Partition::Identity(c) => (c, "", Transform::Identity),
+        Partition::Year(c) => (c, "_year", Transform::Year),
+        Partition::Month(c) => (c, "_month", Transform::Month),
+        Partition::Day(c) => (c, "_day", Transform::Day),
+        Partition::Hour(c) => (c, "_hour", Transform::Hour),
+        Partition::Bucket(n, c) => (c, "_bucket", Transform::Bucket(*n)),
+        Partition::Truncate(w, c) => (c, "_trunc", Transform::Truncate(*w)),
+    };
+    (column.as_str(), format!("{column}{suffix}"), transform)
+}
+
+/// `ALTER TABLE ... PARTITION BY (...)`: replaces the default partition
+/// spec with `partition_by` in one metadata commit. Fields the table keeps
+/// (same column and transform) keep their field IDs; the others are
+/// removed and added. Data files are not rewritten: each keeps the spec it
+/// was written with, which scans prune by, and new files take the new spec.
+async fn evolve_partitioning(
+    writer: &Writer,
+    table: &TableReference,
+    ident: &TableIdent,
+    name: &str,
+    partition_by: &[Partition],
+) -> LakeSpaceResult<()> {
+    use lakespace_iceberg_write::alter::{SpecChange, alter_partitioning};
+    let loaded = writer
+        .coordinator
+        .load(ident)
+        .await
+        .map_err(|_| unavailable("load the table"))?;
+    let md = loaded.metadata();
+    let schema = md.current_schema();
+    let wanted: Vec<(&str, String, Transform)> = partition_by.iter().map(partition_field).collect();
+    for (i, (column, field, _)) in wanted.iter().enumerate() {
+        if schema.field_by_name(column).is_none() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::ColumnNotFound,
+                format!("the table has no column {column} to partition by"),
+            ));
+        }
+        if wanted[..i].iter().any(|(_, f, _)| f == field) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::PropertyConflict,
+                "the partition transforms conflict",
+            ));
+        }
+    }
+    let current: Vec<(String, String, Transform)> = md
+        .default_partition_spec()
+        .fields()
+        .iter()
+        .map(|f| {
+            let source = schema
+                .name_by_field_id(f.source_id)
+                .unwrap_or_default()
+                .to_owned();
+            (source, f.name.clone(), f.transform)
+        })
+        .collect();
+    let keeps = |source: &str, transform: Transform| {
+        wanted
+            .iter()
+            .any(|(c, _, t)| *c == source && *t == transform)
+    };
+    let mut changes: Vec<SpecChange> = current
+        .iter()
+        .filter(|(source, _, transform)| !keeps(source, *transform))
+        .map(|(_, field, _)| SpecChange::RemoveField {
+            name: field.clone(),
+        })
+        .collect();
+    // A field name an earlier spec gave another field (`id_bucket` with
+    // another width, say) is not reused: readers of old files resolve
+    // partition fields by ID, but a name that meant two things confuses
+    // people reading the table's history.
+    let used: Vec<(String, i32, Transform)> = md
+        .partition_specs_iter()
+        .flat_map(|spec| {
+            spec.fields()
+                .iter()
+                .map(|f| (f.name.clone(), f.source_id, f.transform))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (column, field, transform) in &wanted {
+        if current
+            .iter()
+            .any(|(s, _, t)| s == column && t == transform)
+        {
+            continue;
+        }
+        let source_id = schema.field_id_by_name(column);
+        let taken = |name: &str| {
+            used.iter()
+                .any(|(n, s, t)| n == name && (Some(*s) != source_id || t != transform))
+        };
+        let mut name = field.clone();
+        let mut k = 2;
+        while taken(&name) {
+            name = format!("{field}_{k}");
+            k += 1;
+        }
+        changes.push(SpecChange::AddField {
+            source: (*column).to_owned(),
+            name,
+            transform: *transform,
+        });
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    alter_partitioning(&writer.coordinator, name, &changes)
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let text = e.to_string();
+            match text.split_once(INVALID_ALTER) {
+                Some((_, why)) => {
+                    let why = why.trim_start_matches(':').trim().replace('\'', "");
+                    let code = if why.starts_with("no column") {
+                        ErrorCode::ColumnNotFound
+                    } else if why.contains("already") {
+                        ErrorCode::PropertyConflict
+                    } else {
+                        ErrorCode::TypeMismatch
+                    };
+                    LakeSpaceError::new(code, format!("table {table}: {why}"))
+                }
+                None if text.contains(lakespace_iceberg_write::producer::CONFLICT) => {
+                    LakeSpaceError::new(
+                        ErrorCode::CatalogConflict,
+                        "another change to the table landed first; run the statement again",
+                    )
+                }
+                None => LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    "a column cannot be partitioned that way",
+                )
+                .with_hint("each transform takes the column types the table format allows"),
+            }
+        })
+}
+
 fn partition_spec(schema: &Schema, partition_by: &[Partition]) -> LakeSpaceResult<PartitionSpec> {
     let mut spec = PartitionSpec::builder(schema.clone());
     for p in partition_by {
-        let (column, suffix, transform) = match p {
-            Partition::Identity(c) => (c, String::new(), Transform::Identity),
-            Partition::Year(c) => (c, "_year".into(), Transform::Year),
-            Partition::Month(c) => (c, "_month".into(), Transform::Month),
-            Partition::Day(c) => (c, "_day".into(), Transform::Day),
-            Partition::Hour(c) => (c, "_hour".into(), Transform::Hour),
-            Partition::Bucket(n, c) => (c, "_bucket".into(), Transform::Bucket(*n)),
-            Partition::Truncate(w, c) => (c, "_trunc".into(), Transform::Truncate(*w)),
-        };
+        let (column, field, transform) = partition_field(p);
         spec = spec
-            .add_partition_field(column, format!("{column}{suffix}"), transform)
+            .add_partition_field(column, field, transform)
             .map_err(|_| {
                 LakeSpaceError::new(
                     ErrorCode::TypeMismatch,
@@ -2485,6 +2625,9 @@ impl TableDdl for IcebergDdl {
                 .map(|_| ())
                 .map_err(|_| unavailable("change the table"));
             }
+            TableChange::PartitionBy(partition_by) => {
+                return evolve_partitioning(writer, table, &ident, &name, partition_by).await;
+            }
             TableChange::DropClusterBy => {
                 return lakespace_iceberg_write::alter::remove_properties(
                     &writer.coordinator,
@@ -2527,7 +2670,8 @@ impl TableDdl for IcebergDdl {
             TableChange::DropNotNull(name) => SchemaChange::MakeOptional { name: name.clone() },
             TableChange::SetProperties(_)
             | TableChange::ClusterBy(_)
-            | TableChange::DropClusterBy => unreachable!("handled above"),
+            | TableChange::DropClusterBy
+            | TableChange::PartitionBy(_) => unreachable!("handled above"),
         };
         alter_schema(&writer.coordinator, &name, &[change])
             .await

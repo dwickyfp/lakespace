@@ -2073,6 +2073,92 @@ mod iceberg_stack {
             ]
         );
 
+        // Partition evolution: ALTER TABLE ... PARTITION BY replaces the
+        // default spec. Fields kept keep their IDs, the rest are removed or
+        // added; rows written before stay readable under their old spec.
+        query(
+            cy,
+            &format!(
+                "insert into {p} (kind, id, code) values ('a', 1, 'abcdef'), ('b', 2, 'abcxyz')"
+            ),
+        )
+        .await
+        .unwrap();
+        let before = writer.load_table(&ident(p)).await.unwrap();
+        let kept_id = before.metadata().default_partition_spec().fields()[0].field_id;
+        query(
+            cy,
+            &format!("alter table {p} partition by (kind, bucket(4, id))"),
+        )
+        .await
+        .unwrap();
+        let evolved = writer.load_table(&ident(p)).await.unwrap();
+        let md = evolved.metadata();
+        let fields: Vec<(String, Transform, i32)> = md
+            .default_partition_spec()
+            .fields()
+            .iter()
+            .map(|f| (f.name.clone(), f.transform, f.field_id))
+            .collect();
+        assert_eq!(fields.len(), 2, "{fields:?}");
+        assert_eq!(fields[0], ("kind".to_owned(), Transform::Identity, kept_id));
+        // `id_bucket` meant bucket(16, id); the new field gets its own name.
+        assert_eq!(fields[1].0, "id_bucket_2");
+        assert_eq!(fields[1].1, Transform::Bucket(4));
+        assert_ne!(fields[1].2, kept_id);
+        assert!(md.partition_specs_iter().count() >= 2);
+        // The same spec again changes nothing.
+        query(
+            cy,
+            &format!("alter table {p} partition by (kind, bucket(4, id))"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            writer
+                .load_table(&ident(p))
+                .await
+                .unwrap()
+                .metadata()
+                .default_partition_spec_id(),
+            md.default_partition_spec_id()
+        );
+        query(
+            cy,
+            &format!("insert into {p} (kind, id) values ('a', 3), ('c', 4)"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            query(cy, &format!("select kind, id from {p} order by id"))
+                .await
+                .unwrap(),
+            ["a|1", "b|2", "a|3", "c|4"]
+        );
+        assert_eq!(
+            query(
+                cy,
+                &format!("select id from {p} where kind = 'a' order by id")
+            )
+            .await
+            .unwrap(),
+            ["1", "3"]
+        );
+        assert_eq!(
+            query(cy, &format!("select kind from {p} where id = 4"))
+                .await
+                .unwrap(),
+            ["c"]
+        );
+        assert_eq!(
+            lakespace_code(cy, &format!("alter table {p} partition by (missing)")).await,
+            "LAKESPACE_COLUMN_NOT_FOUND"
+        );
+        assert_eq!(
+            lakespace_code(bob, &format!("alter table {p} partition by (kind)")).await,
+            "LAKESPACE_PERMISSION_DENIED"
+        );
+
         // DROP: refused without the privilege, then gone; IF EXISTS notes it.
         // The record is kept, dropped, with the table's last metadata file.
         let last = writer

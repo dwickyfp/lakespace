@@ -164,6 +164,23 @@ CREATE TABLE monthly_targets (
 ) PARTITION BY (MONTH(month_start), city) RETENTION = 7 DAYS;
 ```
 
+### Change how a table is partitioned
+
+Partition a table differently as it grows, without rewriting its rows:
+
+```sql
+ALTER TABLE events PARTITION BY (DAY(event_time), event_type);
+```
+
+The list replaces the table's partitions. Rows written from now on use it.
+Rows already stored keep the partitions they were written with, and queries
+still skip the parts they do not need under both. Giving the partitions the
+table already has changes nothing. Changing them needs ownership of the
+table.
+
+Partitions take the transforms `CREATE TABLE` takes: a column, `YEAR`,
+`MONTH`, `DAY`, `HOUR`, `BUCKET(n, column)` and `TRUNCATE(n, column)`.
+
 ## Cluster a table
 
 **Clustering** keeps rows with close values of one to four columns, the

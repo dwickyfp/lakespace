@@ -537,6 +537,13 @@ fn alter_table_changes_reach_the_hook() {
                 to: LakeSpaceType::BigInt,
             },
         ),
+        (
+            "alter table t partition by (bucket(8, n), n)",
+            TableChange::PartitionBy(vec![
+                Partition::Bucket(8, "n".into()),
+                Partition::Identity("n".into()),
+            ]),
+        ),
     ] {
         let (out, _, calls) = run("builder", sql);
         out.unwrap();

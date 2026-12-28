@@ -188,6 +188,10 @@ pub enum TableChange {
     ClusterBy(Vec<String>),
     /// No clustering keys any more (`DROP CLUSTER BY`).
     DropClusterBy,
+    /// A new partition spec (`PARTITION BY (...)`): rows written from now
+    /// on are partitioned by it; files already written keep the spec they
+    /// were written with until `OPTIMIZE` rewrites them.
+    PartitionBy(Vec<Partition>),
 }
 
 /// What a `CREATE` left besides the new object: a warning the statement
@@ -981,8 +985,19 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             }
             _ => return Err(unsupported("this column change")),
         },
-        AlterAction::Table(TableAction::PartitionBy(_)) => {
-            return Err(unsupported("partition evolution through ALTER TABLE"));
+        AlterAction::Table(TableAction::PartitionBy(transforms)) => {
+            if transforms.is_empty() {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SyntaxError,
+                    "PARTITION BY names at least one transform",
+                ));
+            }
+            TableChange::PartitionBy(
+                transforms
+                    .iter()
+                    .map(partition)
+                    .collect::<Result<Vec<_>>>()?,
+            )
         }
         AlterAction::Table(TableAction::ClusterBy(keys)) => {
             let keys = cluster_keys(keys)?;
