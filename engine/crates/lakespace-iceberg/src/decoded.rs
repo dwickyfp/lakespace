@@ -1352,11 +1352,17 @@ mod tests {
                 FilterKind::Static,
             )
             .unwrap();
-            let expected = plain.keep(&[modes.clone()], &output, 5).unwrap();
+            let expected = plain
+                .keep(std::slice::from_ref(&modes), &output, 5)
+                .unwrap();
             let kept = compact(modes.clone());
             assert!(matches!(kept.data_type(), DataType::Dictionary(..)));
             let on_dictionary = plain
-                .on_dictionaries(&snapshot_physical_expr(filter).unwrap(), &[kept.clone()], 5)
+                .on_dictionaries(
+                    &snapshot_physical_expr(filter).unwrap(),
+                    std::slice::from_ref(&kept),
+                    5,
+                )
                 .expect("evaluated on the dictionary");
             assert_eq!(
                 on_dictionary.as_boolean(),
