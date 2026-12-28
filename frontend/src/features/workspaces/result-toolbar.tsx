@@ -94,13 +94,13 @@ export function ResultSearch({ value, onChange }: { value: string; onChange: (va
   const [open, setOpen] = useState(Boolean(value));
   if (!open)
     return (
-      <Button size="icon-sm" variant="ghost" aria-label="Search results" title="Search results" onClick={() => setOpen(true)}>
+      <Button size="icon-control" variant="ghost" aria-label="Search results" title="Search results" onClick={() => setOpen(true)}>
         <Search />
       </Button>
     );
   return (
-    <label className="flex h-[26px] w-44 items-center gap-1.5 rounded-lg border border-input bg-surface px-2">
-      <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+    <label className="flex h-8 w-52 items-center gap-1.5 rounded-md border border-input bg-surface px-2">
+      <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <input
         autoFocus
         aria-label="Search results"
@@ -118,13 +118,13 @@ export function ResultSearch({ value, onChange }: { value: string; onChange: (va
       <button
         type="button"
         aria-label="Close search"
-        className="text-muted-foreground hover:text-foreground"
+        className="-mr-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => {
           onChange("");
           setOpen(false);
         }}
       >
-        <X className="size-3" />
+        <X className="size-4" />
       </button>
     </label>
   );
@@ -143,7 +143,7 @@ export function ColumnsMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label="Columns" title="Columns">
+        <Button size="icon-control" variant="ghost" aria-label="Columns" title="Columns">
           <Columns3 />
         </Button>
       </DropdownMenuTrigger>
@@ -209,7 +209,7 @@ export function FilterChips({
       {[...view.filters].map(([column, kept]) => (
         <span
           key={column}
-          className="flex h-[22px] shrink-0 items-center gap-1.5 rounded-sm border border-border bg-surface pr-1 pl-2 type-caption"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-sm border border-border bg-surface pr-px pl-2 type-caption"
         >
           <span className="type-mono text-ink-secondary">{result.columns[column]}</span>
           <span className="text-foreground tabular-nums">
@@ -221,20 +221,20 @@ export function FilterChips({
           <button
             type="button"
             aria-label={`Remove the ${result.columns[column]} filter`}
-            className="flex size-4 items-center justify-center rounded-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             onClick={() => onRemove(column)}
           >
-            <X className="size-3" />
+            <X className="size-4" />
           </button>
         </span>
       ))}
       {onAdd ? (
         <button
           type="button"
-          className="flex h-[22px] shrink-0 items-center gap-1 rounded-sm border border-dashed border-input px-2 type-caption text-ink-secondary hover:text-foreground"
+          className="flex h-7 shrink-0 items-center gap-1 rounded-sm border border-dashed border-input px-2 type-caption text-ink-secondary hover:text-foreground"
           onClick={(event) => onAdd(event.currentTarget)}
         >
-          <Plus className="size-3" />
+          <Plus className="size-4" />
           Add filter
         </button>
       ) : null}

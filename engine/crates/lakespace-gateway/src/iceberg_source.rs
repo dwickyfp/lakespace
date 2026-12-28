@@ -1452,6 +1452,61 @@ async fn sweep(source: &IcebergSource, m: &Maintenance) -> Result<usize, String>
     Ok(queued)
 }
 
+/// How often each database's writer runs the transaction recovery sweep.
+const RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+/// A dispatched or committing transaction idle this long has lost its
+/// coordinator (a cancelled or timed-out statement, a lost lease, a crash):
+/// well past the commit gate's lease and its bounded waits.
+const RECOVER_COMMITTING_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+/// An OPEN transaction is not updated while its files are written, so only
+/// one idle longer than any write phase is aborted.
+const RECOVER_OPEN_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Runs the transaction recovery sweep for every database this process
+/// writes, until the process ends. Without it a commit whose statement
+/// stopped after dispatch keeps its table's commit gate frozen, and every
+/// later write to the table fails. Each sweep only resolves transactions of
+/// its own database's tables, under the commit gate, so gateways that run
+/// it concurrently cannot both resolve one transaction.
+pub fn run_recovery(sources: &Sources) {
+    let sources = sources.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(RECOVERY_INTERVAL).await;
+            for (database, source) in sources.iter() {
+                let Some(writer) = &source.writer else {
+                    continue;
+                };
+                match writer
+                    .coordinator
+                    .recover_owned(RECOVER_COMMITTING_AFTER, RECOVER_OPEN_AFTER)
+                    .await
+                {
+                    Ok(recovered) => {
+                        for r in recovered {
+                            match &r.outcome {
+                                Ok(report) => log_warn(&format!(
+                                    "database {database}: recovered transaction {} on {} ({:?} -> {:?})",
+                                    r.txn_id, r.table, r.found, report.state
+                                )),
+                                Err(_) => log_warn(&format!(
+                                    "database {database}: transaction {} on {} left for the next recovery sweep",
+                                    r.txn_id, r.table
+                                )),
+                            }
+                        }
+                    }
+                    // The error's kind only: a store error may name locations.
+                    Err(e) => log_warn(&format!(
+                        "database {database}: recovery sweep failed ({:?})",
+                        e.kind()
+                    )),
+                }
+            }
+        }
+    });
+}
+
 fn log_warn(msg: &str) {
     eprintln!("lakespace-gateway: {msg}");
 }

@@ -17,7 +17,7 @@ role they start with when they sign in.
 
 ## Open the Users page
 
-In the sidebar, under **Governance**, click **Users**. The page lists
+In the sidebar, under **Admin**, click **Users**. The page lists
 every user with:
 
 | Column | Meaning |

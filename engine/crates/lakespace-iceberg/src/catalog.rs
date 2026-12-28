@@ -61,6 +61,11 @@ fn tokens_for(config: &RestCatalogConfig) -> Result<Arc<CatalogTokens>> {
     CatalogTokens::new(config).map_err(ice)
 }
 
+/// How long a catalog request waits to connect.
+pub const CATALOG_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a catalog request may take in all.
+pub const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn connect_with(
     config: &RestCatalogConfig,
     delegation: Option<&str>,
@@ -78,7 +83,16 @@ async fn connect_with(
             mode.to_string(),
         );
     }
+    // reqwest's default client never times out: a catalog that accepts the
+    // connection and stops answering would hold every statement on the
+    // table (and its per-table credential slot) forever.
+    let http = reqwest::Client::builder()
+        .connect_timeout(CATALOG_CONNECT_TIMEOUT)
+        .timeout(CATALOG_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| DataFusionError::External(Box::new(e)))?;
     let catalog = RestCatalogBuilder::default()
+        .with_client(http)
         .with_auth_manager(TokenAuth(tokens))
         .with_storage_factory(Arc::new(OpenDalStorageFactory::S3 {
             customized_credential_load: None,

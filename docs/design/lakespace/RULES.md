@@ -256,18 +256,19 @@ The Workspace is laid out like a desktop IDE. Every part is a panel that can be 
 - **Open files are tabs.** The SQL editor and notebooks share one strip of editor tabs, so several files stay open at once.
   - The active tab is raised: white, with a 1 px border and Body/Medium. Other tabs use secondary Regular.
   - An unsaved file shows a dot instead of the close icon. Long names truncate.
-  - The active tab (and a tab on hover) shows a vertical ⋮ before the close icon. It opens a small **rename popover**: a focused field, a note that the extension and links are kept, and Cancel / Rename.
-  - Right-clicking a tab opens the **tab menu**:
-    - Rename (F2), Duplicate, Copy link, Move to workspace
-    - Close (⌘W), Close other tabs, Close tabs to the right, Close saved tabs, Close all tabs (⇧⌘W)
-    - Reveal in workspace, Pin tab
-- **Editor toolbar (38 px)**:
-  - Left: the split Run button (run statement and run options), Ask Astro, Format, and the save state.
+  - The active tab (and a tab on hover) shows a vertical ⋮ before the close icon. It opens the **tab menu**, the same one as a right-click on the tab.
+  - Rename in that menu, or F2, opens a small **rename popover**: a focused field, a note that the extension and links are kept, and Cancel / Rename.
+- **One file menu.** The file panel's row (⋯ and right-click), the tab, the editor's ⋯ and the Notebook menu all end with the same list in the same order. Each puts only its own commands above it. An item the person may not use is disabled, not removed.
+  - The list: Rename, Duplicate, Move to folder, Move to workspace; Copy link, Copy path, Download; Save as task, Version history (SQL files); Delete.
+  - Above it on a tab: Close, Close other tabs, Close tabs to the right, Close saved tabs, Close all tabs; Pin tab, Reveal in workspace.
+  - The ⋯ at the end of the tab row holds only the split and group commands.
+- **Editor toolbar (44 px, controls 32 px)**:
+  - Left: the split Run button (icon and the word Run, then the run options; the icon alone in an editor group under 420 px), Ask Astro, Format, and the save state.
   - Right: the role, then the catalog.database picker, then a menu.
   - The role and database are always visible because they decide what the query can see.
 - **Editor**: Mono 11/18 with line numbers. The current line has a lake tint.
 - **Results panel**:
-  - Tabs for Results and Query details. A Table/Chart switch, search, columns, the row count, the time with a compile/execute bar, and download.
+  - Tabs for Results, Query details and History (Run all: Results, History and Chart). It opens with 55% of the editor area, up to 420 px, and can be dragged. A Table/Chart switch, search, columns, the row count, the time with a compile/execute bar, and download.
   - The **result grid** is not a table. It has a row index, a type glyph per column (`Aa`, `#`, calendar), light column dividers, and an optional distribution strip with the value range under each header.
   - Numbers are right aligned with tabular figures.
   - **Chart view** (02h) uses the same results, not a new query:
@@ -277,7 +278,7 @@ The Workspace is laid out like a desktop IDE. Every part is a panel that can be 
     - The chart has a Body/Medium title, a Caption subtitle that says what is plotted, and a legend at the top right headed by the group-by column.
     - Series colours come from `chart/1`, `chart/2` and onward in order. Gridlines use `border/subtle`, the zero line `border/strong`, and tick and axis labels are Caption muted. X labels skip values when they would crowd.
     - On hover, a `bg/muted` band marks the group and a floating tooltip lists each series with its value in tabular figures. The tooltip flips to the left near the right edge. Other bars are not dimmed.
-- **Query history panel**: a status dot, when, how long, the query in Mono (truncated) and the query ID. "This file" and "All files" switch the scope.
+- **History tab**: a status dot, when, how long, the query in Mono (truncated) and the query ID. "This file" and "All files" switch the scope in the bar under the tabs, where Results has Table/Chart. All files names each run's file. A run from the list shows its result.
 - **Status bar (28 px)**: panel toggles on the left. On the right, the cursor position, language and kernel or resource figures.
 - **Astro edits are reviewed as a diff, GitHub style.** Astro never applies an edit silently.
   - A lake review bar sits above the editor: "Astro suggested N changes", +added and −removed counts, previous/next change, and Reject all / Accept all.
@@ -351,8 +352,8 @@ LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its side
 
 ## 10c. Sidebar sections
 
-- The sidebar has seven sections, in this order: Develop (Workspaces, Database Explorer, Tasks, Connections), AI (Agents, Skills, Tools, AI Search), Semantics (Semantic Views, Business Ontology), Machine learning (Entities, Feature Store, ML Models), Governance (Users, Roles, Data Access, Audit), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (AI Providers, Admin Settings, Migration).
-- A section label is Caption in muted grey with a chevron. Develop, AI and the section of the current page are open; the others show only their label.
+- The sidebar has four sections, in this order (owner decision, 28 December 2026; the frames draw seven): Develop (Workspaces, Database Explorer, Tasks, Connections), AI & ML (Agents, Skills, Tools, AI Search, Semantic Views, Business Ontology, ML Models, Feature Store, Entities), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (Users, Roles, Data Access, Audit, AI Providers, Admin Settings, Migration).
+- A section label is Caption in muted grey with a chevron. Develop, AI & ML and the section of the current page are open; the others show only their label.
 - A role sees only the sections it can use. A hidden section is not drawn at all, never greyed out. People can hide more for themselves in Customize sidebar.
 - Collapsed, the sidebar is a 48 px rail with one icon per section. Hovering shows a tooltip, and clicking opens the section as a flyout.
 

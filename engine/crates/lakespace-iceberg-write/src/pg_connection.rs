@@ -77,10 +77,37 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
-/// Opens a connection and runs its task on the current runtime. `what`
-/// names the holder in the line logged when the connection closes.
+/// How long a dial waits for the server, unless the settings say.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long sent data may stay unacknowledged, and an idle connection
+/// unprobed, before the connection is closed, unless the settings say.
+pub const DEAD_PEER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `settings` (libpq form) with bounded waits on a dead server: a dial gives
+/// up after [`CONNECT_TIMEOUT`], and a connection whose server stopped
+/// answering (a network partition, a failover without a reset) closes after
+/// about [`DEAD_PEER_TIMEOUT`], so its statements fail and the next one
+/// reconnects, instead of waiting forever. Values the settings give win.
+pub fn bounded(settings: &str) -> Result<tokio_postgres::Config, tokio_postgres::Error> {
+    let mut config: tokio_postgres::Config = settings.parse()?;
+    if config.get_connect_timeout().is_none() {
+        config.connect_timeout(CONNECT_TIMEOUT);
+    }
+    if config.get_tcp_user_timeout().is_none() {
+        config.tcp_user_timeout(DEAD_PEER_TIMEOUT);
+    }
+    // libpq's default probes an idle connection only after two hours.
+    if config.get_keepalives() && config.get_keepalives_idle() > DEAD_PEER_TIMEOUT {
+        config.keepalives_idle(DEAD_PEER_TIMEOUT);
+    }
+    Ok(config)
+}
+
+/// Opens a connection with [`bounded`] waits and runs its task on the
+/// current runtime. `what` names the holder in the line logged when the
+/// connection closes.
 pub async fn dial(config: &str, what: &'static str) -> Result<Client, tokio_postgres::Error> {
-    let (client, connection) = tokio_postgres::connect(config, tokio_postgres::NoTls).await?;
+    let (client, connection) = bounded(config)?.connect(tokio_postgres::NoTls).await?;
     tokio::spawn(async move {
         if connection.await.is_err() {
             eprintln!(
@@ -174,6 +201,20 @@ impl PgConnection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dials_have_bounded_waits_unless_the_settings_say() {
+        use std::time::Duration;
+        let c = super::bounded("host=db user=u dbname=d").unwrap();
+        assert_eq!(c.get_connect_timeout(), Some(&super::CONNECT_TIMEOUT));
+        assert_eq!(c.get_tcp_user_timeout(), Some(&super::DEAD_PEER_TIMEOUT));
+        assert_eq!(c.get_keepalives_idle(), super::DEAD_PEER_TIMEOUT);
+        let c = super::bounded("host=db user=u connect_timeout=3 keepalives_idle=5").unwrap();
+        assert_eq!(c.get_connect_timeout(), Some(&Duration::from_secs(3)));
+        assert_eq!(c.get_keepalives_idle(), Duration::from_secs(5));
+        let c = super::bounded("postgresql://u@db/d?tcp_user_timeout=7").unwrap();
+        assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(7)));
+    }
+
     use super::*;
 
     #[test]

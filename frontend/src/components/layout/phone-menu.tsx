@@ -3,18 +3,15 @@ import { Link } from '@tanstack/react-router'
 import {
   Activity,
   BookOpen,
-  Boxes,
   BrainCircuit,
   ChevronDown,
   ChevronRight,
   Clock,
   Database,
   FileCode,
-  Layers,
   LogOut,
   Plug,
   Settings,
-  Shield,
 } from 'lucide-react'
 import { useSwitchRole } from '@/hooks/use-switch-role'
 import { cn } from '@/lib/utils'
@@ -36,9 +33,6 @@ const PAGE_ICONS: Record<string, React.ElementType> = {
 }
 const SECTION_ICONS: Record<string, React.ElementType> = {
   ai: BrainCircuit,
-  semantics: Layers,
-  ml: Boxes,
-  governance: Shield,
   monitor: Activity,
   admin: Settings,
 }

@@ -367,3 +367,108 @@ async fn the_sweep_recovers_crashes_and_idempotency_keys_map_retries() {
     )
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn a_landed_commit_survives_a_refusal_and_a_stopped_refresh_is_resolved() {
+    let stack = CatalogStack::load();
+    let writer = catalog::connect(&stack.catalog_config(WRITER))
+        .await
+        .unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer.namespace_exists(&ns).await.unwrap() {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let store = IntentStore::postgres(&stack.engine_db_config())
+        .await
+        .unwrap()
+        .with_gate_ttl(TTL);
+    let profiles =
+        StorageProfiles::new().with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None));
+    let faulty = Arc::new(FaultyPort::new(
+        RestCommitPort::connect(&stack.catalog_config(WRITER))
+            .await
+            .unwrap(),
+    ));
+    let c = Arc::new(Coordinator {
+        port: faulty.clone(),
+        store: store.clone(),
+        profiles,
+        profile: LAKE_WRITE.into(),
+    });
+
+    // The catalog applies the commit, but the answer is a refusal (a load
+    // balancer's 4xx). The marker on main wins: the transaction commits and
+    // its data files stay.
+    let (ident, name) = table(&writer, "refused_landed").await;
+    let (mut txn, change) = written(&c, &name, 0..100).await;
+    faulty.script([Some(Fault::LandThenReject)]);
+    let report = c.commit(&mut txn, change).await.unwrap();
+    assert_eq!(report.state, TxnState::Done, "{report:?}");
+    assert_eq!(rows(&c, &ident).await, 100);
+    // The table takes the next write: its commit gate is free.
+    let (mut next, change) = written(&c, &name, 100..110).await;
+    assert_eq!(
+        c.commit(&mut next, change).await.unwrap().state,
+        TxnState::Done
+    );
+    assert_eq!(rows(&c, &ident).await, 110);
+
+    // A refresh whose writer stopped mid-write (a statement timeout drops
+    // it) leaves its intent OPEN; reconciling the occurrence resolves it
+    // instead of reporting it unfinished forever.
+    let (refresh_ident, refresh_name) = table(&writer, "refresh_stopped").await;
+    let target = c.load(&refresh_ident).await.unwrap();
+    let base = lakespace_iceberg_write::producer::RefreshBase {
+        table_uuid: target.metadata().uuid().to_string(),
+        schema_id: target.metadata().current_schema_id(),
+        snapshot_id: target.metadata().current_snapshot_id(),
+    };
+    let occurrence = uuid::Uuid::now_v7();
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(3),
+        lakespace_iceberg_write::actions::refresh_overwrite(
+            &c,
+            &refresh_name,
+            base.clone(),
+            occurrence,
+            futures::StreamExt::chain(
+                futures::stream::iter([Ok(orders(0..5))]),
+                futures::stream::pending(),
+            ),
+        ),
+    )
+    .await;
+    assert!(stopped.is_err(), "the refresh writer should have stopped");
+    let resolved = lakespace_iceberg_write::actions::reconcile_refresh(
+        &c,
+        &refresh_name,
+        &base.table_uuid,
+        occurrence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.state, TxnState::Aborted, "{resolved:?}");
+    assert_eq!(rows(&c, &refresh_ident).await, 0);
+
+    // The periodic sweep a gateway runs only touches transactions on its
+    // own tables: an intent whose table name now loads as another table
+    // (dropped and recreated, or another database's) is left alone.
+    let (other_ident, other_name) = table(&writer, "sweep_owned").await;
+    let (left, _) = written(&c, &other_name, 0..10).await;
+    // Dropped without purge (the catalog refuses purges), then made again.
+    writer.drop_table(&other_ident).await.unwrap();
+    fresh_table(&writer, other_ident.name(), FormatVersion::V3).await;
+    let swept = c
+        .recover_owned(Duration::ZERO, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(swept.iter().all(|r| r.txn_id != left.intent.txn_id));
+    assert_eq!(
+        store.get(&left.intent.txn_id).await.unwrap().state,
+        TxnState::Open
+    );
+}

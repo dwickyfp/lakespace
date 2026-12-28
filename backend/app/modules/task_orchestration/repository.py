@@ -483,10 +483,17 @@ class TaskOrchestrationRepository:
 
     async def claim_graph_run(
         self, run_id: str, from_states: list[str], to_state: str,
+        *, retake_after: float | None = None,
     ) -> int | None:
-        """Move the run and take a new lease; its generation, or None when lost."""
+        """Move the run and take a new lease; its generation, or None when lost.
+
+        With ``retake_after``, a ``running`` run whose holder renewed its lease
+        within that many seconds is not taken.
+        """
         async with self._store() as store:
-            return await store.claim_graph_run(run_id, from_states, to_state)
+            return await store.claim_graph_run(
+                run_id, from_states, to_state, retake_after=retake_after
+            )
 
     async def transition_graph_run(
         self, run_id: str, from_states: list[str], to_state: str, *, generation: int,

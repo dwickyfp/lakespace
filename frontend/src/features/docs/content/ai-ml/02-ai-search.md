@@ -23,7 +23,7 @@ records your own role can read.
 
 ## Search an existing index
 
-1. Open **AI → AI Search**.
+1. Open **AI & ML → AI Search**.
 2. Enter words or a question in the search bar at the top, such as `billing`.
 3. Open the index picker and type in **Find an index**. Choose a ready index or **Search all indexes**, then click **Search** or press Enter. Searching all indexes groups matches by source index.
 4. Read the results. Each result shows its first text column as a title, the
