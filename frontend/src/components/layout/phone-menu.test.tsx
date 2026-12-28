@@ -18,7 +18,8 @@ afterEach(async () => {
 const section = (key: string) => sidebarData.sections.find((item) => item.key === key)!
 
 it('summarises a section by its pages, as frame P12 does', () => {
-  expect(sectionSummary(section('ai'))).toBe('Agents, Skills, Tools, AI Search')
+  expect(sectionSummary(section('ai'))).toBe('Agents, Skills, Tools and 6 more')
+  expect(sectionSummary(section('develop'))).toBe('Workspaces, Database Explorer, Tasks, Connections')
   expect(sectionSummary(section('monitor'))).toBe('Queries, Data Loads, AI Monitoring and 2 more')
 })
 

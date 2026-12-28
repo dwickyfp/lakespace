@@ -17,7 +17,7 @@ sources. An agent's configuration does not grant access to the owner's data.
 
 ## Create an agent
 
-1. Open **AI → Agents** and click **New agent**.
+1. Open **AI & ML → Agents** and click **New agent**.
 2. Enter a **Name** that describes its job and, under **What should it answer?**,
    a short description. Optionally choose its **Main source**, a published
    Semantic View, then click **Create agent**.

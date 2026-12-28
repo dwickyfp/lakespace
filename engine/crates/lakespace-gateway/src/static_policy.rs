@@ -647,6 +647,7 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
     let ddl = (!sources.is_empty()).then(|| Arc::new(IcebergDdl::serving(sources.clone())));
     let refresh = ddl.clone();
     let task_catalogs = ddl.as_ref().map(|d| d.task_catalogs()).unwrap_or_default();
+    crate::iceberg_source::run_recovery(&sources);
     let maintenance = IcebergMaintenance::new(&sources).map(Arc::new);
     if let Some(m) = &maintenance {
         let workers: BTreeMap<String, u32> = config

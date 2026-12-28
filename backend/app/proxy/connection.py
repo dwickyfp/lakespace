@@ -110,6 +110,14 @@ _TOKEN_CHECKED_COMMANDS = frozenset(
 )
 
 
+#: Largest packet a client may send before it has signed in. The packets of
+#: the sign-in exchange are small: an SSL request is 32 bytes, and a handshake
+#: response with its connection attributes stays far below this.
+MAX_LOGIN_PACKET = 64 * 1024
+#: The longest wait for one packet of the sign-in exchange.
+LOGIN_READ_TIMEOUT = 30.0
+
+
 class PreparedStatement:
     """A ``COM_STMT_PREPARE`` statement held by the proxy until it is closed."""
 
@@ -117,7 +125,29 @@ class PreparedStatement:
         self.sql = sql
         self.num_params = num_params
         self.types: list[tuple[int, int]] | None = None
-        self.long_data: dict[int, bytes] = {}
+        self.long_data: dict[int, bytearray] = {}
+        #: Set when sent long data went past the limit; the next EXECUTE fails.
+        self.long_data_refused = False
+
+    def add_long_data(self, index: int, chunk: bytes) -> None:
+        """Append ``COM_STMT_SEND_LONG_DATA`` for parameter ``index``.
+
+        The command has no reply, so data for a parameter the statement does
+        not have, or past :data:`MAX_COMMAND_SIZE` in all, is dropped and the
+        next ``EXECUTE`` refused, as MySQL refuses data past its limit.
+        """
+        held = sum(len(v) for v in self.long_data.values())
+        if index >= self.num_params or held + len(chunk) > MAX_COMMAND_SIZE:
+            self.long_data.clear()
+            self.long_data_refused = True
+            return
+        if self.long_data_refused:
+            return
+        self.long_data.setdefault(index, bytearray()).extend(chunk)
+
+    def reset_long_data(self) -> None:
+        self.long_data.clear()
+        self.long_data_refused = False
 
 
 @dataclass
@@ -183,7 +213,22 @@ class ProxyConnection:
 
     # ── Socket helpers ────────────────────────────────────────────────────
 
-    async def _read_packet(self) -> bytes:
+    async def _read_login_packet(self) -> bytes:
+        """Read one packet of the sign-in exchange.
+
+        Before a client has signed in it may send only the small packets of
+        the exchange (an SSL request, a handshake response, a password), each
+        within a short wait: an unauthenticated peer can neither make the
+        proxy hold a command-sized buffer nor keep a connection slot for the
+        full read timeout.
+        """
+        return await self._read_packet(
+            limit=MAX_LOGIN_PACKET, timeout=min(self._read_timeout, LOGIN_READ_TIMEOUT)
+        )
+
+    async def _read_packet(
+        self, *, limit: int = MAX_COMMAND_SIZE, timeout: float | None = None
+    ) -> bytes:
         """Read one logical packet, reassembling continuation frames.
 
         A client splits a payload longer than 0xFFFFFF bytes into frames of
@@ -192,18 +237,17 @@ class ProxyConnection:
         read, so a peer cannot make the proxy allocate an arbitrary buffer.
         The response to this packet continues the client's sequence numbers.
         """
+        wait = self._read_timeout if timeout is None else timeout
         payload = bytearray()
         while True:
-            header = await asyncio.wait_for(
-                self._reader.readexactly(4), timeout=self._read_timeout
-            )
+            header = await asyncio.wait_for(self._reader.readexactly(4), timeout=wait)
             length = int.from_bytes(header[:3], "little")
-            if len(payload) + length > MAX_COMMAND_SIZE:
+            if len(payload) + length > limit:
                 total = len(payload) + length
                 raise ProtocolError(f"packet of {total} bytes exceeds the proxy limit")
             if length:
                 payload += await asyncio.wait_for(
-                    self._reader.readexactly(length), timeout=self._read_timeout
+                    self._reader.readexactly(length), timeout=wait
                 )
             self._response_sequence = (header[3] + 1) % 256
             if length < MAX_FRAME_PAYLOAD:
@@ -326,7 +370,7 @@ class ProxyConnection:
         self._writer.write(encode_packet(handshake, 0))
         await self._writer.drain()
         try:
-            first = await self._read_packet()
+            first = await self._read_login_packet()
         except asyncio.IncompleteReadError:
             return False
         if not engine_login.is_ssl_request(first):
@@ -351,7 +395,7 @@ class ProxyConnection:
         self._reader = self._writer = stream
 
         try:
-            response = parse_handshake_response(await self._read_packet())
+            response = parse_handshake_response(await self._read_login_packet())
         except ProtocolError as exc:
             await self._write_error(
                 ER_ACCESS_DENIED_ERROR, f"Access denied: {exc}", sequence=self._response_sequence
@@ -460,11 +504,13 @@ class ProxyConnection:
             await self._write_payloads(
                 [build_auth_switch_request(engine_login.CACHING_SHA2_PASSWORD, scramble)]
             )
-            answer = await self._read_packet()
+            answer = await self._read_login_packet()
         if not answer or answer == b"\x00":
             return ""
         await self._write_payloads([engine_login.PERFORM_FULL_AUTHENTICATION])
-        return engine_login.password_from_full_authentication(await self._read_packet())
+        return engine_login.password_from_full_authentication(
+            await self._read_login_packet()
+        )
 
     async def _match_data_token(
         self,
@@ -605,7 +651,7 @@ class ProxyConnection:
                 if statement is None:
                     await self._write_error(ER_UNKNOWN_STMT_HANDLER, "Unknown prepared statement")
                 else:
-                    statement.long_data.clear()
+                    statement.reset_long_data()
                     await self._write_payloads(
                         [build_ok_packet(0, 0, capabilities=self._ctx.capabilities)]
                     )
@@ -716,8 +762,7 @@ class ProxyConnection:
             return
         statement = self._statements.get(int.from_bytes(body[:4], "little"))
         if statement is not None:
-            index = int.from_bytes(body[4:6], "little")
-            statement.long_data[index] = statement.long_data.get(index, b"") + body[6:]
+            statement.add_long_data(int.from_bytes(body[4:6], "little"), body[6:])
 
     async def _on_stmt_execute(self, body: bytes) -> None:
         assert self._ctx.user is not None
@@ -726,12 +771,20 @@ class ProxyConnection:
         if statement is None:
             await self._write_error(ER_UNKNOWN_STMT_HANDLER, "Unknown prepared statement")
             return
+        if statement.long_data_refused:
+            statement.reset_long_data()
+            await self._write_error(
+                1210,
+                "Incorrect arguments to EXECUTE: long data exceeds the proxy limit "
+                "or names a parameter the statement does not have",
+            )
+            return
         try:
             request = parse_stmt_execute(
                 body,
                 num_params=statement.num_params,
                 previous_types=statement.types,
-                long_data=statement.long_data,
+                long_data={i: bytes(v) for i, v in statement.long_data.items()},
             )
             sql = bind_placeholders(statement.sql, [sql_literal(value) for value in request.values])
         except (ProtocolError, ValueError, IndexError, struct.error) as exc:

@@ -265,6 +265,26 @@ async def test_a_stale_graph_worker_cannot_move_or_heartbeat_the_run(tasks):
         assert await repo.claim_graph_run("run-2", ["success"], "running") is None
 
 
+async def test_a_redelivery_does_not_take_a_run_whose_holder_still_renews(tasks):
+    async with tasks.transaction("scheduler") as (repo, _):
+        await repo.create_graph_run_once({"id": "run-live", "graph_id": "g1"})
+    async with tasks.transaction("task") as (repo, _):
+        held = await repo.claim_graph_run("run-live", ["pending"], "running")
+        assert held == 1
+        # Renewed just now: a second delivery stands down.
+        assert await repo.claim_graph_run(
+            "run-live", ["running"], "running", retake_after=60
+        ) is None
+        assert await repo.heartbeat_graph_run("run-live", generation=held) is True
+        # A holder silent for longer than the window is fenced out.
+        await asyncio.sleep(0.05)
+        taken = await repo.claim_graph_run(
+            "run-live", ["running"], "running", retake_after=0.01
+        )
+        assert taken == 2
+        assert await repo.heartbeat_graph_run("run-live", generation=held) is False
+
+
 async def test_node_runs_use_the_source_ids_and_fence_stale_workers(tasks):
     async def create():
         async with tasks.transaction("task") as (repo, _):

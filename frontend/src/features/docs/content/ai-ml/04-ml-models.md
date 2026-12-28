@@ -18,7 +18,7 @@ out of the features.
 
 ## Train a model
 
-1. Open **Machine learning → ML Models** and click **Train model**. The dialog
+1. Open **AI & ML → ML Models** and click **Train model**. The dialog
    has three steps: **Data**, **Model** and **Review**.
 2. In **Data**, enter your query in **Training query** and set **Target column**
    to a column it returns. Set **Database** to keep the model in the intended
