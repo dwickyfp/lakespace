@@ -3766,6 +3766,13 @@ impl TableDdl for IcebergDdl {
         }
     }
 
+    async fn wake_pipes(&self, database: &str, stage_id: &str) -> LakeSpaceResult<u64> {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
+            Some(w) => w.objects.wake_pipes(database, stage_id).await,
+            None => Ok(0),
+        }
+    }
+
     async fn task_runs(
         &self,
         database: &str,
@@ -4451,6 +4458,18 @@ impl TableWrite for IcebergDdl {
             base: target.base,
             columns: target.columns,
             loaded: history.loaded,
+            loaded_at: history
+                .loaded_at
+                .into_iter()
+                .filter_map(|(key, ms)| {
+                    u64::try_from(ms).ok().map(|ms| {
+                        (
+                            key,
+                            std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms),
+                        )
+                    })
+                })
+                .collect(),
             complete: history.complete,
             since: history.since.and_then(|ms| {
                 u64::try_from(ms)

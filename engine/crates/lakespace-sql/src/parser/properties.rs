@@ -96,13 +96,23 @@ pub(crate) const COPY_PROPERTIES: Table = &[
     ("MAX_FILE_SIZE", ValueKind::Int),
     (
         "SCHEMA_EVOLUTION_MODE",
-        ValueKind::Enum(&["ADD_NEW_COLUMNS", "RESCUE", "FAIL_ON_NEW_COLUMNS", "NONE"]),
+        ValueKind::Enum(&[
+            "ADD_NEW_COLUMNS",
+            "ADD_NEW_COLUMNS_WITH_TYPE_WIDENING",
+            "RESCUE",
+            "FAIL_ON_NEW_COLUMNS",
+            "NONE",
+        ]),
     ),
     ("SCHEMA_HINTS", ValueKind::Str),
     ("INFER_COLUMN_TYPES", ValueKind::Bool),
     ("RESCUED_DATA_COLUMN", ValueKind::Name),
     ("INCLUDE_METADATA", ValueKind::Bool),
     ("MAX_FILES_PER_RUN", ValueKind::Int),
+    ("PARTITION_COLUMNS", ValueKind::StrList),
+    ("CLEAN_SOURCE", ValueKind::Enum(&["OFF", "DELETE", "MOVE"])),
+    ("CLEAN_SOURCE_MOVE_TO", ValueKind::Str),
+    ("CLEAN_SOURCE_RETENTION", ValueKind::Duration),
 ];
 
 pub(crate) const OPTIMIZE_OPTIONS: Table = &[

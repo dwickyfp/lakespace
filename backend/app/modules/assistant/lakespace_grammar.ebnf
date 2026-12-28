@@ -528,12 +528,17 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
                 | FORCE '=' boolean_literal           -- reload already loaded files
                 | MAX_FILE_SIZE '=' integer_literal   -- unload only, bytes
                 | MAX_FILES_PER_RUN '=' integer_literal
-                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS | RESCUE
-                                            | FAIL_ON_NEW_COLUMNS | NONE )
+                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS
+                                            | ADD_NEW_COLUMNS_WITH_TYPE_WIDENING
+                                            | RESCUE | FAIL_ON_NEW_COLUMNS | NONE )
                 | SCHEMA_HINTS '=' string_literal     -- 'name type, ...'
                 | INFER_COLUMN_TYPES '=' boolean_literal
                 | RESCUED_DATA_COLUMN '=' column_name
                 | INCLUDE_METADATA '=' boolean_literal
+                | PARTITION_COLUMNS '=' '(' list(string_literal) ')'
+                | CLEAN_SOURCE '=' ( OFF | DELETE | MOVE )
+                | CLEAN_SOURCE_MOVE_TO '=' string_literal   -- a folder of the stage
+                | CLEAN_SOURCE_RETENTION '=' duration
 
 -- source: pipelines.md#3-pipe-v1x
 create_pipe ::= CREATE [ OR REPLACE ] PIPE [ IF NOT EXISTS ] object_name
