@@ -101,6 +101,7 @@ overlap, so neither is a fraction of client elapsed time.
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-28 | local SF1, cloud host (#870 final) | 870d4e1 | 8.30 s | 1.82 s | 11.74 s | 2.90 s | not run (Trino 23.62 s, 21 queries) | 0.337 / 1.554 |
 | 2026-12-28 | local SF1, cloud host (#870) | 3aa823e | 8.03 s | 1.33 s | 9.89 s | 2.38 s | not run (Trino 18.65 s, 21 queries) | 0.279 / 1.659 |
 | 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
 | 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
@@ -127,6 +128,71 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### String dictionaries in the decoded cache, faster executor loss and the final run (2026-12-28, #870)
+
+Commits de4892d, 34cb57e and 870d4e1, after the entry below.
+
+- **String dictionaries.** A cached string chunk with at most 256 distinct
+  values is kept as one-byte keys into its values. A filter on one such
+  column is evaluated once per distinct value and looked up by key, so ship
+  mode, brand and segment predicates no longer compare every row's bytes
+  (Q12's profile had about half its CPU in string comparison). Scans widen
+  the chunk back to plain strings with a lookup per byte width; the general
+  cast had made Q1 slower. Same SF5 tables, fast builds: Q12 290 to 200 ms,
+  Q19 about 25% faster, Q1 unchanged.
+- **Executor loss.** Executors send a heartbeat every 5 s and the scheduler
+  counts one lost after 20 s (Ballista: a minute and three minutes). With
+  one of two executors killed during TPC-H Q21 at SF1, the statement took
+  24 s instead of 158 s and returned the same rows (the job failed over to
+  the gateway: the lost executor held a finished stage's output). See
+  [DISTRIBUTED_WORKERS](DISTRIBUTED_WORKERS.md).
+- **Cache eviction stays TinyLFU.** Least recently used eviction (tried in
+  1fe7104) helped TPC-H SF5 Q13 but failed when one statement reads more
+  than the cache holds: SSB SF5 with a 512 MiB cache had 948 misses and no
+  hits per warm pass and ran slower than with no cache (27.8 s against
+  29.3 s); TinyLFU gives 12.1 s.
+
+Distributed checks on the cloud host (SF1, 2 executors of 2 slots, 1 GiB
+cache each): 22 of 22 correct with and without executor caches; 4 sessions
+running the 22 queries at once, all correct in 11 s; CTAS, INSERT, DELETE, a
+join and DROP of a table while the cluster serves reads matched DuckDB; a
+restarted executor takes tasks again. With every executor gone, new jobs
+wait in the scheduler until one registers (then finish correctly).
+
+Final run, one host (4 CPUs, 15.6 GiB), commit 870d4e1 for LakeSpace;
+Trino, StarRocks on Iceberg and StarRocks native from the same day's runs
+on this host (SF5 StarRocks native measured separately after its first load
+ran out of disk). Warm p50 totals, all LakeSpace tracks 22 of 22 correct:
+
+| Track | SF1 | SF5 |
+|---|---:|---:|
+| LakeSpace, cache off | 8.30 s | 49.55 s |
+| LakeSpace, cache on (default size) | 1.82 s | 5.78 s |
+| LakeSpace on Ballista, 2 executors | 10.07 s | 56.48 s |
+| LakeSpace on Ballista, 1 GiB executor caches | 4.45 s | 27.39 s |
+| StarRocks native | 2.90 s | 7.69 s |
+| StarRocks on Iceberg | 11.74 s | 66.49 s |
+| Trino on Iceberg (21 queries, Q15 refused) | 23.62 s | 91.28 s |
+| Cache on vs StarRocks native | 19 of 22 faster, geomean 1.554 | 16 of 22, 1.216 |
+| Cache off vs StarRocks on Iceberg | 20 of 22, 1.473 | 19 of 22, 1.354 |
+| Cache off vs Trino | 21 of 21, 3.214 | 21 of 21, 2.238 |
+| Ballista vs StarRocks on Iceberg | 16 of 22, 1.221 | 18 of 22, 1.202 |
+| Ballista vs the gateway | 0.829 | 0.888 |
+
+SSB SF5 (13 queries, 512 MiB cache): cache off 27.16 s, cache on 12.06 s,
+DuckDB on local Parquet 6.51 s. Flights 1 and 3 match or beat DuckDB with
+the cache; flights 2 and 4 read more than 512 MiB per statement.
+
+On one host Ballista costs a fixed 60 to 90 ms per statement for stage
+scheduling and shuffles (shuffle width 2, 4 or 8 made no difference) and
+its executors share the gateway's CPUs, so it is slower than one gateway;
+a multi-host run is still to do. The host's speed varied by up to a
+quarter between runs on the same day (the cache-off track, whose code did
+not change, took 45.25, 57.01 and 49.55 s at SF5).
+
+Still slower than StarRocks native with the cache: SF1 Q6, Q12, Q17;
+SF5 Q7, Q12, Q15, Q17, Q19, Q21.
 
 ### Large data files, a memory-sized data cache and pipelined cached scans (2026-12-28, #870)
 
