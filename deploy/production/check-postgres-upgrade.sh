@@ -82,7 +82,10 @@ wait_ready "pgup18-$suffix"
 [ "$(sql "pgup18-$suffix" "SHOW server_version_num" | cut -c1-2)" = 18 ]
 after=$(sql "pgup18-$suffix" "SELECT count(*), md5(string_agg(body, ',' ORDER BY id)) FROM notes")
 [ "$before" = "$after" ] || { echo "check-postgres-upgrade: data differs: $before vs $after" >&2; exit 1; }
-[ "$(sql "pgup18-$suffix" "SET enable_seqscan = off; SELECT count(*) FROM notes WHERE body = 'note 42'")" = 1 ]
+# The index answers: psql 18 prints every result of a multi-statement -c, so
+# the setting goes in PGOPTIONS rather than a SET.
+[ "$(docker exec -e PGPASSWORD="$admin_pw" -e PGOPTIONS='-c enable_seqscan=off' "pgup18-$suffix" \
+     psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U check_admin -d checkdb -Atc "SELECT count(*) FROM notes WHERE body = 'note 42'")" = 1 ]
 [ "$(docker exec -e PGPASSWORD="$app_pw" "pgup18-$suffix" psql -h 127.0.0.1 -U check_app -d checkdb -Atc 'SELECT count(*) FROM notes')" = 5000 ]
 if docker exec -e PGPASSWORD=wrong "pgup18-$suffix" psql -h 127.0.0.1 -U check_app -d checkdb -Atc 'SELECT 1' >/dev/null 2>&1; then
   echo "check-postgres-upgrade: a wrong password was accepted" >&2; exit 1
