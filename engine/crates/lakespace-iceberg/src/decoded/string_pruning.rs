@@ -184,6 +184,7 @@ async fn only_static_string_bounds_skip_before_decoding() {
             io,
             bytes: Arc::default(),
             vended: None,
+            by_name: None,
         },
         table_schema: arrow.clone(),
         output: arrow.clone(),

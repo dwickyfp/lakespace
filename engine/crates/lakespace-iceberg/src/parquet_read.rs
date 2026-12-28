@@ -278,6 +278,49 @@ pub(crate) struct PartitionIo {
     /// table's current credential. A partition reads many files, and a
     /// credential vended when it started can expire before its last one.
     pub(crate) vended: Option<VendedTable>,
+    /// The `(name, field id)` of every column a by-name read takes from the
+    /// partition's files, checked against each file's footer.
+    pub(crate) by_name: Option<Arc<Vec<(String, i32)>>>,
+}
+
+/// Whether a file's footer holds the columns `expected` names under the
+/// field ids the scan expects. A by-name read is chosen from the table's
+/// schema history ([`eligible`]); a writer that removed old schemas from the
+/// metadata hides a rename or a column dropped and added again under the
+/// same name, and reading such a file by name returns another column's
+/// values or none. The read fails rather than return them. A column the file
+/// does not hold (added after it was written) reads as null, as it should.
+fn check_by_name(
+    expected: &[(String, i32)],
+    metadata: &ParquetMetaData,
+    path: &str,
+) -> std::result::Result<(), ParquetError> {
+    let roots = metadata
+        .file_metadata()
+        .schema_descr()
+        .root_schema()
+        .get_fields();
+    for (name, id) in expected {
+        let named = roots.iter().find(|f| f.name() == name);
+        let mismatch = match named {
+            Some(f) => {
+                let info = f.get_basic_info();
+                info.has_id() && info.id() != *id
+            }
+            None => roots.iter().any(|f| {
+                let info = f.get_basic_info();
+                info.has_id() && info.id() == *id
+            }),
+        };
+        if mismatch {
+            return Err(ParquetError::General(format!(
+                "data file {path} holds column {name} under another field id than the table's \
+                 schema: the table's schema history is incomplete; reading it by name would \
+                 return wrong values"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Where a partition's credential is vended again ([`PartitionIo::vended`]).
@@ -530,6 +573,9 @@ impl AsyncFileReader for FileIoReader {
             };
             if let Some(m) = cached {
                 add(Counter::FooterCacheHits, 1);
+                if let Some(expected) = &self.file_io.by_name {
+                    check_by_name(expected, &m, &self.path)?;
+                }
                 self.metadata = Some(m.clone());
                 return Ok(m);
             }
@@ -546,6 +592,9 @@ impl AsyncFileReader for FileIoReader {
                 .parquet_metadata_put(key, metadata.clone());
             if let Some(mut guard) = leader {
                 guard.published(&metadata);
+            }
+            if let Some(expected) = &self.file_io.by_name {
+                check_by_name(expected, &metadata, &self.path)?;
             }
             self.metadata = Some(metadata.clone());
             Ok(metadata)
@@ -680,6 +729,7 @@ pub fn read(
             io: file_io,
             bytes: Arc::default(),
             vended: None,
+            by_name: None,
         },
         batch_size,
         footer_hint,
@@ -731,6 +781,21 @@ pub(crate) fn read_partition(
         .iter()
         .filter_map(|f| over_table(f, output, &table_schema))
         .collect();
+    let mut file_io = file_io;
+    file_io.by_name = Some(Arc::new(
+        descriptor
+            .projected_field_ids
+            .iter()
+            .filter_map(|id| {
+                schema
+                    .as_struct()
+                    .fields()
+                    .iter()
+                    .find(|f| f.id == *id)
+                    .map(|f| (f.name.clone(), f.id))
+            })
+            .collect(),
+    ));
     add(Counter::PlainRanges, works.len() as u64);
     if crate::io_cache::decoded_cache_on() {
         let ranges = works
@@ -800,6 +865,35 @@ mod tests {
 
     use super::*;
 
+    /// A by-name read refuses a file whose column carries another field id
+    /// (dropped and added again), or whose field id is under another name
+    /// (renamed); a column the file lacks reads as null.
+    #[test]
+    fn a_by_name_read_checks_each_file_s_field_ids() {
+        use datafusion::arrow::array::{ArrayRef, Int32Array};
+        use datafusion::arrow::datatypes::{Field, Schema as ArrowSchema};
+        use datafusion::arrow::record_batch::RecordBatch;
+        use datafusion::parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
+        use datafusion::parquet::file::reader::{FileReader, SerializedFileReader};
+
+        let field = Field::new("a", DataType::Int32, true)
+            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "1".to_string())]);
+        let batch = RecordBatch::try_new(
+            Arc::new(ArrowSchema::new(vec![field])),
+            vec![Arc::new(Int32Array::from(vec![1])) as ArrayRef],
+        )
+        .unwrap();
+        let mut w = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        let file = Bytes::from(w.into_inner().unwrap());
+        let metadata = SerializedFileReader::new(file).unwrap().metadata().clone();
+        let check = |name: &str, id: i32| check_by_name(&[(name.to_owned(), id)], &metadata, "f");
+        assert!(check("a", 1).is_ok());
+        assert!(check("a", 5).is_err(), "same name, another column");
+        assert!(check("b", 1).is_err(), "renamed column");
+        assert!(check("c", 9).is_ok(), "added after the file was written");
+    }
+
     #[tokio::test]
     async fn only_identical_current_default_footers_share_a_fill() {
         use crate::io_cache::{evict_file, note_data_file, reading_for_write};
@@ -839,6 +933,7 @@ mod tests {
                     io,
                     bytes: Arc::default(),
                     vended: None,
+                    by_name: None,
                 },
                 file.into(),
                 size,
@@ -931,6 +1026,7 @@ mod tests {
                 io: FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build(),
                 bytes: Arc::default(),
                 vended: None,
+                by_name: None,
             },
             "memory://warehouse/data/truncated.parquet".into(),
             100,
@@ -969,6 +1065,7 @@ mod tests {
                     io: io.clone(),
                     bytes,
                     vended: None,
+                    by_name: None,
                 },
                 path.to_string_lossy().into_owned(),
                 100,
@@ -1038,6 +1135,7 @@ mod tests {
                     io: io.clone(),
                     bytes: Arc::default(),
                     vended: None,
+                    by_name: None,
                 },
                 path.into(),
                 size,

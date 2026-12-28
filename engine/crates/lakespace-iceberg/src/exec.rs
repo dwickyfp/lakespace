@@ -398,6 +398,7 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                                 ident: ident.clone(),
                                 location: location.clone(),
                             }),
+                            by_name: None,
                         },
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,
