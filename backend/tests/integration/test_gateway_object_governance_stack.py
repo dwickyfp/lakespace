@@ -3,7 +3,7 @@
 LakeSpace's own databases are not harvested, so a table created in a worksheet
 has no securable until its first tag or comment. The gateway runs on the CI
 catalog stack with the policy store, the user store and the catalog store on
-the disposable PG17 metadata fixture; the app's web workload writes the
+the disposable PG18 metadata fixture; the app's web workload writes the
 securables. Reading registers nothing; the first write registers the table
 and its columns once the caller's own gateway session lists them; a role the
 gateway shows nothing to can neither see nor tag the table. Nothing here

@@ -149,7 +149,7 @@ context, 0144), `e1a9f7220` (scope and gate), `d7b74d088` (bootstrap),
 `67cc2bd29` (builder preview), `7d8aa9cf6` (tests), `b864b54bc` (A/B),
 `6c65d0403` (UI), `494c899c2` (user docs).
 
-- PG17 disposable fixture (`metadata_pg`): registry, agent context, ontology,
+- PG18 disposable fixture (`metadata_pg`): registry, agent context, ontology,
   agents and agent-pause suites, 113 tests passed. Includes concurrent
   publish (one winner), upgrade/rerun/revert of 0143, refused reverts.
 - Unit: the 24-case context matrix and builder preview (27 tests), bootstrap

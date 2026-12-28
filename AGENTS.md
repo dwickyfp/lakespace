@@ -71,7 +71,7 @@ development stack runs the same processes ([Docker guide](docker/AGENTS.md)).
 | `lakespace-proxy` | `backend/app/proxy` | MySQL-protocol endpoint for MySQL clients |
 | `lakespace-scheduler`, `lakespace-*-worker` | `backend/app/scheduler`, `backend/app/worker --role …` | Schedules and long-running work: task, ml, notebook, automation, autopilot, maintenance, outbox |
 | `lakespace-gateway` | `engine/` | The LakeSpace engine: Flight SQL (and Spark Connect) sessions, LakeSpace SQL, the policy store, DataFusion planning, Ballista workers, Iceberg reads and writes |
-| `lakespace-metadata-db` | PostgreSQL 17 | Control metadata, users, roles and policies (`lakespace_control.lakespace_meta`) |
+| `lakespace-metadata-db` | PostgreSQL 18 | Control metadata, users, roles and policies (`lakespace_control.lakespace_meta`) |
 | `lakespace-redis` | Redis | Sessions, caches, wakeups |
 | `lakespace-polaris`, `lakespace-catalog-db` | Apache Polaris | The Iceberg REST catalog and its database |
 | `lakespace-lake` | S3-compatible object store | Table data, stages, workspace and model files |
@@ -118,7 +118,7 @@ connector.
 
 | State | Owner under the approved target |
 | --- | --- |
-| Durable LakeSpace control metadata | PostgreSQL 17, `lakespace_control.lakespace_meta` |
+| Durable LakeSpace control metadata | PostgreSQL 18, `lakespace_control.lakespace_meta` |
 | User authentication, roles, privileges and data policies | The PG user and policy stores in `lakespace_meta` |
 | Governed analytical data | The LakeSpace engine (Iceberg tables in the Polaris catalog) |
 | Stream changes | The source table's own commits on the gateway |
@@ -277,7 +277,7 @@ behavior gates; focused tests do not replace applicable suites.
 | Instructions or engineering docs only | Diff, local links, source-backed claims, hierarchy and task routing; application suites are not required for prose alone |
 | User docs | Execute applicable examples live; docs browser tests; view `/docs` |
 | Backend code | Unit/coverage, agent scorecard, changed-file Ruff and full-application mypy |
-| PG metadata/schema/import | Backend gates plus real PG17 transaction, grant/RLS, migration and concurrency checks; engine compatibility when affected |
+| PG metadata/schema/import | Backend gates plus real PG18 transaction, grant/RLS, migration and concurrency checks; engine compatibility when affected |
 | DB access, SQL, auth, storage or proxy | Backend gates plus applicable seeded real-engine integration |
 | SQL grammar/generated parser | Pin/drift check, regeneration/artifact diff, SQL and consumer regressions |
 | Agent behavior | Backend gates plus affected `tests/eval/` trajectories; benchmarks when overhead changes |

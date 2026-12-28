@@ -1,4 +1,4 @@
-"""0083: Home pins and layout are personal preferences, on the real PG17 fixture."""
+"""0083: Home pins and layout are personal preferences, on the real PG18 fixture."""
 
 from __future__ import annotations
 

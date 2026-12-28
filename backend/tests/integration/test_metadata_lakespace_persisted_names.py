@@ -1,4 +1,4 @@
-"""The names the metadata store keeps take the lakespace prefix on PG17 (0132, rebrand R8f2).
+"""The names the metadata store keeps take the lakespace prefix on PG18 (0132, rebrand R8f2).
 
 An upgrade moves the session settings, service actors and stored values in
 function bodies, row policies, defaults and live rows; history keeps what it

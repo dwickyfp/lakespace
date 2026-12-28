@@ -50,10 +50,10 @@ does not cover. A deliberate reset under the import identity is allowed during
 maintenance; it is not a runtime cleanup API. The controls do not claim to
 constrain a trusted superuser or an operator who can alter database objects.
 
-PostgreSQL 17 refuses `COPY FROM` on a table with applicable RLS. Import must use
+PostgreSQL 18 refuses `COPY FROM` on a table with applicable RLS. Import must use
 bounded parameterized INSERT batches within the reviewed import transaction;
 RLS is not disabled to permit COPY. Tests retain that refusal both during and
-after maintenance. See the [PG17 COPY contract](https://www.postgresql.org/docs/17/sql-copy.html)
+after maintenance. See the [PG18 COPY contract](https://www.postgresql.org/docs/17/sql-copy.html)
 and [row-security limits](https://www.postgresql.org/docs/17/ddl-rowsecurity.html).
 
 ## Verification and remaining work

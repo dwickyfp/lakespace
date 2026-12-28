@@ -27,7 +27,7 @@ async def test_rule_proposal_store_scopes_and_decision_race(runtime_registry):  
         Path("app/modules/agents/examples/lakespace_sales.ossie.yaml").read_text()
     ).as_dict()
     # The store is under test; validating the candidate needs the gateway's
-    # expression analysis, which the PG17 job does not run.
+    # expression analysis, which the PG18 job does not run.
     previous = next(m["expression"] for m in definition["metrics"]
                     if m["name"] == "total_revenue")
     candidate = copy.deepcopy(definition)

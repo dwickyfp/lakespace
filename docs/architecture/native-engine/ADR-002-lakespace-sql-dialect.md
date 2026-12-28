@@ -1275,8 +1275,8 @@ has one family per area:
 Grant and policy cases (`NSQL-GOV`, `NSQL-POL`) run against the gateway with
 the PostgreSQL policy store, as the root contract requires for security
 changes: `lakespace-gateway` `tests/it/policy_store.rs` writes grants and
-policies through SQL into a PostgreSQL 17 store and reads under each role,
-in CI's "Engine policy store (PostgreSQL 17)" job. `NSQL-GOV-004` (`GRANT ROLE`
+policies through SQL into a PostgreSQL 18 store and reads under each role,
+in CI's "Engine policy store (PostgreSQL 18)" job. `NSQL-GOV-004` (`GRANT ROLE`
 and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
 `KEEP` or `DROP CURRENT GRANTS`) run there too, over metadata 0136
 ([POLICY_STORE.md](POLICY_STORE.md)).

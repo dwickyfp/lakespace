@@ -1,4 +1,4 @@
-"""AI registry constraints and credential boundaries on the disposable PG17."""
+"""AI registry constraints and credential boundaries on the disposable PG18."""
 
 from __future__ import annotations
 

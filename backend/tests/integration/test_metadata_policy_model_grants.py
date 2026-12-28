@@ -1,4 +1,4 @@
-"""The model grants the ML API reads from the policy store, on PG17 (0135).
+"""The model grants the ML API reads from the policy store, on PG18 (0135).
 
 policy_store_session_model_grants() returns the USAGE (or ALL) grants on one
 model or on ALL or FUTURE models of a database or schema that reach the

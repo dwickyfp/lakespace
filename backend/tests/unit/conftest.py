@@ -209,7 +209,7 @@ def _process_local_consent(monkeypatch):
     """Unit tests have no metadata database: the shared broker stays in memory.
 
     Durable consent (PG ledger and wakeups) is exercised by
-    ``test_assistant_durable_consent.py`` with a ledger double and by the PG17
+    ``test_assistant_durable_consent.py`` with a ledger double and by the PG18
     suite ``tests/integration/test_metadata_assistant_tool_consents.py``.
     """
     from app.modules.assistant.consent import consent_broker

@@ -13,7 +13,7 @@ installer, and it cannot publish a metadata epoch or import legacy rows.
 
 ## Ownership and admission
 
-The database must be PostgreSQL 17 `lakespace_control`, with an explicit TCP hostname
+The database must be PostgreSQL 18 `lakespace_control`, with an explicit TCP hostname
 and `sslmode=verify-full`. Unix sockets are refused because their TLS setting
 would not authenticate a server. Bootstrap must provision the named roles from
 the [approved source specification](source/NOVA_PRODUCTION_ARCHITECTURE_REFACTOR_SPEC.md): <!-- rebrand-r8: keep (file name of the verbatim source spec) -->
@@ -112,7 +112,7 @@ own.
 
 ## Verified boundaries
 
-The current local PG17 suite passed 31 tests without skips on the existing TLS
+The current local PG18 suite passed 31 tests without skips on the existing TLS
 fixture. It covers fresh installation, unchanged reapplication, checksum drift,
 concurrent migrators, fresh/upgrade rollback, attempted COMMIT escape, connection
 termination during DDL, bounded lock waiting, retained epochs, private grants,
@@ -127,5 +127,5 @@ cutover. Those gates remain open in [TRACEABILITY.md](TRACEABILITY.md).
 
 The transaction and role-membership implementation follows the
 [psycopg transaction contract](https://www.psycopg.org/psycopg3/docs/basic/transactions.html)
-and [PostgreSQL 17 role grants](https://www.postgresql.org/docs/17/sql-grant.html),
-with the behaviors above exercised against the pinned PG17 fixture.
+and [PostgreSQL 18 role grants](https://www.postgresql.org/docs/17/sql-grant.html),
+with the behaviors above exercised against the pinned PG18 fixture.

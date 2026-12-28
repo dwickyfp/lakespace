@@ -292,7 +292,7 @@ to a dashboard picture by `asset_id`, never by URL.
   contract limits and canvas operations.
 - `frontend/src/features/native-dataviz/dashboard/upcast.test.ts`: the browser
   upcaster matches the server goldens and inverts exactly.
-- `backend/tests/integration/test_metadata_viz.py`: PG17 upgrade from schema 62
+- `backend/tests/integration/test_metadata_viz.py`: PG18 upgrade from schema 62
   keeps schema-2 rows byte-identical, reads them upcast, writes the next edit as
   schema 3 and rejects a mismatched `schema_version`.
 
@@ -386,7 +386,7 @@ to a dashboard picture by `asset_id`, never by URL.
   laughs), XXE, any DOCTYPE, damaged, sizeless, foreign-namespace and non-UTF-8
   drawings are removed or refused; local `#id` links survive; sanitizing is
   idempotent.
-- `test_metadata_viz_assets.py` (PG17, CI): an editor registers and a viewer
+- `test_metadata_viz_assets.py` (PG18, CI): an editor registers and a viewer
   reads; a viewer cannot register; a stranger gets 404 and row security hides
   the row; a picture of another dashboard is not found; a forged uploader,
   update and delete are refused; key and type checks hold; the audit row has
