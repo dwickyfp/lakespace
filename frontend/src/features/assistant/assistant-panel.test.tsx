@@ -390,8 +390,8 @@ describe("AssistantPanel", () => {
         />,
       );
       const card = getByLabelText("Astro's changes to orders_by_region.sql");
-      await expect.element(card).toHaveTextContent("+2");
-      await expect.element(card).toHaveTextContent("−1");
+      await expect.element(card).toMatchTextContent("+2");
+      await expect.element(card).toMatchTextContent("−1");
       await getByRole("button", { name: "Accept" }).click();
       await getByRole("button", { name: "Reject" }).click();
       expect(onAccept).toHaveBeenCalledOnce();

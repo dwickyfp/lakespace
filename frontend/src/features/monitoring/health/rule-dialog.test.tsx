@@ -46,12 +46,12 @@ it("saves the signal, direction and duration chosen from the menus", async () =>
   await page.getByRole("option", { name: "Below" }).click();
   await page.getByRole("spinbutton", { name: "Threshold" }).fill("0.2");
   const duration = page.getByRole("combobox", { name: "Minimum duration" });
-  await expect.element(duration).toHaveTextContent("10 minutes");
+  await expect.element(duration).toMatchTextContent("10 minutes");
   await duration.click();
   await page.getByRole("option", { name: "Immediately" }).click();
   const channel = page.getByRole("combobox", { name: "Notify" });
   await expect.element(channel).toBeDisabled();
-  await expect.element(channel).toHaveTextContent("OPS_ADMIN role · email");
+  await expect.element(channel).toMatchTextContent("OPS_ADMIN role · email");
   await expect
     .element(channel)
     .toHaveAccessibleDescription(

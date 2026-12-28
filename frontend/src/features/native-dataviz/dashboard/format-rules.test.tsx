@@ -51,13 +51,13 @@ const formatsOf = (chart: ChartDefinition) => chart.style?.conditional_formats ?
 describe('KPI conditional formatting', () => {
   it('shows each rule as the frame does and marks the one the current value matches', async () => {
     const { screen } = await mount(RULES)
-    await expect.element(screen.getByLabelText('Based on')).toHaveTextContent('refund_rate')
+    await expect.element(screen.getByLabelText('Based on')).toMatchTextContent('refund_rate')
     await expect.element(screen.getByText('Rules run top to bottom. The first match wins.')).toBeVisible()
     const first = screen.getByRole('listitem', { name: 'Rule 1' })
-    await expect.element(first).toHaveTextContent('> 4.0 %Border and value red')
+    await expect.element(first).toMatchTextContent('> 4.0 %Border and value red')
     // 4.1% passes rule 1, so it matches and has no menu; rule 2 keeps its menu.
     await expect.element(first.getByText('Matches')).toBeVisible()
-    await expect.element(screen.getByRole('listitem', { name: 'Rule 2' })).toHaveTextContent('3.0 % to 4.0 %Value amber')
+    await expect.element(screen.getByRole('listitem', { name: 'Rule 2' })).toMatchTextContent('3.0 % to 4.0 %Value amber')
     await expect.element(screen.getByRole('button', { name: 'Rule 2 actions' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Rule 1 actions' }).query()).toBeNull()
     await expect.element(screen.getByText('Otherwise')).toBeVisible()

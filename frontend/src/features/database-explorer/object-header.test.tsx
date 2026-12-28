@@ -60,7 +60,7 @@ describe('ObjectHeader owner fact', () => {
     const link = page.getByRole('link', { name: 'sales_eng' })
     await expect.element(link).toBeVisible()
     expect(link.element().getAttribute('href')).toBe('/roles/sales_eng')
-    await expect.element(facts()).toHaveTextContent(/^Table\s*Owner\s*sales_eng\s*3 columns$/)
+    await expect.element(facts()).toMatchTextContent(/^Table\s*Owner\s*sales_eng\s*3 columns$/)
     expect(get).toHaveBeenCalledWith('/explorer/owner?kind=table&catalog=lake&database=sales&name=orders')
   })
 
@@ -86,7 +86,7 @@ describe('ObjectHeader owner fact', () => {
     get.mockResolvedValue({ owner: 'bob', owner_type: 'user' })
     await renderHeader({ ...table, type: 'semantic_view', label: 'revenue' })
 
-    await expect.element(facts()).toHaveTextContent(/Owner\s*bob/)
+    await expect.element(facts()).toMatchTextContent(/Owner\s*bob/)
     expect(page.getByRole('link').elements()).toHaveLength(0)
   })
 
@@ -94,7 +94,7 @@ describe('ObjectHeader owner fact', () => {
     get.mockResolvedValue({ owner: null, owner_type: null })
     await renderHeader(table)
 
-    await expect.element(page.getByLabelText('No owner recorded')).toHaveTextContent('—')
+    await expect.element(page.getByLabelText('No owner recorded')).toMatchTextContent('—')
     expect(page.getByRole('link').elements()).toHaveLength(0)
   })
 
@@ -110,7 +110,7 @@ describe('ObjectHeader owner fact', () => {
   it('names no owner on a group of objects', async () => {
     await renderHeader({ ...table, id: 'db-lake-sales-tables', type: 'group', kind: 'table', label: 'Tables' })
 
-    await expect.element(facts()).toHaveTextContent(/^Table\s*3 columns$/)
+    await expect.element(facts()).toMatchTextContent(/^Table\s*3 columns$/)
     expect(get).not.toHaveBeenCalled()
   })
 })

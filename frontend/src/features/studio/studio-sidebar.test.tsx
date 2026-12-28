@@ -52,7 +52,7 @@ describe("StudioSidebar", () => {
   it("offers history retry without presenting a failed request as empty", async () => {
     const retry = vi.fn();
     const screen = await renderSidebar({ threads: [], threadsError: true, onRetryThreads: retry });
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not load conversations.");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Could not load conversations.");
     await expect.element(screen.getByText("No conversations yet.", { exact: false })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry history" }));
     expect(retry).toHaveBeenCalledOnce();
@@ -140,7 +140,7 @@ describe("StudioSidebar", () => {
     );
     await expect
       .element(screen.getByRole("tooltip"))
-      .toHaveTextContent(title);
+      .toMatchTextContent(title);
     const tooltip = screen.getByRole("tooltip").element()
       .closest('[data-slot="tooltip-content"]')!;
     await expect.poll(() => {
@@ -170,7 +170,7 @@ describe("StudioSidebar", () => {
     await expect.element(title).toBeVisible();
     expect((title.element() as HTMLElement).closest("li")!.getBoundingClientRect().height).toBe(32);
     await userEvent.hover(title);
-    await expect.element(screen.getByRole("tooltip")).toHaveTextContent("What was total revenue? · now");
+    await expect.element(screen.getByRole("tooltip")).toMatchTextContent("What was total revenue? · now");
   });
 
   it("exposes rename and delete only when the host can manage threads", async () => {

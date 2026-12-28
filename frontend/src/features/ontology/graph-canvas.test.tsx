@@ -136,8 +136,8 @@ it('shows a focused concept, its relations and the data that stands for it as yo
     tab='relations' onTabChange={() => {}} onClose={() => {}} onAddRelation={() => {}} onOpenConcept={() => {}} /></QueryClientProvider>)
   // Joining relations come before the metrics that measure the concept.
   const rows = screen.getByRole('list', { name: 'Relations' }).getByRole('listitem')
-  await expect.element(rows.nth(0)).toHaveTextContent(/Customer\s*places\s*Order/)
-  await expect.element(rows.nth(1)).toHaveTextContent('Bound to sales.net_revenue')
+  await expect.element(rows.nth(0)).toMatchTextContent(/Customer\s*places\s*Order/)
+  await expect.element(rows.nth(1)).toMatchTextContent('Bound to sales.net_revenue')
   await screen.rerender(<QueryClientProvider client={new QueryClient()}><ConceptInspector concept={order} domain={graph.domains[1]} graph={graph}
     tab='data' onTabChange={() => {}} onClose={() => {}} onAddRelation={() => {}} onOpenConcept={() => {}} /></QueryClientProvider>)
   await expect.element(screen.getByText('48,210,904')).toBeVisible()

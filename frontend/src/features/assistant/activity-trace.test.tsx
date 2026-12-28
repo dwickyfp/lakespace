@@ -39,7 +39,7 @@ describe("ActivityTrace", () => {
     );
     const toggle = screen.getByTestId("process-rail-toggle");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect.element(toggle).toHaveTextContent("Loaded a skill, Wrote the answer");
+    await expect.element(toggle).toMatchTextContent("Loaded a skill, Wrote the answer");
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(screen.getByText("Loading skill: create-table")).toBeVisible();

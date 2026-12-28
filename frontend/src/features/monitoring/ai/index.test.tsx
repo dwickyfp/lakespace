@@ -333,10 +333,10 @@ describe("AI Monitoring", () => {
     await view.getByRole("button", { name: "Clear filters" }).click();
     await expect
       .element(view.getByRole("combobox", { name: "Source" }))
-      .toHaveTextContent("All sources");
+      .toMatchTextContent("All sources");
     await expect
       .element(view.getByRole("combobox", { name: "Period" }))
-      .toHaveTextContent("Last 14 days");
+      .toMatchTextContent("Last 14 days");
     await view.getByRole("button", { name: "Auto-refresh: on (60s)" }).click();
     await expect
       .element(view.getByRole("button", { name: "Auto-refresh: off" }))

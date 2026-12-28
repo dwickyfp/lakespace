@@ -132,19 +132,19 @@ describe("AssistantProvider", () => {
 
   it("opens a fresh chat and immediately sends the grant request", async () => {
     const screen = await renderProbe(makeTree({ assistant_collapsed: true }));
-    await expect.element(screen.getByTestId("open")).toHaveTextContent("false");
+    await expect.element(screen.getByTestId("open")).toMatchTextContent("false");
 
     await screen.getByRole("button", { name: "send" }).click();
     await expect
       .element(screen.getByTestId("thread"))
-      .toHaveTextContent("grant-thread-1");
+      .toMatchTextContent("grant-thread-1");
 
     await screen.getByRole("button", { name: "help grant" }).click();
-    await expect.element(screen.getByTestId("open")).toHaveTextContent("true");
+    await expect.element(screen.getByTestId("open")).toMatchTextContent("true");
     await expect
       .element(screen.getByTestId("thread"))
-      .toHaveTextContent("grant-thread-2");
-    await expect.element(screen.getByTestId("messages")).toHaveTextContent("1");
+      .toMatchTextContent("grant-thread-2");
+    await expect.element(screen.getByTestId("messages")).toMatchTextContent("1");
 
     const posted = vi
       .mocked(globalThis.fetch)
@@ -161,8 +161,8 @@ describe("AssistantProvider", () => {
     await screen.getByRole("button", { name: "new chat" }).click();
     await expect
       .element(screen.getByTestId("thread"))
-      .toHaveTextContent("none");
-    await expect.element(screen.getByTestId("messages")).toHaveTextContent("0");
+      .toMatchTextContent("none");
+    await expect.element(screen.getByTestId("messages")).toMatchTextContent("0");
   });
 
   it("stays closed after loading a previously open panel preference", async () => {
@@ -170,9 +170,9 @@ describe("AssistantProvider", () => {
       makeTree({ assistant_collapsed: false }),
     );
 
-    await expect.element(getByTestId("database")).toHaveTextContent("analytics");
-    await expect.element(getByTestId("open")).toHaveTextContent("false");
-    await expect.element(getByTestId("collapsed")).toHaveTextContent("true");
+    await expect.element(getByTestId("database")).toMatchTextContent("analytics");
+    await expect.element(getByTestId("open")).toMatchTextContent("false");
+    await expect.element(getByTestId("collapsed")).toMatchTextContent("true");
   });
 
   it("keeps a collapsed panel closed when the tree says so", async () => {
@@ -180,14 +180,14 @@ describe("AssistantProvider", () => {
       makeTree({ assistant_collapsed: true }),
     );
 
-    await expect.element(getByTestId("open")).toHaveTextContent("false");
+    await expect.element(getByTestId("open")).toMatchTextContent("false");
   });
 
   it("clamps a resize to the allowed range before persisting it", async () => {
     const { getByTestId, getByRole } = await renderProbe(makeTree());
 
     await getByRole("button", { name: "widen", exact: true }).click();
-    await expect.element(getByTestId("width")).toHaveTextContent("600");
+    await expect.element(getByTestId("width")).toMatchTextContent("600");
 
     await getByRole("button", {
       name: "widen-beyond-max",
@@ -195,7 +195,7 @@ describe("AssistantProvider", () => {
     }).click();
     await expect
       .element(getByTestId("width"))
-      .toHaveTextContent(String(ASSISTANT_MAX_WIDTH));
+      .toMatchTextContent(String(ASSISTANT_MAX_WIDTH));
   });
 
   it("fetches the tree with the shared workspace-tree key exactly once", async () => {
@@ -229,13 +229,13 @@ describe("AssistantProvider", () => {
         </AssistantProvider>
       </QueryClientProvider>,
     );
-    await expect.element(getByTestId("database")).toHaveTextContent("analytics");
-    await expect.element(getByTestId("open")).toHaveTextContent("false");
+    await expect.element(getByTestId("database")).toMatchTextContent("analytics");
+    await expect.element(getByTestId("open")).toMatchTextContent("false");
 
     await getByRole("button", { name: "toggle" }).click();
-    await expect.element(getByTestId("open")).toHaveTextContent("true");
+    await expect.element(getByTestId("open")).toMatchTextContent("true");
     await client.refetchQueries({ queryKey: ["workspace-tree"] });
-    await expect.element(getByTestId("open")).toHaveTextContent("true");
+    await expect.element(getByTestId("open")).toMatchTextContent("true");
     await getByRole("button", { name: "toggle" }).click();
 
     const before = fetchSpy.mock.calls.filter(([input]) =>
@@ -248,7 +248,7 @@ describe("AssistantProvider", () => {
       ).length;
       expect(after).toBeGreaterThan(before);
     });
-    await expect.element(getByTestId("open")).toHaveTextContent("false");
+    await expect.element(getByTestId("open")).toMatchTextContent("false");
   });
 
   it("keeps the composer live off the workspace by creating a file-less thread", async () => {
@@ -304,7 +304,7 @@ describe("AssistantProvider", () => {
     await getByRole("button", { name: "send" }).click();
     await expect
       .element(getByTestId("thread"))
-      .toHaveTextContent("global-thread");
+      .toMatchTextContent("global-thread");
 
     const created = fetchSpy.mock.calls.find(([input]) =>
       String(input).endsWith("/assistant/threads"),
@@ -354,7 +354,7 @@ describe("AssistantProvider", () => {
 
     await getByRole("button", { name: "bind", exact: true }).click();
     await getByRole("button", { name: "send" }).click();
-    await expect.element(getByTestId("thread")).toHaveTextContent("thread-a");
+    await expect.element(getByTestId("thread")).toMatchTextContent("thread-a");
 
     const messages = fetchSpy.mock.calls.find(([input]) =>
       String(input).endsWith("/messages"),
@@ -469,7 +469,7 @@ describe("AssistantProvider binding identity", () => {
     // A route change with no workspace file re-renders the same global binding,
     // so the transcript is not reset and no second thread is created.
     await vi.waitFor(() => expect(api.threadCount()).toBe(1));
-    await expect.element(getByTestId("messages")).toHaveTextContent("2");
+    await expect.element(getByTestId("messages")).toMatchTextContent("2");
     expect(api.threadCount()).toBe(1);
   });
 
@@ -490,12 +490,12 @@ describe("AssistantProvider binding identity", () => {
 
     // A file binding has its own, empty conversation.
     await getByRole("button", { name: "open-file" }).click();
-    await expect.element(getByTestId("messages")).toHaveTextContent("0");
+    await expect.element(getByTestId("messages")).toMatchTextContent("0");
 
     // Returning to the global binding restores its transcript, not an empty one.
     await getByRole("button", { name: "no-file" }).click();
-    await expect.element(getByTestId("messages")).toHaveTextContent("2");
-    await expect.element(getByTestId("thread")).toHaveTextContent("thread-1");
+    await expect.element(getByTestId("messages")).toMatchTextContent("2");
+    await expect.element(getByTestId("thread")).toMatchTextContent("thread-1");
 
     // No extra thread was created by the round trip.
     expect(api.threadCount()).toBe(1);

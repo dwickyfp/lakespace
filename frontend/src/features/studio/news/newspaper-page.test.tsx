@@ -264,12 +264,12 @@ it("narrows the front page to one desk and back", async () => {
   await desks.getByRole("button", { name: /operations/i }).click();
   await expect
     .element(screen.getByRole("article", { name: "Lead story" }).getByRole("heading", { level: 2 }))
-    .toHaveTextContent("Same-day delivery back above 90%");
+    .toMatchTextContent("Same-day delivery back above 90%");
   await expect.poll(tally).toContain("0 critical");
   await desks.getByRole("button", { name: /All desks/ }).click();
   await expect
     .element(screen.getByRole("article", { name: "Lead story" }).getByRole("heading", { level: 2 }))
-    .toHaveTextContent("Revenue fell 34.6% in Bandung");
+    .toMatchTextContent("Revenue fell 34.6% in Bandung");
 });
 
 // SPEC News "Top bar actions": Monitor alerts and the edition picker sit in
@@ -295,7 +295,7 @@ it("opens the monitor alerts desk from the top bar with its open count", async (
   );
   const button = screen.getByRole("button", { name: /^Monitor alerts/ });
   await expect.element(button).toHaveAttribute("aria-pressed", "false");
-  await expect.element(button).toHaveTextContent("2");
+  await expect.element(button).toMatchTextContent("2");
   await button.click();
   expect(onAlerts).toHaveBeenCalledOnce();
 
@@ -388,7 +388,7 @@ it("announces a newer pressing with matching precision and one unit", async () =
   read.mockResolvedValue(at("2026-10-05T02:58:00Z", 6.1, 112));
   await client.invalidateQueries();
   const notice = screen.getByRole("status").filter({ hasText: "Show what changed" });
-  await expect.element(notice).toHaveTextContent(/Refund rate is now 6\.1%, up from 6\.0% at/);
+  await expect.element(notice).toMatchTextContent(/Refund rate is now 6\.1%, up from 6\.0% at/);
   expect(notice.element().textContent).not.toContain("SKUs SKUs");
   await notice.getByRole("button", { name: "Show what changed" }).click();
   // The moved figure is marked, in the strip and in the tablet cards alike.

@@ -157,7 +157,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const { router } = shell("/agents/tools");
     const screen = await render(<RouterProvider router={router} />);
     const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });
-    await expect.element(crumb).toHaveTextContent("AITools");
+    await expect.element(crumb).toMatchTextContent("AITools");
   });
 
   it("collapses to a 48 px rail with section flyouts, and expands again", async () => {
@@ -254,7 +254,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const screen = await render(<RouterProvider router={router} />);
     expect(box(document.querySelector('[data-slot="bottom-tab-bar"]')!).height).toBe(0);
     await expect.poll(() => box(sidebarNav()).width).toBe(76);
-    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toHaveTextContent("Home");
+    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toMatchTextContent("Home");
     expect(screen.getByRole("button", { name: "Expand sidebar" }).query()).toBeNull();
   });
 

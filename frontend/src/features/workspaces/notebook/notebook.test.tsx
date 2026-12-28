@@ -511,7 +511,7 @@ describe("cell", () => {
     const onKind = vi.fn();
     const { screen } = await renderCell({ onKind });
     const type = screen.getByRole("combobox", { name: "Cell type" });
-    await expect.element(type).toHaveTextContent("SQL");
+    await expect.element(type).toMatchTextContent("SQL");
     await type.click();
     await userEvent.keyboard("{Home}");
     await expect.element(page.getByRole("option", { name: "Python", exact: true })).toHaveFocus();
@@ -526,7 +526,7 @@ describe("cell", () => {
   it.each([{ canEdit: false }, { run: run({ status: "running" }) }])("keeps the type visible but refuses changing it when locked", async (props) => {
     const { screen } = await renderCell(props);
     const type = screen.getByRole("combobox", { name: "Cell type" });
-    await expect.element(type).toHaveTextContent("SQL");
+    await expect.element(type).toMatchTextContent("SQL");
     await expect.element(type).toBeDisabled();
   });
 
@@ -625,7 +625,7 @@ describe("cell", () => {
     await expect.element(screen.getByRole("heading", { name: "Revenue notes" })).toBeVisible();
     expect(screen.container.querySelector('[aria-label="Cell title"]')).toBeNull();
     expect(screen.container.querySelector('[aria-label="Run this cell"]')).toBeNull();
-    await expect.element(screen.getByRole("combobox", { name: "Cell type" })).toHaveTextContent("Markdown");
+    await expect.element(screen.getByRole("combobox", { name: "Cell type" })).toMatchTextContent("Markdown");
   });
 
   it("saves a title on Enter and keeps SQL without an engine choice", async () => {

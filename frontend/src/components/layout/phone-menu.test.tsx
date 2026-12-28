@@ -56,7 +56,7 @@ it('lists six roles with their descriptions, counts the rest and switches on a t
   await expect.element(screen.getByText('18 more roles · search to find them')).toBeVisible()
 
   await screen.getByRole('searchbox', { name: 'Search roles' }).fill('R17')
-  await expect.element(list.getByRole('button')).toHaveTextContent('R17')
+  await expect.element(list.getByRole('button')).toMatchTextContent('R17')
   await list.getByRole('button', { name: 'R17' }).click()
   expect(picked).toHaveBeenCalledWith('R17')
 })

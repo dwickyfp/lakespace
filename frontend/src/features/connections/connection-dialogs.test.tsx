@@ -146,7 +146,7 @@ describe('AddConnectionDialog', () => {
     await page.getByRole('button', { name: 'Add connection' }).click()
     await expect
       .element(page.getByRole('alert'))
-      .toHaveTextContent(
+      .toMatchTextContent(
         'Could not add the connection: The gateway could not verify the PostgreSQL connection'
       )
     expect(onOpenChange).not.toHaveBeenCalledWith(false)

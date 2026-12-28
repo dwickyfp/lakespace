@@ -34,7 +34,7 @@ describe("chart series (frame 02h)", () => {
     await expect.element(screen.getByText("North America", { exact: true }).first()).toBeVisible();
     // Grouped by REGION_NAME and only one number column: the frame still offers Add series.
     await screen.getByRole("button", { name: "Add series" }).click();
-    await expect.element(screen.getByRole("combobox", { name: "Aggregate for Y axis 2" })).toHaveTextContent("Average");
+    await expect.element(screen.getByRole("combobox", { name: "Aggregate for Y axis 2" })).toMatchTextContent("Average");
     await expect.element(screen.getByText("North America · Sum of REVENUE")).toBeVisible();
     await expect.element(screen.getByText("Europe · Average of REVENUE")).toBeVisible();
     await screen.getByRole("button", { name: "Remove REVENUE" }).last().click();

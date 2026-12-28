@@ -264,7 +264,7 @@ describe("StudioApp thread routing", () => {
       await expect.element(screen.getByText("No agent")).toBeVisible();
       // A failed load is not the same as having no agents.
       await expect.element(screen.getByText("Empty agent catalog")).not.toBeInTheDocument();
-      await expect.element(screen.getByRole("status")).toHaveTextContent(
+      await expect.element(screen.getByRole("status")).toMatchTextContent(
         "Your agents could not load.",
       );
       const calls = listStudio.mock.calls.length;
@@ -311,7 +311,7 @@ describe("StudioApp thread routing", () => {
     try {
       const screen = await renderStudio();
 
-      await expect.element(screen.getByRole("status")).toHaveTextContent(
+      await expect.element(screen.getByRole("status")).toMatchTextContent(
         "Choose a role to see your data and conversations.",
       );
       await expect.element(screen.getByRole("button", { name: "ANALYST" })).toBeVisible();

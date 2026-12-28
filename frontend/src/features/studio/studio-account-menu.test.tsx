@@ -37,7 +37,7 @@ describe("StudioAccountMenu role switcher", () => {
 
     await page.getByRole("button", { name: /alice/ }).click();
     const roleRow = page.getByRole("menuitem", { name: /^Role/ });
-    await expect.element(roleRow).toHaveTextContent("marketing");
+    await expect.element(roleRow).toMatchTextContent("marketing");
     await roleRow.click();
     for (const role of ["finance", "marketing", "regional_manager"]) {
       await expect.element(page.getByRole("menuitem", { name: role, exact: true })).toBeVisible();

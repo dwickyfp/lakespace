@@ -85,7 +85,7 @@ describe("My files", () => {
     await screen.getByRole("checkbox", { name: "Select supplier_contract_2026.pdf" }).click();
     await expect.element(screen.getByText("2 selected")).toBeVisible();
     await screen.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect.element(screen.getByRole("alertdialog")).toHaveTextContent("Delete 2 files?");
+    await expect.element(screen.getByRole("alertdialog")).toMatchTextContent("Delete 2 files?");
     await expect.element(screen.getByText("receipt_scan.jpg and supplier_contract_2026.pdf will be deleted from My files.")).toBeVisible();
     await screen.getByRole("button", { name: "Delete 2 files" }).click();
     await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(["f2", "f3"]));

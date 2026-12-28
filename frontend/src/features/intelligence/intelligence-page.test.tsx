@@ -111,7 +111,7 @@ describe("LakeSpace Intelligence", () => {
     mocks.get.mockImplementation(async (path: string) => path === "/semantic-views/missing"
       ? Promise.reject(new Error("Missing view")) : defaultGet?.(path));
     const screen = await renderIntelligence("semantic", "missing");
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not load this Semantic View.");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Could not load this Semantic View.");
     await expect.element(screen.getByRole("link", { name: "All Semantic Views" })).toHaveAttribute("href", "/semantic-views");
     expect(screen.getByText("Manage this view").elements()).toHaveLength(0);
   });
@@ -625,7 +625,7 @@ describe("LakeSpace Intelligence", () => {
     // The chip and the figures show from the wide layout up; they are always in the row.
     await expect.element(list.getByText("4 in sales_db").first()).toBeInTheDocument();
     await expect.element(list.getByText("3,410")).toBeInTheDocument();
-    await expect.element(screen.getByRole("radio", { name: /Drafts/ })).toHaveTextContent("1");
+    await expect.element(screen.getByRole("radio", { name: /Drafts/ })).toMatchTextContent("1");
     await screen.getByRole("button", { name: "Owner" }).click();
     await screen.getByRole("option", { name: "priya" }).click();
     await expect.element(list.getByText("sales_analytics", { exact: true })).not.toBeInTheDocument();
