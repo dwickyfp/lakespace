@@ -51,6 +51,27 @@ async fn succeeded(pg: &tokio_postgres::Client, target: &str, n: usize) -> Strin
     .unwrap_or_else(|_| panic!("{target} did not publish occurrence {n}"))
 }
 
+/// The rows of a read that must succeed; a refusal fails with its message.
+async fn must_read(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> Vec<String> {
+    use futures::TryStreamExt;
+    let info = match c.execute(sql.into(), None).await {
+        Ok(info) => info,
+        Err(e) => panic!("{sql}: {e}"),
+    };
+    let ticket = info.endpoint[0].ticket.clone().unwrap();
+    let stream = match c.do_get(ticket).await {
+        Ok(stream) => stream,
+        Err(e) => panic!("{sql}: {e}"),
+    };
+    match stream
+        .try_collect::<Vec<arrow::record_batch::RecordBatch>>()
+        .await
+    {
+        Ok(batches) => super::rows(&batches),
+        Err(e) => panic!("{sql}: {e}"),
+    }
+}
+
 async fn owner(
     config: &Path,
     settings: &serde_json::Value,
@@ -170,7 +191,7 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     );
     let read_lines = format!("SELECT * FROM {lines} ORDER BY id");
     assert_eq!(
-        query(&mut c, &read_revenue).await.unwrap(),
+        must_read(&mut c, &read_revenue).await,
         query(&mut c, &grouped_query).await.unwrap()
     );
 
@@ -188,8 +209,8 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     // until the targets agree with the query over the current sources.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let grouped = query(&mut c, &read_revenue).await.unwrap();
-            let keyed = query(&mut c, &read_lines).await.unwrap();
+            let grouped = must_read(&mut c, &read_revenue).await;
+            let keyed = must_read(&mut c, &read_lines).await;
             if grouped == query(&mut c, &grouped_query).await.unwrap()
                 && keyed == query(&mut c, &keyed_query).await.unwrap()
             {
@@ -201,7 +222,7 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     .await
     .expect("the pipelines did not catch up with their sources");
     assert_eq!(
-        query(&mut c, &read_revenue).await.unwrap(),
+        must_read(&mut c, &read_revenue).await,
         ["Jakarta|70|2|50", "Surabaya|30|1|30", "NULL|14|2|9"]
     );
     let modes: Vec<_> = runs(&pg, &revenue)
@@ -251,7 +272,7 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     .expect("the pipeline did not compact its target");
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if query(&mut c, &read_revenue).await.unwrap()
+            if must_read(&mut c, &read_revenue).await
                 == query(&mut c, &grouped_query).await.unwrap()
             {
                 return;

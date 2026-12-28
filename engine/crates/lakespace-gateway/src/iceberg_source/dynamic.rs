@@ -18,6 +18,11 @@ fn incremental_unsupported() -> LakeSpaceError {
     )
 }
 
+/// Verification attempts for one read of a dynamic table. Every publication
+/// and object change moves the catalog clock, so a read that overlaps one is
+/// verified again against fresh metadata rather than refused.
+const PUBLISHED_ATTEMPTS: u64 = 5;
+
 impl IcebergSource {
     pub(super) async fn published(
         &self,
@@ -27,7 +32,40 @@ impl IcebergSource {
         id: &str,
     ) -> LakeSpaceResult<Arc<dyn TableProvider>> {
         let catalog = &self.writer.as_ref().ok_or_else(unverifiable)?.objects;
-        let clock = catalog.change_counter().await?;
+        let mut reloaded = None;
+        for attempt in 0.. {
+            let clock = catalog.change_counter().await?;
+            let table = reloaded.as_ref().unwrap_or(loaded);
+            let error = match self.published_once(namespace, name, table, id, clock).await {
+                Ok(provider) => return Ok(provider),
+                Err(e) => e,
+            };
+            if attempt + 1 >= PUBLISHED_ATTEMPTS || catalog.change_counter().await? == clock {
+                return Err(error);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20 * (attempt + 1))).await;
+            let fresh = self
+                .load(namespace, name)
+                .await
+                .map_err(|_| unverifiable())?
+                .ok_or_else(unverifiable)?;
+            if legacy::get(fresh.metadata().properties(), DYNAMIC_OBJECT) != Some(&id.to_string()) {
+                return Err(unverifiable());
+            }
+            reloaded = Some(fresh);
+        }
+        unreachable!("the attempt loop returns")
+    }
+
+    async fn published_once(
+        &self,
+        namespace: &str,
+        name: &str,
+        loaded: &iceberg::table::Table,
+        id: &str,
+        clock: i64,
+    ) -> LakeSpaceResult<Arc<dyn TableProvider>> {
+        let catalog = &self.writer.as_ref().ok_or_else(unverifiable)?.objects;
         let target = catalog
             .get(&ObjectName::new(&self.database, namespace, name))
             .await?
