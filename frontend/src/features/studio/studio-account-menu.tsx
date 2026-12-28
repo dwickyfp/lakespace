@@ -3,7 +3,7 @@ import {
   ArrowDown,
   Bookmark,
   Check,
-  ChevronDown,
+  ChevronsUpDown,
   LogOut,
   Monitor,
   Moon,
@@ -25,6 +25,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { sidebarMenuButtonVariants } from "@/components/ui/sidebar";
 import { SignOutDialog } from "@/components/sign-out-dialog";
 import { UserAvatar } from "@/components/layout/nav-user";
 import type { StudioIdentity } from "@/features/agents/api";
@@ -97,24 +98,21 @@ export function StudioAccountMenu({
               className={cn("flex size-8 items-center justify-center rounded-(--radius-nav)", focusRing)}
             >
               {/* The tablet rail ends on a 32 px avatar (M9, M15). */}
-              <UserAvatar name={name} className="max-lg:size-8" />
+              <UserAvatar name={name} className="size-8" />
             </button>
           ) : (
             <button
               ref={triggerRef}
               type="button"
               aria-label={`${name}, role ${activeRole}`}
-              className={cn(
-                "flex h-[38px] w-full min-w-0 items-center gap-2 rounded-[9px] border border-shell px-2 text-start transition-colors hover:bg-emphasis data-[state=open]:bg-surface",
-                focusRing,
-              )}
+              className={cn(sidebarMenuButtonVariants({ size: "lg" }), "data-[state=open]:bg-sidebar-accent")}
             >
-              <UserAvatar name={name} />
+              <UserAvatar name={name} className="size-8" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate type-body-medium text-foreground">{name}</span>
                 <span className="truncate type-caption text-muted-foreground">{activeRole}</span>
               </span>
-              <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+              <ChevronsUpDown aria-hidden="true" />
             </button>
           )}
         </DropdownMenuTrigger>

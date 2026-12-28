@@ -168,7 +168,7 @@ describe("StudioSidebar", () => {
     await expect.element(recent.getByText("Recent", { exact: true })).toBeVisible();
     const title = screen.getByText("What was total revenue?");
     await expect.element(title).toBeVisible();
-    expect((title.element() as HTMLElement).closest("li")!.getBoundingClientRect().height).toBe(26);
+    expect((title.element() as HTMLElement).closest("li")!.getBoundingClientRect().height).toBe(32);
     await userEvent.hover(title);
     await expect.element(screen.getByRole("tooltip")).toHaveTextContent("What was total revenue? · now");
   });
