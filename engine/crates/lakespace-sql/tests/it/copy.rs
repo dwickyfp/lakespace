@@ -194,6 +194,7 @@ impl StageStorage for Files {
 struct Table {
     rows: Mutex<Vec<RecordBatch>>,
     loaded: Mutex<BTreeSet<String>>,
+    loaded_at: Mutex<std::collections::BTreeMap<String, SystemTime>>,
     commits: Mutex<u32>,
     /// The history is not whole: snapshots before this time expired.
     expired_before: Mutex<Option<SystemTime>>,
@@ -250,6 +251,7 @@ impl TableWrite for Table {
             },
             columns: columns(),
             loaded: self.loaded.lock().unwrap().clone(),
+            loaded_at: self.loaded_at.lock().unwrap().clone(),
             complete: since.is_none(),
             since,
         }))
@@ -267,6 +269,10 @@ impl TableWrite for Table {
         let count = batches.iter().map(|b| b.num_rows() as u64).sum();
         *self.commits.lock().unwrap() += 1;
         self.rows.lock().unwrap().extend(batches);
+        self.loaded_at
+            .lock()
+            .unwrap()
+            .extend(files.keys().into_iter().map(|k| (k, SystemTime::now())));
         self.loaded.lock().unwrap().extend(files.keys());
         Ok(count)
     }

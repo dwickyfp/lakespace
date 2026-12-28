@@ -96,8 +96,12 @@ async fn append_commits_exactly_once_under_faults() {
     // The dead attempt's manifest list was removed.
     let dead = &r.attempts[0].metadata_files;
     for f in dead {
+        // A missing object can answer access denied under vended credentials.
         assert!(
-            !c.file_io(&table, f).await.unwrap().exists(f).await.unwrap(),
+            !matches!(
+                c.file_io(&table, f).await.unwrap().exists(f).await,
+                Ok(true)
+            ),
             "{f} left behind"
         );
     }

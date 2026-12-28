@@ -20,7 +20,7 @@ name: lakespace-engine-test
 
 services:
   object-store:
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     environment:
       RUSTFS_ACCESS_KEY: ${LAKESPACE_OBJECT_STORE_ROOT_USER:?run ./init-env.sh}
       RUSTFS_SECRET_KEY: ${LAKESPACE_OBJECT_STORE_ROOT_PASSWORD:?run ./init-env.sh}
@@ -45,7 +45,7 @@ services:
 
   # One-shot: bucket, policies and the per-role users.
   object-store-init:
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     depends_on:
       object-store: { condition: service_healthy }
     environment:
@@ -64,7 +64,7 @@ services:
     networks: [engine-test]
 
   polaris:
-    image: apache/polaris@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
+    image: apache/polaris:1.10.0@sha256:995bc8a05662032b966fb8de4e4fc0c20e08e10eb7cc0f48ee98eb9b1994c101
     depends_on:
       object-store-init: { condition: service_completed_successfully }
     environment:
