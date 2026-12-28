@@ -332,7 +332,7 @@ The Database Explorer is the one place to browse and inspect everything stored i
 
 ## 10b. LakeStudio
 
-LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its sidebar holds New chat, News, Dashboards, Artifacts, My files and Capabilities, then Recent chats, Back to LakeSpace and the account menu.
+LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its sidebar holds New chat, News, Dashboards, Artifacts, My files and Capabilities, then Recent chats and the account menu. The Home | Studio switch above New chat goes back to LakeSpace (§10c).
 
 - **Capabilities** has three tabs. Skills and MCP Connectors are what Astro can do. Memory is what Astro knows about you. All three shape every chat.
   - Skills: the skill list, "Create with chat", "Upload a skill" (SKILL.md, "Verify your skill", "Save skill").
@@ -352,6 +352,7 @@ LakeStudio is its own app, opened from Studio in the LakeSpace sidebar. Its side
 
 ## 10c. Sidebar sections
 
+- Home and Studio are one switch at the top of the sidebar, at the same place in LakeSpace and LakeStudio (owner decision, 28 December 2026). The white thumb marks the app you are in. Changing app slides the thumb and moves the new page in, 260 ms; with reduced motion it changes at once. The icon rail stacks the two icons. The tablet rails and the phone keep their own way: Studio in AI & ML, and Back to LakeSpace in More.
 - The sidebar has four sections, in this order (owner decision, 28 December 2026; the frames draw seven): Develop (Workspaces, Database Explorer, Tasks, Connections), AI & ML (Agents, Skills, Tools, AI Search, Semantic Views, Business Ontology, ML Models, Feature Store, Entities), Monitor (Queries, Data Loads, AI Monitoring, Cluster Monitor, Production Health) and Admin (Users, Roles, Data Access, Audit, AI Providers, Admin Settings, Migration).
 - A section label is Caption in muted grey with a chevron. Develop, AI & ML and the section of the current page are open; the others show only their label.
 - A role sees only the sections it can use. A hidden section is not drawn at all, never greyed out. People can hide more for themselves in Customize sidebar.
