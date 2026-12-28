@@ -6,6 +6,7 @@
 mod ai_functions;
 mod analyze;
 mod asof;
+mod autoload;
 mod conformance_registry;
 mod connections;
 mod copy;

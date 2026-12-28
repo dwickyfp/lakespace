@@ -19,6 +19,7 @@ mod aggregates;
 pub mod ai_functions;
 mod arrays;
 mod asof;
+pub mod autoload;
 mod clones;
 pub mod cluster;
 pub mod connections;

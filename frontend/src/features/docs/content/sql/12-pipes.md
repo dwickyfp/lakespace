@@ -26,6 +26,7 @@ look that finds nothing new loads nothing.
 ```sql no-run
 CREATE [ OR REPLACE ] PIPE [ IF NOT EXISTS ] <name>
   [ AUTO_INGEST = { TRUE | FALSE } ]
+  [ SCHEDULE = EVERY <n> { SECONDS | MINUTES | HOURS } | SCHEDULE = CRON '<expression>' ]
   [ COMMENT = '<text>' ]
 AS COPY INTO <table> FROM @<stage>[/<folder>/] <copy options>
 ```
@@ -33,7 +34,14 @@ AS COPY INTO <table> FROM @<stage>[/<folder>/] <copy options>
 The body is one `COPY INTO` a table, with the options described on
 [Load data from files](/docs/sql/load-data-from-files#choose-files-and-columns)
 except `FORCE`. Without `ON_ERROR`, a pipe uses `ON_ERROR = SKIP_FILE`, so one
-bad file does not hold back the others.
+bad file does not hold back the others. Without `MAX_FILES_PER_RUN`, a pipe
+loads at most 1000 new files a run, the oldest first, so a large backlog loads
+over a few runs.
+
+`SCHEDULE` sets how often the pipe looks for new files: every minute without
+it, at least every 10 seconds. With the [Auto Loader](/docs/sql/auto-loader)
+options, a pipe also creates its table from the files and adds the new
+columns later files bring.
 
 Example: load every CSV file in the `orders` folder of the stage `landing`
 into the table `piped_orders`:
@@ -74,6 +82,13 @@ ALTER PIPE orders_pipe RESUME;
 ALTER PIPE orders_pipe SUSPEND;
 ```
 
+Look for new files less often, or change the comment. This needs ownership of
+the pipe:
+
+```sql
+ALTER PIPE orders_pipe SET SCHEDULE = EVERY 5 MINUTES COMMENT = 'Order files';
+```
+
 A pipe runs each load as the user who created it, under its owner role.
 
 ## Monitor a pipe
@@ -112,8 +127,8 @@ pipe, or the `ACCOUNTADMIN` role.
 
 ## Limits and errors
 
-- The stage has no event feed, so a running pipe looks for new files every
-  minute.
+- The stage has no event feed, so a running pipe looks for new files on its
+  schedule, every minute unless you set one.
 - A pipe loads into a table; unloading and loading from a query are not
   available in a pipe.
 - A table or stage that is renamed stays connected to the pipe; one that is

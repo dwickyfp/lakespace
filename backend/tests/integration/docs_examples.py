@@ -68,6 +68,7 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
             "sql/07-load-data-from-files.md",
             "sql/11-unload-data-to-stages.md",
             "sql/12-pipes.md",
+            "sql/16-auto-loader.md",
         ),
     ),
 }

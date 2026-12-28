@@ -710,8 +710,29 @@ impl LakeSpaceSession {
                 policy::Privilege::Alter,
                 TaskChange::RemoveAfter(self.graph_parents(&reference, names).await?),
             ),
-            (AlterAction::Set(props), TaskKind::Pipe) => {
+            (AlterAction::Set(props), TaskKind::Pipe)
+                if props.iter().any(|p| p.key == "RUN_AS_USER") =>
+            {
                 return self.set_run_as(TaskKind::Pipe, &reference, id, props).await;
+            }
+            (AlterAction::Set(props), TaskKind::Pipe) => {
+                let mut s = TaskSettings::default();
+                for p in props {
+                    match (p.key.as_str(), &p.value) {
+                        ("SCHEDULE", value) => {
+                            s.schedule =
+                                Some(Some(super::schedule::Schedule::from_property(value)?));
+                        }
+                        ("COMMENT", PropertyValue::String(c)) => s.comment = Some(Some(c.clone())),
+                        ("COMMENT", PropertyValue::Null) => s.comment = Some(None),
+                        (key, _) => {
+                            return Err(invalid(format!(
+                                "{key} is not a pipe property ALTER PIPE sets"
+                            )));
+                        }
+                    }
+                }
+                (policy::Privilege::Ownership, TaskChange::Set(s))
             }
             (_, TaskKind::Task) => return Err(unsupported("this ALTER TASK action")),
             (_, TaskKind::Pipe) => return Err(unsupported("this ALTER PIPE action")),
