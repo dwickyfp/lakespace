@@ -101,6 +101,7 @@ overlap, so neither is a fraction of client elapsed time.
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-28 | local SF1, cloud host (#870) | 3aa823e | 8.03 s | 1.33 s | 9.89 s | 2.38 s | not run (Trino 18.65 s, 21 queries) | 0.279 / 1.659 |
 | 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
 | 2026-12-15 | 49371869151 (#800, A5) | f0b066c2d | 6.25 s | 2.79 s | 9.77 s | 2.34 s | 13.28 s | 0.368 / 0.849 |
 | 2026-12-15 | 49366741160 (#799, dropped) | c3c49d4c9 | 5.90 s | 4.33 s | 9.63 s | 2.35 s | 12.98 s | 0.377 / 0.519 |
@@ -126,6 +127,61 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### Large data files, a memory-sized data cache and pipelined cached scans (2026-12-28, #870)
+
+Commits b1d1d13 and 3aa823e. Diagnosis first, from nightly SF5 run
+52073047289 on main: the same engine took 16.5 s on local Parquet,
+64.7 s on Iceberg with the cache off and 31.2 s with the 512 MiB cache,
+against StarRocks native at 9.2 s. Three causes:
+
+- **Small files.** `INSERT` and `CREATE TABLE AS SELECT` closed their
+  files after each 64 MiB of buffered Arrow memory: SF1 lineitem was 57
+  files of 3.2 MB with one row group each, SF5 282. Every scan paid a
+  footer and several small requests per file.
+- **Small requests.** On the benchmark's object store (one CPU), 256 KiB
+  ranged GETs gave 148 MB/s, 1 MiB 340 MB/s and 8 MiB 408 MB/s (boto3,
+  one 3.5 MB lineitem file, 1 to 16 readers).
+- **A fixed cache.** The data cache was 512 MiB whatever the machine, so
+  warm SF5 passes still read the store (Q19 fetched 356 MiB per pass).
+
+Changes:
+
+- One rolling writer per statement: files roll at the table's target size
+  with full 128 Ki-row groups.
+- The built-in default pool takes half of the memory the process may use
+  (cgroup limit, else the machine's), at least 2 GiB; the default data
+  cache takes half of the pool beyond 2 GiB (3 GiB of an 8 GiB pool).
+- The decoded column reader streams row groups, three in flight and the
+  next range's footer ahead, instead of materializing whole ranges, and
+  yields once per row group: a fully cached GROUP BY took 140, 250, 380 or
+  500 ms by how many partitions shared one runtime thread.
+- Benchmarks: Trino 479 on the same Iceberg tables; the cache track at the
+  gateway's default size.
+
+Measured on the 4-CPU, 15.6 GiB cloud host, one run each, warm p50 totals:
+
+| Track | SF1 | SF5 |
+|---|---:|---:|
+| LakeSpace, cache off | 8.03 s | 45.25 s |
+| LakeSpace, cache on (default size) | 1.33 s | 6.11 s |
+| LakeSpace, local Parquet | 2.69 s | 13.36 s |
+| StarRocks native | 2.38 s | 8.24 s |
+| StarRocks on Iceberg | 9.89 s | 59.11 s |
+| Trino on Iceberg (21 queries, Q15 refused) | 18.65 s | 86.22 s |
+| Geomean, cache on vs StarRocks native | 1.659 (19 of 22 faster) | 1.221 (13 of 22) |
+| Geomean, cache off vs StarRocks on Iceberg | 1.310 | 1.367 |
+| Geomean, cache off vs Trino | 2.655 | 2.325 |
+
+CI on b1d1d13 (cache 1.5 GiB then): SF1 job 161501925484 had cache on 1.43 s
+against StarRocks native 2.35 s (geomean 1.523), DuckDB on Iceberg
+16.41 s; the three SF5 jobs (161501858906, -914, -673) 9.3 to 12.0 s against 6.8 to 7.5 s, DuckDB
+54 to 87 s. The same-run A/B at a fixed 512 MiB cache gave 0.764 at SF1
+and 0.832 to 0.871 at SF5 (below 1 is faster).
+
+Still slower than StarRocks native with the cache: SF1 Q12, Q19, Q20;
+SF5 Q2, Q6, Q7, Q10, Q12, Q13, Q17, Q19, Q20. Without the cache,
+StarRocks on Iceberg wins Q17 and Q19.
 
 ### Aligned cache block trial and MERGE calibration (2026-12-18)
 
@@ -1061,10 +1117,9 @@ across windows and a required key failure after the first window.
   disk. The size difference is not measured yet.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
-- StarRocks native is still faster than LakeSpace with its cache: geomean
-  0.981 in B1's single run (0.849 with A5 alone, 0.47–0.55 before). Q17,
-  Q12, Q15, Q14 and Q1 are 1.8 to 4.1 times slower. **LakeSpace is not yet faster than StarRocks
-  native.**
+- With its cache at the default size, LakeSpace is faster than StarRocks
+  native at SF1 (geomean 1.659) and SF5 (1.221) in single runs on one
+  cloud host (#870); nine SF5 queries are still slower.
 - The decoded cache raises the gateway's resident memory by the decoded
   chunks it holds, up to its limit (about 320 MiB more in A5's run).
 
