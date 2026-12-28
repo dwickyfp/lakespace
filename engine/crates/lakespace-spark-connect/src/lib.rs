@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(present, listed);
         for (sha, file) in pinned {
             let bytes = std::fs::read(root.join("spark/connect").join(file)).unwrap();
-            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), sha, "{file}");
+            assert_eq!(hex::encode(Sha256::digest(&bytes)), sha, "{file}");
         }
         assert!(table.contains(&format!("tag v{SPARK_VERSION}")));
     }

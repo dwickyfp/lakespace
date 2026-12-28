@@ -78,7 +78,7 @@ async fn restores_checkpoint_and_warehouse_objects_from_an_independent_copy() {
         assert_eq!(owner, table);
         assert!(path.starts_with(&root), "object outside fixture table");
         let bytes = io.new_input(path).unwrap().read().await.unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest);
         fs::write(objects.join(digest), bytes).unwrap();
         paths.push((path, digest));
     }

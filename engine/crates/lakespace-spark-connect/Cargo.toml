@@ -29,6 +29,7 @@ tonic-prost-build = { workspace = true }
 [dev-dependencies]
 futures = { workspace = true }
 sha2 = { workspace = true }
+hex = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

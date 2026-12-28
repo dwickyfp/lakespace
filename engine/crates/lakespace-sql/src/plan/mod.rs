@@ -3714,10 +3714,8 @@ fn remote_error(m: &str) -> Option<LakeSpaceError> {
         ArrowError::ParseError(String::new())
     } else if let Some(c) = quoted("ComputeError(\"") {
         ArrowError::ComputeError(c)
-    } else if let Some(c) = quoted("InvalidArgumentError(\"") {
-        ArrowError::InvalidArgumentError(c)
     } else {
-        return None;
+        ArrowError::InvalidArgumentError(quoted("InvalidArgumentError(\"")?)
     };
     Some(arrow_error(&arrow))
 }
