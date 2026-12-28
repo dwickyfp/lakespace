@@ -211,6 +211,7 @@ import type {
   WorkspaceTabState,
   WorkspaceTreeResponse,
 } from "./types";
+import { createSaveQueue } from "./save-queue";
 import { queryErrorMessages, refusedQueryResults } from "./query-messages";
 import { QueryErrorView, resultProblem, useColumnSuggestion, type EngineProblem } from "./query-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -687,6 +688,7 @@ export function WorkspacesPage() {
   const stateSaveTimerRef = useRef<number | null>(null);
   const editorContentRef = useRef("");
   const conflictedFilesRef = useRef(new Set<string>());
+  const [saveQueue] = useState(createSaveQueue);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
@@ -1457,8 +1459,13 @@ export function WorkspacesPage() {
   useEffect(() => {
     const handleBeforeUnload = () => {
       if (!activeTab) return;
-      if (activeTab.loaded && activeTab.content !== activeTab.savedContent) {
-        void saveFile(
+      if (
+        activeTab.loaded &&
+        activeTab.content !== activeTab.savedContent &&
+        !saveQueue.isSaving(activeTab.id, activeTab.content)
+      ) {
+        // The page is closing, so this save cannot wait for an earlier one.
+        void writeFile(
           activeTab.id,
           activeTab.content,
           activeTab.database,
@@ -1641,7 +1648,16 @@ export function WorkspacesPage() {
     }));
   }
 
-  async function saveFile(
+  async function saveFile(...save: Parameters<typeof writeFile>) {
+    const [id, content] = save;
+    const saved = await saveQueue.save(id, content, () => writeFile(...save));
+    if (saved)
+      await queryClient.invalidateQueries({ queryKey: ["workspace-tree"] });
+    return saved;
+  }
+
+  /** Sends one save now. Use `saveFile`, which keeps a file's saves in order. */
+  async function writeFile(
     id: string,
     content: string,
     database: string,
@@ -1667,15 +1683,19 @@ export function WorkspacesPage() {
         ...(source === "astro" ? { source } : {}),
       },
     );
-    setTabs((prev) => ({
-      ...prev,
-      [id]: {
-        ...prev[id],
-        title: response.entry.name,
-        savedContent: content,
-      },
-    }));
-    await queryClient.invalidateQueries({ queryKey: ["workspace-tree"] });
+    setTabs((prev) =>
+      // The tab may have closed while its last edit was saving.
+      prev[id]
+        ? {
+            ...prev,
+            [id]: {
+              ...prev[id],
+              title: response.entry.name,
+              savedContent: content,
+            },
+          }
+        : prev,
+    );
     return true;
   }
 
@@ -1753,9 +1773,11 @@ export function WorkspacesPage() {
   async function restorePastVersion(past: PastVersion) {
     setRestoringVersion(true);
     try {
-      await api.put<WorkspaceFileResponse>(`/workspaces/files/${encodeURIComponent(past.entryId)}`, {
-        content: past.content,
-      });
+      await saveQueue.save(past.entryId, past.content, () =>
+        api.put<WorkspaceFileResponse>(`/workspaces/files/${encodeURIComponent(past.entryId)}`, {
+          content: past.content,
+        }),
+      );
       setTabs((prev) =>
         prev[past.entryId]
           ? { ...prev, [past.entryId]: { ...prev[past.entryId], content: past.content, savedContent: past.content } }
@@ -2157,18 +2179,11 @@ export function WorkspacesPage() {
         correlationId,
       );
       void queryClient.invalidateQueries({ queryKey: ["query-history"] });
-      if (activeTab.content !== activeTab.savedContent) {
-        try {
-          await saveFile(
-            activeTab.id,
-            activeTab.content,
-            activeTab.database,
-            activeTab.schema,
-            sessionRole,
-          );
-        } catch {
-          toast.error("The query ran, but the SQL file could not be saved.");
-        }
+      try {
+        // The file as it is now: it may have been edited while the query ran.
+        await flushTabSave(activeTab.id);
+      } catch {
+        toast.error("The query ran, but the SQL file could not be saved.");
       }
       return feedback.execution.status === "success" ? "success" : "error";
     } catch (error) {
@@ -2522,7 +2537,7 @@ export function WorkspacesPage() {
   async function flushTabSave(tabId: string | null) {
     if (!tabId) return;
     if (conflictedFilesRef.current.has(tabId)) return;
-    const tab = tabs[tabId];
+    const tab = tabsRef.current[tabId];
     if (!tab || !tab.loaded || tab.content === tab.savedContent) return;
     await saveFile(tab.id, tab.content, tab.database, tab.schema, sessionRole);
   }
