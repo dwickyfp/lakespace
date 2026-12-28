@@ -1,4 +1,4 @@
-"""Creating a semantic view from Ossie YAML through one function on PG17 (0131).
+"""Creating a semantic view from Ossie YAML through one function on PG18 (0131).
 
 The query login, which answers a worksheet's CALL
 SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML, stays SELECT-only on every table

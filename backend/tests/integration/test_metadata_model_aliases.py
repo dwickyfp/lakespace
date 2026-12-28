@@ -1,4 +1,4 @@
-"""Function-alias concurrency, revision and access contracts on real PG17."""
+"""Function-alias concurrency, revision and access contracts on real PG18."""
 
 from __future__ import annotations
 

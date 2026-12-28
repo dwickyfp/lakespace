@@ -63,10 +63,14 @@ fn not_found(name: &str) -> LakeSpaceError {
 fn pg(e: tokio_postgres::Error) -> LakeSpaceError {
     match e.code() {
         Some(c) if *c == SqlState::T_R_SERIALIZATION_FAILURE => conflict(),
-        Some(c) if *c == SqlState::FOREIGN_KEY_VIOLATION => LakeSpaceError::new(
-            ErrorCode::DependentObjects,
-            "the connection has a linked database",
-        ),
+        // PostgreSQL 18 reports the RESTRICT key from a linked database as
+        // 23001; earlier releases reported 23503.
+        Some(c) if *c == SqlState::FOREIGN_KEY_VIOLATION || *c == SqlState::RESTRICT_VIOLATION => {
+            LakeSpaceError::new(
+                ErrorCode::DependentObjects,
+                "the connection has a linked database",
+            )
+        }
         // The table's CHECK refused a value the planner let through: report
         // it as a property error, still without repeating the value.
         Some(c) if *c == SqlState::CHECK_VIOLATION => LakeSpaceError::new(

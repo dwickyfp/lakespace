@@ -1,4 +1,4 @@
-"""0092 on the real PG17 fixture: the bell's per-user sources and the sidebar layout key.
+"""0092 on the real PG18 fixture: the bell's per-user sources and the sidebar layout key.
 
 Each source is read as the web workload for one person; row security and the
 query together pick that person's events, and another person's never appear.

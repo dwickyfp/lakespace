@@ -81,7 +81,7 @@ and object storage relationships.
 - User-facing file access uses stages and configured connection names. Stored
   credentials stay out of responses, logs, provider context, and frontend state;
   deliberate credential-entry flows are separate from stored-secret readback.
-- Durable LakeSpace control metadata lives in PostgreSQL 17
+- Durable LakeSpace control metadata lives in PostgreSQL 18
   (`lakespace_control.lakespace_meta`), together with the user store and the
   policy store. Governed analytical data is Iceberg tables in the Polaris
   catalog, with files in the object store. Redis owns sessions, caches, locks,

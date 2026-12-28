@@ -1,4 +1,4 @@
-"""Ontologies as release namespaces on the real PG17 fixture (0143).
+"""Ontologies as release namespaces on the real PG18 fixture (0143).
 
 The registry is ACCOUNTADMIN's; a record keeps its ontology, a concept and a
 representation follow their parent's, a relation stays within one; releases

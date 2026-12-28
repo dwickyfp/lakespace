@@ -1,4 +1,4 @@
-"""The first accountadmin on PG17 (W5 step 4): created in an empty store with
+"""The first accountadmin on PG18 (W5 step 4): created in an empty store with
 a forced password change, able to sign in only with the temporary password
 from its file and to act as the administrator; a rerun and a second administrator
 are refused or change nothing; the creation is audited without a hash."""

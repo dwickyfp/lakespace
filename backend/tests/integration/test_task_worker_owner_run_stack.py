@@ -1,7 +1,7 @@
 """A scheduled task run as its owner against a real gateway (W5 R7).
 
 The gateway runs on the CI catalog stack with the policy store on the
-disposable PG17 metadata fixture, which holds the one
+disposable PG18 metadata fixture, which holds the one
 ``GRANT IMPERSONATE ON USER alice TO ROLE task_role``. The app scheduler's
 task worker (``task_worker``, role ``task_role``) runs a SQL node of alice's
 task with no session of hers: its assertion acts as alice under the task's

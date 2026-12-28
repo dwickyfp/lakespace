@@ -1,4 +1,4 @@
-"""0144: an agent's explicit business context, on the real PG17 fixture.
+"""0144: an agent's explicit business context, on the real PG18 fixture.
 
 A legacy agent stores no context; an explicit one stores its pins as one JSON
 object the owner changes through the governed update path. The column accepts

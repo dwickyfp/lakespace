@@ -7,7 +7,7 @@ repository double: the fence makes every open session report no active role
 until it re-reads the store, redelivery changes nothing, a change already in
 flight keeps its mark, a failed fence is deferred with backoff and retried,
 and a lost lease neither records a receipt nor defers the newer claim.
-The PG17 side is ``tests/integration/test_metadata_session_role_fences.py``.
+The PG18 side is ``tests/integration/test_metadata_session_role_fences.py``.
 """
 
 from __future__ import annotations

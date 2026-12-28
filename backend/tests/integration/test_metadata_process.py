@@ -1,4 +1,4 @@
-"""Application roles admit only the published test epoch on the existing PG17 fixture."""
+"""Application roles admit only the published test epoch on the existing PG18 fixture."""
 
 import json
 from pathlib import Path

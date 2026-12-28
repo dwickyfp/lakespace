@@ -1,7 +1,7 @@
 """Runs the gateway's policy store tests (lakespace-gateway tests/it/policy_store.rs)
-against PostgreSQL 17 with the LakeSpace metadata schema.
+against PostgreSQL 18 with the LakeSpace metadata schema.
 
-Creates a disposable metadata deployment on the dedicated PG17 TLS fixture
+Creates a disposable metadata deployment on the dedicated PG18 TLS fixture
 (the one the metadata boundary tests use: LAKESPACE_TEST_METADATA_ADMIN_DSN and
 LAKESPACE_TEST_METADATA_DISPOSABLE=acknowledged), bootstraps the logins, applies
 every migration, activates a new epoch, runs the tests as the
@@ -9,7 +9,7 @@ lakespace_meta_engine login and removes the deployment again. No setting is
 printed.
 
     cd backend
-    uv run python ../engine/scripts/policy-store-pg17.py <lakespace-gateway it test binary>
+    uv run python ../engine/scripts/policy-store-pg18.py <lakespace-gateway it test binary>
 """
 
 import asyncio

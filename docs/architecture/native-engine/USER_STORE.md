@@ -168,7 +168,7 @@ change their password, before anything is signed.
 
 `backend/tests/unit/test_lakespace_sign_in.py` covers each refusal, and
 `backend/tests/integration/test_lakespace_sign_in_e2e.py` runs sign-in, the forced
-change, a role switch, the role list and a governed query against the store on PG17 and the
+change, a role switch, the role list and a governed query against the store on PG18 and the
 `lakespace-gateway` binary in CI's "LakeSpace gateway end to end" job.
 
 ## MySQL proxy sign-in
@@ -241,7 +241,7 @@ gateway session.
 
 `backend/tests/unit/test_proxy_engine_login.py` covers each refusal and the
 protocol exchanges. `backend/tests/integration/test_proxy_gateway_e2e.py`
-runs the mysql 8 CLI and MySQL Connector/J over TLS against the store on PG17
+runs the mysql 8 CLI and MySQL Connector/J over TLS against the store on PG18
 through `lakespace_meta_proxy` and the `lakespace-gateway` binary in CI's "LakeSpace gateway
 end to end" job, with a refused plaintext client, a wrong password, a
 disabled user, and a notebook token that reads until its runtime stops. The
@@ -283,7 +283,7 @@ python -m app.modules.auth.first_admin --user NAME --password-out FILE
   change, with the new administrator as the actor.
 
 `backend/tests/unit/test_first_admin.py` and
-`backend/tests/integration/test_metadata_first_admin.py` (PG17, CI's
+`backend/tests/integration/test_metadata_first_admin.py` (PG18, CI's
 metadata job) cover it.
 
 ## Audit
@@ -307,7 +307,7 @@ stays.
 
 ## Tests
 
-- `backend/tests/integration/test_metadata_lakespace_users.py`, on PG17 in CI's
+- `backend/tests/integration/test_metadata_lakespace_users.py`, on PG18 in CI's
   metadata job, covers:
   - grants and row security;
   - sign-in, the stored roles and role folding;
@@ -321,11 +321,11 @@ stays.
     returned, other workloads and service actors refused, revert and reapply.
 - `backend/tests/integration/test_metadata_lakespace_users_admin.py` covers
   administration, including a password reset that ends the user's sessions.
-- `backend/tests/integration/test_metadata_password_history.py` (PG17) covers
+- `backend/tests/integration/test_metadata_password_history.py` (PG18) covers
   the history: the last three kept, administrative and own changes refused
   with one answer, rehash, concurrent changes, the store's own refusal, who
   may read it, no login privilege, no verifier in audit, revert and reapply.
-- `backend/tests/integration/test_metadata_session_role_changes.py` (PG17)
+- `backend/tests/integration/test_metadata_session_role_changes.py` (PG18)
   covers open sessions after a revoke, a role member removal, a hierarchy
   change and a dropped inherited role, a lost publication and a sign-in
   during the change. `backend/tests/unit/test_session_role_changes.py` and

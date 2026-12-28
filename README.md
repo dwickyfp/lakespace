@@ -102,7 +102,7 @@ flowchart LR
     App["Python services<br/>API · LakeStudio agents · AI/ML · notebooks"]
     Proxy["MySQL wire proxy"]
     GW["lakespace-gateway (Rust)<br/>LakeSpace SQL · DataFusion · policy engine"]
-    PG["PostgreSQL 17<br/>control metadata · users · policy store · audit"]
+    PG["PostgreSQL 18<br/>control metadata · users · policy store · audit"]
     Polaris["Apache Polaris<br/>Iceberg REST catalog · RBAC"]
     Lake["Object storage<br/>Iceberg v3 tables · stages"]
     Redis["Redis<br/>sessions · cache · wakeups"]
@@ -130,7 +130,7 @@ flowchart LR
 | **User store** | LakeSpace users with Argon2id password hashes in PostgreSQL ([USER_STORE.md](docs/architecture/native-engine/USER_STORE.md)). The app opens gateway sessions with a signed identity assertion, never a password ([contract](docs/architecture/native-engine/IDENTITY_ASSERTION.md)) |
 | **Protocols** | Flight SQL on the gateway. The MySQL wire proxy on `4406` keeps BI and JDBC clients working and reaches the gateway over Flight SQL |
 | **Python services** | FastAPI app and workers: LakeStudio agents, assistant, semantic layer, ontology, Dataviz, AI/ML and the notebook runtime. Code: [`backend/`](backend/README.md) |
-| **Control plane** | PostgreSQL 17 holds control metadata, durable jobs, outbox and audit. Redis holds sessions, caches and wakeups |
+| **Control plane** | PostgreSQL 18 holds control metadata, durable jobs, outbox and audit. Redis holds sessions, caches and wakeups |
 | **Deployment** | One single-host Compose file ([deploy/production](deploy/production/README.md)) |
 
 ### What makes LakeSpace fast

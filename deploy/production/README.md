@@ -3,7 +3,7 @@
 [`compose.yaml`](compose.yaml) is the single-host production deployment for
 after the W5 cutover. Governed SQL runs on the LakeSpace engine through
 `lakespace-gateway`. Polaris is the Iceberg
-catalog, RustFS is the object store, and PostgreSQL 17 holds the metadata
+catalog, RustFS is the object store, and PostgreSQL 18 holds the metadata
 database (`lakespace_control`) and the engine database. The file has no
 StarRocks and no Ranger.
 
@@ -63,11 +63,11 @@ starts the multi-node one.
 | `lakespace-frontend` | The single-page app ([`docker/frontend.Dockerfile`](../../docker/frontend.Dockerfile)) | front |
 | `lakespace-web`, `lakespace-query`, `lakespace-proxy` | The API's web and query roles and the MySQL proxy | front, app, egress |
 | `lakespace-scheduler`, `lakespace-*-worker` | The scheduler and one container per worker role | app, egress |
-| `lakespace-metadata-db` | PostgreSQL 17, the metadata database, TLS only | app |
+| `lakespace-metadata-db` | PostgreSQL 18, the metadata database, TLS only | app |
 | `lakespace-metadata-bootstrap`, `lakespace-metadata-migrate` | One-shot: the metadata database's logins ([PG_BOOTSTRAP.md](../../docs/architecture/production-refactor/PG_BOOTSTRAP.md)) and its schema ([PG_MIGRATIONS.md](../../docs/architecture/production-refactor/PG_MIGRATIONS.md)) | app |
 | `lakespace-redis` | Sessions, caches and wakeups; append-only, no eviction | app |
 | `lakespace-lake`, `lakespace-lake-init` | RustFS, the object store: the lake bucket, the app's bucket and their storage users | app, catalog |
-| `lakespace-catalog-db` | PostgreSQL 17: the Polaris database and the engine database | catalog |
+| `lakespace-catalog-db` | PostgreSQL 18: the Polaris database and the engine database | catalog |
 | `lakespace-polaris-bootstrap`, `lakespace-polaris` | The Iceberg REST catalog | catalog |
 | `lakespace-engine-bootstrap` | One-shot ([`bootstrap.py`](../../docker/lakespace-engine/bootstrap.py)): engine database migrations, engine principals, the engine's TLS and the gateway configuration with the stage vendor | catalog |
 | `lakespace-gateway` | The engine's Flight SQL gateway | app, catalog |
@@ -183,6 +183,44 @@ of the deployed file and its replacement before switching. Existing engine certi
 must cover the configured service names. Follow the [offline certificate rotation
 procedure](../../docker/lakespace-engine/README.md#offline-certificate-rotation) if bootstrap
 refuses the saved TLS set.
+
+### From PostgreSQL 17 to 18
+
+Both databases run PostgreSQL 18, which keeps its cluster under `18/docker`
+in the new `metadata_db_pg18` and `catalog_db_pg18` volumes. The PostgreSQL
+17 volumes, `metadata_db` and `catalog_db`, stay mounted read-only for one
+reason: a database service refuses to start while its 18 volume is empty and
+its 17 volume holds a cluster, so an upgrade cannot start on empty databases
+by mistake.
+
+Before the first start with this file, stop the stack and copy each database
+with [`scripts/postgres-upgrade.sh`](../../scripts/postgres-upgrade.sh):
+
+```sh
+docker compose stop
+POSTGRES_UPGRADE_OLD_VOLUME=lakespace_metadata_db \
+POSTGRES_UPGRADE_NEW_VOLUME=lakespace_metadata_db_pg18 \
+POSTGRES_UPGRADE_SUPERUSER=lakespace_control_admin \
+POSTGRES_UPGRADE_PASSWORD_FILE=/srv/lakespace/secrets/metadata_admin_password \
+  sudo -E scripts/postgres-upgrade.sh
+POSTGRES_UPGRADE_OLD_VOLUME=lakespace_catalog_db \
+POSTGRES_UPGRADE_NEW_VOLUME=lakespace_catalog_db_pg18 \
+POSTGRES_UPGRADE_SUPERUSER=catalog_admin \
+POSTGRES_UPGRADE_PASSWORD_FILE=/srv/lakespace/secrets/catalog_db_admin_password \
+  sudo -E scripts/postgres-upgrade.sh
+```
+
+It runs `pg_upgrade --check` and then `pg_upgrade` in copy mode, with no
+network: roles, passwords, databases, grants and planner statistics move into
+the new volume, and the 17 volume is read but not changed. A second run finds
+the finished upgrade and does nothing. Then start the new release as usual.
+
+The 17 volumes are the copy to go back to: the previous release, started on
+them, runs as before. Keep them until the stack has run on PostgreSQL 18,
+then remove them with the stack stopped (`docker volume rm
+lakespace_metadata_db lakespace_catalog_db`); Compose creates them again
+empty, which the start check ignores. `scripts/prod-local-up.sh upgrade` does
+the upgrade for the local stack.
 
 ### From MinIO to RustFS
 

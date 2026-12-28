@@ -1,4 +1,4 @@
-"""The users' roles for the engine's policy reader (migration 0077) on PG17.
+"""The users' roles for the engine's policy reader (migration 0077) on PG18.
 
 ``policy_store_user_roles()`` gives the gateway every user's direct role
 grants and whether the user is locked, so it can answer sign-in and

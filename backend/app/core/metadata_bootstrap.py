@@ -343,7 +343,7 @@ async def bootstrap(
                 "-c synchronous_commit=on -c timezone=UTC"
             ),
         ) as conn:
-            if conn.info.server_version // 10000 != 17 or not conn.pgconn.used_password:
+            if conn.info.server_version // 10000 != 18 or not conn.pgconn.used_password:
                 raise MetadataSchemaMismatch()
             async with conn.transaction():
                 cursor = await conn.execute(

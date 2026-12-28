@@ -1,4 +1,4 @@
-"""Sending an Autopilot suggestion to the person it runs as, on PG17 (0138).
+"""Sending an Autopilot suggestion to the person it runs as, on PG18 (0138).
 
 Only an active ACCOUNTADMIN user records a send, and only by naming the
 suggestion and its version: the store fills the recipient (the suggestion's

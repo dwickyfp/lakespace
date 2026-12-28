@@ -1,4 +1,4 @@
-"""A task run's engine query id is renamed on PG17 (0142).
+"""A task run's engine query id is renamed on PG18 (0142).
 
 ``config_task_runs.starrocks_query_id`` becomes ``engine_query_id``. The rows,
 the length check and the task worker's column grant follow the column; the

@@ -8,7 +8,7 @@ database or schema, directly or through the role hierarchy, may see and use it
 but not change it; an active ``ACCOUNTADMIN`` sees every model and still needs
 ``USAGE`` to score with one. An unreadable store grants nothing, and every
 refusal is audited. The store's own reach (the role hierarchy, the active role
-only) is proven on PostgreSQL 17 in
+only) is proven on PostgreSQL 18 in
 ``tests/integration/test_metadata_policy_model_grants.py``.
 """
 

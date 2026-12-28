@@ -490,11 +490,11 @@ services:
     pids_limit: 128
     networks: [app]
 
-  # ── control metadata (PostgreSQL 17) ─────────────────────────
+  # ── control metadata (PostgreSQL 18) ─────────────────────────
 
   lakespace-metadata-db:
     logging: *logging
-    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     restart: unless-stopped
     # Starts as root to prepare its key and data directory, then runs as
     # the image's postgres user.
@@ -503,7 +503,8 @@ services:
       - /lakespace/secret-env.sh
       - sh
       - -c
-      - install -d -o postgres -g postgres -m 0700 /run/lakespace-tls
+      - if [ ! -s /var/lib/postgresql/18/docker/PG_VERSION ] && [ -s /lakespace-pg17/PG_VERSION ]; then echo "lakespace-metadata-db refuses to start because the PostgreSQL 17 data in the metadata_db volume is not upgraded yet; run scripts/postgres-upgrade.sh first (deploy/production/README.md)" >&2; exit 1; fi
+        && install -d -o postgres -g postgres -m 0700 /run/lakespace-tls
         && install -o postgres -g postgres -m 0600 /run/secrets/metadata_tls_key /run/lakespace-tls/server.key
         && exec docker-entrypoint.sh "$$@"
       - docker-entrypoint.sh
@@ -532,7 +533,11 @@ services:
     secrets: [metadata_admin_password, metadata_tls_cert, metadata_tls_key]
     volumes:
       - *config
-      - metadata_db:/var/lib/postgresql/data
+      # PostgreSQL 18 keeps its cluster under 18/docker in this volume. The
+      # PostgreSQL 17 volume is mounted read-only only so that a start refuses
+      # until scripts/postgres-upgrade.sh has copied it here.
+      - metadata_db_pg18:/var/lib/postgresql
+      - metadata_db:/lakespace-pg17:ro
     tmpfs:
       - /run/lakespace-tls:size=1m
     security_opt: ["no-new-privileges:true"]
@@ -735,9 +740,16 @@ services:
 
   lakespace-catalog-db:
     logging: *logging
-    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     restart: unless-stopped
-    entrypoint: ["sh", "/lakespace/secret-env.sh", "docker-entrypoint.sh"]
+    entrypoint:
+      - sh
+      - /lakespace/secret-env.sh
+      - sh
+      - -c
+      - if [ ! -s /var/lib/postgresql/18/docker/PG_VERSION ] && [ -s /lakespace-pg17/PG_VERSION ]; then echo "lakespace-catalog-db refuses to start because the PostgreSQL 17 data in the catalog_db volume is not upgraded yet; run scripts/postgres-upgrade.sh first (deploy/production/README.md)" >&2; exit 1; fi
+        && exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
     command: ["postgres", "-c", "password_encryption=scram-sha-256"]
     environment:
       POSTGRES_DB: polaris
@@ -754,7 +766,10 @@ services:
         source: catalog_initdb
         target: /docker-entrypoint-initdb.d
         read_only: true
-      - catalog_db:/var/lib/postgresql/data
+      # As for the metadata database: PostgreSQL 18 data, and the 17 volume
+      # read-only so that a start refuses until it is upgraded.
+      - catalog_db_pg18:/var/lib/postgresql
+      - catalog_db:/lakespace-pg17:ro
     security_opt: ["no-new-privileges:true"]
     depends_on:
       lakespace-config: { condition: service_completed_successfully }
@@ -1095,8 +1110,12 @@ networks:
 volumes:
   config:
     name: "${COMPOSE_PROJECT_NAME}_config"
+  # PostgreSQL 17 data, kept read-only after scripts/postgres-upgrade.sh: the
+  # copy to go back to, removable once the stack runs on PostgreSQL 18.
   metadata_db:
     name: "${COMPOSE_PROJECT_NAME}_metadata_db"
+  metadata_db_pg18:
+    name: "${COMPOSE_PROJECT_NAME}_metadata_db_pg18"
   redis_data:
     name: "${COMPOSE_PROJECT_NAME}_redis_data"
   # The RustFS data. The MinIO-era `<project>_lake_data` volume is no longer
@@ -1106,6 +1125,8 @@ volumes:
     name: "${COMPOSE_PROJECT_NAME}_object_store_data"
   catalog_db:
     name: "${COMPOSE_PROJECT_NAME}_catalog_db"
+  catalog_db_pg18:
+    name: "${COMPOSE_PROJECT_NAME}_catalog_db_pg18"
   engine_state:
     name: "${COMPOSE_PROJECT_NAME}_engine_state"
   engine_tls:

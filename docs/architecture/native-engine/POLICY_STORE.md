@@ -88,7 +88,7 @@ owner) or `OWNERSHIP_RETIRED`. A reconciler repair is a grant with source
   `backend/tests/integration/test_metadata_policy_session_reads.py`.
 - Reverse with `rollback/0068_nova_policy_roles.sql` (`--revert 68`). The <!-- rebrand-r8: keep -->
   audit history and the store revision stay.
-- Tests: `backend/tests/integration/test_metadata_policy_roles.py` on PG17 in
+- Tests: `backend/tests/integration/test_metadata_policy_roles.py` on PG18 in
   CI's metadata job.
 
 ## Privileges (0069)
@@ -139,7 +139,7 @@ owner) or `OWNERSHIP_RETIRED`. A reconciler repair is a grant with source
   drops the key and the privilege tables. Roles, the audit history and the
   store revision stay.
 - Tests: `backend/tests/integration/test_metadata_policy_privileges.py` on
-  PG17 in CI's metadata job.
+  PG18 in CI's metadata job.
 
 ## Impersonation (0070)
 
@@ -168,7 +168,7 @@ a user is refused, and the static configuration has no user privileges.
 - Reverse with `rollback/0070_nova_policy_impersonation.sql` (`--revert 70`). <!-- rebrand-r8: keep -->
   The audit history and the store revision stay.
 - Tests: `backend/tests/integration/test_metadata_policy_impersonation.py`
-  on PG17 in CI's metadata job.
+  on PG18 in CI's metadata job.
 
 ## Row access and masking policies (0079)
 
@@ -210,7 +210,7 @@ statement before it is stored, and compiles it when it loads it.
 - Reverse with `rollback/0079_policy_store_data_policies.sql` (`--revert
   79`). The audit history and the store revision stay.
 - Tests: `backend/tests/integration/test_metadata_policy_data_policies.py`
-  on PG17 in CI's metadata job.
+  on PG18 in CI's metadata job.
 - **Replacing a policy (0120).** `replace_data_policy(name, kind,
   definition, arity)` serves `CREATE OR REPLACE`: it creates the policy when
   the name is free (`created`) and otherwise changes the definition in the
@@ -248,7 +248,7 @@ errors:
 Users and their role assignments are `app.modules.auth.user_store.LakeSpaceUserRepository`
 (0065). The user import (D3.6) and the users and roles administration on the
 LakeSpace engine use these two. Tests: `backend/tests/integration/test_metadata_policy_store_api.py`
-on PG17 in CI's metadata job.
+on PG18 in CI's metadata job.
 
 On the LakeSpace engine, the users router's role endpoints go to
 `app.modules.users.lakespace_roles.LakeSpaceRoleAdmin` over these two
@@ -286,7 +286,7 @@ must change the password at the next sign-in. The `root` and `lakespace_admin`
 guards stay. The store keeps one unlocked `accountadmin` holder.
 
 Tests: `backend/tests/integration/test_metadata_lakespace_roles_admin.py` and
-`test_metadata_lakespace_users_admin.py` on PG17, and
+`test_metadata_lakespace_users_admin.py` on PG18, and
 `backend/tests/unit/test_users_lakespace_roles.py`.
 
 ## Model grants in the ML API (0135)
@@ -352,7 +352,7 @@ so it grants nothing with a model grant. The app's ML API checks them.
   refusals, the list, the API and scoring paths),
   `backend/tests/unit/test_users_lakespace_privileges.py` (granting one
   model) and `backend/tests/integration/test_metadata_policy_model_grants.py`
-  on PG17 (the hierarchy, the active role only, logins, a revoke, reversal).
+  on PG18 (the hierarchy, the active role only, logins, a revoke, reversal).
 
 ## Why object IDs, and why no shared transaction
 
@@ -415,8 +415,8 @@ so it grants nothing with a model grant. The app's ML API checks them.
   or later; writes wait while the store is in maintenance. It connects with
   verified TLS (`sslmode=verify-full`). A commit with an unknown outcome is
   not replayed: the next reconciler pass reads the store again.
-  Its PostgreSQL 17 tests (`lakespace-gateway` `tests/it/policy_store.rs`) run
-  through `engine/scripts/policy-store-pg17.py` on a disposable deployment.
+  Its PostgreSQL 18 tests (`lakespace-gateway` `tests/it/policy_store.rs`) run
+  through `engine/scripts/policy-store-pg18.py` on a disposable deployment.
 - **Privilege checks.** With `policy_store`, the owner recorded here holds
   `OWNERSHIP` on the object, and with it `ALTER`, `DROP` and `OPERATE`, in
   addition to what the governance script or the static privileges grant
@@ -588,7 +588,7 @@ so it grants nothing with a model grant. The app's ML API checks them.
   in SQL](#roles-granted-in-sql-0136)).
 - **Tests of grants and policies through SQL.**
   `grants_and_policies_in_the_store_govern_reads` in lakespace-gateway's
-  `tests/it/policy_store.rs` (PG17, CI's "Engine policy store (PostgreSQL
+  `tests/it/policy_store.rs` (PG18, CI's "Engine policy store (PostgreSQL
   17)" job) runs `GRANT`, `REVOKE`, `CREATE ROW ACCESS | MASKING POLICY` and
   their attachments in sessions over this store, with it as the only source
   of grants, and reads under each role: a grant on one table and `ALL` and
@@ -608,7 +608,7 @@ so it grants nothing with a model grant. The app's ML API checks them.
   (`lakespace.warning`) says what was not granted; the Explorer's Add
   catalog shows it. 0128 also grants `accountadmin` `CREATE DATABASE` on the
   account. Tests: `the_creator_of_a_database_is_granted_its_use` in
-  lakespace-gateway's `tests/it/policy_store.rs` on PG17 (CI's "Engine
+  lakespace-gateway's `tests/it/policy_store.rs` on PG18 (CI's "Engine
   policy store" job). Reverse with
   `rollback/0128_database_creator_grant.sql` (`--revert 128`); grants
   already made stay.
@@ -620,7 +620,7 @@ so it grants nothing with a model grant. The app's ML API checks them.
   one. 0129 adds the privilege to `policy_store_privilege_valid`. Tests:
   `semantic_view_creation_needs_create_semantic_view_on_the_schema`
   (lakespace-policy) and `test_only_privileges_of_the_kind_are_stored`
-  (PG17). Reverse with `rollback/0129_create_semantic_view_privilege.sql`
+  (PG18). Reverse with `rollback/0129_create_semantic_view_privilege.sql`
   (`--revert 129`) after revoking those grants.
 - **Semantic views from Ossie YAML (0131).** Every Ossie import, including a
   worksheet's `CALL` in the query process, stores the view through one
@@ -637,7 +637,7 @@ so it grants nothing with a model grant. The app's ML API checks them.
   marked view only. The query login gains `EXECUTE` on this function
   only and stays SELECT-only on every table. Owner row policies reach only
   the one view id the function marks for the call. Tests:
-  `test_metadata_semantic_import.py` (PG17) and, through a real gateway,
+  `test_metadata_semantic_import.py` (PG18) and, through a real gateway,
   `test_docs_examples_stack.py`. Reverse with
   `rollback/0131_semantic_view_import_function.sql` (`--revert 131`).
 - **SHOW GRANTS TO ROLE.** `SHOW GRANTS TO ROLE r` lists the privileges
@@ -749,7 +749,7 @@ quoted).
 - Reverse 0137 with `rollback/0137_sql_role_revoke_session_fences.sql`
   (`--revert 137`): unapplied events are dropped and a SQL revoke no longer
   fences web sessions, as at 0136. Tests:
-  `backend/tests/integration/test_metadata_session_role_fences.py` (PG17:
+  `backend/tests/integration/test_metadata_session_role_fences.py` (PG18:
   the event per revoke kind, none for a grant or a no-op, rollback with the
   revoke, outbox-only RLS and grants, fenced concurrent claims, immutable
   receipt, deferral, the consumer fencing real sessions that then re-read
@@ -760,11 +760,11 @@ quoted).
   136`): the gateway refuses these statements again; grants already made
   stay.
 - Tests: `role_grants_and_ownership_transfers_in_sql_change_the_store` in
-  lakespace-gateway's `tests/it/policy_store.rs` (PG17, CI's "Engine policy
+  lakespace-gateway's `tests/it/policy_store.rs` (PG18, CI's "Engine policy
   store" job), `grant_and_revoke_of_roles_reach_the_policy_store` in
   lakespace-sql `tests/it/ddl.rs`, and
   `backend/tests/integration/test_metadata_policy_sql_role_grants.py` on
-  PG17 (grants, refusals, a cycle, the `accountadmin` guards, `DROP CURRENT
+  PG18 (grants, refusals, a cycle, the `accountadmin` guards, `DROP CURRENT
   GRANTS` and its refusals, the reversal).
 
 ## Roles created in SQL (0139)
@@ -827,9 +827,9 @@ clean and its creator is granted its use again (0128).
   `dropping` database. Iceberg data files stay in the lake folder, as for
   `DROP SCHEMA` and `DROP TABLE`.
 - Reverse with `rollback/0139_policy_store_sql_roles_and_database_drop.sql`
-  (`--revert 139`). Tests: `test_metadata_policy_sql_roles.py` (PG17),
+  (`--revert 139`). Tests: `test_metadata_policy_sql_roles.py` (PG18),
   `roles_and_database_grants_are_defined_in_sql` in lakespace-gateway
-  `tests/it/policy_store.rs` (PG17), `create_and_drop_role_reach_the_policy_store`,
+  `tests/it/policy_store.rs` (PG18), `create_and_drop_role_reach_the_policy_store`,
   `show_roles_lists_the_policy_store_roles` (lakespace-sql `tests/it/ddl.rs`)
   and the `drop_database_*` tests in `tests/it/schemas.rs`.
 

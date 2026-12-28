@@ -1,4 +1,4 @@
-"""GRANT and REVOKE of privileges from the engine (migration 0078) on PG17.
+"""GRANT and REVOKE of privileges from the engine (migration 0078) on PG18.
 
 The gateway changes privileges through its own ``lakespace_meta_engine`` login
 (0080; the ``lakespace_meta_maintenance`` login until then),
