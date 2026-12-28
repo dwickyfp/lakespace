@@ -272,15 +272,25 @@ class TaskMetadataRepository:
 
     async def claim_graph_run(
         self, run_id: str, from_states: list[str], to_state: str,
+        *, retake_after: float | None = None,
     ) -> int | None:
-        """Move the run and take a new lease; returns its generation, or None if lost."""
+        """Move the run and take a new lease; returns its generation, or None if lost.
+
+        With ``retake_after``, a ``running`` run is taken only when its holder
+        has not renewed its lease for that many seconds: a live holder keeps
+        its run, and a second delivery stands down instead of fencing it.
+        """
         await self._bound()
         row = await self._one(
             "UPDATE lakespace_meta.config_task_graph_runs SET "
             "state=%s,heartbeat_at=clock_timestamp(),"
             "lease_generation=lease_generation+1 WHERE id=%s AND state=ANY(%s) "
-            "AND state<>ALL(%s) RETURNING lease_generation",
-            (to_state, run_id, _states(from_states), list(TERMINAL_GRAPH)),
+            "AND state<>ALL(%s) AND (state<>'running' OR %s::float8 IS NULL "
+            "OR heartbeat_at IS NULL "
+            "OR heartbeat_at < clock_timestamp() - make_interval(secs => %s::float8)) "
+            "RETURNING lease_generation",
+            (to_state, run_id, _states(from_states), list(TERMINAL_GRAPH),
+             retake_after, retake_after),
         )
         return int(row["lease_generation"]) if row else None
 

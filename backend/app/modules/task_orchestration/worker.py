@@ -180,13 +180,18 @@ class GraphRunWorker:
 
         # Claim the run by moving pending -> running. If another delivery got
         # here first, the conditional write affects no rows and we stand down.
-        # A ``running`` run is retaken only by a redelivery after its previous
-        # holder lost the job lease; the new generation fences that holder out.
+        # A ``running`` run is retaken only after its holder stopped renewing
+        # its lease for the heartbeat window; the new generation then fences
+        # that holder out. A holder still renewing keeps its run.
         current = str(graph_run.get("state") or GraphState.PENDING.value)
+        running = current == GraphState.RUNNING.value
         generation = await self._repository.claim_graph_run(
             job.graph_run_id,
-            [current if current == GraphState.RUNNING.value else GraphState.PENDING.value],
+            [current if running else GraphState.PENDING.value],
             GraphState.RUNNING.value,
+            retake_after=(
+                float(settings.WORKER_HEARTBEAT_TIMEOUT_SECONDS) if running else None
+            ),
         )
         if generation is None:
             latest = await self._repository.get_graph_run(job.graph_run_id)

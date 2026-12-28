@@ -197,6 +197,12 @@ def _update_count(data: bytes) -> int:
     return 0
 
 
+#: The deadline of a statement's Flight calls: longer than any statement a
+#: caller waits for (task nodes wait up to four hours). The gateway's pool
+#: timeouts and the caller's cancellation bound statements before it.
+STATEMENT_DEADLINE_SECONDS = 4 * 3600 + 600.0
+
+
 # ── errors ─────────────────────────────────────────────────────────────
 
 
@@ -427,8 +433,14 @@ class GatewaySession:
     def __repr__(self) -> str:
         return f"GatewaySession(closed={self._closed})"
 
+    def _headers(self) -> list[tuple[bytes, bytes]]:
+        return [(b"authorization", f"Bearer {self._token}".encode())]
+
     def _options(self) -> flight.FlightCallOptions:
-        return self._client._options([(b"authorization", f"Bearer {self._token}".encode())])
+        return self._client._options(self._headers())
+
+    def _statement_options(self) -> flight.FlightCallOptions:
+        return self._client._statement_options(self._headers())
 
     def query(self, sql: str) -> GatewayResult:
         """Run a statement with rows and stream its batches."""
@@ -437,13 +449,16 @@ class GatewaySession:
 
     def _query_result(self, descriptor: flight.FlightDescriptor, *, first: bool) -> GatewayResult:
         info = self._client._call(
-            lambda: self._client._flight.get_flight_info(descriptor, self._options()), first=first
+            lambda: self._client._flight.get_flight_info(descriptor, self._statement_options()),
+            first=first,
         )
         query_id = _text(info.app_metadata or b"")
         if not info.endpoints:
             return GatewayResult(info.schema, query_id, max(info.total_records, 0), iter(()))
         ticket = info.endpoints[0].ticket
-        reader = self._client._call(lambda: self._client._flight.do_get(ticket, self._options()))
+        reader = self._client._call(
+            lambda: self._client._flight.do_get(ticket, self._statement_options())
+        )
         return GatewayResult(
             reader.schema, query_id, max(info.total_records, 0), self._batches(reader)
         )
@@ -510,7 +525,7 @@ class GatewaySession:
 
             def bind() -> None:
                 writer, response = self._client._flight.do_put(
-                    descriptor, batch.schema, self._options()
+                    descriptor, batch.schema, self._statement_options()
                 )
                 try:
                     writer.write_batch(batch)
@@ -588,7 +603,7 @@ class GatewaySession:
 
         def put() -> bytes:
             writer, metadata = self._client._flight.do_put(
-                descriptor, pa.schema([]), self._options()
+                descriptor, pa.schema([]), self._statement_options()
             )
             writer.done_writing()
             answer = metadata.read()
@@ -614,7 +629,9 @@ class GatewaySession:
         ] or [b""]
 
         def put() -> bytes:
-            writer, metadata = self._client._flight.do_put(descriptor, schema, self._options())
+            writer, metadata = self._client._flight.do_put(
+                descriptor, schema, self._statement_options()
+            )
             for chunk in chunks:
                 writer.write_batch(
                     pa.record_batch([pa.array([chunk], pa.binary())], schema=schema)
@@ -919,6 +936,20 @@ class GatewayClient:
 
     def _options(self, headers: list[tuple[bytes, bytes]]) -> flight.FlightCallOptions:
         return flight.FlightCallOptions(timeout=self._timeout, headers=headers)
+
+    def _statement_options(self, headers: list[tuple[bytes, bytes]]) -> flight.FlightCallOptions:
+        """Options for running a statement and reading its rows.
+
+        A Flight call's deadline covers the whole call, a result stream
+        included, and a call past it is cancelled on the gateway. Statements
+        are bounded by the gateway's own pool timeouts and by their caller,
+        so the short deadline of sign-ins and actions would cancel any
+        statement that runs or streams for longer than it (a large
+        ``INSERT ... SELECT``, a slow reader).
+        """
+        return flight.FlightCallOptions(
+            timeout=max(self._timeout, STATEMENT_DEADLINE_SECONDS), headers=headers
+        )
 
     def _call(self, call: Any, *, signing_in: bool = False, first: bool = False) -> Any:
         """Run one Flight call; ``first`` marks a statement's first call."""

@@ -90,6 +90,11 @@ def _text(value: Any) -> str | None:
     return value.decode() if isinstance(value, bytes) else value
 
 
+#: Waits of the session store's Redis connection.
+SESSION_CONNECT_TIMEOUT_SECONDS = 5.0
+SESSION_COMMAND_TIMEOUT_SECONDS = 10.0
+
+
 class SessionStore:
     """Redis session store for authenticated user sessions.
 
@@ -106,7 +111,16 @@ class SessionStore:
 
     async def init(self) -> None:
         """Initialize Redis connection. Call once at startup."""
-        self._redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        # Every signed-in request waits on this store: a Redis that stops
+        # answering (a stalled fsync, a black-holed network) must fail those
+        # requests, not hold them forever. Session commands never block.
+        self._redis = aioredis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=SESSION_CONNECT_TIMEOUT_SECONDS,
+            socket_timeout=SESSION_COMMAND_TIMEOUT_SECONDS,
+            health_check_interval=30,
+        )
 
     async def close(self) -> None:
         """Close Redis connection. Call at shutdown."""
@@ -273,8 +287,12 @@ class SessionStore:
             "signed_in_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         key = f"{SESSION_PREFIX}{session_id}"
-        await self._redis.hset(key, mapping=data)
-        await self._redis.expire(key, settings.SESSION_TTL_SECONDS)
+        # One transaction: a connection lost between the two writes must not
+        # leave a session that never expires.
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.hset(key, mapping=data)
+            pipe.expire(key, settings.SESSION_TTL_SECONDS)
+            await pipe.execute()
         return session_id
 
     async def get(self, session_id: str) -> dict | None:
