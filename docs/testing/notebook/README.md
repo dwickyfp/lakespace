@@ -13,7 +13,7 @@ architecture: [arch-20](../../arch-20-nova-notebook.md) (written in phase 8).
 | OpenSandbox execd (injected) | `release-1.2.0` | `opensandbox/execd@sha256:c75836c4…526c` |
 | OpenSandbox egress sidecar | `release-1.2.0` | `opensandbox/egress@sha256:a3d30246…f54d` |
 | Python SDK | `opensandbox==1.2.0`, `opensandbox-code-interpreter==1.2.0` | `backend/uv.lock` |
-| Runtime base | `python:3.12-slim` (3.12.16) | `sha256:5e2bdb1b…a5b` |
+| Runtime base | `python:3.12.16-slim-trixie` (3.12.16) | `sha256:df5f432e…6f3d76` |
 | DuckDB | 2.0.0, extensions `mysql_scanner f7fc0d4271`, `parquet`, `json` | `docker/notebook-runtime/requirements.lock` |
 | Kernel stack | `jupyter_server 2.21.1`, `ipykernel 7.4.0` | same lock |
 

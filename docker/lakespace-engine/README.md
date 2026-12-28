@@ -17,7 +17,7 @@ All of them are in `docker/docker-compose-engine.yml` under the
 |---|---|
 | `lakespace-catalog-db` | PostgreSQL 17: the Polaris database and the engine database `lakespace_engine` |
 | `lakespace-lake`, `lakespace-lake-init` | The object store (RustFS) with STS: the lake bucket and Polaris's storage user |
-| `lakespace-polaris-bootstrap`, `lakespace-polaris` | The Iceberg REST catalog (Polaris 1.9.1) |
+| `lakespace-polaris-bootstrap`, `lakespace-polaris` | The Iceberg REST catalog (Polaris 1.10.0) |
 | `lakespace-engine-bootstrap` | One-shot, idempotent ([`bootstrap.py`](bootstrap.py)): engine database logins and migrations, the lake catalog and one Polaris principal per engine function, runtime TLS, the gateway configuration |
 | `lakespace-gateway` | The Flight SQL gateway (`docker/lakespace-gateway.Dockerfile`), TLS on port 32010 inside the network |
 | `lakespace-worker-scheduler`, `lakespace-executor` | Opt-in, `lakespace-cluster` profile: the distributed scheduler and executors (`lakespace-worker`) for eligible reads; see [below](#distributed-reads-lakespace-cluster-opt-in) |

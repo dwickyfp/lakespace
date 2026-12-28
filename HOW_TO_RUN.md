@@ -75,7 +75,7 @@ Stack lokal ada di `docker/docker-compose-engine.yml`:
 | Bagian | Service | Isi |
 |---|---|---|
 | Default | `redis`, `lakespace-lake`, `lakespace-lake-init`, `opensandbox-server` | Redis, satu object store RustFS untuk aplikasi dan engine (bucket `stages`, `exports`, `temp`; dengan profile `lakespace-engine` juga bucket lake dan user storage Polaris), dan server OpenSandbox untuk runtime notebook |
-| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 17 untuk Polaris dan database engine, katalog Iceberg REST Polaris 1.9.1 di atas `lakespace-lake` (STS), bootstrap sekali jalan, dan gateway |
+| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 17 untuk Polaris dan database engine, katalog Iceberg REST Polaris 1.10.0 di atas `lakespace-lake` (STS), bootstrap sekali jalan, dan gateway |
 | Profile `catalog-test` | `catalog-test-postgres` | Sumber PostgreSQL sekali pakai untuk acceptance katalog |
 
 PostgreSQL 17 untuk metadata LakeSpace (database `lakespace_control`, schema

@@ -20,6 +20,7 @@ pub mod ai_functions;
 mod arrays;
 mod asof;
 pub mod autoload;
+pub mod checks;
 mod clones;
 pub mod cluster;
 pub mod connections;
