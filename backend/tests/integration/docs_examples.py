@@ -129,7 +129,9 @@ _STATEMENT = re.compile(
     r"|\bCREATE\s+(?:OR\s+REPLACE\s+)?"
     r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE|FUNCTION)\s+"
     r"(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[\w.]+)"
-    r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)",
+    r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)"
+    # An Auto Loader load creates its table when it does not exist.
+    r"|\bCOPY\s+INTO\s+(?P<loaded>[\w.]+)(?=[^;]*\bSCHEMA_EVOLUTION_MODE\b)",
     re.I,
 )
 
@@ -144,9 +146,10 @@ def section_scope(section: str) -> tuple[str, str]:
 
 def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of each database, schema, table, view, dynamic table,
-    stream, stage, task, pipe and function a script creates, or renames a
-    table or view to, read in order from the current ``database.schema``
-    (``USE`` in the script moves it). Names are fully qualified and lower
+    stream, stage, task, pipe and function a script creates (an Auto Loader
+    ``COPY INTO`` creates its table), or renames a table or view to, read in
+    order from the current ``database.schema`` (``USE`` in the script moves
+    it). Names are fully qualified and lower
     case; ``kind`` is lowercase with ``_`` for a space (``dynamic_table``)."""
     found = []
     current = [database.lower(), schema.lower()]
@@ -158,8 +161,8 @@ def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str
             else:
                 current = [*current[: 2 - len(parts)], *parts][-2:]
             continue
-        kind = "_".join((match["kind"] or match["renamed"]).lower().split())
-        parts = (match["name"] or match["target"]).lower().split(".")
+        kind = "_".join((match["kind"] or match["renamed"] or "table").lower().split())
+        parts = (match["name"] or match["target"] or match["loaded"]).lower().split(".")
         if kind == "database":
             found.append((kind, parts[-1]))
         elif kind == "schema":
