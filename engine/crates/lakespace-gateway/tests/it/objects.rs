@@ -64,6 +64,7 @@ const UP: &str = concat!(
     include_str!("../../migrations/0020_task_graphs.sql"),
     include_str!("../../migrations/0021_dynamic_refresh.sql"),
     include_str!("../../migrations/0022_dynamic_refresh_mode.sql"),
+    include_str!("../../migrations/0029_pipes.sql"),
     include_str!("../../migrations/0031_manual_task_runs.sql"),
     include_str!("../../migrations/0035_load_history.sql"),
     include_str!("../../migrations/0042_stream_pipelines.sql"),
@@ -72,6 +73,7 @@ const DOWN: &str = concat!(
     include_str!("../../migrations/down/0042_stream_pipelines.sql"),
     include_str!("../../migrations/down/0035_load_history.sql"),
     include_str!("../../migrations/down/0031_manual_task_runs.sql"),
+    include_str!("../../migrations/down/0029_pipes.sql"),
     include_str!("../../migrations/down/0022_dynamic_refresh_mode.sql"),
     include_str!("../../migrations/down/0021_dynamic_refresh.sql"),
     include_str!("../../migrations/down/0020_task_graphs.sql"),
@@ -2162,6 +2164,76 @@ async fn the_catalog_reconnects_after_the_database_ends_its_connection() {
         // Writes work again too, in a transaction on the new connection.
         let more = c.create(&table("returns")).await.unwrap();
         assert_eq!(c.by_id(&more.id).await.unwrap(), Some(more));
+    })
+    .await;
+}
+
+/// File notification (grammar/pipelines.md §3): waking the pipes of a
+/// stage brings the next run of each started pipe that loads from it
+/// forward to now, so the scheduler queues its load at its next tick; a
+/// suspended pipe and a pipe of another stage keep their time.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
+    use lakespace_sql::plan::schedule::Schedule;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskChange, TaskKind};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        // A task's bindings name live objects: a table and two stand-ins
+        // for the stages (the wake matches the bound object ID alone).
+        let target = c.create(&table("t")).await.unwrap().id;
+        let stage_a = c.create(&table("inbox_a")).await.unwrap().id;
+        let stage_b = c.create(&table("inbox_b")).await.unwrap().id;
+        let pipe = |n: &str, stage: &str| {
+            let mut new = table(n);
+            new.kind = NewKind::Task(Box::new(NewTask {
+                kind: TaskKind::Pipe,
+                owner_principal: "alice".into(),
+                service_purpose: None,
+                after: vec![],
+                finalizer_of: None,
+                run_role: "builder".into(),
+                body: vec!["COPY INTO lake.s.t FROM @lake.s.inbox".into()],
+                bindings: [
+                    ("lake.s.t".to_owned(), target.clone()),
+                    ("lake.s.inbox".to_owned(), stage.to_owned()),
+                ]
+                .into(),
+                schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
+                when_streams: vec![],
+                when_connectives: vec![],
+                overlap: Overlap::Skip,
+                retries: 0,
+                timeout: None,
+                comment: None,
+            }));
+            new
+        };
+        let feed = c.create(&pipe("feed", &stage_a)).await.unwrap();
+        c.alter_task(&feed, &TaskChange::Resume).await.unwrap();
+        let other = c.create(&pipe("other", &stage_b)).await.unwrap();
+        c.alter_task(&other, &TaskChange::Resume).await.unwrap();
+        c.create(&pipe("paused", &stage_a)).await.unwrap();
+        // Nothing is due within the hour.
+        assert_eq!(c.schedule_tasks("lake").await.unwrap(), 0);
+        assert_eq!(c.wake_pipes("lake", &stage_a).await.unwrap(), 1);
+        assert_eq!(c.wake_pipes("other_db", &stage_a).await.unwrap(), 0);
+        assert_eq!(c.schedule_tasks("lake").await.unwrap(), 1);
+        let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+        assert_eq!(run.task_id, feed.id);
+        // The schedule goes on: the next look is an hour on again.
+        let status = c
+            .task_status("lake", None, TaskKind::Pipe)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == feed.id)
+            .unwrap();
+        assert!(
+            status.next_run_at.unwrap() > std::time::SystemTime::now() + Duration::from_secs(3000)
+        );
     })
     .await;
 }

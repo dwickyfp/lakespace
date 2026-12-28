@@ -94,7 +94,11 @@ fn options(properties: &[Property]) -> Result<Options> {
                 | "INFER_COLUMN_TYPES"
                 | "RESCUED_DATA_COLUMN"
                 | "INCLUDE_METADATA"
-                | "MAX_FILES_PER_RUN",
+                | "MAX_FILES_PER_RUN"
+                | "PARTITION_COLUMNS"
+                | "CLEAN_SOURCE"
+                | "CLEAN_SOURCE_MOVE_TO"
+                | "CLEAN_SOURCE_RETENTION",
                 _,
             ) => {
                 return Err(invalid(format!("{} applies to loading only", p.key)));
@@ -410,6 +414,9 @@ impl LakeSpaceSession {
         if let Err(e) = unloaded.await {
             files.remove().await;
             return Err(e);
+        }
+        if !files.written.is_empty() {
+            self.wake_stage_pipes(&stage).await;
         }
         result(&files.written)
     }
