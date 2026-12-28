@@ -148,7 +148,7 @@ impl Keys {
 
 /// The smallest and largest non-null value of `values`, for the types whose
 /// order the target's file statistics share (see [`crate::prune`]).
-fn value_range(values: &ArrayRef) -> Option<(ScalarValue, ScalarValue)> {
+pub(crate) fn value_range(values: &ArrayRef) -> Option<(ScalarValue, ScalarValue)> {
     use ScalarValue as S;
     use datafusion::arrow::compute::{
         max, max_string, max_string_view, min, min_string, min_string_view,

@@ -263,7 +263,9 @@ impl LakeSpaceSession {
             }
             ObjectKind::Task => Securable::Task(self.full_name(name)?),
             ObjectKind::Stage => Securable::Stage(self.full_name(name)?),
-            ObjectKind::DynamicTable => Securable::DynamicTable(self.full_name(name)?),
+            ObjectKind::DynamicTable | ObjectKind::StreamPipeline => {
+                Securable::DynamicTable(self.full_name(name)?)
+            }
             ObjectKind::Function => Securable::Function(self.full_name(name)?),
             ObjectKind::Pipe => {
                 return self.grant_pipe_ownership(name, role, drop_grants).await;

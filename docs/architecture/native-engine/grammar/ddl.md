@@ -40,7 +40,7 @@ undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- 
 -- Restores the most recently dropped object of that name while it is inside
 -- its RETENTION window. The target name must be free.
 
-kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM | TASK
+kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM PIPELINE | STREAM | TASK
        | STAGE | FUNCTION | PIPE | CONNECTION | ROLE | USER | MODEL | SEMANTIC VIEW
        | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
 ```

@@ -845,6 +845,10 @@ impl Analyzer<'_> {
                 self.reads(d.query.as_ref(), None);
                 e = e.or(READS).or(WRITES);
             }
+            CreateBody::StreamPipeline(d) => {
+                self.reads(d.query.as_ref(), None);
+                e = e.or(READS).or(WRITES);
+            }
             CreateBody::Stream { on_table, .. } => {
                 self.object(Some(ObjectKind::Table), on_table, Access::Read);
             }

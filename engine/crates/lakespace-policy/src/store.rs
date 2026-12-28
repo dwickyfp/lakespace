@@ -771,7 +771,7 @@ fn object(target: &GrantTarget) -> Result<Object> {
             let (d, s) = full_schema(name)?;
             Ok(Object::Schema(d, s))
         }
-        GrantTarget::Object(ObjectKind::DynamicTable, name) => {
+        GrantTarget::Object(ObjectKind::DynamicTable | ObjectKind::StreamPipeline, name) => {
             Ok(Object::DynamicTable(full_table(name)?))
         }
         GrantTarget::Object(ObjectKind::Task, name) => Ok(Object::Task(full_table(name)?)),

@@ -36,6 +36,7 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
             "sql/03-querying-data.md",
             "sql/04-changing-data.md",
             "sql/05-views-and-materialized-views.md",
+            "sql/13-stream-pipelines.md",
             "sql/08-lakespace-sql-reference.md",
             "sql/01-sql-workspace.md",
             "sql/09-mysql-clients.md",
@@ -126,8 +127,8 @@ def queues_work(sql: str) -> bool:
 _STATEMENT = re.compile(
     r"\bUSE\s+(?P<use>SCHEMA|DATABASE)\s+(?P<used>[\w.]+)"
     r"|\bCREATE\s+(?:OR\s+REPLACE\s+)?"
-    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE|FUNCTION)\s+"
-    r"(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[\w.]+)"
+    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM\s+PIPELINE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE"
+    r"|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:INTO\s+)?(?P<name>[\w.]+)"
     r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)",
     re.I,
 )
@@ -143,7 +144,7 @@ def section_scope(section: str) -> tuple[str, str]:
 
 def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of each database, schema, table, view, dynamic table,
-    stream, stage, task, pipe and function a script creates, or renames a
+    stream pipeline, stream, stage, task, pipe and function a script creates, or renames a
     table or view to, read in order from the current ``database.schema``
     (``USE`` in the script moves it). Names are fully qualified and lower
     case; ``kind`` is lowercase with ``_`` for a space (``dynamic_table``)."""
