@@ -9,32 +9,22 @@ import {
 import {
   ArrowRight,
   Columns2,
-  Copy,
   Ellipsis,
   FileCode,
   FolderOpen,
-  Link,
   MoreVertical,
   NotebookPen,
-  Pencil,
   Pin,
   PinOff,
   Minimize2,
   Plus,
   Rows2,
-  Users,
   X,
 } from "./icons";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -47,9 +37,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import type { GroupDirection } from "./editor-groups";
+import { MenuItems, type MenuItem } from "./file-menu";
 import type { WorkspaceTabState } from "./types";
 
 /** Split and group commands of one editor group (frames 02s–02v). */
@@ -112,17 +104,14 @@ export function WorkspaceTabStrip({
   onActivate,
   onClose,
   onCloseMany,
-  onCopyLink,
   onReorder,
   onRename,
   onNewFile,
-  onDuplicate,
+  fileItems,
   onReveal,
   pinnedIds,
   onTogglePin,
-  moveTargets,
-  tabWidth = 150,
-  onMoveToSpace,
+  tabWidth = 180,
   focused = false,
   groupCommands,
   onDragOut,
@@ -135,12 +124,9 @@ export function WorkspaceTabStrip({
   onClose: (id: string) => void;
   /** Closes several tabs at once; falls back to closing them one by one. */
   onCloseMany?: (ids: string[]) => void;
-  onCopyLink?: (id: string) => void;
   onReorder: (fromId: string, toId: string) => void;
   onRename: (id: string, name: string) => Promise<boolean>;
   onNewFile: () => void;
-  /** Saves a copy beside the file and opens it. */
-  onDuplicate?: (id: string) => void;
   /** Shows the file in the workspace panel. */
   onReveal?: (id: string) => void;
   /** Pinned tabs sit first, show a pin instead of ×, and stay open on Close others or Close all. */
@@ -148,9 +134,8 @@ export function WorkspaceTabStrip({
   /** Each tab's width: 150, or 128 beside Astro's review (02b). */
   tabWidth?: number;
   onTogglePin?: (id: string) => void;
-  /** Other workspaces the person can edit, for "Move to workspace". */
-  moveTargets?: (id: string) => { id: string; name: string }[];
-  onMoveToSpace?: (id: string, spaceId: string) => void;
+  /** What the person can do with the file; `rename` opens the name field on the tab. */
+  fileItems: (id: string, rename: () => void) => MenuItem[];
   /** The focused group marks its active tab with a lake line. */
   focused?: boolean;
   /** Split and group commands: the trailing split button and editor menu. */
@@ -165,6 +150,7 @@ export function WorkspaceTabStrip({
   const frame = useRef<number | null>(null);
   const settleTimer = useRef<number | null>(null);
   const suppressClick = useRef(false);
+  const renamePicked = useRef(false);
   const [preview, setPreview] = useState<DragPreview | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const visibleTabIds = openTabIds.filter((id) => tabs[id]);
@@ -331,13 +317,61 @@ export function WorkspaceTabStrip({
     setRenamingId(id);
   }
 
+  // Rename opens its own field: the closing menu must not take the focus back.
+  function renameFromMenu(id: string) {
+    renamePicked.current = true;
+    window.setTimeout(() => startRename(id), 0);
+  }
+  function keepRenameFocus(event: Event) {
+    if (renamePicked.current) event.preventDefault();
+    renamePicked.current = false;
+  }
+
+  /** The tab's own commands, then the list every file menu shares. */
+  function tabMenuItems(id: string, index: number): MenuItem[] {
+    const pinned = pinnedIds?.has(id);
+    return [
+      { kind: "item", label: "Close", icon: X, shortcut: "⌘W", onSelect: () => onClose(id) },
+      {
+        kind: "item",
+        label: "Close other tabs",
+        disabled: visibleTabIds.length < 2,
+        onSelect: () => closeMany(visibleTabIds.filter((other) => other !== id)),
+      },
+      {
+        kind: "item",
+        label: "Close tabs to the right",
+        disabled: index === visibleTabIds.length - 1,
+        onSelect: () => closeMany(visibleTabIds.slice(index + 1)),
+      },
+      {
+        kind: "item",
+        label: "Close saved tabs",
+        onSelect: () => closeMany(visibleTabIds.filter((other) => tabs[other].content === tabs[other].savedContent)),
+      },
+      { kind: "item", label: "Close all tabs", shortcut: "⇧⌘W", onSelect: () => closeMany(visibleTabIds) },
+      { kind: "separator" },
+      ...(onTogglePin
+        ? [{ kind: "item", label: pinned ? "Unpin tab" : "Pin tab", icon: pinned ? PinOff : Pin, onSelect: () => onTogglePin(id) } as MenuItem]
+        : []),
+      ...(onReveal
+        ? [{ kind: "item", label: "Reveal in workspace", icon: FolderOpen, onSelect: () => onReveal(id) } as MenuItem]
+        : []),
+      ...(groupCommands?.split
+        ? [{ kind: "item", label: "Move to other group", icon: ArrowRight, shortcut: "⌃⌘→", onSelect: () => groupCommands.onMoveToOtherGroup(id) } as MenuItem]
+        : []),
+      ...(onTogglePin || onReveal || groupCommands?.split ? [{ kind: "separator" } as MenuItem] : []),
+      ...fileItems(id, () => renameFromMenu(id)),
+    ];
+  }
+
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5">
       {/* Tabs scroll here, not the workspace: an overflowing strip would push
           the whole layout sideways when a tab is focused. */}
       <div
         ref={scroller}
-        className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {visibleTabIds.map((id, index) => {
           const tab = tabs[id];
@@ -361,6 +395,7 @@ export function WorkspaceTabStrip({
           const notebook = tab.title.toLowerCase().endsWith(".ipynb");
           const Icon = notebook ? NotebookPen : FileCode;
           const showMenu = isActive || renamingId === id;
+          const menuItems = tabMenuItems(id, index);
           return (
             <ContextMenu key={id}>
               <ContextMenuTrigger asChild>
@@ -372,12 +407,12 @@ export function WorkspaceTabStrip({
                   data-active={isActive ? "true" : undefined}
                   style={{
                     ...(offsetX ? { transform: `translate3d(${offsetX}px, 0, 0)` } : {}),
-                    ...(tabWidth !== 150 ? { width: tabWidth } : {}),
+                    ...(tabWidth !== 180 ? { width: tabWidth } : {}),
                   }}
                   className={cn(
-                    // SPEC "Editor tab": 150 x 24, radius 8, padding 0 6 0 10,
-                    // gap 4; the active tab is raised (white, border, 1 px shadow).
-                    "group relative flex h-6 w-[150px] shrink-0 items-center rounded-md border",
+                    // 180 x 32, radius 8, padding 0 4 0 10, gap 6 and 24 px
+                    // buttons (shadcn sizes, DESIGN.md 2.8); the active tab is raised (white, border, 1 px shadow).
+                    "group relative flex h-8 w-[180px] shrink-0 items-center rounded-md border",
                     isActive
                       ? "z-10 border-border bg-surface shadow-[0_1px_2px_rgb(24_24_27/0.05)]"
                       : "border-transparent hover:bg-muted",
@@ -395,11 +430,11 @@ export function WorkspaceTabStrip({
                     <span
                       aria-hidden
                       data-tab-slot
-                      className="pointer-events-none absolute -top-px left-0 z-10 h-[26px] w-[calc(100%-2px)] rounded-[6px] border border-dashed border-input bg-muted"
+                      className="pointer-events-none absolute -top-px left-0 z-10 h-8 w-[calc(100%-2px)] rounded-[6px] border border-dashed border-input bg-muted"
                     />
                   ) : null}
                   {isActive && focused && !(isDragging && preview.out) ? (
-                    <span aria-hidden data-focused-line className="pointer-events-none absolute -top-[7px] inset-x-1.5 h-0.5 rounded-[1px] bg-lake" />
+                    <span aria-hidden data-focused-line className="pointer-events-none absolute -top-[5px] inset-x-1.5 h-0.5 rounded-[1px] bg-lake" />
                   ) : null}
                   <button
                     type="button"
@@ -431,7 +466,7 @@ export function WorkspaceTabStrip({
                     }}
                     title={tab.title}
                     className={cn(
-                      "flex h-full min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1 rounded-md pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
+                      "flex h-full min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1.5 rounded-md pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
                       isActive
                         ? "type-body-medium text-foreground"
                         : "type-body text-ink-secondary",
@@ -440,7 +475,7 @@ export function WorkspaceTabStrip({
                     <Icon
                       aria-hidden
                       className={cn(
-                        "size-[13px] shrink-0",
+                        "size-4 shrink-0",
                         isActive ? "text-foreground" : "text-muted-foreground",
                       )}
                     />
@@ -453,14 +488,9 @@ export function WorkspaceTabStrip({
                       onOpenChange={(open) => setRenamingId(open ? id : null)}
                       onRename={(name) => onRename(id, name)}
                       menu={
-                        groupCommands?.split ? (
-                          <EditorMenuItems
-                            commands={groupCommands}
-                            onRename={() => startRename(id)}
-                            onClose={() => onClose(id)}
-                            id={id}
-                          />
-                        ) : undefined
+                        <DropdownMenuContent align="start" className="w-[236px]" onCloseAutoFocus={keepRenameFocus}>
+                          <MenuItems items={menuItems} menu="dropdown" />
+                        </DropdownMenuContent>
                       }
                       triggerClassName={cn(
                         showMenu
@@ -472,121 +502,39 @@ export function WorkspaceTabStrip({
                       <span
                         role="img"
                         aria-label="Unsaved changes"
-                        className="mx-[3px] size-1.5 rounded-full bg-muted-foreground group-hover:hidden"
+                        className="mx-[9px] size-1.5 rounded-full bg-muted-foreground group-hover:hidden"
                       />
                     ) : null}
                     {pinnedIds?.has(id) ? (
                       <button
                         type="button"
                         aria-label={`Unpin ${tab.title}`}
-                        className="flex size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={() => onTogglePin?.(id)}
                       >
-                        <Pin className="size-3" />
+                        <Pin className="size-4" />
                       </button>
                     ) : (
                     <button
                       type="button"
                       aria-label={`Close ${tab.title}`}
                       className={cn(
-                        "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                        "relative tap-area size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         unsaved ? "hidden group-hover:flex" : "flex",
                       )}
                       onClick={() => onClose(id)}
                     >
-                      <X className="size-3" />
+                      <X className="size-4" />
                     </button>
                     )}
                   </div>
                 </div>
               </ContextMenuTrigger>
-              <ContextMenuContent className="w-[236px]">
-                <ContextMenuItem onSelect={() => startRename(id)}>
-                  <Pencil className="size-3.5" />
-                  Rename
-                  <ContextMenuShortcut>F2</ContextMenuShortcut>
-                </ContextMenuItem>
-                {onDuplicate ? (
-                  <ContextMenuItem onSelect={() => onDuplicate(id)}>
-                    <Copy className="size-3.5" />
-                    Duplicate
-                  </ContextMenuItem>
-                ) : null}
-                {onCopyLink ? (
-                  <ContextMenuItem onSelect={() => onCopyLink(id)}>
-                    <Link className="size-3.5" />
-                    Copy link
-                  </ContextMenuItem>
-                ) : null}
-                {onMoveToSpace ? (
-                  <ContextMenuSub>
-                    {/* Frame 02f draws no chevron; Right arrow and Enter still open the
-                        workspaces, and the item keeps its submenu role for screen readers. */}
-                    <ContextMenuSubTrigger disabled={!moveTargets?.(id).length} className="[&>svg:last-child]:hidden">
-                      <Users className="size-3.5" />
-                      Move to workspace
-                    </ContextMenuSubTrigger>
-                    <ContextMenuSubContent className="w-52">
-                      {moveTargets?.(id).map((space) => (
-                        <ContextMenuItem key={space.id} onSelect={() => onMoveToSpace(id, space.id)}>
-                          <span className="truncate">{space.name}</span>
-                        </ContextMenuItem>
-                      ))}
-                    </ContextMenuSubContent>
-                  </ContextMenuSub>
-                ) : null}
-                <ContextMenuSeparator />
-                <ContextMenuItem inset aria-label="Close" aria-keyshortcuts="Meta+W" onSelect={() => onClose(id)}>
-                  Close
-                  <ContextMenuShortcut>⌘W</ContextMenuShortcut>
-                </ContextMenuItem>
-                <ContextMenuItem
-                  inset
-                  disabled={visibleTabIds.length < 2}
-                  onSelect={() =>
-                    closeMany(visibleTabIds.filter((other) => other !== id))
-                  }
-                >
-                  Close other tabs
-                </ContextMenuItem>
-                <ContextMenuItem
-                  inset
-                  disabled={index === visibleTabIds.length - 1}
-                  onSelect={() => closeMany(visibleTabIds.slice(index + 1))}
-                >
-                  Close tabs to the right
-                </ContextMenuItem>
-                <ContextMenuItem
-                  inset
-                  onSelect={() =>
-                    closeMany(
-                      visibleTabIds.filter(
-                        (other) =>
-                          tabs[other] &&
-                          tabs[other].content === tabs[other].savedContent,
-                      ),
-                    )
-                  }
-                >
-                  Close saved tabs
-                </ContextMenuItem>
-                <ContextMenuItem inset onSelect={() => closeMany(visibleTabIds)}>
-                  Close all tabs
-                  <ContextMenuShortcut>⇧⌘W</ContextMenuShortcut>
-                </ContextMenuItem>
-                {onReveal || onTogglePin ? <ContextMenuSeparator /> : null}
-                {onReveal ? (
-                  <ContextMenuItem onSelect={() => onReveal(id)}>
-                    <FolderOpen className="size-3.5" />
-                    Reveal in workspace
-                  </ContextMenuItem>
-                ) : null}
-                {onTogglePin ? (
-                  <ContextMenuItem onSelect={() => onTogglePin(id)}>
-                    {pinnedIds?.has(id) ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
-                    {pinnedIds?.has(id) ? "Unpin tab" : "Pin tab"}
-                  </ContextMenuItem>
-                ) : null}
+              <ContextMenuContent
+                className="max-h-(--radix-context-menu-content-available-height) w-[236px] overflow-y-auto"
+                onCloseAutoFocus={keepRenameFocus}
+              >
+                <MenuItems items={menuItems} menu="context" />
               </ContextMenuContent>
             </ContextMenu>
           );
@@ -594,7 +542,7 @@ export function WorkspaceTabStrip({
       </div>
       <Button
         type="button"
-        size="icon-sm"
+        size="icon-control"
         variant="ghost"
         title="New file"
         aria-label="New file"
@@ -607,7 +555,7 @@ export function WorkspaceTabStrip({
           <span className="flex-1" />
           <Button
             type="button"
-            size="icon-sm"
+            size="icon-control"
             variant="ghost"
             title={groupCommands.split && groupCommands.direction === "column" ? "Split down" : "Split right"}
             aria-label={groupCommands.split && groupCommands.direction === "column" ? "Split down" : "Split right"}
@@ -621,7 +569,7 @@ export function WorkspaceTabStrip({
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label="Editor menu" title="Editor menu" disabled={!activeTabId}>
+              <Button type="button" size="icon-control" variant="ghost" aria-label="Editor menu" title="Editor menu" disabled={!activeTabId}>
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
@@ -629,9 +577,6 @@ export function WorkspaceTabStrip({
               <EditorMenuItems
                 commands={groupCommands}
                 id={activeTabId}
-                align="end"
-                onRename={() => startRename(activeTabId)}
-                onClose={() => onClose(activeTabId)}
               />
             ) : null}
           </DropdownMenu>
@@ -642,47 +587,29 @@ export function WorkspaceTabStrip({
 }
 
 /**
- * The editor menu (frame 02v): split commands, group commands, then the
- * file's Rename and Close. Opened from a tab's ⋮ while two groups are open,
- * and from the ⋯ at the end of the tab row.
+ * The editor menu (frame 02v), from the ⋯ at the end of the tab row: split
+ * and group commands only. What acts on the file is in the tab's own menu.
  */
-function EditorMenuItems({
-  commands,
-  id,
-  align = "start",
-  onRename,
-  onClose,
-}: {
-  commands: EditorGroupCommands;
-  id: string;
-  align?: "start" | "end";
-  onRename: () => void;
-  onClose: () => void;
-}) {
+function EditorMenuItems({ commands, id }: { commands: EditorGroupCommands; id: string }) {
   return (
-    <DropdownMenuContent
-      align={align}
-      className="w-[260px]"
-      // Rename opens its own field; the menu must not take the focus back.
-      onCloseAutoFocus={(event) => event.preventDefault()}
-    >
+    <DropdownMenuContent align="end" className="w-[260px]">
       <DropdownMenuLabel>Split editor</DropdownMenuLabel>
       <DropdownMenuItem onSelect={() => commands.onSplit("row", id)}>
         <Columns2 className="size-3.5" />
         Split right
-        <DropdownMenuShortcut>⌘\</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘\\")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => commands.onSplit("column", id)}>
         <Rows2 className="size-3.5" />
         Split down
-        <DropdownMenuShortcut>⌘K ⌘\</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘K ⌘\\")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Group</DropdownMenuLabel>
       <DropdownMenuItem onSelect={() => commands.onMoveToOtherGroup(id)}>
         <ArrowRight className="size-3.5" />
         Move to other group
-        <DropdownMenuShortcut>⌃⌘→</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌃⌘→")}</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem disabled={!commands.split} onSelect={commands.onJoinGroups}>
         <Minimize2 className="size-3.5" />
@@ -691,29 +618,19 @@ function EditorMenuItems({
       <DropdownMenuItem disabled={!commands.split} onSelect={commands.onCloseGroup}>
         <X className="size-3.5" />
         Close group
-        <DropdownMenuShortcut>⌘K W</DropdownMenuShortcut>
-      </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={() => window.setTimeout(onRename, 0)}>
-        <Pencil className="size-3.5" />
-        Rename
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={onClose}>
-        <X className="size-3.5" />
-        Close
-        <DropdownMenuShortcut>⌘W</DropdownMenuShortcut>
+        <DropdownMenuShortcut>{shortcutLabel("⌘K W")}</DropdownMenuShortcut>
       </DropdownMenuItem>
     </DropdownMenuContent>
   );
 }
 
 const triggerButtonClass =
-  "relative tap-area size-4 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  "relative tap-area size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-emphasis hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * The tab's ⋮ (frame 02e): a small rename popover. The field edits the name
- * without its extension, which is kept; the file keeps its id, so links to it
- * still work.
+ * The tab's ⋮ opens the file's menu. Its Rename, or F2, opens a small name
+ * field on the tab (frame 02e): it edits the name without its extension, which
+ * is kept; the file keeps its id, so links to it still work.
  */
 function RenamePopover({
   title,
@@ -728,8 +645,7 @@ function RenamePopover({
   onOpenChange: (open: boolean) => void;
   onRename: (name: string) => Promise<boolean>;
   triggerClassName?: string;
-  /** While two groups are open, ⋮ opens the editor menu (02v); its Rename opens this field. */
-  menu?: ReactNode;
+  menu: ReactNode;
 }) {
   const dot = title.lastIndexOf(".");
   const stem = dot > 0 ? title.slice(0, dot) : title;
@@ -765,37 +681,22 @@ function RenamePopover({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      {/* 02e draws the open ⋮ without the "opened from" ring. */}
-      {menu ? (
-        <DropdownMenu>
-          <PopoverAnchor asChild>
-            <DropdownMenuTrigger asChild>
-              <button
-                ref={triggerRef}
-                type="button"
-                aria-label={`Options for ${title}`}
-                title="Editor menu"
-                className={cn(triggerButtonClass, triggerClassName)}
-              >
-                <MoreVertical className="size-3" />
-              </button>
-            </DropdownMenuTrigger>
-          </PopoverAnchor>
-          {menu}
-        </DropdownMenu>
-      ) : (
-        <PopoverTrigger asChild className="data-[state=open]:outline-none">
-          <button
-            ref={triggerRef}
-            type="button"
-            aria-label={`Options for ${title}`}
-            title="Rename"
-            className={cn(triggerButtonClass, triggerClassName)}
-          >
-            <MoreVertical className="size-3" />
-          </button>
-        </PopoverTrigger>
-      )}
+      <DropdownMenu>
+        <PopoverAnchor asChild>
+          <DropdownMenuTrigger asChild>
+            <button
+              ref={triggerRef}
+              type="button"
+              aria-label={`Options for ${title}`}
+              title="File menu"
+              className={cn(triggerButtonClass, triggerClassName)}
+            >
+              <MoreVertical className="size-4" />
+            </button>
+          </DropdownMenuTrigger>
+        </PopoverAnchor>
+        {menu}
+      </DropdownMenu>
       <PopoverContent
         align="start"
         alignOffset={alignOffset}

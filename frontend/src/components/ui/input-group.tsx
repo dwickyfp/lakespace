@@ -24,6 +24,8 @@ const inputGroupVariants = cva(
       size: {
         default: 'h-[26px]',
         field: 'h-7',
+        // The 32 px shadcn control, with a 16 px icon.
+        control: "h-8 [&_[data-slot=input-group-addon]>svg]:size-4",
       },
     },
     defaultVariants: { size: 'default' },

@@ -829,6 +829,16 @@ impl super::IcebergDdl {
                 Ok(false)
             }
             Evolution::Add(added) => {
+                // A run that added the columns to the target and then
+                // stopped before recording them (a crash, a lost lease)
+                // left them on the table: they are recorded now, not added
+                // twice, or every later run fails the same way.
+                let target = writer
+                    .coordinator
+                    .load(ident)
+                    .await
+                    .map_err(|_| super::unavailable("load the stream pipeline target"))?;
+                let present = target.metadata().current_schema().clone();
                 let mut changes = vec![];
                 let mut columns = definition.columns.as_array().cloned().unwrap_or_default();
                 let mut all = names.clone();
@@ -839,14 +849,16 @@ impl super::IcebergDdl {
                             format!("the new stream pipeline column {name} has a type the target cannot add"),
                         )
                     })?;
-                    changes.push(super::SchemaChange::AddColumn {
-                        name: name.clone(),
-                        ty: super::primitive(&ty)?,
-                        required: false,
-                        doc: None,
-                        default: None,
-                        declared: super::declared_type(&ty)?,
-                    });
+                    if present.field_by_name(name).is_none() {
+                        changes.push(super::SchemaChange::AddColumn {
+                            name: name.clone(),
+                            ty: super::primitive(&ty)?,
+                            required: false,
+                            doc: None,
+                            default: None,
+                            declared: super::declared_type(&ty)?,
+                        });
+                    }
                     columns.push(serde_json::json!({
                         "name": name,
                         "type": lakespace_sql::plan::types::type_name(field),
@@ -855,11 +867,13 @@ impl super::IcebergDdl {
                     all.push(name.clone());
                 }
                 let table = table_name(ident);
-                super::alter_schema(&writer.coordinator, &table, &changes)
-                    .await
-                    .map_err(|_| {
-                        super::unavailable("add the new columns to the stream pipeline target")
-                    })?;
+                if !changes.is_empty() {
+                    super::alter_schema(&writer.coordinator, &table, &changes)
+                        .await
+                        .map_err(|_| {
+                            super::unavailable("add the new columns to the stream pipeline target")
+                        })?;
+                }
                 let columns = serde_json::Value::Array(columns);
                 writer.objects.evolve_columns(claim, &columns).await?;
                 definition.columns = columns;

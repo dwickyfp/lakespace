@@ -46,12 +46,12 @@ refuse an action when your role is not allowed to use it.
 | | **Database Explorer** | Browse databases, tables, views, columns, stages, and functions. |
 | | **Tasks** | Run SQL or Python on a schedule or when data changes. |
 | | **Connections** | Connect other databases and turn them into catalogs. |
-| AI | **Agents**, **Skills**, **Tools**, **AI Search** | Set up the agents that answer in LakeStudio and what they may use, and build search indexes over text columns. |
-| Semantics | **Semantic Views**, **Business Ontology** | Define business measures and the shared words agents use. |
-| Machine learning | **Entities**, **Feature Store**, **ML Models** | Prepare features and train and use models. |
-| Governance | **Users**, **Roles**, **Data Access**, **Audit** | Manage who can sign in, what each role may see, and review what happened. |
+| AI & ML | **Agents**, **Skills**, **Tools**, **AI Search** | Set up the agents that answer in LakeStudio and what they may use, and build search indexes over text columns. |
+| | **Semantic Views**, **Business Ontology** | Define business measures and the shared words agents use. |
+| | **ML Models**, **Feature Store**, **Entities** | Prepare features and train and use models. |
 | Monitor | **Queries**, **Data Loads**, **AI Monitoring**, **Cluster Monitor**, **Production Health** | Follow queries, data loads, AI usage, the cluster, and its health. |
-| Admin | **AI Providers**, **Admin Settings** | Connect AI model providers and change engine settings. |
+| Admin | **Users**, **Roles**, **Data Access**, **Audit** | Manage who can sign in, what each role may see, and review what happened. |
+| | **AI Providers**, **Admin Settings** | Connect AI model providers and change engine settings. |
 | (bottom) | **Docs** | Open this documentation in a new browser tab. |
 
 **Stages** and **Functions** have no item of their own in the sidebar. Open

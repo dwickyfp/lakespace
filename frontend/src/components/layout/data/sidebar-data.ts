@@ -21,9 +21,7 @@ import {
   ScrollText,
   Server,
   Settings,
-  Shield,
   ShieldCheck,
-  Shapes,
   SlidersHorizontal,
   Sparkles,
   Terminal,
@@ -55,45 +53,21 @@ export const sidebarData: SidebarData = {
       ],
     },
     {
+      // Everything about AI in one group: agents, then what they know, then models.
       key: 'ai',
-      title: 'AI',
-      icon: Sparkles,
+      title: 'AI & ML',
+      icon: BrainCircuit,
       defaultOpen: true,
       items: [
         { title: 'Agents', url: '/agents', icon: BrainCircuit },
         { title: 'Skills', url: '/agents/skills', icon: Book },
         { title: 'Tools', url: '/agents/tools', icon: Wrench },
         { title: 'AI Search', url: '/ai-search', icon: ScanSearch },
-      ],
-    },
-    {
-      key: 'semantics',
-      title: 'Semantics',
-      icon: Layers,
-      items: [
         { title: 'Semantic Views', url: '/semantic-views', icon: Layers },
         { title: 'Business Ontology', url: '/business-ontology', icon: Network },
-      ],
-    },
-    {
-      key: 'ml',
-      title: 'Machine learning',
-      icon: Brain,
-      items: [
-        { title: 'Entities', url: '/entities', icon: Fingerprint },
-        { title: 'Feature Store', url: '/feature-store', icon: Boxes },
         { title: 'ML Models', url: '/ml-models', icon: Brain },
-      ],
-    },
-    {
-      key: 'governance',
-      title: 'Governance',
-      icon: Shield,
-      items: [
-        { title: 'Users', url: '/users', icon: Users },
-        { title: 'Roles', url: '/roles', icon: UserCog },
-        { title: 'Data Access', url: '/access-control', icon: ShieldCheck },
-        { title: 'Audit', url: '/monitoring/audit', icon: ScrollText },
+        { title: 'Feature Store', url: '/feature-store', icon: Boxes },
+        { title: 'Entities', url: '/entities', icon: Fingerprint },
       ],
     },
     {
@@ -113,6 +87,10 @@ export const sidebarData: SidebarData = {
       title: 'Admin',
       icon: Settings,
       items: [
+        { title: 'Users', url: '/users', icon: Users },
+        { title: 'Roles', url: '/roles', icon: UserCog },
+        { title: 'Data Access', url: '/access-control', icon: ShieldCheck },
+        { title: 'Audit', url: '/monitoring/audit', icon: ScrollText },
         { title: 'AI Providers', url: '/ai-providers', icon: Cpu },
         { title: 'Admin Settings', url: '/settings', icon: SlidersHorizontal },
       ],
@@ -125,10 +103,10 @@ const sectionItems = (key: string) =>
   sidebarData.sections.find((section) => section.key === key)?.items ?? []
 
 /**
- * The medium (640 to 1023 px) rail, frames T1 to T4 (mkit SPACE_RAIL): eight
+ * The medium (640 to 1023 px) rail, frames T1 to T4 (mkit SPACE_RAIL): six
  * labelled destinations. A destination with several pages opens a menu of
- * them, so every sidebar page stays one menu away: Studio is in Agents,
- * machine learning in Semantics, and Docs in the account menu.
+ * them, so every sidebar page stays one menu away: Studio is in
+ * AI & ML, and Docs in the account menu.
  */
 export const tabletRail: ({ link: NavLink } | { section: NavSection })[] = [
   { link: { title: 'Home', url: '/', icon: House } },
@@ -144,21 +122,12 @@ export const tabletRail: ({ link: NavLink } | { section: NavSection })[] = [
   {
     section: {
       key: 'ai',
-      title: 'Agents',
+      title: 'AI & ML',
       icon: BrainCircuit,
       items: [...sidebarData.top.filter((item) => item.url === '/studio'), ...sectionItems('ai')],
     },
   },
-  {
-    section: {
-      key: 'semantics',
-      title: 'Semantics',
-      icon: Shapes,
-      items: [...sectionItems('semantics'), ...sectionItems('ml')],
-    },
-  },
   { section: { key: 'monitor', title: 'Monitor', icon: Activity, items: sectionItems('monitor') } },
-  { section: { key: 'governance', title: 'Govern', icon: Shield, items: sectionItems('governance') } },
   { section: { key: 'admin', title: 'Admin', icon: Settings, items: sectionItems('admin') } },
 ]
 

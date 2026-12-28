@@ -105,14 +105,14 @@ export function FileTree({
   );
 }
 
-// LakeSpace tree row (kit `tree`): 24 high, radius 6, gap 6, padding 0 8 0
-// 6 + 14 per level, a 12 px chevron and a 14 px icon, Body in the secondary
+// Tree row in the shadcn sizes: 28 high, radius 6, gap 6, padding 0 8 0
+// 6 + 16 per level, a 16 px chevron and icon, Body in the secondary
 // colour. The open file is painted by the caller (bg-selected).
 // A touch layout (frame T3) sets --tree-row-h, --tree-pad, --tree-indent and
 // --tree-file-shift on an ancestor: 44 px rows, 8 + 18 px per level.
 const rowClass =
-  "flex h-[var(--tree-row-h,24px)] w-full min-w-0 items-center justify-start gap-1.5 rounded-sm pr-2 text-left type-body text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
-const INDENT = 14;
+  "flex h-[var(--tree-row-h,28px)] w-full min-w-0 items-center justify-start gap-1.5 rounded-sm pr-2 text-left type-body text-ink-secondary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
+const INDENT = 16;
 
 export function FileTreeFolder({
   path,
@@ -158,7 +158,7 @@ export function FileTreeFolder({
           >
             <ChevronRight
               aria-hidden
-              className={cn("size-3 shrink-0 text-muted-foreground transition-transform",
+              className={cn("size-4 shrink-0 text-muted-foreground transition-transform",
                 open && "rotate-90")}
             />
             {icon ?? <FileTreeIcon>{open ? <FolderOpen /> : <Folder />}</FileTreeIcon>}
@@ -205,8 +205,8 @@ export function FileTreeFile({
         type="button"
         data-file-tree-row=""
         className={cn(rowClass, actions && RESERVE_ACTIONS)}
-        // Files line up with folder names: chevron (12) + gap (6).
-        style={{ paddingLeft: `calc(var(--tree-pad, 6px) + ${depth} * var(--tree-indent, ${INDENT}px) + var(--tree-file-shift, 18px))` }}
+        // Files line up with folder names: chevron (16) + gap (6).
+        style={{ paddingLeft: `calc(var(--tree-pad, 6px) + ${depth} * var(--tree-indent, ${INDENT}px) + var(--tree-file-shift, 22px))` }}
         onClick={() => {
           select(path);
           onOpen?.();
@@ -234,7 +234,7 @@ export function FileTreeIcon({ children, className }: { children: ReactNode; cla
   return (
     <span
       aria-hidden
-      className={cn("flex size-3.5 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-3.5",
+      className={cn("flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4",
         className)}
     >
       {children}
