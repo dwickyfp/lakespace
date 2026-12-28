@@ -274,6 +274,34 @@ struct DataPath(String);
 pub(crate) struct PartitionIo {
     pub(crate) io: FileIO,
     pub(crate) bytes: Arc<AtomicU64>,
+    /// The vended table `io` came from: each file is then opened with the
+    /// table's current credential. A partition reads many files, and a
+    /// credential vended when it started can expire before its last one.
+    pub(crate) vended: Option<VendedTable>,
+}
+
+/// Where a partition's credential is vended again ([`PartitionIo::vended`]).
+#[derive(Debug, Clone)]
+pub(crate) struct VendedTable {
+    pub(crate) profiles: Arc<crate::StorageProfiles>,
+    pub(crate) profile: String,
+    pub(crate) ident: String,
+    pub(crate) location: String,
+}
+
+impl PartitionIo {
+    /// Storage access to open a file with now: the cached credential while
+    /// it is fresh, vended again once it is about to expire.
+    async fn current(&self) -> std::result::Result<FileIO, ParquetError> {
+        match &self.vended {
+            None => Ok(self.io.clone()),
+            Some(v) => v
+                .profiles
+                .table_file_io(&v.profile, &v.ident, &v.location)
+                .await
+                .map_err(|e| ParquetError::External(Box::new(e))),
+        }
+    }
 }
 
 /// Opens each data file through the scan's `FileIO`.
@@ -376,7 +404,8 @@ impl FileIoReader {
 
     async fn reader(&mut self) -> std::result::Result<&dyn FileRead, ParquetError> {
         if self.read.is_none() {
-            let input = self.file_io.io.new_input(&self.path).map_err(external)?;
+            let io = self.file_io.current().await?;
+            let input = io.new_input(&self.path).map_err(external)?;
             self.read = Some(
                 crate::io_stats::DIRECT_READ
                     .scope(
@@ -650,6 +679,7 @@ pub fn read(
         PartitionIo {
             io: file_io,
             bytes: Arc::default(),
+            vended: None,
         },
         batch_size,
         footer_hint,
@@ -808,6 +838,7 @@ mod tests {
                 PartitionIo {
                     io,
                     bytes: Arc::default(),
+                    vended: None,
                 },
                 file.into(),
                 size,
@@ -899,6 +930,7 @@ mod tests {
             PartitionIo {
                 io: FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build(),
                 bytes: Arc::default(),
+                vended: None,
             },
             "memory://warehouse/data/truncated.parquet".into(),
             100,
@@ -936,6 +968,7 @@ mod tests {
                 PartitionIo {
                     io: io.clone(),
                     bytes,
+                    vended: None,
                 },
                 path.to_string_lossy().into_owned(),
                 100,
@@ -1004,6 +1037,7 @@ mod tests {
                 PartitionIo {
                     io: io.clone(),
                     bytes: Arc::default(),
+                    vended: None,
                 },
                 path.into(),
                 size,

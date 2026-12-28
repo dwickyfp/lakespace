@@ -392,6 +392,12 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         crate::parquet_read::PartitionIo {
                             io: file_io.clone(),
                             bytes: direct_bytes,
+                            vended: Some(crate::parquet_read::VendedTable {
+                                profiles: profiles.clone(),
+                                profile: profile.clone(),
+                                ident: ident.clone(),
+                                location: location.clone(),
+                            }),
                         },
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,

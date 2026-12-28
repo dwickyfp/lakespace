@@ -1074,6 +1074,7 @@ mod tests {
             file_io: PartitionIo {
                 io: file_io,
                 bytes: Arc::default(),
+                vended: None,
             },
             table_schema: batch.schema(),
             output: batch.schema(),
