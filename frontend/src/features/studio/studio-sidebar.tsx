@@ -22,6 +22,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { sidebarMenuButtonVariants } from "@/components/ui/sidebar";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -54,25 +55,18 @@ const NAV: {
 const focusRing =
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none";
 
-/** SPEC "Nav item": 26 high, padding 0 8, gap 8, radius 7, 14 px icon. */
-const navItemClass = cn(
-  "relative flex h-[26px] w-full min-w-0 items-center gap-2 rounded-(--radius-nav) px-2 text-start type-body text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground",
-  "[&>svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-muted-foreground",
-  // The current view: a lake bar at the left edge on a quiet fill, as the main sidebar.
-  "data-[active=true]:bg-emphasis data-[active=true]:type-body-medium data-[active=true]:text-foreground data-[active=true]:[&>svg]:text-lake",
-  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:left-0 data-[active=true]:before:h-3.5",
-  focusRing,
-);
+/** The shadcn menu row, as in the main sidebar. */
+const navItemClass = cn(sidebarMenuButtonVariants(), focusRing);
 
 /**
- * A 32 x 28 rail button (RULES §9, collapsed sidebar). On Medium (under
+ * A 32 px rail button (RULES §9, collapsed sidebar). On Medium (under
  * 1024 px) the rail is 76 wide: 72 x 56 items with a 32 px icon square over a
  * caption label (mkit `tablet`). The current item has a lake bar at the left.
  */
 const railItemClass = cn(
-  "group/rail relative flex h-7 w-8 shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground [&_svg]:size-[15px]",
+  "group/rail relative flex size-8 shrink-0 items-center justify-center rounded-(--radius-nav) text-ink-secondary transition-colors hover:bg-emphasis hover:text-foreground [&_svg]:size-4",
   "data-[active=true]:bg-emphasis data-[active=true]:text-lake",
-  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:-left-1.5 data-[active=true]:before:h-4 max-lg:data-[active=true]:before:left-[calc(50%-23px)] max-lg:data-[active=true]:before:top-[19px] max-lg:data-[active=true]:before:h-5",
+  "data-[active=true]:before:pointer-events-none data-[active=true]:before:absolute data-[active=true]:before:top-1/2 data-[active=true]:before:w-[3px] data-[active=true]:before:-translate-y-1/2 data-[active=true]:before:rounded-full data-[active=true]:before:bg-lake data-[active=true]:before:content-[''] data-[active=true]:before:left-0 data-[active=true]:before:h-4 max-lg:data-[active=true]:before:left-[calc(50%-23px)] max-lg:data-[active=true]:before:top-[19px] max-lg:data-[active=true]:before:h-5",
   "max-lg:h-14 max-lg:w-[72px] max-lg:flex-col max-lg:gap-1 max-lg:hover:bg-transparent max-lg:[&_svg]:size-5",
   "max-lg:data-[active=true]:bg-transparent",
   focusRing,
@@ -100,9 +94,9 @@ const NEW_CHAT_KEYS =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 /**
- * LakeStudio's own sidebar (SPEC "LakeStudio · Studio sidebar"): 224 wide on
- * the canvas, padding 10 4 4 4. The logo row, New chat, the views, Recent
- * chats, Back to LakeSpace and the account menu. Collapsed it is a 44 px rail.
+ * LakeStudio's own sidebar, with the main sidebar's shadcn sizes: 248 wide on
+ * the canvas, padding 8. The logo row, New chat, the views, Recent
+ * chats, Back to LakeSpace and the account menu. Collapsed it is a 48 px rail.
  */
 export function StudioSidebar({
   view,
@@ -155,10 +149,10 @@ export function StudioSidebar({
       <aside
         data-state="collapsed"
         aria-label="LakeStudio"
-        className="studio-sidebar sidebar-navigation-material flex h-full w-11 shrink-0 flex-col items-center gap-0.5 pt-2.5 pb-1 text-foreground max-lg:w-[76px] max-lg:gap-1 max-lg:pt-2 max-lg:pb-3"
+        className="studio-sidebar sidebar-navigation-material flex h-full w-12 shrink-0 flex-col items-center gap-1 pt-1.5 pb-2 text-foreground max-lg:w-[76px] max-lg:pt-2 max-lg:pb-3"
       >
         <RailTip label="Expand sidebar">
-          <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex h-7 w-8 items-center justify-center rounded-md tap:size-11", focusRing)}>
+          <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex size-8 items-center justify-center rounded-md tap:size-11", focusRing)}>
             <Logo />
           </button>
         </RailTip>
@@ -199,20 +193,20 @@ export function StudioSidebar({
     <aside
       data-state="expanded"
       aria-label="LakeStudio"
-      className="studio-sidebar sidebar-navigation-material flex h-full w-56 shrink-0 flex-col gap-px overflow-hidden px-1 pt-2.5 pb-1 text-foreground"
+      className="studio-sidebar sidebar-navigation-material type-compact flex h-full w-62 shrink-0 flex-col overflow-hidden px-2 pb-2 text-foreground"
     >
-      <div className="flex h-7 shrink-0 items-center gap-1.5 ps-1.5">
+      <div className="flex h-11 shrink-0 items-center gap-2 ps-1">
         <Logo />
         <span className="truncate type-body-medium text-foreground">LakeStudio</span>
         <span className="flex-1" />
         <Button
           variant="ghost"
           size="icon-sm"
-          className="text-ink-secondary"
+          className="size-7 text-ink-secondary"
           onClick={onToggle}
           aria-label="Collapse sidebar"
         >
-          <PanelLeft aria-hidden="true" />
+          <PanelLeft aria-hidden="true" className="size-4" />
         </Button>
       </div>
       <div className="h-2 shrink-0" />
@@ -220,21 +214,20 @@ export function StudioSidebar({
         type="button"
         onClick={onNewChat}
         className={cn(
-          // 26 high like the nav rows under it (owner feedback; the frame
-          // draws 30). The 1 px border plus 7 px padding puts the icon and
+          // As high as the nav rows under it. The 1 px border plus 7 px padding puts the icon and
           // label on the same columns as the rows below.
-          "flex h-[26px] w-full shrink-0 items-center gap-2 rounded-(--radius-nav) border border-shell bg-surface px-[7px] text-start shadow-(--shadow-surface) transition-colors hover:bg-subtle",
+          "flex h-8 w-full shrink-0 items-center gap-2 rounded-(--radius-nav) border border-shell bg-surface px-[7px] text-start shadow-(--shadow-surface) transition-colors hover:bg-subtle",
           focusRing,
         )}
       >
-        <SquarePen aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <SquarePen aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate type-body-medium text-foreground">New chat</span>
         <kbd aria-hidden="true" className="inline-flex h-4 shrink-0 items-center rounded-[5px] bg-muted px-[5px] font-sans type-caption text-muted-foreground">
           {NEW_CHAT_KEYS}
         </kbd>
       </button>
       <div className="h-2 shrink-0" />
-      <nav aria-label="LakeStudio views" className="flex shrink-0 flex-col gap-px">
+      <nav aria-label="LakeStudio views" className="flex shrink-0 flex-col gap-1">
         {NAV.map((item) => (
           <button
             key={item.id}
@@ -249,13 +242,13 @@ export function StudioSidebar({
           </button>
         ))}
       </nav>
-      <div className="h-2.5 shrink-0" />
+      <div className="h-2 shrink-0" />
 
       <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
         {/* Past conversations, newest first. The full title and the relative
             date are in the row's tooltip, so the row stays one line. */}
-        <section aria-label="Recent chats" className="flex flex-col gap-px pb-2">
-          <h2 className="flex h-[22px] shrink-0 items-center px-2 type-caption text-muted-foreground">
+        <section aria-label="Recent chats" className="flex flex-col pb-2">
+          <h2 className="flex h-8 shrink-0 items-center px-2 type-caption-medium text-muted-foreground">
             Recent
           </h2>
           {threadsError ? (
@@ -277,7 +270,7 @@ export function StudioSidebar({
               No chats yet
             </p>
           ) : (
-            <ul className="flex flex-col gap-px">
+            <ul className="flex flex-col gap-1">
               {threads.map((thread) => (
                 <ThreadRow
                   key={thread.thread_id}
@@ -326,7 +319,7 @@ function RailTip({ label, children }: { label: string; children: React.ReactNode
 }
 
 /**
- * One conversation in Recent: a 26 px row with the title. The full title and
+ * One conversation in Recent: a 32 px row with the title. The full title and
  * when it was last updated are in the tooltip; rename turns the row into an
  * input in place.
  */
@@ -384,7 +377,7 @@ function ThreadRow({
               }
             }}
             aria-label="Conversation title"
-            className="h-[26px]"
+            className="h-8"
           />
         </form>
       </li>
@@ -395,7 +388,7 @@ function ThreadRow({
     <li
       data-active={active}
       className={cn(
-        "group/thread relative flex h-[26px] min-w-0 items-center rounded-(--radius-nav) transition-colors hover:bg-emphasis",
+        "group/thread relative flex h-8 min-w-0 items-center rounded-(--radius-nav) transition-colors hover:bg-emphasis",
         "data-[active=true]:bg-surface data-[active=true]:shadow-(--sidebar-active-shadow)",
       )}
     >

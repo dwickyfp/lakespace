@@ -83,7 +83,7 @@ afterEach(() => {
 
 describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
   it.each(["light", "dark"] as const)(
-    "lays out the 212 px sidebar, 44 px top bar and one surface on the canvas in %s",
+    "lays out the 248 px sidebar, 44 px top bar and one surface on the canvas in %s",
     async (theme) => {
       setCookie("vite-ui-theme", theme);
       const { router } = shell("/workspaces", theme);
@@ -91,11 +91,11 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
       await expect.element(screen.getByRole("link", { name: "Workspaces", exact: true })).toBeVisible();
 
       const nav = box(sidebarNav());
-      expect([nav.x, nav.y, nav.width, nav.height]).toEqual([8, 8, 212, 884]);
+      expect([nav.x, nav.y, nav.width, nav.height]).toEqual([8, 8, 248, 884]);
       const header = box(screen.getByRole("banner").element());
-      expect([header.x, header.y, header.height]).toEqual([228, 8, 44]);
+      expect([header.x, header.y, header.height]).toEqual([264, 8, 44]);
       const s = box(surface());
-      expect([s.x, s.y, s.width, s.height]).toEqual([228, 52, 1204, 840]);
+      expect([s.x, s.y, s.width, s.height]).toEqual([264, 52, 1168, 840]);
 
       // The sidebar sits on the canvas: no panel, border, blur or gradient.
       const canvas = getComputedStyle(document.querySelector('[data-slot="sidebar-inset"]')!).backgroundColor;
@@ -118,7 +118,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const tools = screen.getByRole("link", { name: "Tools", exact: true }).element();
     await expect.element(tools).toBeVisible();
     expect(tools.getAttribute("aria-current")).toBe("page");
-    expect(box(tools).height).toBe(26);
+    expect(box(tools).height).toBe(32);
     const agents = screen.getByRole("link", { name: "Agents", exact: true }).element();
     expect(agents.getAttribute("aria-current")).toBeNull();
     const lake = getComputedStyle(document.documentElement).getPropertyValue("--accent-lake").trim();
@@ -160,12 +160,12 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     await expect.element(crumb).toHaveTextContent("AITools");
   });
 
-  it("collapses to a 44 px rail with section flyouts, and expands again", async () => {
+  it("collapses to a 48 px rail with section flyouts, and expands again", async () => {
     const { router } = shell("/agents/tools");
     const screen = await render(<RouterProvider router={router} />);
     await screen.getByRole("button", { name: "Collapse sidebar" }).click();
     await expect.element(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
-    await expect.poll(() => box(sidebarNav()).width).toBe(44);
+    await expect.poll(() => box(sidebarNav()).width).toBe(48);
     const ai = screen.getByRole("button", { name: "AI", exact: true });
     expect(ai.element().getAttribute("data-active")).toBe("true");
     await ai.click();
@@ -279,13 +279,13 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     await expect.poll(() => router.state.location.pathname).toBe("/connections");
   });
 
-  it("collapses to the 44 px rail on Expanded and restores the sidebar on Wide", async () => {
+  it("collapses to the 48 px rail on Expanded and restores the sidebar on Wide", async () => {
     await page.viewport(1100, 800);
     const { router } = shell("/workspaces");
     await render(<RouterProvider router={router} />);
-    await expect.poll(() => box(sidebarNav()).width).toBe(44);
+    await expect.poll(() => box(sidebarNav()).width).toBe(48);
     await page.viewport(1440, 900);
-    await expect.poll(() => box(sidebarNav()).width).toBe(212);
+    await expect.poll(() => box(sidebarNav()).width).toBe(248);
   });
 });
 
@@ -307,9 +307,14 @@ describe("Sidebar groups", () => {
     expect(box(items[0]).width).toBe(box(label).width);
     const home = screen.getByRole("link", { name: "Home", exact: true }).element();
     expect(box(items[0]).left).toBe(box(home).left);
-    // SPEC: rows 26, group label 22.
-    expect(box(items[0]).height).toBe(26);
-    expect(box(label).height).toBe(22);
+    // The shadcn sizes: rows and labels 32, 4 px apart, 16 px icon 8 px in, 14 px text.
+    expect(box(items[0]).height).toBe(32);
+    expect(box(label).height).toBe(32);
+    expect(box(items[1]).top - box(items[0]).bottom).toBe(4);
+    const icon = items[0].querySelector("svg")!;
+    expect(box(icon).width).toBe(16);
+    expect(box(icon).left - box(items[0]).left).toBe(8);
+    expect(getComputedStyle(items[0]).fontSize).toBe("14px");
   });
 
   it("opens the current page's group when navigation inside the app moves to it", async () => {
@@ -347,11 +352,22 @@ describe("Sidebar groups", () => {
     expect(chevron().getAttribute("class")).toContain("lucide-chevron-right");
   });
 
+  it("keeps the icons in the same column when the sidebar collapses", async () => {
+    const { router } = shell("/workspaces");
+    const screen = await render(<RouterProvider router={router} />);
+    const iconLeft = () => box(screen.getByRole("link", { name: "Home", exact: true }).element().querySelector("svg")!).left;
+    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toBeVisible();
+    const expanded = iconLeft();
+    await screen.getByRole("button", { name: "Collapse sidebar" }).click();
+    await expect.poll(() => box(sidebarNav()).width).toBe(48);
+    expect(iconLeft()).toBe(expanded);
+  });
+
   it("leaves the collapsed rail without guides or group content", async () => {
     const { router } = shell("/agents/tools");
     const screen = await render(<RouterProvider router={router} />);
     await screen.getByRole("button", { name: "Collapse sidebar" }).click();
-    await expect.poll(() => box(sidebarNav()).width).toBe(44);
+    await expect.poll(() => box(sidebarNav()).width).toBe(48);
     expect(sidebarNav().querySelector('[data-slot="nav-group-items"]')).toBeNull();
   });
 });
