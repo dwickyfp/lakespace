@@ -472,6 +472,7 @@ task_property ::= SCHEDULE '=' schedule
                 | PACKAGES '=' '(' list(string_literal) ')'   -- PYTHON only
                 | RETRIES '=' integer_literal
                 | TIMEOUT '=' duration
+                | ERROR_INTEGRATION '=' object_name           -- a notification integration
                 | COMMENT '=' string_literal
 schedule  ::= EVERY duration
             | CRON string_literal [ TIMEZONE string_literal ]  -- five-field cron, IANA zone
@@ -553,6 +554,16 @@ execute_task_stmt ::= EXECUTE TASK object_name
   owner. A false condition records a skipped run and preserves the cursor.
   Only a consuming write advances it. A lost run lease records an interruption.
   A known retryable failure before a write starts can use `RETRIES`.
+- `ERROR_INTEGRATION = n` names a notification integration
+  ([ddl.md](ddl.md) §5a) that the role setting it may use; any other is
+  `LAKESPACE_OBJECT_NOT_FOUND`. `UNSET ERROR_INTEGRATION` removes it, and
+  `SHOW TASKS` and `DESCRIBE TASK` show it (`error_integration`). When a
+  run ends `failed` (after its retries) or `timed_out`, the same statement
+  that records the outcome queues one message to the integration, when it
+  still exists and the task's run role may use it: the task's full name,
+  its run ID, its state, the failing statement's position and its error
+  code. The message holds no statement text, error text or value the run
+  read.
 
 ## 6. Dynamic table `[v1.x]`
 

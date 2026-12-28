@@ -235,6 +235,8 @@ pub enum ObjectKind {
     Function,
     Pipe,
     Connection,
+    /// An account-level message destination (ddl.md §5a).
+    NotificationIntegration,
     Role,
     User,
     Model,
@@ -260,6 +262,7 @@ impl ObjectKind {
         ObjectKind::Function,
         ObjectKind::Pipe,
         ObjectKind::Connection,
+        ObjectKind::NotificationIntegration,
         ObjectKind::Role,
         ObjectKind::User,
         ObjectKind::Model,
@@ -285,6 +288,7 @@ impl ObjectKind {
             ObjectKind::Function => &["FUNCTION"],
             ObjectKind::Pipe => &["PIPE"],
             ObjectKind::Connection => &["CONNECTION"],
+            ObjectKind::NotificationIntegration => &["NOTIFICATION", "INTEGRATION"],
             ObjectKind::Role => &["ROLE"],
             ObjectKind::User => &["USER"],
             ObjectKind::Model => &["MODEL"],
@@ -305,6 +309,7 @@ impl ObjectKind {
             ObjectKind::Task => Some("pipeline.task"),
             ObjectKind::Pipe => Some("pipeline.pipe"),
             ObjectKind::Connection => Some("ddl.connection"),
+            ObjectKind::NotificationIntegration => Some("ddl.notification_integration"),
             ObjectKind::Model => Some("ddl.model"),
             ObjectKind::SemanticView => Some("ddl.semantic_view"),
             ObjectKind::RowAccessPolicy => Some("gov.row_access_policy"),
@@ -472,6 +477,7 @@ impl Create {
             CreateBody::Function(_) => ObjectKind::Function,
             CreateBody::Pipe { .. } => ObjectKind::Pipe,
             CreateBody::Connection { .. } => ObjectKind::Connection,
+            CreateBody::NotificationIntegration { .. } => ObjectKind::NotificationIntegration,
             CreateBody::Role { .. } => ObjectKind::Role,
             CreateBody::User { .. } => ObjectKind::User,
             CreateBody::Model { .. } => ObjectKind::Model,
@@ -517,6 +523,9 @@ pub enum CreateBody {
         copy: Box<Copy>,
     },
     Connection {
+        properties: Vec<Property>,
+    },
+    NotificationIntegration {
         properties: Vec<Property>,
     },
     Role {
@@ -1658,6 +1667,7 @@ impl fmt::Display for Create {
             }
             CreateBody::Stage { properties }
             | CreateBody::Connection { properties }
+            | CreateBody::NotificationIntegration { properties }
             | CreateBody::Role { properties }
             | CreateBody::User { properties }
             | CreateBody::Tag { properties } => props(f, properties),

@@ -304,6 +304,9 @@ services:
     depends_on:
       lakespace-engine-bootstrap: { condition: service_completed_successfully }
     command: ["--config", "/lakespace-engine/gateway.json"]
+    environment:
+      # Seals notification integrations' webhook URLs; the bootstrap makes it once.
+      LAKESPACE_NOTIFICATION_KEY_FILE: /lakespace-engine/notification.key
     volumes:
       - lakespace_engine_state:/lakespace-engine:ro
       - lakespace_gateway_metadata_cache:/var/cache/lakespace-metadata

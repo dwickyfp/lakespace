@@ -385,6 +385,7 @@ impl TableDdl for Store {
                 timeout_seconds: None,
                 definition: new.body[0].clone(),
                 comment: new.comment.clone(),
+                error_integration: None,
                 created_at: None,
                 next_run_at: None,
                 last_run_state: None,

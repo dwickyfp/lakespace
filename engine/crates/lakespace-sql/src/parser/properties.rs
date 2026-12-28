@@ -166,6 +166,7 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             ("RETRIES", ValueKind::Int),
             ("TIMEOUT", ValueKind::Duration),
             ("RUN_AS_USER", ValueKind::Name),
+            ("ERROR_INTEGRATION", ValueKind::Name),
             COMMENT,
         ],
         ObjectKind::Stage => &[
@@ -187,6 +188,12 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             ),
             ("ENDPOINT", ValueKind::Str),
             ("SECRET", ValueKind::Str),
+            COMMENT,
+        ],
+        ObjectKind::NotificationIntegration => &[
+            ("TYPE", ValueKind::Enum(&["WEBHOOK"])),
+            ("URL", ValueKind::Str),
+            ("ALLOWED_ROLES", ValueKind::NameList),
             COMMENT,
         ],
         ObjectKind::User => USER_PROPERTIES,

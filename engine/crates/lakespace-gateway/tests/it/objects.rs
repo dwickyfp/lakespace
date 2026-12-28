@@ -1274,6 +1274,7 @@ async fn task_occurrences_are_fenced_and_never_replay_an_expired_run() {
             retries: 1,
             timeout: None,
             comment: None,
+            error_integration: None,
         }));
         let object = first.create(&new).await.unwrap();
         assert!(
@@ -1763,6 +1764,7 @@ async fn a_pipes_owner_and_run_as_user_change_its_run_identity() {
             retries: 0,
             timeout: None,
             comment: None,
+            error_integration: None,
         }));
         let object = c.create(&new).await.unwrap();
         let queued = c
@@ -1856,6 +1858,7 @@ async fn manual_runs_are_the_requesters_and_resume_after_coalesces() {
                 retries: 0,
                 timeout: None,
                 comment: None,
+                error_integration: None,
             }));
             new
         };
@@ -2162,6 +2165,206 @@ async fn the_catalog_reconnects_after_the_database_ends_its_connection() {
         // Writes work again too, in a transaction on the new connection.
         let more = c.create(&table("returns")).await.unwrap();
         assert_eq!(c.by_id(&more.id).await.unwrap(), Some(more));
+    })
+    .await;
+}
+
+/// A run that fails queues one message to its task's ERROR_INTEGRATION,
+/// in the statement that records the failure, only when the task's run
+/// role may use the integration; the outbox claims under a lease, fences a
+/// lapsed claim, retries and fails for good; a dropped integration takes
+/// its messages with it.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn failed_task_runs_queue_one_message_to_their_integration() {
+    use lakespace_gateway::objects::notifications::{Delivery, SealedUrl};
+    use lakespace_gateway::objects::tasks::RunOutcome;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskKind};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        let sealed = SealedUrl {
+            host: "hooks.slack.com".into(),
+            sealed: vec![7u8; 60],
+            key_id: "0123456789abcdef".into(),
+        };
+        c.create_integration(
+            &uuid::Uuid::now_v7().to_string(),
+            "ops",
+            "WEBHOOK",
+            &sealed,
+            &[],
+            Some("accountadmin"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let e = c
+            .create_integration(
+                &uuid::Uuid::now_v7().to_string(),
+                "ops",
+                "WEBHOOK",
+                &sealed,
+                &[],
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::ObjectExists);
+
+        let mut new = table("nightly");
+        new.kind = NewKind::Task(Box::new(NewTask {
+            kind: TaskKind::Task,
+            owner_principal: "alice".into(),
+            service_purpose: None,
+            after: vec![],
+            finalizer_of: None,
+            run_role: "builder".into(),
+            body: vec!["SELECT 1".into()],
+            bindings: Default::default(),
+            schedule: None,
+            when_streams: vec![],
+            when_connectives: vec![],
+            overlap: Overlap::Queue,
+            retries: 0,
+            timeout: None,
+            comment: None,
+            error_integration: Some("ops".into()),
+        }));
+        c.create(&new).await.unwrap();
+        let status = c.task_status("lake", None, TaskKind::Task).await.unwrap();
+        assert_eq!(status[0].error_integration.as_deref(), Some("ops"));
+        let task = c.get(&new.name).await.unwrap().unwrap();
+        let failed = RunOutcome::Failed {
+            code: ErrorCode::ConstraintViolation,
+            statement: Some(0),
+            safe_to_retry: false,
+        };
+        let run_and_fail = |outcome: RunOutcome| {
+            let (c, task) = (&c, &task);
+            async move {
+                c.execute_task(task, &queued_by("operator")).await.unwrap();
+                let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+                assert!(c.finish_task(&run, outcome).await.unwrap());
+                run
+            }
+        };
+        let queued = || {
+            let schema = schema.clone();
+            let stack = &stack;
+            async move {
+                owner(stack)
+                    .await
+                    .query(
+                        &format!(
+                            "SELECT message, details::text, state FROM {schema}.engine_notifications ORDER BY created_at"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2)))
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // The run role may not use the integration yet: nothing is queued.
+        run_and_fail(failed.clone()).await;
+        assert!(queued().await.is_empty());
+
+        // Once it may, a failure queues one message naming the run.
+        c.alter_integration("ops", None, Some(&["builder".into()]), None)
+            .await
+            .unwrap();
+        let run = run_and_fail(failed.clone()).await;
+        let messages = queued().await;
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let (message, details, state) = &messages[0];
+        assert!(
+            message.starts_with("LakeSpace task lake.sales.nightly failed at statement 1 (")
+                && message.ends_with(" UTC."),
+            "{message}"
+        );
+        assert!(details.contains(&run.id), "{details}");
+        assert_eq!(state, "pending");
+        // A success queues nothing.
+        run_and_fail(RunOutcome::Succeeded).await;
+        assert_eq!(queued().await.len(), 1);
+
+        // The outbox: claimed once under a lease; a lapsed claim is fenced.
+        let claimed = c
+            .claim_notifications(10, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].source, "task");
+        assert_eq!(claimed[0].source_id, "lake.sales.nightly");
+        assert!(
+            c.claim_notifications(10, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let id = claimed[0].id.clone();
+        assert!(
+            !c.finish_notification(&id, claimed[0].attempt + 1, &Delivery::Sent)
+                .await
+                .unwrap(),
+            "another attempt's claim"
+        );
+        // Tried again later: not due at once, then due once its time comes.
+        assert!(
+            c.finish_notification(
+                &id,
+                claimed[0].attempt,
+                &Delivery::Retry(Duration::from_secs(3600), "HTTP 503".into())
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            c.claim_notifications(10, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        owner(&stack)
+            .await
+            .execute(
+                &format!("UPDATE {schema}.engine_notifications SET next_attempt_at = now()"),
+                &[],
+            )
+            .await
+            .unwrap();
+        let again = c
+            .claim_notifications(10, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(again[0].attempt, claimed[0].attempt + 1);
+        assert!(
+            c.finish_notification(&id, again[0].attempt, &Delivery::Failed("HTTP 404".into()))
+                .await
+                .unwrap()
+        );
+        let ops = c.integrations(Some("ops")).await.unwrap().pop().unwrap();
+        assert_eq!((ops.pending, ops.failed), (0, 1));
+        assert_eq!(ops.last_error.as_deref(), Some("HTTP 404"));
+        assert_eq!(ops.host, "hooks.slack.com");
+
+        // A dropped integration takes its messages; the task reports nothing.
+        c.drop_integration("ops").await.unwrap();
+        assert!(queued().await.is_empty());
+        run_and_fail(failed).await;
+        assert!(queued().await.is_empty());
+        assert_eq!(
+            c.drop_integration("ops").await.unwrap_err().code,
+            ErrorCode::ObjectNotFound
+        );
     })
     .await;
 }

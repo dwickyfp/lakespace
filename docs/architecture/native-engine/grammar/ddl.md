@@ -41,8 +41,8 @@ undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- 
 -- its RETENTION window. The target name must be free.
 
 kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM PIPELINE | STREAM | TASK
-       | STAGE | FUNCTION | PIPE | CONNECTION | ROLE | USER | MODEL | SEMANTIC VIEW
-       | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
+       | STAGE | FUNCTION | PIPE | CONNECTION | NOTIFICATION INTEGRATION | ROLE | USER
+       | MODEL | SEMANTIC VIEW | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
 ```
 
 Properties shared by every kind, with one meaning everywhere:
@@ -437,6 +437,60 @@ Implemented now (NSQL-DDL-021):
   `name.schema.table` with database and connection usage and table read
   privileges. A linked database is read-only. Drop the link before dropping
   its connection. Ownership transfer with `GRANT OWNERSHIP` remains open.
+
+## 5a. Notification integration `[v1]`
+
+```ebnf
+create_notification_integration ::= CREATE [ OR REPLACE ] NOTIFICATION INTEGRATION [ IF NOT EXISTS ]
+                                    object_name property+
+-- required: TYPE = WEBHOOK, URL = string (an https:// webhook URL)
+-- optional: ALLOWED_ROLES = ( role_name, ... ), COMMENT
+alter_notification_integration ::= ALTER NOTIFICATION INTEGRATION [ IF EXISTS ] object_name
+                                   ( SET property+ | UNSET name ( ',' name )* )
+-- SET URL | ALLOWED_ROLES | COMMENT; UNSET ALLOWED_ROLES | COMMENT
+```
+
+A notification integration is an account-level destination LakeSpace posts
+messages to. A task's `ERROR_INTEGRATION` names one
+([pipelines.md](pipelines.md) §5).
+
+Implemented now:
+
+- An integration has a one-part name. Only the `ACCOUNTADMIN` role creates,
+  alters, drops or describes one; `ALLOWED_ROLES` names the other roles
+  that may use it. `SHOW NOTIFICATION INTEGRATIONS [LIKE '...']` lists the
+  integrations the active role may use, and any other is reported as not
+  existing (`LAKESPACE_OBJECT_NOT_FOUND`). Use is checked against the active
+  role only, not the roles granted to it.
+- `TYPE = WEBHOOK` posts a JSON body (`text`, `content`, and a `lakespace`
+  object with the source, its name, the error code and the time) to `URL`
+  with the header `X-LakeSpace-Notification-Id`, the message's ID, which
+  stays the same across retries. Slack and Discord incoming webhooks and
+  Microsoft Teams workflows read the body as it is.
+- `URL` is `https://host[:port][/path][?query]` without user information, a
+  fragment or whitespace, at most 2048 characters; anything else is
+  `LAKESPACE_INVALID_PROPERTY`, and the error never repeats the URL. A host
+  that is an internal address literal (loopback, private, link-local,
+  shared, documentation, multicast, reserved, or IPv6 unique and link
+  local) or a name without a dot is refused. The URL is sealed
+  (AES-256-GCM) under the gateway's notification key, bound to the
+  integration, and never returned: `SHOW` and `DESCRIBE` give its `host`.
+  The statement counts as carrying a secret, so its text is not kept.
+- A gateway without a notification key, or without a coordinator database,
+  does not serve integrations (`LAKESPACE_FEATURE_UNSUPPORTED`). A gateway
+  whose key differs from the one an integration was sealed with reports
+  the URL as unreadable and delivers nothing until `ALTER ... SET URL`.
+- Delivery: the message is recorded first, in the transaction that decides
+  it, then a gateway worker posts it. Before connecting, the worker
+  resolves the host and refuses every internal address, and connects only
+  to an address it checked; it never follows a redirect or uses a proxy.
+  A 2xx answer delivers it. A 408, 429, 5xx answer or a network failure is
+  tried again after 30 seconds, doubling up to an hour, for 8 attempts in
+  all; any other answer fails it at once. `SHOW` and `DESCRIBE` count the
+  `pending` and `failed` messages and give `last_sent_at` and the fixed
+  reason of the latest failure (`last_error`, such as `HTTP 404`).
+- `DROP NOTIFICATION INTEGRATION` drops its undelivered messages. A task
+  whose `ERROR_INTEGRATION` names a dropped integration reports nothing.
 
 ## 6. Model `[v1]` and semantic view `[P2]`
 

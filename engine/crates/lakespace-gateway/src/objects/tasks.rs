@@ -96,13 +96,13 @@ pub(super) async fn insert_definition(
         .collect();
     let sql = format!("INSERT INTO {tasks} AS existing
         (task_id, owner_principal, run_role, body, body_bindings, schedule_kind, every_seconds, cron_expression, cron_timezone,
-         when_stream_ids, when_connectives, overlap, retries, timeout_seconds, service_purpose, state, after_ids, finalizer_of)
-        VALUES ($1::text::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10::text[]::uuid[],$11,$12,$13,$14,$15,'suspended',$16::text[]::uuid[],$17::text::uuid)
+         when_stream_ids, when_connectives, overlap, retries, timeout_seconds, service_purpose, state, after_ids, finalizer_of, error_integration)
+        VALUES ($1::text::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10::text[]::uuid[],$11,$12,$13,$14,$15,'suspended',$16::text[]::uuid[],$17::text::uuid,$18)
         ON CONFLICT (task_id) DO UPDATE SET owner_principal=EXCLUDED.owner_principal,run_role=EXCLUDED.run_role,
           body=EXCLUDED.body, body_bindings=EXCLUDED.body_bindings,schedule_kind=EXCLUDED.schedule_kind,every_seconds=EXCLUDED.every_seconds,
           cron_expression=EXCLUDED.cron_expression,cron_timezone=EXCLUDED.cron_timezone,when_stream_ids=EXCLUDED.when_stream_ids,
           when_connectives=EXCLUDED.when_connectives,overlap=EXCLUDED.overlap,retries=EXCLUDED.retries,timeout_seconds=EXCLUDED.timeout_seconds,
-          after_ids=EXCLUDED.after_ids,finalizer_of=EXCLUDED.finalizer_of,service_purpose=EXCLUDED.service_purpose,state='suspended',next_run_at=NULL,revision=existing.revision+1");
+          after_ids=EXCLUDED.after_ids,finalizer_of=EXCLUDED.finalizer_of,service_purpose=EXCLUDED.service_purpose,error_integration=EXCLUDED.error_integration,state='suspended',next_run_at=NULL,revision=existing.revision+1");
     tx.execute(
         &sql,
         &[
@@ -123,6 +123,7 @@ pub(super) async fn insert_definition(
             &task.service_purpose,
             &task.after,
             &task.finalizer_of,
+            &task.error_integration,
         ],
     )
     .await
@@ -240,6 +241,7 @@ impl ObjectCatalog {
                         format!("BEGIN {}; END", body.join("; "))
                     },
                     comment: row.get("comment"),
+                    error_integration: row.get("error_integration"),
                     created_at: Some(row.get("created_at")),
                     next_run_at: row.get("next_run_at"),
                     last_run_state: row.get("last_state"),
@@ -381,6 +383,7 @@ impl ObjectCatalog {
                 let mut overlap: String = row.get("overlap");
                 let mut retries: i32 = row.get("retries");
                 let mut timeout: Option<i64> = row.get("timeout_seconds");
+                let mut error_integration: Option<String> = row.get("error_integration");
                 let mut after: Vec<String> = row.get("predecessors");
                 let mut finalizer: Option<String> = row.get("finalizer");
                 let mut run_role: String = row.get("run_role");
@@ -451,6 +454,9 @@ impl ObjectCatalog {
                         if let Some(v) = s.timeout {
                             timeout = v.map(|d| d.as_secs() as i64);
                         }
+                        if let Some(v) = s.error_integration {
+                            error_integration = v;
+                        }
                     }
                 }
                 graphs::check_trigger(&after, finalizer.as_deref(), timing.is_some(), row.get::<_, i32>("conditions") > 0)?;
@@ -477,7 +483,7 @@ impl ObjectCatalog {
                 }
                 let f = ScheduleFields::from(timing.as_ref());
                 let sql = format!("UPDATE {tasks} SET state=$2,next_run_at=$3,schedule_kind=$4,every_seconds=$5,cron_expression=$6,cron_timezone=$7,
-                    overlap=$8,retries=$9,timeout_seconds=$10,after_ids=$11::text[]::uuid[],finalizer_of=$12::text::uuid,run_role=$13,owner_principal=$14,revision=revision+1 WHERE task_id=$1::text::uuid");
+                    overlap=$8,retries=$9,timeout_seconds=$10,after_ids=$11::text[]::uuid[],finalizer_of=$12::text::uuid,run_role=$13,owner_principal=$14,error_integration=$15,revision=revision+1 WHERE task_id=$1::text::uuid");
                 tx.execute(
                     &sql,
                     &[
@@ -495,6 +501,7 @@ impl ObjectCatalog {
                         &finalizer,
                         &run_role,
                         &principal,
+                        &error_integration,
                     ],
                 )
                 .await
@@ -673,6 +680,7 @@ pub struct TaskRun {
     pub retries: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
     Succeeded,
     Skipped,
@@ -849,14 +857,42 @@ impl ObjectCatalog {
                 Some(code.as_str()),
             ),
         };
-        let sql = format!("{} UPDATE {} AS r SET state=$3,reason=$4,failed_statement=$5,error_code=$6,lease_until=NULL,
+        // A run that ends failed or timed out queues its message to the
+        // task's ERROR_INTEGRATION in the same statement, when the
+        // integration exists and the task's run role may use it.
+        let sql = format!(
+            "{held}, done AS (UPDATE {runs} AS r SET state=$3,reason=$4,failed_statement=$5,error_code=$6,lease_until=NULL,
              finished_at=CASE WHEN $3='pending' THEN NULL ELSE clock_timestamp() END
-             FROM held WHERE r.run_id=held.run_id AND r.lease_until>clock_timestamp()", self.lock_run_sql(), self.runs());
+             FROM held WHERE r.run_id=held.run_id AND r.lease_until>clock_timestamp()
+             RETURNING r.run_id, r.task_id, r.state, r.failed_statement, r.error_code, r.finished_at),
+             named AS (SELECT done.*, t.error_integration, t.run_role,
+                 o.database_name || '.' || o.schema_name || '.' || o.object_name AS task_name
+               FROM done JOIN {tasks} t ON t.task_id=done.task_id JOIN {objects} o ON o.object_id=t.task_id
+               WHERE done.state IN ('failed','timed_out') AND t.error_integration IS NOT NULL),
+             queued AS (INSERT INTO {notifications} (notification_id, integration_id, source, source_id, message, details)
+               SELECT gen_random_uuid(), i.integration_id, 'task', n.task_name,
+                 'LakeSpace task ' || n.task_name || ' ' || replace(n.state, '_', ' ')
+                   || COALESCE(' at statement ' || (n.failed_statement + 1), '')
+                   || COALESCE(' (' || n.error_code || ')', '')
+                   || ' at ' || to_char(n.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC.',
+                 jsonb_build_object('task', n.task_name, 'run_id', n.run_id::text, 'state', n.state,
+                   'failed_statement', n.failed_statement, 'error_code', n.error_code)
+               FROM named n JOIN {integrations} i ON i.integration_name = n.error_integration
+               WHERE lower(n.run_role) = 'accountadmin' OR lower(n.run_role) = ANY (i.allowed_roles))
+             SELECT count(*) FROM done",
+            held = self.lock_run_sql(),
+            runs = self.runs(),
+            tasks = self.tasks(),
+            objects = self.objects(),
+            notifications = self.notifications_table(),
+            integrations = self.integrations_table(),
+        );
         let client = self.client().await?;
         Ok(client
-            .execute(&sql, &[&run.id, &run.fence, &state, &reason, &index, &code])
+            .query_one(&sql, &[&run.id, &run.fence, &state, &reason, &index, &code])
             .await
             .map_err(pg)?
+            .get::<_, i64>(0)
             == 1)
     }
 }
