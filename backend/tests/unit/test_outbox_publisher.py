@@ -129,3 +129,23 @@ async def test_maintenance_waits_and_shutdown_does_not_spin(fixture, monkeypatch
     stop.set()
     await asyncio.wait_for(task, 1)
     store.claim.assert_awaited_once()
+
+
+async def test_a_database_outage_pauses_and_resumes_without_ending_the_role(
+    fixture, monkeypatch
+):
+    from app.core.metadata_db import MetadataTimeout, MetadataUnavailable
+
+    store, event, _ = fixture
+    store.claim.side_effect = [MetadataTimeout(), MetadataUnavailable(), [event], []]
+    monkeypatch.setattr(outbox, "OUTAGE_BACKOFF_SECONDS", (0.01,))
+    monkeypatch.setattr(outbox, "POLL_SECONDS", 0.01)
+    worker = outbox.OutboxPublisher(SimpleNamespace(xadd=AsyncMock()))
+    worker.fences = SimpleNamespace(apply_batch=AsyncMock(return_value=0))
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker.run_forever(stop))
+    while store.claim.await_count < 4:
+        await asyncio.sleep(0.005)
+    stop.set()
+    await asyncio.wait_for(task, 1)
+    store.delivered.assert_awaited_once_with(event)

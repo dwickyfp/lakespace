@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { shortcutLabel } from "@/lib/shortcut";
 import { cn } from "@/lib/utils";
 import { CellEditor, type CellKeyAction } from "./cell-editor";
 import { formatDuration } from "./helpers";
@@ -483,7 +484,7 @@ export const NotebookCellView = memo(function NotebookCellView({
                       <DropdownMenuItem disabled={!canRun || running} onSelect={() => onCommand(cell.id, "run")}>
                         <Play className="size-4" />
                         Run cell
-                        <DropdownMenuShortcut>⇧↵</DropdownMenuShortcut>
+                        <DropdownMenuShortcut>{shortcutLabel("⇧↵")}</DropdownMenuShortcut>
                       </DropdownMenuItem>
                       <DropdownMenuItem disabled={!canRun} onSelect={() => onCommand(cell.id, "run-above")}>
                         <ArrowUp className="size-4" />
@@ -499,12 +500,12 @@ export const NotebookCellView = memo(function NotebookCellView({
                   <DropdownMenuItem disabled={first || running || !canEdit} onSelect={() => onCommand(cell.id, "move-up")}>
                     <ChevronUp className="size-4" />
                     Move up
-                    <DropdownMenuShortcut>⌥↑</DropdownMenuShortcut>
+                    <DropdownMenuShortcut>{shortcutLabel("⌥↑")}</DropdownMenuShortcut>
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={last || running || !canEdit} onSelect={() => onCommand(cell.id, "move-down")}>
                     <ChevronDown className="size-4" />
                     Move down
-                    <DropdownMenuShortcut>⌥↓</DropdownMenuShortcut>
+                    <DropdownMenuShortcut>{shortcutLabel("⌥↓")}</DropdownMenuShortcut>
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={!canEdit} onSelect={() => onCommand(cell.id, "duplicate")}>
                     <Copy className="size-4" />
@@ -535,7 +536,7 @@ export const NotebookCellView = memo(function NotebookCellView({
                   >
                     <Trash2 className="size-4" />
                     Delete cell
-                    <DropdownMenuShortcut>⌘⌫</DropdownMenuShortcut>
+                    <DropdownMenuShortcut>{shortcutLabel("⌘⌫")}</DropdownMenuShortcut>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>

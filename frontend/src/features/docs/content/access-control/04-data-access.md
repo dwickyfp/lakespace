@@ -24,7 +24,7 @@ on every query.
 
 ## The page at a glance
 
-In the sidebar, under **Governance**, click **Data Access**. The page has
+In the sidebar, under **Admin**, click **Data Access**. The page has
 four tabs:
 
 | Tab | What it is for |

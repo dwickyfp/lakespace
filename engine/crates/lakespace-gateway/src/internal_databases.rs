@@ -33,6 +33,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use datafusion::catalog::CatalogProvider;
 use lakespace_iceberg::{AddedProfiles, StorageProfiles};
+use lakespace_iceberg_write::pg_connection::PgConnection;
 use lakespace_policy::ownership::OwnershipStore;
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::internal::{InternalDatabases, UndroppedDatabase};
@@ -72,7 +73,8 @@ struct Template {
 pub struct InternalCatalog {
     settings: Settings,
     template: Template,
-    client: Mutex<Client>,
+    /// The engine database, dialled again after the server closes it.
+    client: PgConnection,
     table: String,
     /// Dropped internal databases, which UNDROP DATABASE restores.
     dropped_table: String,
@@ -114,6 +116,14 @@ impl std::fmt::Debug for InternalCatalog {
 }
 
 impl InternalCatalog {
+    /// The engine database connection, made again if it closed.
+    async fn db(&self) -> Result<Arc<Client>> {
+        self.client
+            .get()
+            .await
+            .map_err(|_| unavailable("reach the engine database"))
+    }
+
     /// The internal catalog of `config`, serving the internal databases made
     /// so far; `None` when none is configured. A database that cannot be
     /// reached is left out and tried again at the next refresh.
@@ -159,14 +169,9 @@ impl InternalCatalog {
         readable: Arc<Readable>,
         ownership: Option<Arc<dyn OwnershipStore>>,
     ) -> Result<Self> {
-        let (client, connection) = tokio_postgres::connect(engine_db, tokio_postgres::NoTls)
+        let client = PgConnection::connect(engine_db, "internal databases")
             .await
             .map_err(|_| unavailable("reach the engine database"))?;
-        tokio::spawn(async move {
-            if connection.await.is_err() {
-                log::warn!("internal databases connection closed");
-            }
-        });
         let i = &template.iceberg;
         Ok(Self {
             settings: Settings {
@@ -187,7 +192,7 @@ impl InternalCatalog {
                 engine_db: i.engine_db.clone(),
                 maintenance_credential: i.maintenance_credential.clone(),
             },
-            client: Mutex::new(client),
+            client,
             table: "lakespace_engine.internal_databases".to_owned(),
             dropped_table: "lakespace_engine.dropped_internal_databases".to_owned(),
             objects_table: "lakespace_engine.engine_objects".to_owned(),
@@ -225,7 +230,11 @@ impl InternalCatalog {
             "SELECT database_name, warehouse, owner_role, state FROM {} ORDER BY 1",
             self.table
         );
-        let rows = match self.client.lock().await.query(&sql, &[]).await {
+        let rows = match self.db().await {
+            Ok(client) => client.query(&sql, &[]).await.map_err(|_| ()),
+            Err(_) => Err(()),
+        };
+        let rows = match rows {
             Ok(rows) => rows,
             Err(_) => {
                 log::warn!("the internal databases could not be read");
@@ -351,7 +360,7 @@ impl InternalCatalog {
              WHERE {}.state = 'creating' RETURNING state",
             self.table, self.table
         );
-        let client = self.client.lock().await;
+        let client = self.db().await?;
         match client
             .query_opt(&insert, &[&name, &warehouse, &owner])
             .await
@@ -370,7 +379,7 @@ impl InternalCatalog {
             "UPDATE {} SET state = 'ready' WHERE database_name = $1",
             self.table
         );
-        match self.client.lock().await.execute(&sql, &[&name]).await {
+        match self.db().await?.execute(&sql, &[&name]).await {
             Ok(1) => Ok(()),
             _ => Err(unavailable("record the database as ready")),
         }
@@ -557,7 +566,7 @@ impl InternalCatalog {
             "SELECT warehouse FROM {} WHERE database_name = $1 AND state = 'dropping'",
             self.table
         );
-        match self.client.lock().await.query_opt(&sql, &[&name]).await {
+        match self.db().await?.query_opt(&sql, &[&name]).await {
             Ok(row) => Ok(row.and_then(|r| r.try_get::<_, String>(0).ok())),
             Err(_) => Err(unavailable("read the database")),
         }
@@ -659,9 +668,8 @@ impl InternalDatabases for InternalCatalog {
             self.table
         );
         let marked = self
-            .client
-            .lock()
-            .await
+            .db()
+            .await?
             .query_opt(&sql, &[&database])
             .await
             .map_err(|_| unavailable("record the drop of the database"))?;
@@ -709,7 +717,7 @@ impl InternalDatabases for InternalCatalog {
         );
         let default_days = crate::iceberg_source::DEFAULT_RETENTION_DAYS as i32;
         let (drop_id, owner, restorable) = {
-            let client = self.client.lock().await;
+            let client = self.db().await?;
             let Some(row) = client
                 .query_opt(&last, &[&database])
                 .await
@@ -758,9 +766,8 @@ impl InternalDatabases for InternalCatalog {
             self.dropped_table
         );
         if self
-            .client
-            .lock()
-            .await
+            .db()
+            .await?
             .execute(&forget, &[&drop_id])
             .await
             .is_err()
@@ -803,9 +810,8 @@ impl InternalDatabases for InternalCatalog {
              SELECT database_name, owner_role, created_at, coalesce(drop_started_at, now()) FROM gone",
             self.table, self.dropped_table
         );
-        self.client
-            .lock()
-            .await
+        self.db()
+            .await?
             .execute(&sql, &[&database])
             .await
             .map_err(|_| unavailable("remove the database's record"))?;

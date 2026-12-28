@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { sidebarData } from './data/sidebar-data'
 import { type NavSection } from './types'
 
-export type SectionKey = 'develop' | 'ai' | 'semantics' | 'ml' | 'governance' | 'monitor' | 'admin'
+export type SectionKey = 'develop' | 'ai' | 'monitor' | 'admin'
 export type SidebarLayout = { order: SectionKey[]; hidden: SectionKey[]; hidden_pages: string[] }
 export type SidebarState = { layout: SidebarLayout; available: SectionKey[]; role?: string | null }
 
@@ -15,14 +15,14 @@ export const DEFAULT_SIDEBAR: SidebarLayout = { order: SECTION_KEYS, hidden: [],
 export const REQUIRED_PAGES = new Set(['/monitoring/cluster', '/monitoring/health'])
 
 /**
- * Governance and Admin hold pages only an administration role works in
+ * Admin holds pages only an administration role works in
  * (RULES §10c, frames S2 to S4; OPS_ADMIN by coordinator decision). The server applies the same rule; this copy only
  * draws the sidebar before its answer arrives.
  */
 const ADMINISTRATION_ROLES = new Set(['ACCOUNTADMIN', 'SECURITYADMIN', 'OPS_ADMIN', 'user_admin', 'security_admin'])
-const ADMINISTRATION_SECTIONS = new Set<SectionKey>(['governance', 'admin'])
+const ADMINISTRATION_SECTIONS = new Set<SectionKey>(['admin'])
 
-/** Whether a role works in the administration pages (Governance, Admin, Autopilot). */
+/** Whether a role works in the administration pages (Admin, Autopilot). */
 export function isAdministrationRole(role: string | null | undefined): boolean {
   return !!role && (ADMINISTRATION_ROLES.has(role) || ADMINISTRATION_ROLES.has(role.toUpperCase()))
 }

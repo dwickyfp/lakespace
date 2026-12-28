@@ -142,22 +142,23 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     await expect.poll(() => agents.getAttribute("aria-current")).toBe("page");
   });
 
-  it("opens Develop, AI and the current section; others show only their label", async () => {
+  it("opens Develop, AI & ML and the current section; others show only their label", async () => {
     const { router } = shell("/users");
     const screen = await render(<RouterProvider router={router} />);
     await expect.element(screen.getByRole("link", { name: "Users", exact: true })).toBeVisible();
     await expect.element(screen.getByRole("link", { name: "Workspaces", exact: true })).toBeVisible();
     await expect.element(screen.getByRole("link", { name: "Agents", exact: true })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Entities", exact: true }).query()).toBeNull();
-    await screen.getByRole("button", { name: "Machine learning" }).click();
-    await expect.element(screen.getByRole("link", { name: "Entities", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Semantic Views", exact: true })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Data Loads", exact: true }).query()).toBeNull();
+    await screen.getByRole("button", { name: "Monitor" }).click();
+    await expect.element(screen.getByRole("link", { name: "Data Loads", exact: true })).toBeVisible();
   });
 
   it("shows the breadcrumb for the current page", async () => {
     const { router } = shell("/agents/tools");
     const screen = await render(<RouterProvider router={router} />);
     const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });
-    await expect.element(crumb).toHaveTextContent("AITools");
+    await expect.element(crumb).toHaveTextContent("AI & MLTools");
   });
 
   it("collapses to a 48 px rail with section flyouts, and expands again", async () => {
@@ -166,7 +167,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     await screen.getByRole("button", { name: "Collapse sidebar" }).click();
     await expect.element(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
     await expect.poll(() => box(sidebarNav()).width).toBe(48);
-    const ai = screen.getByRole("button", { name: "AI", exact: true });
+    const ai = screen.getByRole("button", { name: "AI & ML", exact: true });
     expect(ai.element().getAttribute("data-active")).toBe("true");
     await ai.click();
     const tools = screen.getByRole("menuitem", { name: "Tools" });
@@ -258,7 +259,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     expect(screen.getByRole("button", { name: "Expand sidebar" }).query()).toBeNull();
   });
 
-  it("follows the T3 rail on Medium: eight destinations, every page one menu away", async () => {
+  it("follows the T3 rail on Medium: six destinations, every page one menu away", async () => {
     await page.viewport(820, 1180);
     const { router } = shell("/workspaces");
     const screen = await render(<RouterProvider router={router} />);
@@ -266,11 +267,11 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const labels = [...sidebarNav().querySelectorAll<HTMLElement>("a, button")]
       .map((item) => item.textContent?.trim())
       .filter(Boolean);
-    expect(labels.slice(0, 8)).toEqual([
-      "Home", "Workspaces", "Explorer", "Agents", "Semantics", "Monitor", "Govern", "Admin",
+    expect(labels.slice(0, 6)).toEqual([
+      "Home", "Workspaces", "Explorer", "AI & ML", "Monitor", "Admin",
     ]);
     await expect.element(screen.getByRole("link", { name: "Workspaces", exact: true })).toHaveAttribute("aria-current", "page");
-    await screen.getByRole("button", { name: "Agents", exact: true }).click();
+    await screen.getByRole("button", { name: "AI & ML", exact: true }).click();
     await expect.element(screen.getByRole("menuitem", { name: "Studio (opens in a new tab)" })).toBeInTheDocument();
     await expect.element(screen.getByRole("menuitem", { name: "AI Search" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -320,18 +321,18 @@ describe("Sidebar groups", () => {
   it("opens the current page's group when navigation inside the app moves to it", async () => {
     const { router } = shell("/workspaces");
     const screen = await render(<RouterProvider router={router} />);
-    const governance = screen.getByRole("button", { name: "Governance" });
-    await expect.element(governance).toHaveAttribute("aria-expanded", "false");
+    const admin = screen.getByRole("button", { name: "Admin", exact: true });
+    await expect.element(admin).toHaveAttribute("aria-expanded", "false");
 
     await router.navigate({ to: "/users" });
-    await expect.element(governance).toHaveAttribute("aria-expanded", "true");
+    await expect.element(admin).toHaveAttribute("aria-expanded", "true");
     await expect.element(screen.getByRole("link", { name: "Users", exact: true })).toBeVisible();
   });
 
   it("opens and closes a group at once, swapping chevron-right for chevron-down", async () => {
     const { router } = shell("/workspaces");
     const screen = await render(<RouterProvider router={router} />);
-    const trigger = screen.getByRole("button", { name: "Machine learning" });
+    const trigger = screen.getByRole("button", { name: "Monitor" });
     await expect.element(trigger).toBeVisible();
     const chevron = () => trigger.element().querySelector<SVGElement>('[data-slot="nav-group-chevron"]')!;
     expect(chevron().getAttribute("class")).toContain("lucide-chevron-right");
@@ -343,7 +344,7 @@ describe("Sidebar groups", () => {
     expect(getComputedStyle(content).animationName).toBe("none");
     expect(content.getAnimations()).toHaveLength(0);
     expect(chevron().getAttribute("class")).toContain("lucide-chevron-down");
-    await expect.element(screen.getByRole("link", { name: "Entities", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Data Loads", exact: true })).toBeVisible();
 
     await trigger.click();
     // Nothing animates, so the list hides without waiting.

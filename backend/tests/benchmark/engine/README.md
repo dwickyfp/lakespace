@@ -164,3 +164,34 @@ and partition counts per executor. See `partitions` in the raw attempts
 and query summary. Times cover scan partitions, including any retries
 reported by the executors. They exclude other stages. A zero count means
 no executor reported a completed scan.
+
+## Stream pipelines on the gateway
+
+[`pipeline_gateway.py`](pipeline_gateway.py) measures `CREATE STREAM
+PIPELINE`. DuckDB generates an `orders` fact table and a `customers`
+dimension (`--orders`, default 2,000,000; `--customers`, default 100,000),
+and the gateway loads both into Iceberg. Two query shapes, a `GROUP BY`
+over the join (`grouped`) and one row per order with `PRIMARY KEY`
+(`keyed`), each run once as LakeSpace chooses (`AUTO`) and once with
+`REFRESH_MODE = FULL`, the baseline that recomputes the whole query.
+
+```sh
+uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.pipeline_gateway \
+  --out /tmp/pipeline
+```
+
+It times, from the engine database's run records:
+
+- **One change at a time:** an `INSERT`, `UPDATE` and `DELETE` of each
+  `--changes` size (default 1, 1,000 and 100,000 rows), `--repeats` times,
+  with one pipeline following and the others suspended. Freshness is the
+  source commit to the end of the first run that started after it.
+- **Continuous inserts:** both `AUTO` pipelines following a writer that
+  inserts `--stream-rows` orders every `--stream-every` seconds for
+  `--stream-seconds`.
+- **Compaction:** reads of the keyed target after the stream's runs, then
+  after one compaction.
+
+After every change each target is compared with its query over the current
+sources; a difference, a failed run or a timeout fails the run. Timings are
+reported, not gated.

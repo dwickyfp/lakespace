@@ -17,7 +17,7 @@ with the measures, timeline and investigation behind each alert.
 
 News is a managerial page, so it is **off** for every user until an
 administrator switches it on for that user. The setting is per user: in the
-LakeSpace sidebar, under **Governance**, click **Users**, open the user, and
+LakeSpace sidebar, under **Admin**, click **Users**, open the user, and
 turn on **Studio News**. Ask your administrator if you need it.
 
 News access never widens data access: it shows only changes in data your
@@ -27,7 +27,7 @@ active role may read.
 
 The owner of a Semantic View chooses what its desk reports.
 
-1. Open the view from **Semantics → Semantic Views**.
+1. Open the view from **AI & ML → Semantic Views**.
 2. In the header, switch on **News** (**Publish News from this view**).
 3. Fill in the settings:
    - **Paper name** is the name on the masthead, such as **Toko Nusantara

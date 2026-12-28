@@ -167,11 +167,15 @@ class FakeRepository:
             row["error_message"] = error_message
         return True
 
-    async def claim_graph_run(self, run_id, from_states, to_state):
+    async def claim_graph_run(self, run_id, from_states, to_state, *, retake_after=None):
         row = self.graph_runs[run_id]
         if row["state"] not in from_states:
             return None
+        # A holder that renewed its lease ("now") within the window keeps it.
+        if row["state"] == "running" and retake_after is not None and row.get("heartbeat_at"):
+            return None
         row["state"] = to_state
+        row["heartbeat_at"] = "now"
         row["lease_generation"] = row.get("lease_generation", 0) + 1
         return row["lease_generation"]
 
@@ -524,9 +528,9 @@ class _DenyProvider(OwnerCredentialProvider):
 class TestIdempotency:
     async def test_late_claim_cannot_reset_a_settled_graph(self, audit):
         class RacingRepository(FakeRepository):
-            async def claim_graph_run(self, run_id, from_states, to_state):
+            async def claim_graph_run(self, run_id, from_states, to_state, **kw):
                 self.graph_runs[run_id]["state"] = "success"
-                return await super().claim_graph_run(run_id, from_states, to_state)
+                return await super().claim_graph_run(run_id, from_states, to_state, **kw)
 
         repo = RacingRepository()
         repo.add_task("A")
@@ -637,6 +641,23 @@ class TestRestartSafety:
         assert repo.graph_runs["gr1"]["state"] == "running"
         assert len(repo.task_runs) == 2
         assert executor.submissions == []
+
+    async def test_a_second_delivery_does_not_take_a_live_run(self, audit):
+        """A redelivery of a run whose holder still renews its lease stands
+        down: taking it would fence the live holder and fail its node."""
+        repo = FakeRepository()
+        repo.add_task("A")
+        repo.add_graph_run("gr1", "id_A", state="running")
+        repo.graph_runs["gr1"]["lease_generation"] = 1
+        repo.graph_runs["gr1"]["heartbeat_at"] = "now"
+        executor = RecordingExecutor()
+        state = await asyncio.wait_for(
+            GraphRunWorker(repo, executor).handle(GraphRunJob("gr1", "id_A")), timeout=5
+        )
+        assert state == GraphState.RUNNING
+        assert repo.graph_runs["gr1"]["lease_generation"] == 1
+        assert executor.submissions == []
+        assert await repo.heartbeat_graph_run("gr1", generation=1) is True
 
     async def test_pending_run_with_no_delivery_is_reconcilable(self, audit):
         """A graph run persisted but never published is still visible."""

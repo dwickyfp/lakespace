@@ -10,13 +10,10 @@ function navUrls() {
 }
 
 describe('sidebar navigation', () => {
-  it('has the seven LakeSpace sections in order (RULES §10c)', () => {
+  it('has the four LakeSpace sections in order (RULES §10c)', () => {
     expect(sidebarData.sections.map((section) => section.title)).toEqual([
       'Develop',
-      'AI',
-      'Semantics',
-      'Machine learning',
-      'Governance',
+      'AI & ML',
       'Monitor',
       'Admin',
     ])
@@ -24,17 +21,17 @@ describe('sidebar navigation', () => {
     expect(sidebarData.bottom.map((item) => item.title)).toEqual(['Docs'])
   })
 
-  it('opens Develop and AI by default', () => {
+  it('opens Develop and AI & ML by default', () => {
     expect(
       sidebarData.sections.filter((section) => section.defaultOpen).map((section) => section.key),
     ).toEqual(['develop', 'ai'])
   })
 
-  it('lists every page once, Audit only under Governance', () => {
+  it('lists every page once, Audit only under Admin', () => {
     const urls = navUrls()
     expect(new Set(urls).size).toBe(urls.length)
-    const governance = sidebarData.sections.find((section) => section.key === 'governance')!
-    expect(governance.items.map((item) => item.url)).toContain('/monitoring/audit')
+    const admin = sidebarData.sections.find((section) => section.key === 'admin')!
+    expect(admin.items.map((item) => item.url)).toContain('/monitoring/audit')
   })
 
   // The query pages are tabs of one Queries page; Stages, Functions, and
@@ -61,7 +58,8 @@ describe('sidebar navigation', () => {
   it('selects the longest matching link', () => {
     expect(activeNavLink('/agents/tools')?.link.title).toBe('Tools')
     expect(activeNavLink('/agents/abc')?.link.title).toBe('Agents')
-    expect(activeNavLink('/agents/abc')?.section?.title).toBe('AI')
+    expect(activeNavLink('/agents/abc')?.section?.title).toBe('AI & ML')
+    expect(activeNavLink('/semantic-views/sales')?.section?.title).toBe('AI & ML')
     expect(activeNavLink('/')?.link.title).toBe('Home')
     expect(activeNavLink('/workspaces?tab=1')?.link.title).toBe('Workspaces')
     expect(activeNavLink('/unknown')).toBeNull()
