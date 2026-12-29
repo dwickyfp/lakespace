@@ -212,6 +212,12 @@ async fn forward(
                         }
                         None => {
                             log::warn!("{address} failed while answering");
+                            // The upstream may have received the request.
+                            // Only repeatable reads can try another connection
+                            // before we have forwarded any response headers.
+                            if repeatable {
+                                break None;
+                            }
                             return unavailable(StatusCode::BAD_GATEWAY);
                         }
                     }
