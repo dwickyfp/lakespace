@@ -152,12 +152,12 @@ A freshness target sets the longest expected gap between data commits.
 For a table that has never received data, the clock starts when you set
 the target. Compacting files leaves the clock unchanged.
 
-Use a role with `ALTER` on the table. Replace `lake.sales.orders` with
-your table name. In the SQL workspace, run each statement separately.
+Use a role with `ALTER` on the table. This example uses `lake.task_demo.orders` from
+the example tables. Run each statement separately in the SQL workspace.
 
 ```sql
-ALTER TABLE lake.sales.orders SET FRESHNESS = 1 HOUR;
-SHOW FRESHNESS IN SCHEMA lake.sales;
+ALTER TABLE lake.task_demo.orders SET FRESHNESS = 1 HOUR;
+SHOW FRESHNESS IN SCHEMA lake.task_demo;
 ```
 
 You can see tables you have `SELECT` or `ALTER` on. The state starts as
@@ -167,10 +167,10 @@ You can also query `lake.information_schema.table_freshness`.
 
 To send a message when the table becomes late, use an existing notification
 integration that allows your active role. For an integration named `ops`, run
-`ALTER TABLE lake.sales.orders SET FRESHNESS_INTEGRATION = ops`. A table
+`ALTER TABLE lake.task_demo.orders SET FRESHNESS_INTEGRATION = ops`. A table
 that stays late sends no reminders. After it recovers, a new delay can
 trigger another message. To stop monitoring and remove the integration
-from this table, run `ALTER TABLE lake.sales.orders UNSET FRESHNESS`.
+from this table, run `ALTER TABLE lake.task_demo.orders UNSET FRESHNESS`.
 
 ### All pipeline events in one list
 
