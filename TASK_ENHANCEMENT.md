@@ -24,19 +24,18 @@ lebih rinci tetap pemiliknya:
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
 dan [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv).
 
-## Ditahan sejak 29 Desember 2026 19.49 WIB (permintaan Wave)
+## Pekerjaan dilanjutkan 30 Desember 2026
 
-Wave meminta semua pekerjaan ditahan ("Tahan semua dulu", 29 Desember 19.49
-WIB). Tidak ada sesi yang melanjutkan sampai Wave memintanya lagi. Posisi
-terakhir tiap pekerjaan, dibaca dari GitHub dan thread masing-masing sekitar
-19.50 WIB:
+Pekerjaan dilanjutkan setelah jeda 29 Desember pukul 19.49 WIB.
+Tabel ini mencatat posisi ketika pekerjaan dihentikan. Lihat PR masing-masing
+untuk hasil terbaru.
 
 | Pekerjaan | Berhenti di | Langkah berikutnya saat dilanjutkan |
 |---|---|---|
 | [#882](https://github.com/dwickyfp/lakespace/pull/882) stabilitas inti lanjutan | Draft, head fb77f04. Tes `vended::executors_load_their_own_vended_credentials` sempat gagal (2 pemuatan kredensial untuk 4 file); sebabnya tabel tertinggal di cache proses, tes dan jalur iceberg-rust sudah diperbaiki dan main (termasuk #875) sudah digabung. CI di head ini belum selesai saat ditahan (stack gates dan TPC-H SF1 masih berjalan) | Cek hasil CI di fb77f04; merge kalau semua hijau. Perubahan io_cache (drop_blocks, forget, EXPIRE tidak mengosongkan cache) siap di lokal sesi stabilitas, belum di-push; PR baru setelah #882 merge |
 | [#893](https://github.com/dwickyfp/lakespace/pull/893) read path fase 1 | Draft, head b8fff1d, CI hijau untuk planning lebih murah, filter di bentuk ringkas dan cache plan. Belum digabung dengan main sejak #875 merge | Merge main; kerjakan request cold digabung sampai 8 MiB plus prefetch; dokumen; satu benchmark fase (SF1 A/B, SF5 TPC-H dan SSB, warm dan cold) |
 | [#901](https://github.com/dwickyfp/lakespace/pull/901) isi ulang cache setelah compaction | Draft, head 82e99ee. Cek lokal lolos (fmt, clippy, tes lib). CI: 9 lolos, TPC-H SF1 masih berjalan saat ditahan. Belum diukur: TPC-H dan SSB tidak menjalankan compaction, dan belum ada tes stack dengan disk tier aktif | Cek hasil CI; merge kalau hijau; tambahkan tes stack compaction dengan disk tier |
-| I9 SLA kesegaran data | Belum ada PR. Sudah ditulis di sesi riset fitur: `ALTER TABLE SET FRESHNESS`, `SHOW FRESHNESS`, `information_schema.table_freshness`, migrasi gateway 0046, cek commit terakhir dan satu pesan saat terlambat (terkompilasi). Sedang menulis tes saat ditahan; kode belum di-push | Selesaikan tes (hak akses, tabel tanpa commit, target berubah, tanpa duplikat antar gateway), dokumentasi, PR |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) SLA kesegaran data | Target per tabel, pemeriksaan terjadwal, notifikasi dan migrasi 0046 | Periksa hasil CI dan tes regresi FEAT-1 |
 | Benchmark akhir | Selesai dan dirangkum: SF1 run 52476868434, SF5 run 52501400143 (lihat PERF-1) | Benchmark berikutnya di atas main dengan #875, lalu setelah #893 |
 
 Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
@@ -89,6 +88,7 @@ Status awal dari 29 Desember 2026. Periksa run pada commit terakhir sebelum merg
 | [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Perubahan cold dan laporan rasio SF5 di 110dd399. Run 52583138196 dan 52583138238 |
 | [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; sinkron dengan main, CI di fb77f04 belum selesai saat ditahan |
 | [#901](https://github.com/dwickyfp/lakespace/pull/901) | Isi ulang cache setelah compaction | Draft; CI belum selesai saat ditahan |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) | SLA kesegaran data | Tes lokal SQL dan katalog PostgreSQL 18 lulus. Cek CI sebelum merge |
 | [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Di-merge ke main 29 Desember (51edcddd3) |
 
 ### PR-1: #897 SHOW PIPELINE EVENTS
@@ -265,15 +265,18 @@ selesai: G4, G18, G2, EXPLAIN ANALYZE, G17 dan EXPIRE SNAPSHOTS otomatis di
 
 #### FEAT-1: I9 SLA kesegaran data
 
-Apa: `ALTER TABLE t SET FRESHNESS = '1 hour'` plus `SHOW FRESHNESS`, memicu
-pesan saat data terlambat. Status: sebagian ditulis di sesi riset fitur, belum di-push (lihat bagian Ditahan di atas).
+PR [#904](https://github.com/dwickyfp/lakespace/pull/904) menambahkan
+`ALTER TABLE t SET FRESHNESS = 1 HOUR` dan `SHOW FRESHNESS`.
+Di run 52530574219, notifikasi kedua hilang ketika tabel pulih lalu
+terlambat lagi dengan tenggat yang sama. Tes itu gagal juga di PostgreSQL
+18.7 lokal sebelum perbaikan dan lulus setelahnya.
 
-- [x] Rancangan SQL dan penyimpanan (target per objek tabel di katalog engine, migrasi gateway 0046)
-- [x] Pemeriksaan terjadwal di gateway dan pesan lewat integrasi notifikasi (terkompilasi, belum dites)
-- [ ] Hak akses (siapa boleh mengatur dan melihat)
-- [ ] Event masuk ke `SHOW PIPELINE EVENTS`
-- [ ] Tes engine, tes stack, halaman /docs
-- [ ] PR, CI, merge
+- [x] Target per tabel dan migrasi 0046
+- [x] Pemeriksaan terjadwal dan satu pesan per kejadian terlambat
+- [x] Pengaturan dengan ALTER, visibilitas dengan SELECT atau ALTER
+- [x] Keterlambatan aktif terlihat di `SHOW PIPELINE EVENTS` dan information_schema
+- [x] Tes lokal SQL dan katalog PostgreSQL, dokumentasi SQL dan halaman /docs
+- [ ] Konfirmasi CI stack lengkap dan merge
 
 #### FEAT-2: notifikasi email lewat SMTP
 

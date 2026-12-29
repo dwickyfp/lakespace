@@ -72,6 +72,11 @@ impl Runner {
                             {
                                 log::warn!("dynamic refresh scheduling: {}", e.code);
                             }
+                            if let Some(ddl) = &runner.refresh
+                                && let Err(e) = freshness_tick(&database, &store, ddl).await
+                            {
+                                log::warn!("freshness check: {}", e.code);
+                            }
                             while active.len() < MAX_IN_FLIGHT {
                                 match store.claim_task(&database, &worker, LEASE_SECONDS).await {
                                     Ok(Some(run)) => {
@@ -549,4 +554,28 @@ async fn discard_rows(lakespace: &mut LakeSpaceSession, sql: &str) -> Result<boo
         }
     }
     Ok(any)
+}
+
+/// Freshness checks claimed at once per database and tick.
+const FRESHNESS_CHECKS: i64 = 16;
+
+/// Reads the last commit of each table of `database` whose freshness check
+/// is due and records it; a table that turns late queues its one message.
+/// A table that cannot be read now is checked again in a minute.
+async fn freshness_tick(
+    database: &str,
+    store: &ObjectCatalog,
+    ddl: &crate::iceberg_source::IcebergDdl,
+) -> Result<()> {
+    for check in store.claim_freshness(database, FRESHNESS_CHECKS).await? {
+        let last = match ddl.last_data_commit(&check.name).await {
+            Ok(last) => last,
+            Err(e) => {
+                log::warn!("freshness check of a table: {}", e.code);
+                continue;
+            }
+        };
+        store.finish_freshness(&check, last).await?;
+    }
+    Ok(())
 }

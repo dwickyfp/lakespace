@@ -37,7 +37,7 @@ use super::{LakeSpaceSession, engine_error, policy};
 pub struct PipelineEvent {
     pub at: SystemTime,
     /// `task`, `pipe`, `alert`, `load`, `dynamic_table`, `stream_pipeline`
-    /// or `notification`.
+    /// `freshness` or `notification`.
     pub kind: &'static str,
     pub database: Option<String>,
     pub schema: Option<String>,
@@ -104,6 +104,28 @@ impl LakeSpaceSession {
         }
         events.extend(self.refresh_events(show, cap).await?);
         events.extend(self.delivery_events(show, cap).await?);
+        for row in self.visible_freshness(show).await? {
+            if let Some(at) = row.late_since {
+                events.push(PipelineEvent {
+                    at,
+                    kind: "freshness",
+                    database: row.name.catalog().map(str::to_owned),
+                    schema: row.name.schema().map(str::to_owned),
+                    name: row.name.table().to_owned(),
+                    event: "deadline".into(),
+                    state: "late".into(),
+                    error_code: None,
+                    role: Some(row.set_role),
+                    id: format!(
+                        "freshness:{}:{}",
+                        row.id,
+                        at.duration_since(SystemTime::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_micros()
+                    ),
+                });
+            }
+        }
         if let Some(pattern) = &show.like {
             let names =
                 StringArray::from(events.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
