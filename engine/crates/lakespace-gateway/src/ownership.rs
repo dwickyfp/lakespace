@@ -253,11 +253,13 @@ impl ObjectCatalog {
             crate::objects::Kind::DynamicTable => matches!(object, Securable::DynamicTable(_)),
             crate::objects::Kind::Stage => matches!(object, Securable::Stage(_)),
             crate::objects::Kind::Pipe => matches!(object, Securable::Pipe(_)),
+            crate::objects::Kind::Alert => matches!(object, Securable::Alert(_)),
             crate::objects::Kind::Function => matches!(object, Securable::Function(_)),
             _ => !matches!(
                 object,
                 Securable::Task(_)
                     | Securable::Pipe(_)
+                    | Securable::Alert(_)
                     | Securable::DynamicTable(_)
                     | Securable::Stage(_)
                     | Securable::Function(_)
@@ -274,6 +276,7 @@ impl ObjectCatalog {
             Securable::Table(t)
             | Securable::Task(t)
             | Securable::Pipe(t)
+            | Securable::Alert(t)
             | Securable::DynamicTable(t)
             | Securable::Stage(t)
             | Securable::Function(t) => {
@@ -419,6 +422,7 @@ fn matches_kind(record: Kind, requested: ObjectKind) -> bool {
             )
             | (Kind::Function, ObjectKind::Function)
             | (Kind::Pipe, ObjectKind::Pipe)
+            | (Kind::Alert, ObjectKind::Alert)
     )
 }
 

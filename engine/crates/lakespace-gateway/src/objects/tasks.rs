@@ -179,11 +179,7 @@ impl ObjectCatalog {
                     &database,
                     &name.map(|n| &n.schema),
                     &name.map(|n| &n.name),
-                    &match kind {
-                        TaskKind::Task => Kind::Task,
-                        TaskKind::Pipe => Kind::Pipe,
-                    }
-                    .as_str(),
+                    &Kind::of_task(kind).as_str(),
                 ],
             )
             .await
@@ -211,6 +207,15 @@ impl ObjectCatalog {
                     Some(result)
                 };
                 let body: Vec<String> = row.get("body");
+                // An alert's body is its condition query, then its action.
+                let (condition, definition) = match (kind, body.as_slice()) {
+                    (TaskKind::Alert, [query, action]) => {
+                        (Some(format!("EXISTS ({query})")), action.clone())
+                    }
+                    (TaskKind::Alert, _) => return Err(unreadable()),
+                    (_, [one]) => (condition, one.clone()),
+                    _ => (condition, format!("BEGIN {}; END", body.join("; "))),
+                };
                 Ok(TaskStatus {
                     id: row.get("id"),
                     name: TableReference::full(
@@ -235,11 +240,7 @@ impl ObjectCatalog {
                     timeout_seconds: row
                         .get::<_, Option<i64>>("timeout_seconds")
                         .map(|v| v as u64),
-                    definition: if body.len() == 1 {
-                        body[0].clone()
-                    } else {
-                        format!("BEGIN {}; END", body.join("; "))
-                    },
+                    definition,
                     comment: row.get("comment"),
                     error_integration: row.get("error_integration"),
                     created_at: Some(row.get("created_at")),
@@ -283,16 +284,7 @@ impl ObjectCatalog {
             .await?
             .query(
                 &sql,
-                &[
-                    &database,
-                    &match kind {
-                        TaskKind::Task => Kind::Task,
-                        TaskKind::Pipe => Kind::Pipe,
-                    }
-                    .as_str(),
-                    &ids,
-                    &limit,
-                ],
+                &[&database, &Kind::of_task(kind).as_str(), &ids, &limit],
             )
             .await
             .map_err(pg)?;

@@ -123,8 +123,14 @@ fn parse_statement_inner(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             if eat(p, "TASK") {
                 ctx.use_feature("pipeline.task", &at)?;
                 Ok(Statement::ExecuteTask(parse_object_name(p)?))
+            } else if eat(p, "ALERT") {
+                ctx.use_feature("pipeline.alert", &at)?;
+                Ok(Statement::ExecuteAlert(parse_object_name(p)?))
             } else {
-                Err(syntax_at(&at, "only EXECUTE TASK is a LakeSpace statement"))
+                Err(syntax_at(
+                    &at,
+                    "EXECUTE TASK and EXECUTE ALERT are the LakeSpace EXECUTE statements",
+                ))
             }
         }
         "COPY" => parse_copy(p, ctx).map(|c| Statement::Copy(Box::new(c))),
@@ -436,6 +442,7 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 copy: Box::new(parse_copy(p, ctx)?),
             }
         }
+        ObjectKind::Alert => CreateBody::Alert(parse_create_alert(p, ctx, table)?),
         ObjectKind::Connection => {
             let at = p.peek_token();
             let properties = parse_properties(p, table)?;
@@ -916,6 +923,58 @@ fn parse_point(p: &mut Parser) -> Result<Point> {
     Ok(point)
 }
 
+/// `[properties] IF (EXISTS (<query>)) THEN <statement>` after `CREATE ALERT
+/// name`.
+fn parse_create_alert(
+    p: &mut Parser,
+    ctx: &mut Ctx,
+    table: properties::Table,
+) -> Result<CreateAlert> {
+    let at = p.peek_token();
+    let properties = parse_properties(p, table)?;
+    if !properties.iter().any(|pr| pr.key == "SCHEDULE") {
+        return Err(
+            LakeSpaceError::new(ErrorCode::InvalidProperty, "an alert needs SCHEDULE")
+                .at(location(&at)),
+        );
+    }
+    let shape = "an alert is IF (EXISTS (<query>)) THEN <statement>";
+    let at = p.peek_token();
+    if !eat(p, "IF") {
+        return Err(syntax_at(&at, shape));
+    }
+    expect_token(p, Token::LParen)?;
+    let at = p.peek_token();
+    if !eat(p, "EXISTS") {
+        return Err(syntax_at(&at, shape));
+    }
+    expect_token(p, Token::LParen)?;
+    let at = p.peek_token();
+    let condition = parse_statement(p, ctx)?;
+    if !matches!(condition, Statement::Query(_)) {
+        return Err(syntax_at(&at, "an alert condition is one query"));
+    }
+    expect_token(p, Token::RParen)?;
+    expect_token(p, Token::RParen)?;
+    let at = p.peek_token();
+    if !eat(p, "THEN") {
+        return Err(syntax_at(&at, shape));
+    }
+    let at = p.peek_token();
+    if peek_is(p, "BEGIN") {
+        return Err(syntax_at(
+            &at,
+            "an alert runs one statement; a task can run a block",
+        ));
+    }
+    let action = parse_statement(p, ctx)?;
+    Ok(CreateAlert {
+        properties,
+        condition: Box::new(condition),
+        action: Box::new(action),
+    })
+}
+
 fn parse_create_task(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTask> {
     let after = if eat(p, "AFTER") {
         parse_name_list(p)?
@@ -1189,6 +1248,8 @@ fn parse_alter(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             {
                 AlterAction::Refresh(None)
             }
+            ObjectKind::Alert if eat(p, "RESUME") => AlterAction::Resume,
+            ObjectKind::Alert if eat(p, "SUSPEND") => AlterAction::Suspend,
             ObjectKind::DynamicTable | ObjectKind::StreamPipeline | ObjectKind::Pipe
                 if eat(p, "SUSPEND") =>
             {
@@ -1469,6 +1530,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["STAGES"], None),
     (&["USER", "FUNCTIONS"], None),
     (&["PIPES"], Some("pipeline.pipe")),
+    (&["ALERTS"], Some("pipeline.alert")),
     (&["CONNECTIONS"], Some("ddl.connection")),
     (
         &["NOTIFICATION", "INTEGRATIONS"],
@@ -1748,7 +1810,7 @@ fn privileges_for(kind: Option<ObjectKind>) -> &'static [&'static str] {
             &["SELECT", "OPERATE", "MONITOR"]
         }
         Some(ObjectKind::Stage) => &["READ", "WRITE", "USAGE"],
-        Some(ObjectKind::Task | ObjectKind::Pipe) => &["OPERATE", "MONITOR"],
+        Some(ObjectKind::Task | ObjectKind::Pipe | ObjectKind::Alert) => &["OPERATE", "MONITOR"],
         Some(ObjectKind::Connection | ObjectKind::Model | ObjectKind::Function) => &["USAGE"],
         Some(ObjectKind::RowAccessPolicy | ObjectKind::MaskingPolicy) => &["APPLY"],
         // A service principal's role acts as the user (IDENTITY_ASSERTION.md).
@@ -1775,6 +1837,7 @@ fn create_privileges_for(kind: Option<ObjectKind>) -> &'static [ObjectKind] {
             ObjectKind::Stage,
             ObjectKind::Function,
             ObjectKind::Pipe,
+            ObjectKind::Alert,
             ObjectKind::Model,
             ObjectKind::SemanticView,
             ObjectKind::RowAccessPolicy,
@@ -2236,6 +2299,11 @@ const CREATE_FROM_OSSIE: &[(bool, &str)] = &[
 ];
 /// The argument of `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`.
 const READ_OSSIE: &[(bool, &str)] = &[(true, "the semantic view, '<database>.<schema>.<view>'")];
+/// The arguments of `SYSTEM$SEND_NOTIFICATION`.
+const SEND_NOTIFICATION: &[(bool, &str)] = &[
+    (true, "the notification integration"),
+    (true, "the message"),
+];
 
 /// Each procedure's signature: its argument kinds, the optional ones last.
 fn check_call_arguments(
@@ -2248,6 +2316,7 @@ fn check_call_arguments(
     let (signature, required) = match procedure {
         SystemProcedure::CreateSemanticViewFromOssieYaml => (CREATE_FROM_OSSIE, 2),
         SystemProcedure::ReadOssieYamlFromSemanticView => (READ_OSSIE, 1),
+        SystemProcedure::SendNotification => (SEND_NOTIFICATION, 2),
     };
     let usage = || {
         let written = signature

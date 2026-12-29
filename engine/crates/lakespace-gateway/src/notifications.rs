@@ -32,8 +32,8 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKe
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::notifications::{
-    IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog, internal_address,
-    webhook_url,
+    IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog, OutgoingMessage,
+    internal_address, webhook_url,
 };
 use zeroize::Zeroizing;
 
@@ -435,6 +435,27 @@ impl NotificationCatalog for Notifications {
             .into_iter()
             .map(info)
             .collect())
+    }
+
+    async fn send(&self, message: &OutgoingMessage) -> Result<String> {
+        let details = match &message.run_id {
+            Some(run) => serde_json::json!({ "run_id": run }),
+            None => serde_json::json!({}),
+        };
+        self.objects
+            .queue_notification(
+                &message.integration,
+                &message.role,
+                message.source,
+                &message.source_id,
+                &message.message,
+                &details,
+                message.dedup.as_deref(),
+            )
+            .await?
+            .ok_or_else(|| {
+                lakespace_sql::plan::notifications::not_found_error(&message.integration)
+            })
     }
 }
 

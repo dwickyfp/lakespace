@@ -4,6 +4,7 @@
 //! `cargo test -p lakespace-sql --test it ddl::`.
 
 mod ai_functions;
+mod alerts;
 mod analyze;
 mod asof;
 mod autoload;

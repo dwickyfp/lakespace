@@ -78,6 +78,7 @@ help. Messages never contain the values from your data.
 | `COPY INTO <table> FROM @<stage>/<path> [FORMAT = (...)] [PATTERN = ...]`, `SHOW LOADS` | [Load data from files](/docs/sql/load-data-from-files) |
 | `COPY INTO @<stage>/<folder>/ FROM <table> \| (<query>) [FORMAT = (...)]` | [Unload data to a stage](/docs/sql/unload-data-to-stages) |
 | `CREATE PIPE ... AS COPY INTO ...`, `ALTER PIPE ... REFRESH \| RESUME \| SUSPEND`, `SHOW PIPES`, `DROP PIPE` | [Load files continuously with pipes](/docs/sql/pipes) |
+| `CREATE ALERT ... IF (EXISTS (<query>)) THEN <statement>`, `ALTER ALERT ... RESUME \| SUSPEND \| SET`, `EXECUTE ALERT`, `SHOW ALERTS`, `DROP ALERT` | [Alerts](/docs/tasks/alerts) |
 | `COPY INTO <table> FROM @<stage>/<path> SCHEMA_EVOLUTION_MODE = ... [INFER_COLUMN_TYPES = TRUE] [INCLUDE_METADATA = TRUE]` | [Load new files with Auto Loader](/docs/sql/auto-loader) |
 
 ## Tasks and streams
@@ -109,6 +110,7 @@ forms, and is the easier way to add a source.
 | `CREATE NOTIFICATION INTEGRATION <name> TYPE = WEBHOOK URL = '<https URL>' [ALLOWED_ROLES = (<role>, ...)] [COMMENT = '<text>']` | Adds a destination for messages, such as a Slack, Teams or Discord webhook. `ACCOUNTADMIN` only; the URL is kept encrypted and never shown again. See [Get told when a task fails](/docs/tasks/manage-and-monitor-tasks#get-told-when-a-task-fails). |
 | `SHOW NOTIFICATION INTEGRATIONS`, `DESCRIBE NOTIFICATION INTEGRATION <name>` | Lists the integrations your role may use, or shows one, with its host and delivery state. |
 | `ALTER NOTIFICATION INTEGRATION <name> SET URL \| ALLOWED_ROLES \| COMMENT = ...`, `DROP NOTIFICATION INTEGRATION [IF EXISTS] <name>` | Changes or removes an integration. `ACCOUNTADMIN` only. |
+| `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')` | Sends one message to an integration your role may use. See [Alerts](/docs/tasks/alerts#send-a-message-when-the-alert-fires). |
 
 ## Semantic views
 

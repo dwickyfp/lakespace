@@ -75,6 +75,34 @@ EXECUTE TASK reference_log;
 Queues one run of a graph's root now, even when the task is suspended, and
 returns its `run_id`. The run runs as you, under your active role.
 
+## CREATE ALERT
+
+```sql no-run
+CREATE [ OR REPLACE ] ALERT [ IF NOT EXISTS ] <name>
+  SCHEDULE = { EVERY <number> <unit> | CRON '<five fields>' [ TIMEZONE '<zone>' ] }
+  [ TIMEOUT = <number> <unit> ]
+  [ ERROR_INTEGRATION = <notification integration> ]
+  [ COMMENT = '<text>' ]
+IF ( EXISTS ( <query> ) )
+THEN <statement>
+```
+
+```sql no-run
+ALTER ALERT [ IF EXISTS ] <name> { RESUME | SUSPEND }
+ALTER ALERT [ IF EXISTS ] <name> SET <setting> = <value> [ ... ]
+ALTER ALERT [ IF EXISTS ] <name> UNSET { TIMEOUT | ERROR_INTEGRATION | COMMENT } [, ...]
+EXECUTE ALERT <name>
+SHOW ALERTS [ LIKE '<pattern>' ] [ IN { ACCOUNT | DATABASE <db> | SCHEMA <schema> } ]
+DESCRIBE ALERT <name>
+DROP ALERT [ IF EXISTS ] <name>
+CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')
+```
+
+- A new or replaced alert is suspended.
+- Each check runs the query; with no row it is `skipped`, with a row it runs
+  the statement. Checks never overlap and are not retried.
+- See [Alerts](/docs/tasks/alerts) for privileges and examples.
+
 ## SHOW and DESCRIBE
 
 ```sql

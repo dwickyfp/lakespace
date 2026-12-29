@@ -65,7 +65,7 @@ def _stack_values(stack: Path, name: str = ".env") -> dict[str, str]:
 #: What the reader role holds on each schema it creates or selects.
 _SCHEMA_PRIVILEGES = (
     "create", "ownership", "create task", "create stage", "create pipe",
-    "create dynamic table", "create function",
+    "create alert", "create dynamic table", "create function",
 )
 
 

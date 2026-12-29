@@ -50,6 +50,8 @@ pub enum Object {
     Function(TableName),
     /// A pipe (grammar/pipelines.md §3).
     Pipe(TableName),
+    /// An alert (grammar/pipelines.md §5b).
+    Alert(TableName),
     /// `ALL TABLES IN SCHEMA` or `FUTURE TABLES IN SCHEMA`: every table of the
     /// schema, whenever it was created, as a Ranger table wildcard is.
     TablesIn(String, String),
@@ -527,7 +529,8 @@ impl Governance {
                     | Object::DynamicTable((db, _, _))
                     | Object::Stage((db, _, _))
                     | Object::Function((db, _, _))
-                    | Object::Pipe((db, _, _)) => db == database,
+                    | Object::Pipe((db, _, _))
+                    | Object::Alert((db, _, _)) => db == database,
                     Object::Account | Object::Connection(_) => false,
                 })
         });
@@ -598,7 +601,8 @@ impl Governance {
             | Object::DynamicTable((d, s, _))
             | Object::Stage((d, s, _))
             | Object::Function((d, s, _))
-            | Object::Pipe((d, s, _)) => (d, s),
+            | Object::Pipe((d, s, _))
+            | Object::Alert((d, s, _)) => (d, s),
             _ => return false,
         };
         let usage = self.has_privilege(role, "USAGE", &Object::Database(d.clone()))
@@ -615,7 +619,8 @@ impl Governance {
                     | "CREATE SEMANTIC VIEW"
                     | "CREATE STAGE"
                     | "CREATE FUNCTION"
-                    | "CREATE PIPE",
+                    | "CREATE PIPE"
+                    | "CREATE ALERT",
                     Object::Schema(..),
                 ) => {
                     self.has_privilege(role, privilege, object)
@@ -647,14 +652,14 @@ impl Governance {
                 }
                 (
                     "OPERATE" | "MONITOR",
-                    Object::Task(_) | Object::Pipe(_) | Object::DynamicTable(_),
+                    Object::Task(_) | Object::Pipe(_) | Object::Alert(_) | Object::DynamicTable(_),
                 ) => {
                     self.held(role, privilege, object)
                         || self.has_privilege(role, OWNERSHIP, object)
                 }
                 (
                     "ALTER" | "DROP" | OWNERSHIP,
-                    Object::Task(_) | Object::Pipe(_) | Object::DynamicTable(_),
+                    Object::Task(_) | Object::Pipe(_) | Object::Alert(_) | Object::DynamicTable(_),
                 ) => self.has_privilege(role, OWNERSHIP, object),
                 ("CREATE", Object::Schema(..)) => {
                     self.has_privilege(role, "CREATE TABLE", object)
@@ -778,6 +783,7 @@ fn object(target: &GrantTarget) -> Result<Object> {
         GrantTarget::Object(ObjectKind::Stage, name) => Ok(Object::Stage(full_table(name)?)),
         GrantTarget::Object(ObjectKind::Function, name) => Ok(Object::Function(full_table(name)?)),
         GrantTarget::Object(ObjectKind::Pipe, name) => Ok(Object::Pipe(full_table(name)?)),
+        GrantTarget::Object(ObjectKind::Alert, name) => Ok(Object::Alert(full_table(name)?)),
         GrantTarget::Object(ObjectKind::Connection, name) => match parts(name)?.as_slice() {
             [c] => Ok(Object::Connection(c.clone())),
             _ => Err(refused(format!(

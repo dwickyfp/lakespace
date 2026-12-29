@@ -69,8 +69,10 @@ const UP: &str = concat!(
     include_str!("../../migrations/0035_load_history.sql"),
     include_str!("../../migrations/0042_stream_pipelines.sql"),
     include_str!("../../migrations/0044_notifications.sql"),
+    include_str!("../../migrations/0045_alerts.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0045_alerts.sql"),
     include_str!("../../migrations/down/0044_notifications.sql"),
     include_str!("../../migrations/down/0042_stream_pipelines.sql"),
     include_str!("../../migrations/down/0035_load_history.sql"),
@@ -2441,6 +2443,133 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
             c.drop_integration("ops").await.unwrap_err().code,
             ErrorCode::ObjectNotFound
         );
+    })
+    .await;
+}
+
+/// An alert is a task of kind alert: listed and run apart from tasks, its
+/// body read back as its condition and its action, a check with no row
+/// recorded as skipped. A message sent within a run is queued once per key,
+/// and only to an integration the role may use.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once() {
+    use lakespace_gateway::objects::notifications::SealedUrl;
+    use lakespace_gateway::objects::tasks::RunOutcome;
+    use lakespace_sql::plan::schedule::Schedule;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskKind};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        let mut new = table("late_orders");
+        new.kind = NewKind::Task(Box::new(NewTask {
+            kind: TaskKind::Alert,
+            owner_principal: "alice".into(),
+            service_purpose: None,
+            after: vec![],
+            finalizer_of: None,
+            run_role: "builder".into(),
+            body: vec!["SELECT 1".into(), "SELECT 2".into()],
+            bindings: Default::default(),
+            schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
+            when_streams: vec![],
+            when_connectives: vec![],
+            overlap: Overlap::Skip,
+            retries: 0,
+            timeout: None,
+            comment: None,
+            error_integration: None,
+        }));
+        c.create(&new).await.unwrap();
+        assert!(
+            c.task_status("lake", None, TaskKind::Task)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let status = c.task_status("lake", None, TaskKind::Alert).await.unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].condition.as_deref(), Some("EXISTS (SELECT 1)"));
+        assert_eq!(status[0].definition, "SELECT 2");
+
+        // A check with no row ends skipped and is listed with the alert's runs.
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+        c.execute_task(&alert, &queued_by("operator"))
+            .await
+            .unwrap();
+        let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+        assert!(c.finish_task(&run, RunOutcome::Skipped).await.unwrap());
+        let runs = c
+            .task_runs("lake", &[status[0].id.clone()], TaskKind::Alert, 10)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "skipped");
+        assert_eq!(runs[0].kind, TaskKind::Alert);
+        assert!(
+            c.task_runs("lake", &[status[0].id.clone()], TaskKind::Task, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Messages: one per key; none for a role the integration refuses.
+        let sealed = SealedUrl {
+            host: "hooks.slack.com".into(),
+            sealed: vec![7u8; 60],
+            key_id: "0123456789abcdef".into(),
+        };
+        c.create_integration(
+            &uuid::Uuid::now_v7().to_string(),
+            "ops",
+            "WEBHOOK",
+            &sealed,
+            &["builder".into()],
+            Some("accountadmin"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let details = serde_json::json!({ "run_id": run.id });
+        let send = |role: &'static str, key: Option<&'static str>| {
+            let (c, details) = (&c, &details);
+            async move {
+                c.queue_notification(
+                    "ops",
+                    role,
+                    "task",
+                    "lake.sales.late_orders",
+                    "late",
+                    details,
+                    key,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = send("builder", Some("r1:0")).await.unwrap();
+        assert_eq!(send("builder", Some("r1:0")).await.unwrap(), first);
+        let second = send("builder", Some("r1:1")).await.unwrap();
+        assert_ne!(second, first);
+        assert!(send("intern", Some("r1:2")).await.is_none());
+        let a = send("builder", None).await.unwrap();
+        let b = send("accountadmin", None).await.unwrap();
+        assert_ne!(a, b);
+        let count: i64 = owner(&stack)
+            .await
+            .query_one(
+                &format!("SELECT count(*) FROM {schema}.engine_notifications"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 4);
+        // Two runs sending at once with the same key queue it once.
+        let (x, y) = tokio::join!(send("builder", Some("r2:0")), send("builder", Some("r2:0")));
+        assert_eq!(x.unwrap(), y.unwrap());
     })
     .await;
 }

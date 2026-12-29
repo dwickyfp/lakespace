@@ -85,13 +85,15 @@ impl Overlap {
     }
 }
 
-/// What runs on the task schedule: a task, or a pipe (grammar/pipelines.md
-/// §3), which is a task whose body is one `COPY INTO`.
+/// What runs on the task schedule: a task, a pipe (grammar/pipelines.md
+/// §3), which is a task whose body is one `COPY INTO`, or an alert (§5b),
+/// a task whose body is its condition query and then its action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TaskKind {
     #[default]
     Task,
     Pipe,
+    Alert,
 }
 
 impl TaskKind {
@@ -100,6 +102,7 @@ impl TaskKind {
         match self {
             TaskKind::Task => "task",
             TaskKind::Pipe => "pipe",
+            TaskKind::Alert => "alert",
         }
     }
 
@@ -108,6 +111,7 @@ impl TaskKind {
         match self {
             TaskKind::Task => policy::Securable::Task(name),
             TaskKind::Pipe => policy::Securable::Pipe(name),
+            TaskKind::Alert => policy::Securable::Alert(name),
         }
     }
 
@@ -116,6 +120,7 @@ impl TaskKind {
         match kind {
             ObjectKind::Task => Some(TaskKind::Task),
             ObjectKind::Pipe => Some(TaskKind::Pipe),
+            ObjectKind::Alert => Some(TaskKind::Alert),
             _ => None,
         }
     }
@@ -299,7 +304,7 @@ pub(super) fn no_ddl(kind: TaskKind, name: &TableReference) -> LakeSpaceError {
     )
 }
 
-fn not_found(kind: TaskKind, name: &TableReference) -> LakeSpaceError {
+pub(super) fn not_found(kind: TaskKind, name: &TableReference) -> LakeSpaceError {
     LakeSpaceError::new(
         ErrorCode::ObjectNotFound,
         format!("{} {name} does not exist", kind.noun()),
@@ -307,7 +312,7 @@ fn not_found(kind: TaskKind, name: &TableReference) -> LakeSpaceError {
 }
 
 impl LakeSpaceSession {
-    async fn settings(
+    pub(super) async fn settings(
         &self,
         task: &TableReference,
         properties: &[Property],
@@ -619,38 +624,7 @@ impl LakeSpaceSession {
             }
             when_connectives = rest.iter().map(|(c, _)| *c).collect();
         }
-        let mut bindings = BTreeMap::new();
-        for sql in &body {
-            let mut stmt = crate::LakeSpaceParser::default().parse_one(sql)?.statement;
-            let relations = relations(&mut stmt)?;
-            let changes_rows = relations.changes_rows();
-            for name in relations.names() {
-                if bindings.contains_key(&name.to_string()) {
-                    continue;
-                }
-                let full = self.full_name(&name)?;
-                if full.catalog() != reference.catalog() {
-                    return Err(unsupported("a task body bound to another database"));
-                }
-                let id = match hook.stream(&full).await? {
-                    Some(_) if changes_rows => {
-                        return Err(unsupported(
-                            "a task UPDATE, DELETE or MERGE that reads a stream",
-                        )
-                        .with_hint(
-                            "INSERT the stream's rows into a table, then change rows from that table",
-                        ));
-                    }
-                    Some(s) => s.id,
-                    None => hook
-                        .object_ids(&[full])
-                        .await?
-                        .pop()
-                        .ok_or_else(not_found_binding)?,
-                };
-                bindings.insert(name.to_string(), id);
-            }
-        }
+        let bindings = self.bind_body(&reference, &body, hook.as_ref()).await?;
         let new = NewTask {
             kind: TaskKind::Task,
             service_purpose: self.service_purpose.clone(),
@@ -690,6 +664,49 @@ impl LakeSpaceSession {
             }
             other => other,
         }
+    }
+
+    /// Binds each object a task body names, as written, to its object ID:
+    /// a rename keeps the task on it, a drop fails its runs.
+    pub(crate) async fn bind_body(
+        &self,
+        reference: &TableReference,
+        body: &[String],
+        hook: &dyn super::ddl::TableDdl,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut bindings = BTreeMap::new();
+        for sql in body {
+            let mut stmt = crate::LakeSpaceParser::default().parse_one(sql)?.statement;
+            let relations = relations(&mut stmt)?;
+            let changes_rows = relations.changes_rows();
+            for name in relations.names() {
+                if bindings.contains_key(&name.to_string()) {
+                    continue;
+                }
+                let full = self.full_name(&name)?;
+                if full.catalog() != reference.catalog() {
+                    return Err(unsupported("a task body bound to another database"));
+                }
+                let id = match hook.stream(&full).await? {
+                    Some(_) if changes_rows => {
+                        return Err(unsupported(
+                            "a task UPDATE, DELETE or MERGE that reads a stream",
+                        )
+                        .with_hint(
+                            "INSERT the stream's rows into a table, then change rows from that table",
+                        ));
+                    }
+                    Some(s) => s.id,
+                    None => hook
+                        .object_ids(&[full])
+                        .await?
+                        .pop()
+                        .ok_or_else(not_found_binding)?,
+                };
+                bindings.insert(name.to_string(), id);
+            }
+        }
+        Ok(bindings)
     }
 
     /// `DROP TASK | PIPE [IF EXISTS] t`. A running run finishes; no new
@@ -809,6 +826,27 @@ impl LakeSpaceSession {
                 }
                 (policy::Privilege::Ownership, TaskChange::Set(s))
             }
+            (AlterAction::Set(props), TaskKind::Alert) => (
+                policy::Privilege::Alter,
+                TaskChange::Set(self.settings(&reference, props).await?),
+            ),
+            (AlterAction::Unset(keys), TaskKind::Alert) => {
+                let mut s = TaskSettings::default();
+                for k in keys {
+                    match k.as_str() {
+                        "TIMEOUT" => s.timeout = Some(None),
+                        "COMMENT" => s.comment = Some(None),
+                        "ERROR_INTEGRATION" => s.error_integration = Some(None),
+                        other => {
+                            return Err(invalid(format!(
+                                "the alert property {other} cannot be unset"
+                            )));
+                        }
+                    }
+                }
+                (policy::Privilege::Alter, TaskChange::Set(s))
+            }
+            (_, TaskKind::Alert) => return Err(unsupported("this ALTER ALERT action")),
             (_, TaskKind::Task) => return Err(unsupported("this ALTER TASK action")),
             (_, TaskKind::Pipe) => return Err(unsupported("this ALTER PIPE action")),
         };
@@ -885,14 +923,18 @@ impl LakeSpaceSession {
             .await
     }
 
-    /// `EXECUTE TASK t`: one run now, even while the task is suspended.
-    /// Returns the run's ID.
-    pub(crate) async fn execute_task(&self, name: &ObjectName) -> Result<RecordBatch> {
+    /// `EXECUTE TASK t` or `EXECUTE ALERT a`: one run now, even while it
+    /// is suspended. Returns the run's ID.
+    pub(crate) async fn execute_task(
+        &self,
+        name: &ObjectName,
+        kind: TaskKind,
+    ) -> Result<RecordBatch> {
         let reference = self.full_name(name)?;
-        let id = self.task_id(&reference, TaskKind::Task).await?;
-        let run_id = self.queue_run(TaskKind::Task, &reference, id).await?;
+        let id = self.task_id(&reference, kind).await?;
+        let run_id = self.queue_run(kind, &reference, id).await?;
         let schema = Arc::new(Schema::new(vec![
-            Field::new("task", DataType::Utf8, false),
+            Field::new(kind.noun(), DataType::Utf8, false),
             Field::new("run_id", DataType::Utf8, false),
         ]));
         RecordBatch::try_new(
@@ -1158,7 +1200,7 @@ impl LakeSpaceSession {
             return run_batch(&[]);
         };
         let mut runs = vec![];
-        for kind in [TaskKind::Task, TaskKind::Pipe] {
+        for kind in [TaskKind::Task, TaskKind::Pipe, TaskKind::Alert] {
             let mut by_database: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for task in self.list_task_status(show, kind).await? {
                 if let Some(database) = task.name.catalog() {

@@ -58,7 +58,8 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
             "tasks/06-manage-and-monitor-tasks.md",
             "tasks/07-streams.md",
             "tasks/08-stream-triggered-tasks.md",
-            "tasks/09-reference.md",
+            "tasks/09-alerts.md",
+            "tasks/10-reference.md",
         ),
     ),
     "stages": (
@@ -128,8 +129,8 @@ def queues_work(sql: str) -> bool:
 _STATEMENT = re.compile(
     r"\bUSE\s+(?P<use>SCHEMA|DATABASE)\s+(?P<used>[\w.]+)"
     r"|\bCREATE\s+(?:OR\s+REPLACE\s+)?"
-    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM\s+PIPELINE|STREAM|STAGE|TASK|PIPE|VIEW|DYNAMIC\s+TABLE"
-    r"|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:INTO\s+)?(?P<name>[\w.]+)"
+    r"(?P<kind>DATABASE|SCHEMA|TABLE|STREAM\s+PIPELINE|STREAM|STAGE|TASK|PIPE|ALERT|VIEW"
+    r"|DYNAMIC\s+TABLE|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:INTO\s+)?(?P<name>[\w.]+)"
     r"|\bALTER\s+(?P<renamed>TABLE|VIEW)\s+[\w.]+\s+RENAME\s+TO\s+(?P<target>[\w.]+)"
     # An Auto Loader load creates its table when it does not exist.
     r"|\bCOPY\s+INTO\s+(?P<loaded>[\w.]+)(?=[^;]*\bSCHEMA_EVOLUTION_MODE\b)",
@@ -147,7 +148,7 @@ def section_scope(section: str) -> tuple[str, str]:
 
 def created_objects(sql: str, database: str, schema: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of each database, schema, table, view, dynamic table,
-    stream pipeline, stream, stage, task, pipe and function a script creates
+    stream pipeline, stream, stage, task, pipe, alert and function a script creates
     (an Auto Loader ``COPY INTO`` creates its table), or renames a table or
     view to, read in order from the current ``database.schema`` (``USE`` in
     the script moves it). Names are fully qualified and lower

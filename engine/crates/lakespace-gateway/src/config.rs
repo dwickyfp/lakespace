@@ -707,6 +707,8 @@ pub enum PrivilegeKind {
     Function,
     /// A pipe (`database.schema.pipe`): `operate`, `monitor`, `ownership`.
     Pipe,
+    /// An alert (`database.schema.alert`): `operate`, `monitor`, `ownership`.
+    Alert,
 }
 
 /// Read access to one table, with its policies as SQL expressions over the
@@ -1153,6 +1155,7 @@ impl GatewayConfig {
                         | "create dynamic table"
                         | "create stage"
                         | "create pipe"
+                        | "create alert"
                         | "create function" => parts == 2 && in_database,
                         // A model or a semantic view is stored by the LakeSpace
                         // app, not in the catalog: its schema is one the

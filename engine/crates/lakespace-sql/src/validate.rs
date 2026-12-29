@@ -238,6 +238,7 @@ impl Validator<'_> {
             | Statement::Grant(_)
             | Statement::Revoke(_)
             | Statement::ExecuteTask(_)
+            | Statement::ExecuteAlert(_)
             | Statement::List(_)
             | Statement::Remove(_)
             | Statement::Get(_)
@@ -287,6 +288,10 @@ impl Validator<'_> {
                 TaskBody::Code(_) => Ok(()),
             },
             CreateBody::Pipe { copy, .. } => self.copy(copy),
+            CreateBody::Alert(a) => {
+                self.statement(&a.condition)?;
+                self.statement(&a.action)
+            }
             CreateBody::RowAccessPolicy(p) => self.policy_body(p, "gov.row_access_policy"),
             CreateBody::MaskingPolicy(p) => self.policy_body(p, "gov.masking_policy"),
             CreateBody::Database { .. }

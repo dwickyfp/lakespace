@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use lakespace_sql::error::{LakeSpaceError, Result};
 use lakespace_sql::plan::LakeSpaceSession;
 use lakespace_sql::plan::notifications::{
-    IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog,
+    IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog, OutgoingMessage,
 };
 use lakespace_sql::{ErrorCode, LakeSpaceParser};
 
@@ -21,6 +21,7 @@ use lakespace_sql::{ErrorCode, LakeSpaceParser};
 #[derive(Debug, Default)]
 struct Store {
     rows: Mutex<BTreeMap<String, (IntegrationInfo, String)>>,
+    sent: Mutex<Vec<OutgoingMessage>>,
 }
 
 #[async_trait]
@@ -89,6 +90,28 @@ impl NotificationCatalog for Store {
             .filter(|(r, _)| name.is_none_or(|n| r.name == n))
             .map(|(r, _)| r.clone())
             .collect())
+    }
+
+    async fn send(&self, message: &OutgoingMessage) -> Result<String> {
+        let usable = self
+            .rows
+            .lock()
+            .unwrap()
+            .get(&message.integration)
+            .is_some_and(|(r, _)| r.usable_by(Some(&message.role)));
+        if !usable {
+            return Err(LakeSpaceError::new(ErrorCode::ObjectNotFound, "gone"));
+        }
+        let mut sent = self.sent.lock().unwrap();
+        if let Some(i) = message
+            .dedup
+            .as_ref()
+            .and_then(|k| sent.iter().position(|m| m.dedup.as_ref() == Some(k)))
+        {
+            return Ok(format!("n{i}"));
+        }
+        sent.push(message.clone());
+        Ok(format!("n{}", sent.len() - 1))
     }
 }
 
@@ -293,4 +316,92 @@ async fn without_the_hook_integrations_are_not_served() {
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::FeatureUnsupported);
+}
+
+#[tokio::test]
+async fn send_notification_queues_one_message_to_an_integration_the_role_may_use() {
+    let store = Arc::new(Store::default());
+    let mut admin = session("accountadmin", &store);
+    rows(
+        &mut admin,
+        "create notification integration ops type = webhook \
+         url = 'https://hooks.slack.com/services/T0/B0/x' allowed_roles = (analyst)",
+    )
+    .await
+    .unwrap();
+
+    // An allowed role sends; the row names the message.
+    let mut analyst = session("analyst", &store);
+    analyst.set_user("ana");
+    let out = rows(
+        &mut analyst,
+        "call system$send_notification('ops', '  Orders are late  ')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, vec![vec!["ops".to_owned(), "n0".to_owned()]]);
+    {
+        let sent = store.sent.lock().unwrap();
+        assert_eq!(sent[0].message, "Orders are late");
+        assert_eq!(sent[0].source, "call");
+        assert_eq!(sent[0].source_id, "ana");
+        assert_eq!(sent[0].dedup, None);
+        assert_eq!(sent[0].role, "analyst");
+    }
+
+    // Any other role is told the integration does not exist.
+    let mut intern = session("intern", &store);
+    let e = rows(&mut intern, "call system$send_notification('ops', 'hi')")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::ObjectNotFound);
+    let e = rows(&mut analyst, "call system$send_notification('nope', 'hi')")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::ObjectNotFound);
+
+    // An empty or too long message, or the wrong arguments, are refused.
+    for sql in [
+        "call system$send_notification('ops', '   ')".to_owned(),
+        format!(
+            "call system$send_notification('ops', '{}')",
+            "x".repeat(4001)
+        ),
+    ] {
+        let e = rows(&mut analyst, &sql).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidProperty, "{sql}");
+    }
+    assert!(
+        rows(&mut analyst, "call system$send_notification('ops')")
+            .await
+            .is_err()
+    );
+    assert!(
+        rows(&mut analyst, "call system$send_notification('ops', true)")
+            .await
+            .is_err()
+    );
+    assert_eq!(store.sent.lock().unwrap().len(), 1);
+
+    // In a run, each call's place in the run keys it: a session that runs
+    // the same statements again (another attempt) queues nothing new.
+    for _attempt in 0..2 {
+        let mut run = session("analyst", &store);
+        run.set_task_run(Some(lakespace_sql::plan::loads::LoadRun {
+            task_id: "t1".into(),
+            run_id: "r1".into(),
+        }));
+        rows(&mut run, "call system$send_notification('ops', 'first')")
+            .await
+            .unwrap();
+        rows(&mut run, "call system$send_notification('ops', 'second')")
+            .await
+            .unwrap();
+    }
+    let sent = store.sent.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].dedup.as_deref(), Some("r1:0"));
+    assert_eq!(sent[2].dedup.as_deref(), Some("r1:1"));
+    assert_eq!(sent[1].source, "task");
+    assert_eq!(sent[1].run_id.as_deref(), Some("r1"));
 }

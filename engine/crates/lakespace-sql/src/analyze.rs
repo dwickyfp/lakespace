@@ -19,8 +19,8 @@ use sqlparser::ast::{
 use crate::ast::{
     Alter, AlterAction, ColumnChange, Copy, CopySource, Create, CreateBody, Describe, Grant,
     GrantTarget, Maintenance, ObjectKind, ParsedStatement, Property, PropertyChange, PropertyValue,
-    Revoke, Scope, Show, ShowGrants, StageRead, Statement, TableAction, TaskBody, UnloadSource,
-    Use, folded,
+    Revoke, Scope, Show, ShowGrants, StageRead, Statement, SystemProcedure, TableAction, TaskBody,
+    UnloadSource, Use, folded,
 };
 use crate::plan::views::cte_names;
 
@@ -661,6 +661,10 @@ impl Analyzer<'_> {
                 // write anything its owner may.
                 READS.or(WRITES).or(METADATA)
             }
+            Statement::ExecuteAlert(name) => {
+                self.target(Some(ObjectKind::Alert), name, Access::Execute);
+                READS.or(WRITES).or(METADATA)
+            }
             Statement::Copy(c) => self.copy(c),
             Statement::List(files) => {
                 self.object(Some(ObjectKind::Stage), &files.stage.stage, Access::Read);
@@ -682,6 +686,7 @@ impl Analyzer<'_> {
             // The procedure names its schema or view in a string: the app
             // resolves it as the caller. A check or a read changes nothing;
             // a create adds an object to a schema.
+            Statement::Call(c) if c.procedure == SystemProcedure::SendNotification => EXTERNAL,
             Statement::Call(c) if c.changes_nothing() => READS,
             Statement::Call(_) => SCHEMA.or(READS),
         }
@@ -880,6 +885,12 @@ impl Analyzer<'_> {
             CreateBody::Stage { properties } => self.secret |= has_secret(properties),
             CreateBody::Pipe { copy, .. } => {
                 e = e.or(self.copy(copy));
+            }
+            CreateBody::Alert(a) => {
+                e = e
+                    .or(METADATA)
+                    .or(self.statement(&a.condition))
+                    .or(self.statement(&a.action));
             }
             CreateBody::Connection { properties }
             | CreateBody::NotificationIntegration { properties }

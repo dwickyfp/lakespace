@@ -377,6 +377,8 @@ impl Runner {
             let admission = session.pool.admit().await?;
             let mut lakespace = session.lakespace.lock().await;
             let (name, kind) = current_object(store, &run.task_id).await?;
+            // An alert's body is its condition query, then its action.
+            let alert = kind == ObjectKind::Alert;
             match &run.manual_root {
                 // EXECUTE TASK: the requester under the active role, which
                 // still needs OPERATE of the graph root; each statement
@@ -391,6 +393,7 @@ impl Runner {
                             name,
                             match kind {
                                 ObjectKind::Pipe => TaskKind::Pipe,
+                                ObjectKind::Alert => TaskKind::Alert,
                                 _ => TaskKind::Task,
                             },
                         )
@@ -428,6 +431,14 @@ impl Runner {
                         names.insert(written.clone(), current_name(store, id).await?);
                     }
                     let sql = render_statement(sql, &names)?;
+                    if alert && i == 0 {
+                        // No row: the check ends skipped and the action
+                        // does not run.
+                        if !any_row(&mut lakespace, &sql).await? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
                     let is_write = !matches!(
                         lakespace_sql::LakeSpaceParser::new()
                             .parse_one(&sql)?
@@ -516,6 +527,18 @@ async fn current_object(store: &ObjectCatalog, id: &str) -> Result<(TableReferen
         TableReference::full(object.name.database, object.name.schema, object.name.name),
         object.kind,
     ))
+}
+
+/// Whether the query `sql` returns a row; it stops reading at the first.
+async fn any_row(lakespace: &mut LakeSpaceSession, sql: &str) -> Result<bool> {
+    if let Output::Rows { mut stream, .. } = lakespace.execute_stream(sql).await? {
+        while let Some(batch) = stream.try_next().await? {
+            if batch.num_rows() != 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 async fn discard_rows(lakespace: &mut LakeSpaceSession, sql: &str) -> Result<bool> {

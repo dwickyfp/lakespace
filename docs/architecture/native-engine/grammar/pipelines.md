@@ -621,6 +621,60 @@ execute_task_stmt ::= EXECUTE TASK object_name
   code. The message holds no statement text, error text or value the run
   read.
 
+## 5b. Alert `[v1]`
+
+```ebnf
+create_alert ::= CREATE [ OR REPLACE ] ALERT [ IF NOT EXISTS ] object_name
+                 alert_property*
+                 IF '(' EXISTS '(' query ')' ')' THEN statement
+alert_property ::= SCHEDULE '=' schedule                   -- required
+                 | TIMEOUT '=' duration
+                 | ERROR_INTEGRATION '=' object_name       -- a notification integration
+                 | COMMENT '=' string_literal
+alert_action ::= RESUME | SUSPEND
+               | SET alert_property+ | UNSET list(property_key)
+execute_alert_stmt ::= EXECUTE ALERT object_name
+send_notification_stmt ::= CALL SYSTEM$SEND_NOTIFICATION '(' string_literal ',' string_literal ')'
+```
+
+- An alert is a task of kind `alert` in the engine object catalog
+  (gateway migration `0045_alerts.sql`): its body is its condition query
+  and then its action, bound to their objects by ID at `CREATE`. It shares
+  the name space of its schema and is created suspended; `ALTER ALERT a
+  RESUME` starts it.
+- On each scheduled check the task runner runs the query as the alert's
+  run-as user (its creator) under the role persisted at `CREATE`, both
+  revalidated before every check, and stops reading at the first row. No
+  row records a `skipped` run and the action does not run; a row runs the
+  action in the same session. The condition and the action read and write
+  with that role's privileges, row access policies and masks, so an alert
+  never sees a row its role may not.
+- An alert never overlaps itself (`OVERLAP = SKIP`) and a failed check is
+  not retried: the next scheduled check looks again. `TIMEOUT` bounds one
+  check and its action. `UNSET` takes `TIMEOUT`, `COMMENT` and
+  `ERROR_INTEGRATION`; `SCHEDULE` cannot be unset.
+- `EXECUTE ALERT a` queues one check now, even while suspended, as the
+  alert's run-as user, and returns its run ID. It needs `OPERATE`.
+- `SHOW ALERTS [LIKE '...'] [IN ACCOUNT | DATABASE d | SCHEMA s]` and
+  `DESCRIBE ALERT` have the `SHOW TASKS` columns: `condition` is
+  `EXISTS (<query>)` and `definition` is the action. `SHOW TASK RUNS`
+  lists each check with `kind` `alert`. `ERROR_INTEGRATION` reports a
+  failed or timed-out check as a task's does.
+- Privileges: `CREATE ALERT` on the schema; `OPERATE` resumes, suspends
+  and executes; `MONITOR` or `OPERATE` lists it; ownership alters, replaces
+  and drops it. `GRANT OPERATE | MONITOR ON ALERT a` and `GRANT CREATE
+  ALERT ON SCHEMA s` grant them; `GRANT OWNERSHIP ON ALERT` and `ALL` or
+  `FUTURE` alerts are not served yet (`LAKESPACE_FEATURE_UNSUPPORTED`).
+- `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')` queues one
+  message, trimmed and at most 4000 characters, to a notification
+  integration ([ddl.md](ddl.md) §5a) the active role may use; any other is
+  `LAKESPACE_OBJECT_NOT_FOUND`. It returns the integration and the
+  message's ID, and the gateway's outbox delivers it as it delivers a
+  task's failure message. In a task or alert run, the run and the call's
+  place in it make the message's key, so an attempt that runs the
+  statements again queues the message once. The engine serves this
+  procedure on every connection; the LakeSpace app answers the others.
+
 ## 6. Dynamic table `[v1.x]`
 
 ```ebnf

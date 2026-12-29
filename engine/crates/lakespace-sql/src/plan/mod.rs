@@ -17,6 +17,7 @@
 
 mod aggregates;
 pub mod ai_functions;
+pub mod alerts;
 mod arrays;
 mod asof;
 pub mod autoload;
@@ -173,6 +174,9 @@ pub struct LakeSpaceSession {
     /// The pipe or task run the session's statements run in, for the loads
     /// they record ([`loads::LoadRun`]).
     task_run: std::sync::Mutex<Option<loads::LoadRun>>,
+    /// How many notifications this session's statements sent in its task
+    /// run: each one's place makes its key.
+    notifications_sent: std::sync::atomic::AtomicU32,
     /// The open transaction, if any: whether a statement in it failed,
     /// which aborts it (dml.md §5). Its rows streams set it too.
     transaction: Option<transactions::Transaction>,
@@ -319,6 +323,7 @@ impl LakeSpaceSession {
             query_id: std::sync::Mutex::new(None),
             next_query_id: std::sync::Mutex::new(None),
             task_run: std::sync::Mutex::new(None),
+            notifications_sent: std::sync::atomic::AtomicU32::new(0),
             transaction: None,
             query_history: None,
             cluster: None,
@@ -1678,9 +1683,13 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
-            Statement::Show(show) if show.kind == ["TASKS"] || show.kind == ["PIPES"] => {
+            Statement::Show(show)
+                if show.kind == ["TASKS"] || show.kind == ["PIPES"] || show.kind == ["ALERTS"] =>
+            {
                 let kind = if show.kind == ["PIPES"] {
                     tasks::TaskKind::Pipe
+                } else if show.kind == ["ALERTS"] {
+                    tasks::TaskKind::Alert
                 } else {
                     tasks::TaskKind::Task
                 };
@@ -1841,6 +1850,12 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(Output::Done)
             }
+            Statement::Create(c) if matches!(c.body, crate::ast::CreateBody::Alert(_)) => {
+                self.create_alert(c)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(Output::Done)
+            }
             Statement::Drop(d) if tasks::TaskKind::of(d.kind).is_some() => {
                 self.drop_task(d)
                     .await
@@ -1933,7 +1948,21 @@ impl LakeSpaceSession {
             }
             Statement::ExecuteTask(name) => {
                 let batch = self
-                    .execute_task(name)
+                    .execute_task(name, tasks::TaskKind::Task)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::ExecuteAlert(name) => {
+                let batch = self
+                    .execute_task(name, tasks::TaskKind::Alert)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::Call(c) if c.procedure.served_by_engine() => {
+                let batch = self
+                    .send_notification(c)
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
