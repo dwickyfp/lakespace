@@ -185,6 +185,12 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             ("FORMAT", ValueKind::Format),
             COMMENT,
         ],
+        ObjectKind::Alert => &[
+            ("SCHEDULE", ValueKind::Schedule),
+            ("TIMEOUT", ValueKind::Duration),
+            ("ERROR_INTEGRATION", ValueKind::Name),
+            COMMENT,
+        ],
         ObjectKind::Pipe => &[
             ("AUTO_INGEST", ValueKind::Bool),
             ("SCHEDULE", ValueKind::Schedule),

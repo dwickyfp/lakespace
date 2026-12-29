@@ -578,6 +578,8 @@ pub enum Privilege {
     CreateFunction,
     /// Create a pipe, on a schema (grammar/pipelines.md §3).
     CreatePipe,
+    /// Create an alert, on a schema (grammar/pipelines.md §5b).
+    CreateAlert,
 }
 
 impl Privilege {
@@ -605,6 +607,7 @@ impl Privilege {
             Privilege::CreateStage => "CREATE STAGE",
             Privilege::CreateFunction => "CREATE FUNCTION",
             Privilege::CreatePipe => "CREATE PIPE",
+            Privilege::CreateAlert => "CREATE ALERT",
         }
     }
 }
@@ -624,6 +627,8 @@ pub enum Securable {
     Task(TableReference),
     /// A pipe by its full name.
     Pipe(TableReference),
+    /// An alert by its full name.
+    Alert(TableReference),
     DynamicTable(TableReference),
     /// The account, for account-level privileges (`CREATE CONNECTION`).
     Account,
@@ -644,6 +649,7 @@ impl std::fmt::Display for Securable {
             Securable::DynamicTable(t) => write!(f, "dynamic table {t}"),
             Securable::Task(t) => write!(f, "task {t}"),
             Securable::Pipe(p) => write!(f, "pipe {p}"),
+            Securable::Alert(a) => write!(f, "alert {a}"),
             Securable::Account => write!(f, "the account"),
             Securable::Connection(c) => write!(f, "connection {c}"),
             Securable::Stage(s) => write!(f, "stage {s}"),
@@ -1012,6 +1018,7 @@ pub(crate) async fn holds(
             | Privilege::CreateStage
             | Privilege::CreateFunction
             | Privilege::CreatePipe
+            | Privilege::CreateAlert
     );
     if provider.may(role, privilege, object)?
         || (!creating && provider.may(role, Privilege::Ownership, object)?)

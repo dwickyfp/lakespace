@@ -32,7 +32,9 @@ use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use sqlparser::ast::{ObjectName, ObjectNamePart};
 
-use crate::ast::{Alter, AlterAction, Create, CreateBody, Drop, PropertyValue, Show};
+use crate::ast::{
+    Alter, AlterAction, Call, CallArgument, Create, CreateBody, Drop, PropertyValue, Show,
+};
 use crate::error::{ErrorCode, LakeSpaceError, Result};
 
 use super::{LakeSpaceSession, engine_error, queries::ACCOUNTADMIN};
@@ -126,7 +128,34 @@ pub trait NotificationCatalog: Send + Sync {
     async fn alter_integration(&self, name: &str, change: &IntegrationChange) -> Result<()>;
     /// The integration `name`, or every integration, by name.
     async fn integrations(&self, name: Option<&str>) -> Result<Vec<IntegrationInfo>>;
+    /// Queues `message` to the integration `name` when `role` may use it,
+    /// and returns the message's ID. A message with the `dedup` key of one
+    /// already queued is not queued again: its ID is returned.
+    /// `LAKESPACE_OBJECT_NOT_FOUND` when there is no such integration the
+    /// role may use.
+    async fn send(&self, message: &OutgoingMessage) -> Result<String>;
 }
+
+/// One message `SYSTEM$SEND_NOTIFICATION` queues.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingMessage {
+    pub integration: String,
+    /// The active role, which may use the integration.
+    pub role: String,
+    /// `alert`, `task` or `call`.
+    pub source: &'static str,
+    /// The alert or task by name, or the user who called.
+    pub source_id: String,
+    pub message: String,
+    /// Within a task or alert run: the run and the call's place in it, so
+    /// an attempt that runs again queues the message once.
+    pub dedup: Option<String>,
+    /// The run, when there is one.
+    pub run_id: Option<String>,
+}
+
+/// The longest message a notification carries, in characters.
+pub const MESSAGE_LIMIT: usize = 4000;
 
 /// A checked webhook URL. Its `Debug` shows the host only.
 #[derive(Clone, PartialEq, Eq)]
@@ -412,6 +441,88 @@ fn batch(rows: &[IntegrationInfo]) -> Result<RecordBatch> {
 }
 
 impl LakeSpaceSession {
+    /// `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')`:
+    /// queues one message to an integration the active role may use. In a
+    /// task or alert run, the run and the call's place in it make the
+    /// message's key, so an attempt that runs again sends it once.
+    pub(crate) async fn send_notification(&self, c: &Call) -> Result<RecordBatch> {
+        let [CallArgument::String(name), CallArgument::String(message)] = c.arguments.as_slice()
+        else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                "SYSTEM$SEND_NOTIFICATION takes the integration and the message, as strings",
+            ));
+        };
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                "a notification needs a message",
+            ));
+        }
+        if message.chars().count() > MESSAGE_LIMIT {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                format!("a notification message is at most {MESSAGE_LIMIT} characters"),
+            ));
+        }
+        let role = self.role.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                "SYSTEM$SEND_NOTIFICATION needs an active role",
+            )
+        })?;
+        let integration = self.usable_integration(name, Some(&role)).await?;
+        let run = self
+            .task_run
+            .lock()
+            .map_err(|_| LakeSpaceError::new(ErrorCode::Internal, "the task run is unreadable"))?
+            .clone();
+        let (source, source_id, dedup, run_id) = match run {
+            Some(run) => {
+                let n = self
+                    .notifications_sent
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                (
+                    "task",
+                    run.task_id.clone(),
+                    Some(format!("{}:{n}", run.run_id)),
+                    Some(run.run_id),
+                )
+            }
+            None => (
+                "call",
+                self.user.clone().unwrap_or_else(|| role.clone()),
+                None,
+                None,
+            ),
+        };
+        let id = self
+            .notification_catalog()?
+            .send(&OutgoingMessage {
+                integration: integration.name.clone(),
+                role,
+                source,
+                source_id,
+                message: message.to_owned(),
+                dedup,
+                run_id,
+            })
+            .await?;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("integration", DataType::Utf8, false),
+            Field::new("notification_id", DataType::Utf8, false),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![integration.name])),
+                Arc::new(StringArray::from(vec![id])),
+            ],
+        )
+        .map_err(|e| engine_error(e.into()))
+    }
+
     pub(super) fn notification_catalog(&self) -> Result<Arc<dyn NotificationCatalog>> {
         self.notifications.clone().ok_or_else(unsupported)
     }

@@ -73,6 +73,7 @@ features! {
     // Pipelines (pipelines.md)
     "pipeline.copy_into", V1, "COPY INTO", None;
     "pipeline.pipe", V1, "PIPE", None;
+    "pipeline.alert", V1, "ALERT", None;
     "pipeline.stream", V1, "STREAM", None;
     "pipeline.task", V1, "TASK", None;
     "pipeline.dynamic_table", V1, "DYNAMIC TABLE", None;

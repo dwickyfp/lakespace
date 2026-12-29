@@ -54,9 +54,21 @@ pub enum Kind {
     Pipe,
     /// A SQL function (migration `0030_functions.sql`).
     Function,
+    /// An alert: a task whose body is its condition query and then its
+    /// action (migration `0045_alerts.sql`).
+    Alert,
 }
 
 impl Kind {
+    /// The object kind of what runs on the task schedule.
+    pub fn of_task(kind: TaskKind) -> Self {
+        match kind {
+            TaskKind::Task => Kind::Task,
+            TaskKind::Pipe => Kind::Pipe,
+            TaskKind::Alert => Kind::Alert,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Table => "table",
@@ -68,6 +80,7 @@ impl Kind {
             Kind::Stage => "stage",
             Kind::Pipe => "pipe",
             Kind::Function => "function",
+            Kind::Alert => "alert",
         }
     }
 
@@ -82,6 +95,7 @@ impl Kind {
             "stage" => Ok(Kind::Stage),
             "pipe" => Ok(Kind::Pipe),
             "function" => Ok(Kind::Function),
+            "alert" => Ok(Kind::Alert),
             _ => Err(unreadable()),
         }
     }
@@ -1883,6 +1897,7 @@ async fn insert_with_id(
         NewKind::Task(task) => match task.kind {
             TaskKind::Task => (Kind::Task, None, None, None, vec![]),
             TaskKind::Pipe => (Kind::Pipe, None, None, None, vec![]),
+            TaskKind::Alert => (Kind::Alert, None, None, None, vec![]),
         },
         NewKind::DynamicTable(_) => (Kind::DynamicTable, None, None, None, vec![]),
         NewKind::Schema => (Kind::Schema, None, None, None, vec![]),

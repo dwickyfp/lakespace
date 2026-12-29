@@ -156,7 +156,7 @@ undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- 
 
 -- source: ddl.md#1-common-object-forms
 kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM PIPELINE | STREAM | TASK
-       | STAGE | FUNCTION | PIPE | CONNECTION | NOTIFICATION INTEGRATION | ROLE | USER
+       | STAGE | FUNCTION | PIPE | ALERT | CONNECTION | NOTIFICATION INTEGRATION | ROLE | USER
        | MODEL | SEMANTIC VIEW | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
 
 -- source: ddl.md#2-database-and-schema
@@ -618,6 +618,27 @@ task_action ::= RESUME [ AFTER string_literal ] | SUSPEND
 
 -- source: pipelines.md#5-task-v1-python-v1x
 execute_task_stmt ::= EXECUTE TASK object_name
+
+-- source: pipelines.md#5b-alert-v1
+create_alert ::= CREATE [ OR REPLACE ] ALERT [ IF NOT EXISTS ] object_name
+                 alert_property*
+                 IF '(' EXISTS '(' query ')' ')' THEN statement
+
+-- source: pipelines.md#5b-alert-v1
+alert_property ::= SCHEDULE '=' schedule                   -- required
+                 | TIMEOUT '=' duration
+                 | ERROR_INTEGRATION '=' object_name       -- a notification integration
+                 | COMMENT '=' string_literal
+
+-- source: pipelines.md#5b-alert-v1
+alert_action ::= RESUME | SUSPEND
+               | SET alert_property+ | UNSET list(property_key)
+
+-- source: pipelines.md#5b-alert-v1
+execute_alert_stmt ::= EXECUTE ALERT object_name
+
+-- source: pipelines.md#5b-alert-v1
+send_notification_stmt ::= CALL SYSTEM$SEND_NOTIFICATION '(' string_literal ',' string_literal ')'
 
 -- source: pipelines.md#6-dynamic-table-v1x
 create_dynamic_table ::= CREATE [ OR REPLACE ] DYNAMIC TABLE [ IF NOT EXISTS ] object_name

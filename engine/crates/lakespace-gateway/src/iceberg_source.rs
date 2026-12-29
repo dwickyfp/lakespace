@@ -1102,7 +1102,7 @@ impl IcebergDdl {
             .objects
             .get(&object_name(task))
             .await?
-            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe) && o.id == id)
+            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe | Kind::Alert) && o.id == id)
             .ok_or_else(|| {
                 LakeSpaceError::new(ErrorCode::ObjectNotFound, format!("{task} does not exist"))
             })
@@ -3984,9 +3984,9 @@ impl TableDdl for IcebergDdl {
                     Kind::Stream => RecordKind::Stream,
                     Kind::Task => RecordKind::Task,
                     Kind::DynamicTable => RecordKind::DynamicTable,
-                    // Listed by SHOW STAGES, SHOW PIPES and SHOW USER
-                    // FUNCTIONS, never as a table.
-                    Kind::Stage | Kind::Pipe | Kind::Function => return None,
+                    // Listed by SHOW STAGES, SHOW PIPES, SHOW ALERTS and
+                    // SHOW USER FUNCTIONS, never as a table.
+                    Kind::Stage | Kind::Pipe | Kind::Alert | Kind::Function => return None,
                 };
                 Some(ObjectInfo {
                     kind,

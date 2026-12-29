@@ -69,6 +69,8 @@ pub enum Statement {
     Grant(Grant),
     Revoke(Revoke),
     ExecuteTask(ObjectName),
+    /// `EXECUTE ALERT a`: one check now, even while suspended.
+    ExecuteAlert(ObjectName),
     Copy(Box<Copy>),
     List(StageFiles),
     Remove(StageFiles),
@@ -93,12 +95,17 @@ pub enum SystemProcedure {
     CreateSemanticViewFromOssieYaml,
     /// `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('<db>.<schema>.<view>')`.
     ReadOssieYamlFromSemanticView,
+    /// `SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')`: queues one
+    /// message to a notification integration (pipelines.md §5b). The
+    /// engine serves it.
+    SendNotification,
 }
 
 impl SystemProcedure {
-    pub const ALL: [SystemProcedure; 2] = [
+    pub const ALL: [SystemProcedure; 3] = [
         SystemProcedure::CreateSemanticViewFromOssieYaml,
         SystemProcedure::ReadOssieYamlFromSemanticView,
+        SystemProcedure::SendNotification,
     ];
 
     /// The name as written, upper case.
@@ -110,7 +117,14 @@ impl SystemProcedure {
             SystemProcedure::ReadOssieYamlFromSemanticView => {
                 "SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW"
             }
+            SystemProcedure::SendNotification => "SYSTEM$SEND_NOTIFICATION",
         }
+    }
+
+    /// Whether the engine runs the procedure itself; the LakeSpace app
+    /// answers the others.
+    pub fn served_by_engine(self) -> bool {
+        matches!(self, SystemProcedure::SendNotification)
     }
 
     /// The procedure of a name, in any case.
@@ -145,6 +159,7 @@ impl Call {
                 matches!(self.arguments.get(2), Some(CallArgument::Boolean(true)))
             }
             SystemProcedure::ReadOssieYamlFromSemanticView => true,
+            SystemProcedure::SendNotification => false,
         }
     }
 }
@@ -207,6 +222,7 @@ impl Statement {
             Statement::Grant(_) => "grant".into(),
             Statement::Revoke(_) => "revoke".into(),
             Statement::ExecuteTask(_) => "execute task".into(),
+            Statement::ExecuteAlert(_) => "execute alert".into(),
             Statement::Copy(_) => "copy into".into(),
             Statement::List(_) => "list".into(),
             Statement::Remove(_) => "remove".into(),
@@ -234,6 +250,9 @@ pub enum ObjectKind {
     /// A SQL user-defined function (ddl.md §10).
     Function,
     Pipe,
+    /// A scheduled check that runs an action when its query returns a row
+    /// (pipelines.md §5b).
+    Alert,
     Connection,
     /// An account-level message destination (ddl.md §5a).
     NotificationIntegration,
@@ -261,6 +280,7 @@ impl ObjectKind {
         ObjectKind::Stage,
         ObjectKind::Function,
         ObjectKind::Pipe,
+        ObjectKind::Alert,
         ObjectKind::Connection,
         ObjectKind::NotificationIntegration,
         ObjectKind::Role,
@@ -287,6 +307,7 @@ impl ObjectKind {
             ObjectKind::Stage => &["STAGE"],
             ObjectKind::Function => &["FUNCTION"],
             ObjectKind::Pipe => &["PIPE"],
+            ObjectKind::Alert => &["ALERT"],
             ObjectKind::Connection => &["CONNECTION"],
             ObjectKind::NotificationIntegration => &["NOTIFICATION", "INTEGRATION"],
             ObjectKind::Role => &["ROLE"],
@@ -308,6 +329,7 @@ impl ObjectKind {
             ObjectKind::Stream => Some("pipeline.stream"),
             ObjectKind::Task => Some("pipeline.task"),
             ObjectKind::Pipe => Some("pipeline.pipe"),
+            ObjectKind::Alert => Some("pipeline.alert"),
             ObjectKind::Connection => Some("ddl.connection"),
             ObjectKind::NotificationIntegration => Some("ddl.notification_integration"),
             ObjectKind::Model => Some("ddl.model"),
@@ -476,6 +498,7 @@ impl Create {
             CreateBody::Stage { .. } => ObjectKind::Stage,
             CreateBody::Function(_) => ObjectKind::Function,
             CreateBody::Pipe { .. } => ObjectKind::Pipe,
+            CreateBody::Alert(_) => ObjectKind::Alert,
             CreateBody::Connection { .. } => ObjectKind::Connection,
             CreateBody::NotificationIntegration { .. } => ObjectKind::NotificationIntegration,
             CreateBody::Role { .. } => ObjectKind::Role,
@@ -522,6 +545,7 @@ pub enum CreateBody {
         properties: Vec<Property>,
         copy: Box<Copy>,
     },
+    Alert(CreateAlert),
     Connection {
         properties: Vec<Property>,
     },
@@ -726,6 +750,17 @@ pub struct CreateTask {
     pub when: Option<(ObjectName, Vec<(Connective, ObjectName)>)>,
     pub properties: Vec<Property>,
     pub body: TaskBody,
+}
+
+/// `CREATE ALERT a [properties] IF (EXISTS (<query>)) THEN <statement>`
+/// (pipelines.md §5b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateAlert {
+    pub properties: Vec<Property>,
+    /// The query whose first row fires the alert.
+    pub condition: Box<Statement>,
+    /// The statement a firing runs.
+    pub action: Box<Statement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1461,6 +1496,7 @@ impl fmt::Display for Statement {
                 Revoke::Role { role, from } => write!(f, "REVOKE ROLE {role} FROM {from}"),
             },
             Statement::ExecuteTask(n) => write!(f, "EXECUTE TASK {n}"),
+            Statement::ExecuteAlert(n) => write!(f, "EXECUTE ALERT {n}"),
             Statement::Copy(c) => write!(f, "{c}"),
             Statement::List(s) | Statement::Remove(s) => {
                 let verb = if matches!(self, Statement::List(_)) {
@@ -1684,6 +1720,10 @@ impl fmt::Display for Create {
             CreateBody::Pipe { properties, copy } => {
                 props(f, properties)?;
                 write!(f, " AS {copy}")
+            }
+            CreateBody::Alert(a) => {
+                props(f, &a.properties)?;
+                write!(f, " IF (EXISTS ({})) THEN {}", a.condition, a.action)
             }
             CreateBody::Model { properties, query } => {
                 props(f, properties)?;

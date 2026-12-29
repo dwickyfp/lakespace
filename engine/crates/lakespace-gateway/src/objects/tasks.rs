@@ -179,11 +179,7 @@ impl ObjectCatalog {
                     &database,
                     &name.map(|n| &n.schema),
                     &name.map(|n| &n.name),
-                    &match kind {
-                        TaskKind::Task => Kind::Task,
-                        TaskKind::Pipe => Kind::Pipe,
-                    }
-                    .as_str(),
+                    &Kind::of_task(kind).as_str(),
                 ],
             )
             .await
@@ -211,6 +207,15 @@ impl ObjectCatalog {
                     Some(result)
                 };
                 let body: Vec<String> = row.get("body");
+                // An alert's body is its condition query, then its action.
+                let (condition, definition) = match (kind, body.as_slice()) {
+                    (TaskKind::Alert, [query, action]) => {
+                        (Some(format!("EXISTS ({query})")), action.clone())
+                    }
+                    (TaskKind::Alert, _) => return Err(unreadable()),
+                    (_, [one]) => (condition, one.clone()),
+                    _ => (condition, format!("BEGIN {}; END", body.join("; "))),
+                };
                 Ok(TaskStatus {
                     id: row.get("id"),
                     name: TableReference::full(
@@ -235,11 +240,7 @@ impl ObjectCatalog {
                     timeout_seconds: row
                         .get::<_, Option<i64>>("timeout_seconds")
                         .map(|v| v as u64),
-                    definition: if body.len() == 1 {
-                        body[0].clone()
-                    } else {
-                        format!("BEGIN {}; END", body.join("; "))
-                    },
+                    definition,
                     comment: row.get("comment"),
                     error_integration: row.get("error_integration"),
                     created_at: Some(row.get("created_at")),
@@ -283,16 +284,7 @@ impl ObjectCatalog {
             .await?
             .query(
                 &sql,
-                &[
-                    &database,
-                    &match kind {
-                        TaskKind::Task => Kind::Task,
-                        TaskKind::Pipe => Kind::Pipe,
-                    }
-                    .as_str(),
-                    &ids,
-                    &limit,
-                ],
+                &[&database, &Kind::of_task(kind).as_str(), &ids, &limit],
             )
             .await
             .map_err(pg)?;
@@ -631,7 +623,7 @@ impl ObjectCatalog {
 
 async fn check_object(tx: &Transaction<'_>, objects: &str, old: &Object) -> Result<()> {
     let current = locked_live(tx, objects, &old.id).await?;
-    if !matches!(current.kind, Kind::Task | Kind::Pipe)
+    if !matches!(current.kind, Kind::Task | Kind::Pipe | Kind::Alert)
         || current.kind != old.kind
         || current.revision != old.revision
     {
@@ -885,13 +877,13 @@ impl ObjectCatalog {
              finished_at=CASE WHEN $3='pending' THEN NULL ELSE clock_timestamp() END
              FROM held WHERE r.run_id=held.run_id AND r.lease_until>clock_timestamp()
              RETURNING r.run_id, r.task_id, r.state, r.failed_statement, r.error_code, r.finished_at),
-             named AS (SELECT done.*, t.error_integration, t.run_role,
+             named AS (SELECT done.*, t.error_integration, t.run_role, o.kind,
                  o.database_name || '.' || o.schema_name || '.' || o.object_name AS task_name
                FROM done JOIN {tasks} t ON t.task_id=done.task_id JOIN {objects} o ON o.object_id=t.task_id
                WHERE done.state IN ('failed','timed_out') AND t.error_integration IS NOT NULL),
              queued AS (INSERT INTO {notifications} (notification_id, integration_id, source, source_id, message, details)
-               SELECT gen_random_uuid(), i.integration_id, 'task', n.task_name,
-                 'LakeSpace task ' || n.task_name || ' ' || replace(n.state, '_', ' ')
+               SELECT gen_random_uuid(), i.integration_id, CASE WHEN n.kind = 'alert' THEN 'alert' ELSE 'task' END, n.task_name,
+                 'LakeSpace ' || CASE WHEN n.kind = 'alert' THEN 'alert ' ELSE 'task ' END || n.task_name || ' ' || replace(n.state, '_', ' ')
                    || COALESCE(' at statement ' || (n.failed_statement + 1), '')
                    || COALESCE(' (' || n.error_code || ')', '')
                    || ' at ' || to_char(n.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC.',

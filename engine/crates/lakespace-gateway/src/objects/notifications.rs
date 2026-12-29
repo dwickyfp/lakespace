@@ -329,9 +329,11 @@ impl ObjectCatalog {
         Ok(n == 1)
     }
 
-    /// Queues `message` to the integration `name` when `role` may use it
-    /// (ACCOUNTADMIN, or a role in its `ALLOWED_ROLES`). Returns the
-    /// message's ID, or `None` when no such integration is usable.
+    /// Queues `message` to the integration `name` when `role` may use it,
+    /// and returns its ID; `None` when there is no such integration the
+    /// role may use. A message whose `dedup` key was queued before is not
+    /// queued again: the earlier one's ID is returned.
+    #[allow(clippy::too_many_arguments)]
     pub async fn queue_notification(
         &self,
         name: &str,
@@ -340,20 +342,53 @@ impl ObjectCatalog {
         source_id: &str,
         message: &str,
         details: &serde_json::Value,
+        dedup: Option<&str>,
     ) -> Result<Option<String>> {
         let client = self.client().await?;
         let row = client
             .query_opt(
                 &format!(
-                    "INSERT INTO {} (notification_id, integration_id, source, source_id, message, details) \
-                     SELECT gen_random_uuid(), integration_id, $3, $4, $5, $6 FROM {} \
-                     WHERE integration_name = $1 \
-                       AND (lower($2) = 'accountadmin' OR lower($2) = ANY (allowed_roles)) \
-                     RETURNING notification_id::text",
-                    self.notifications_table(),
-                    self.integrations_table()
+                    "WITH queued AS ( \
+                       INSERT INTO {notifications} \
+                         (notification_id, integration_id, source, source_id, message, details, dedup_key) \
+                       SELECT gen_random_uuid(), integration_id, $3, $4, $5, $6, $7 FROM {integrations} \
+                       WHERE integration_name = $1 \
+                         AND (lower($2) = 'accountadmin' OR lower($2) = ANY (allowed_roles)) \
+                       ON CONFLICT (dedup_key) DO NOTHING \
+                       RETURNING notification_id::text AS id) \
+                     SELECT id FROM queued \
+                     UNION ALL \
+                     SELECT n.notification_id::text FROM {notifications} n \
+                       JOIN {integrations} i ON i.integration_id = n.integration_id \
+                     WHERE $7::text IS NOT NULL AND n.dedup_key = $7 AND i.integration_name = $1 \
+                       AND (lower($2) = 'accountadmin' OR lower($2) = ANY (i.allowed_roles)) \
+                     LIMIT 1",
+                    notifications = self.notifications_table(),
+                    integrations = self.integrations_table()
                 ),
-                &[&name, &role, &source, &source_id, &message, &details],
+                &[&name, &role, &source, &source_id, &message, &details, &dedup],
+            )
+            .await
+            .map_err(pg)?;
+        if let Some(row) = row {
+            return row.try_get(0).map(Some).map_err(|_| unreadable());
+        }
+        let Some(key) = dedup else {
+            return Ok(None);
+        };
+        // Another statement queued the key after this one's snapshot: it
+        // waited for that one to commit, so a new statement sees its row.
+        let row = client
+            .query_opt(
+                &format!(
+                    "SELECT n.notification_id::text FROM {notifications} n \
+                       JOIN {integrations} i ON i.integration_id = n.integration_id \
+                     WHERE n.dedup_key = $3 AND i.integration_name = $1 \
+                       AND (lower($2) = 'accountadmin' OR lower($2) = ANY (i.allowed_roles))",
+                    notifications = self.notifications_table(),
+                    integrations = self.integrations_table()
+                ),
+                &[&name, &role, &key],
             )
             .await
             .map_err(pg)?;
