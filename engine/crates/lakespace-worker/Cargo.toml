@@ -16,6 +16,8 @@ ballista-core = { workspace = true }
 ballista-scheduler = { workspace = true }
 ballista-executor = { workspace = true }
 datafusion = { workspace = true }
+# The plan type of a distributed query, to read its job id.
+datafusion-proto = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }

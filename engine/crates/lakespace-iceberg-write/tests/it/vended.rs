@@ -369,6 +369,57 @@ async fn executors_load_their_own_vended_credentials() {
     assert_eq!(eager.vended_loads(LAKE).unwrap(), 2);
     assert_eq!(lazy.vended_loads(LAKE).unwrap(), 1);
 
+    // A scan opens each data file with the table's current credential, so a
+    // partition that reads past its credential's life vends a fresh one: with
+    // a margin longer than the lifetime, every file opened loads again.
+    // Counted through the writer's coordinator: it holds vended access to
+    // the table's metadata files, which the planner's catalog client lacks.
+    let files = c
+        .load(&iceberg::TableIdent::from_strs(src.split('.')).unwrap())
+        .await
+        .unwrap()
+        .scan()
+        .select_all()
+        .build()
+        .unwrap()
+        .plan_files()
+        .await
+        .unwrap();
+    let files = tokio::time::timeout(Duration::from_secs(90), futures::StreamExt::count(files))
+        .await
+        .expect("timed out counting source files");
+    let local = SessionContext::new_with_config(
+        datafusion::prelude::SessionConfig::new()
+            .with_target_partitions(1)
+            .with_extension(Arc::new(eager.clone())),
+    );
+    let provider = LakeSpaceIcebergTableProvider::bind_from_catalog(
+        planner_catalog.as_ref(),
+        &planner,
+        LAKE,
+        &src,
+        &bind_options(1),
+    )
+    .await
+    .unwrap();
+    local.register_table("src", Arc::new(provider)).unwrap();
+    // The scans above left `src` in this process's caches, which serve it
+    // without opening a file: drop it so every file is read from the store.
+    lakespace_iceberg::io_cache::evict_location(src_meta.split("/metadata/").next().unwrap());
+    let before = eager.vended_loads(LAKE).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(90), totals(&local, "src"))
+            .await
+            .expect("timed out scanning with per-file credential refresh"),
+        expected,
+        "scan with fresh credentials"
+    );
+    let loads = eager.vended_loads(LAKE).unwrap() - before;
+    assert!(
+        loads as usize > files,
+        "{loads} credential loads for {files} files in one partition"
+    );
+
     // A table made again under the same name at a location of its own (DROP
     // then CREATE, or CREATE OR REPLACE TABLE): the cached credential covers
     // only the old location, so reading the new table loads a new one.

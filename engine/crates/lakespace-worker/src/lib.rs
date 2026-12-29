@@ -103,6 +103,11 @@ pub struct WorkerConfig {
 /// a killed executor then waits that long. Heartbeats are a small gRPC call.
 pub const HEARTBEAT_SECS: u64 = 5;
 
+/// Shuffle files of a job are kept at most this long after their last change.
+const JOB_DATA_TTL_SECS: u64 = 24 * 3600;
+/// How often an executor removes shuffle files older than [`JOB_DATA_TTL_SECS`].
+const JOB_DATA_SWEEP_SECS: u64 = 3600;
+
 /// Default time without a heartbeat before an executor counts as lost: four
 /// missed heartbeats.
 pub const EXECUTOR_TIMEOUT_SECS: u64 = 20;
@@ -361,6 +366,11 @@ pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
         work_dir: config.work_dir.clone(),
         memory_pool_size: memory_pool_bytes,
         executor_heartbeat_interval_seconds: config.heartbeat_secs.unwrap_or(HEARTBEAT_SECS),
+        // The scheduler removes a finished job's shuffle files; a job it
+        // lost (a scheduler restart, an executor it could not reach then)
+        // keeps them until this sweep, or the work folder fills.
+        job_data_ttl_seconds: JOB_DATA_TTL_SECS,
+        job_data_clean_up_interval_seconds: JOB_DATA_SWEEP_SECS,
         override_config_producer: Some(producer),
         override_logical_codec: Some(base.ballista_logical_extension_codec()),
         override_physical_codec: Some(base.ballista_physical_extension_codec()),
@@ -446,6 +456,43 @@ impl ClusterClient {
         }
     }
 
+    async fn start_stream(
+        &self,
+        ctx: &datafusion::prelude::SessionContext,
+        physical: Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+    ) -> datafusion::error::Result<datafusion::physical_plan::SendableRecordBatchStream> {
+        use futures::StreamExt;
+        // A statement that is cancelled, times out or stops reading
+        // drops this stream: the job is then cancelled on the cluster,
+        // which would otherwise run it to the end on executor slots.
+        let mut guard = CancelOnDrop {
+            scheduler: self.scheduler.clone(),
+            plan: physical.clone(),
+            armed: true,
+        };
+        let mut stream = datafusion::physical_plan::execute_stream(physical, ctx.task_ctx())?;
+        let schema = stream.schema();
+        let first = match stream.next().await {
+            Some(Ok(batch)) => Some(batch),
+            Some(Err(e)) => {
+                guard.armed = false;
+                return Err(e);
+            }
+            None => {
+                guard.armed = false;
+                None
+            }
+        };
+        let rest = Guarded {
+            inner: futures::stream::iter(first.map(Ok)).chain(stream).boxed(),
+            guard,
+        };
+        Ok(
+            Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, rest))
+                as datafusion::physical_plan::SendableRecordBatchStream,
+        )
+    }
+
     async fn context(&self) -> datafusion::error::Result<datafusion::prelude::SessionContext> {
         use ballista::prelude::SessionContextExt;
         let mut ctx = self.ctx.lock().await;
@@ -457,7 +504,12 @@ impl ClusterClient {
         let state = SessionStateBuilder::new()
             .with_default_features()
             .with_config(
-                session_config(StorageProfiles::new()).with_target_partitions(self.partitions),
+                // Push tracking can withhold the job id until completion.
+                // Pull tracking publishes it on submission so a pending
+                // first batch can still be cancelled by the gateway.
+                session_config(StorageProfiles::new())
+                    .set_bool(ballista_core::config::BALLISTA_CLIENT_PULL, true)
+                    .with_target_partitions(self.partitions),
             )
             .build();
         let c = datafusion::prelude::SessionContext::remote_with_state(
@@ -488,26 +540,15 @@ impl lakespace_sql::plan::cluster::Cluster for ClusterClient {
         &self,
         plan: datafusion::logical_expr::LogicalPlan,
     ) -> datafusion::error::Result<datafusion::physical_plan::SendableRecordBatchStream> {
-        use futures::StreamExt;
         // A distributed stream submits its job when first polled: wait for
         // the first batch (or the end), so a cluster that cannot take the
         // job refuses here, before any row reaches the client.
         let run = async {
             let ctx = self.context().await?;
-            let mut stream = datafusion::dataframe::DataFrame::new(ctx.state(), plan)
-                .execute_stream()
+            let physical = datafusion::dataframe::DataFrame::new(ctx.state(), plan)
+                .create_physical_plan()
                 .await?;
-            let schema = stream.schema();
-            let first = match stream.next().await {
-                Some(Ok(batch)) => Some(batch),
-                Some(Err(e)) => return Err(e),
-                None => None,
-            };
-            let rest = futures::stream::iter(first.map(Ok)).chain(stream);
-            Ok(Box::pin(
-                datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, rest),
-            )
-                as datafusion::physical_plan::SendableRecordBatchStream)
+            self.start_stream(&ctx, physical).await
         };
         match run.await {
             Ok(stream) => Ok(stream),
@@ -521,6 +562,81 @@ impl lakespace_sql::plan::cluster::Cluster for ClusterClient {
                 Err(e)
             }
         }
+    }
+}
+
+/// Cancels a distributed query's job on its scheduler when dropped while
+/// armed: before its results were read to their end.
+struct CancelOnDrop {
+    scheduler: String,
+    plan: Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+    armed: bool,
+}
+
+/// The job a distributed query's plan submitted, once it has.
+fn job_of(plan: &dyn datafusion::physical_plan::ExecutionPlan) -> Option<String> {
+    use ballista_core::execution_plans::DistributedQueryExec;
+    plan.downcast_ref::<DistributedQueryExec<datafusion_proto::protobuf::LogicalPlanNode>>()?
+        .job_id()
+        .map(|id| id.to_string())
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(job_id) = job_of(self.plan.as_ref()) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let url = format!("http://{}", self.scheduler);
+        runtime.spawn(async move {
+            use ballista_core::serde::protobuf::{
+                CancelJobParams, scheduler_grpc_client::SchedulerGrpcClient,
+            };
+            let cancelled = async {
+                let mut client = SchedulerGrpcClient::connect(url).await.ok()?;
+                client
+                    .cancel_job(CancelJobParams {
+                        job_id: job_id.clone(),
+                    })
+                    .await
+                    .ok()
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(10), cancelled).await {
+                Ok(Some(_)) => log::info!("cluster job {job_id} cancelled: its statement stopped"),
+                _ => log::warn!("cluster job {job_id} could not be cancelled"),
+            }
+        });
+    }
+}
+
+/// A distributed query's rows, which keep the job's [`CancelOnDrop`] armed
+/// until they end.
+struct Guarded {
+    inner: futures::stream::BoxStream<
+        'static,
+        datafusion::error::Result<datafusion::arrow::record_batch::RecordBatch>,
+    >,
+    guard: CancelOnDrop,
+}
+
+impl futures::Stream for Guarded {
+    type Item = datafusion::error::Result<datafusion::arrow::record_batch::RecordBatch>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let next = self.inner.as_mut().poll_next(cx);
+        if let std::task::Poll::Ready(None | Some(Err(_))) = &next {
+            // Read to the end, or failed: nothing is left to cancel.
+            self.guard.armed = false;
+        }
+        next
     }
 }
 
@@ -591,5 +707,81 @@ mod tests {
         assert!(WorkerConfig::parse(&VALID.replace("\"vcores\"", "\"cores\"")).is_err());
         let none = r#"{"external_host": "h", "port": 1, "profiles": {}}"#;
         assert!(WorkerConfig::parse(none).is_err());
+    }
+
+    // Delay the first executor so the statement stays pending until dropped.
+    // The scheduler must actually observe cancellation, not just lose a client.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_a_pending_statement_cancels_its_ballista_job() {
+        use ballista_core::serde::protobuf::{
+            GetJobStatusParams, job_status::Status, scheduler_grpc_client::SchedulerGrpcClient,
+        };
+        use futures::StreamExt;
+        use lakespace_testkit::cluster;
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        timeout(Duration::from_secs(30), async {
+            let url = cluster::start_scheduler(StorageProfiles::new(), None)
+                .await
+                .unwrap();
+            let scheduler = url.strip_prefix("http://").unwrap().to_owned();
+            let client = ClusterClient::new(scheduler, 2, [], |_, _| None);
+            let ctx = client.context().await.unwrap();
+            let physical = ctx
+                .sql("SELECT SUM(n) FROM (VALUES (1), (2)) AS t(n)")
+                .await
+                .unwrap()
+                .create_physical_plan()
+                .await
+                .unwrap();
+            let mut pending = Box::pin(client.start_stream(&ctx, physical.clone()));
+            let mut rpc = SchedulerGrpcClient::connect(url.clone()).await.unwrap();
+            let id = loop {
+                tokio::select! {
+                    result = &mut pending => panic!("finished before cancellation: {:?}", result.err()),
+                    _ = sleep(Duration::from_millis(5)) => {}
+                }
+                if let Some(id) = job_of(physical.as_ref()) {
+                    break id;
+                }
+            };
+            let request = GetJobStatusParams { job_id: id };
+            let mut statement = Some(pending);
+            loop {
+                let state = rpc
+                    .get_job_status(request.clone())
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .status
+                    .and_then(|s| s.status);
+                match state {
+                    Some(Status::Running(_)) if statement.is_some() => {
+                        drop(statement.take());
+                    }
+                    Some(Status::Failed(failure)) => {
+                        assert!(statement.is_none());
+                        assert!(failure.error.contains("Cancelled"), "{failure:?}");
+                        break;
+                    }
+                    Some(Status::Successful(_)) => panic!("job completed before cancellation"),
+                    _ => sleep(Duration::from_millis(5)).await,
+                }
+            }
+
+            // The same scheduler and client can still use a single executor
+            // slot after cancellation.
+            cluster::start_executor(&url, StorageProfiles::new(), "cancel-test", &cluster::evidence_dir(), 1, None)
+                .await.unwrap();
+            let query = ctx.sql("SELECT SUM(n) FROM (VALUES (1), (2)) AS t(n)").await.unwrap();
+            let mut result = lakespace_sql::plan::cluster::Cluster::execute(&client, query.into_unoptimized_plan()).await.unwrap();
+            let batch = result.next().await.unwrap().unwrap();
+            assert_eq!(batch.num_rows(), 1);
+            assert_eq!(datafusion::scalar::ScalarValue::try_from_array(batch.column(0), 0).unwrap().to_string(), "3");
+            assert!(result.next().await.is_none());
+        })
+        .await
+        .expect("Ballista did not acknowledge cancellation");
     }
 }

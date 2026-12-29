@@ -415,3 +415,59 @@ async fn executors_join_a_running_cluster() {
     // The configurations hold credentials: remove them.
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The first sweep runs at executor startup, so the real one-hour timer
+/// need not be accelerated. A recent child keeps even an old job directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executor_sweeps_only_abandoned_shuffle_directories() {
+    use std::fs::{File, create_dir_all};
+    use std::time::SystemTime;
+
+    let url = lakespace_testkit::cluster::start_scheduler(StorageProfiles::new(), None)
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("lakespace-sweep-{}", uuid::Uuid::now_v7()));
+    let work = root.join("work");
+    let old = work.join("lost");
+    let recent = work.join("active");
+    let past = SystemTime::now() - Duration::from_secs(25 * 3600);
+    for job in [&old, &recent] {
+        create_dir_all(job).unwrap();
+        let file = File::create(job.join("output.arrow")).unwrap();
+        if job == &old {
+            file.set_modified(past).unwrap();
+        }
+        File::open(job).unwrap().set_modified(past).unwrap();
+    }
+    let config = write_config(
+        &root,
+        "executor",
+        serde_json::json!({
+            "bind_host":"127.0.0.1", "external_host":"127.0.0.1",
+            "port":free_port(), "grpc_port":free_port(), "vcores":1,
+            "scheduler":url.strip_prefix("http://").unwrap(), "work_dir":work,
+            "profiles":{"unused":{"uri":"http://127.0.0.1:1/api/catalog","warehouse":"test",
+                "credential":"fixture:unused","lake_root":"s3://fixture/warehouse"}}
+        }),
+    );
+    let mut processes = Processes(vec![(
+        "executor".into(),
+        spawn("executor", &config, &root.join("executor.log")),
+    )]);
+    let start = Instant::now();
+    while old.exists() && start.elapsed() < Duration::from_secs(30) {
+        assert!(
+            processes.exited().is_empty(),
+            "executor stopped before its sweep"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!old.exists(), "lost shuffle data was not reclaimed");
+    assert!(
+        recent.join("output.arrow").exists(),
+        "removed a recent output"
+    );
+    assert!(processes.exited().is_empty());
+    drop(processes);
+    std::fs::remove_dir_all(root).unwrap();
+}

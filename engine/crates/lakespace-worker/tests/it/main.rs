@@ -1,5 +1,5 @@
-//! A LakeSpace cluster of separate worker processes, against the catalog
-//! stack (`engine/catalog-stack/`). Every test needs the stack and is ignored:
+//! Executor startup runs locally. The separate-process Iceberg acceptance
+//! test additionally needs the catalog stack (`engine/catalog-stack/`).
 //!
 //! ```sh
 //! cargo test --release -p lakespace-worker --test it -- --ignored --nocapture

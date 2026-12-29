@@ -923,11 +923,10 @@ impl IcebergTable {
         } else {
             changes::ChangeMode::All
         };
-        let events = changes::read_changes(&table, Some(from), Some(to), mode)
+        let (schema, events) = changes::read_change_batches(&table, Some(from), Some(to), mode)
             .await
             .map_err(|e| changes_failed(&self.full, &e))?;
-        let schema = events.schema();
-        let rows = datafusion::datasource::MemTable::try_new(schema, vec![vec![events]])
+        let rows = datafusion::datasource::MemTable::try_new(schema, vec![events])
             .map_err(engine_error)?;
         Ok(Arc::new(rows))
     }
@@ -4394,21 +4393,16 @@ impl TableDdl for IcebergDdl {
         // The range is fixed here: a consuming statement moves the offset
         // to `through`, whatever commits after this read.
         let through = table.metadata().current_snapshot_id().or(stream.offset);
-        let events = changes::read_changes(&table, stream.offset, through, mode)
+        let (schema, events) = changes::read_change_batches(&table, stream.offset, through, mode)
             .await
             .map_err(|e| change_error(&stream.name, &e))?;
         let mut batches = vec![];
         if stream.initial_rows
             && let Some(offset) = stream.offset
         {
-            batches.extend(
-                reader
-                    .initial_rows(&table, &ident, offset, &events.schema())
-                    .await?,
-            );
+            batches.extend(reader.initial_rows(&table, &ident, offset, &schema).await?);
         }
-        let schema = events.schema();
-        batches.push(events);
+        batches.extend(events);
         let table = datafusion::datasource::MemTable::try_new(schema, vec![batches])
             .map_err(engine_error)?;
         Ok(StreamRows {

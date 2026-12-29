@@ -47,6 +47,35 @@ use crate::task::TaskDecoder;
 pub const FOOTER_PREFETCH_BYTES: usize = 64 * 1024;
 /// Rows per batch the scan reads.
 pub const READ_BATCH_ROWS: usize = 8192;
+/// Readers open at once for the ranges read through iceberg-rust's reader.
+const APPLIED_READERS: usize = 4;
+/// Files with deletes that share one reader, and so one credential and one
+/// load of the delete files they have in common.
+const DELETE_GROUP_FILES: usize = 4;
+
+/// Splits the ranges read through iceberg-rust into groups that each open
+/// with a credential of their own: one group per file without deletes, and
+/// groups of up to [`DELETE_GROUP_FILES`] consecutive files with deletes.
+fn credential_groups(
+    tasks: Vec<iceberg::scan::FileScanTask>,
+) -> Vec<Vec<iceberg::scan::FileScanTask>> {
+    let mut groups: Vec<Vec<iceberg::scan::FileScanTask>> = Vec::new();
+    let mut with_deletes: Vec<iceberg::scan::FileScanTask> = Vec::new();
+    for task in tasks {
+        if task.deletes().is_empty() {
+            groups.push(vec![task]);
+        } else {
+            with_deletes.push(task);
+            if with_deletes.len() == DELETE_GROUP_FILES {
+                groups.push(std::mem::take(&mut with_deletes));
+            }
+        }
+    }
+    if !with_deletes.is_empty() {
+        groups.push(with_deletes);
+    }
+    groups
+}
 
 /// The distributed Iceberg scan leaf.
 pub struct LakeSpaceDistributedIcebergScanExec {
@@ -356,14 +385,14 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         let options = ArrowReaderOptions::builder()
             .with_batch_size(READ_BATCH_ROWS)
             .with_row_selection_enabled(true)
-            .with_data_file_concurrency_limit(4)
+            .with_data_file_concurrency_limit(1)
             .with_parquet_options(
                 ParquetReadOptions::builder()
                     .with_metadata_size_hint(FOOTER_PREFETCH_BYTES)
                     .build(),
             )
             .build();
-        let scan_metrics: Arc<OnceLock<ScanMetrics>> = Arc::new(OnceLock::new());
+        let scan_metrics: Arc<std::sync::Mutex<Vec<ScanMetrics>>> = Arc::default();
         let plain_plan: Arc<OnceLock<Arc<dyn ExecutionPlan>>> = Arc::new(OnceLock::new());
         crate::io_stats::add(
             crate::io_stats::Counter::RowGroupsPlanned,
@@ -384,10 +413,10 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             let trial = self.trial.clone();
             let context = context.clone();
             async move {
-                let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
                 let plain = if direct.is_empty() {
                     None
                 } else {
+                    let file_io = profiles.table_file_io(&profile, &ident, &location).await?;
                     let works: Vec<&ScanWork> = direct.iter().collect();
                     let (stream, plan) = crate::parquet_read::read_partition(
                         &descriptor,
@@ -397,8 +426,15 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                         &trial,
                         &output,
                         crate::parquet_read::PartitionIo {
-                            io: file_io.clone(),
+                            io: file_io,
                             bytes: direct_bytes,
+                            vended: Some(crate::parquet_read::VendedTable {
+                                profiles: profiles.clone(),
+                                profile: profile.clone(),
+                                ident: ident.clone(),
+                                location: location.clone(),
+                            }),
+                            by_name: None,
                         },
                         READ_BATCH_ROWS,
                         FOOTER_PREFETCH_BYTES,
@@ -407,20 +443,40 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
                     let _ = plain_plan.set(plan);
                     Some(stream)
                 };
-                let applied = if tasks.is_empty() {
-                    None
-                } else {
-                    let reader = ArrowReaderBuilder::new(file_io, runtime)
-                        .with_options(options)
-                        .build();
-                    let result = reader
-                        .read(Box::pin(stream::iter(tasks.into_iter().map(Ok))))
-                        .map_err(ice)?;
-                    let _ = scan_metrics.set(result.metrics().clone());
-                    Some(result.stream().map_err(ice))
-                };
+                // Each group of files opens with the table's current
+                // credential, as a plain range does per file, so a partition
+                // that reads past its credential's life vends a fresh one.
+                // A file without deletes is a group of its own; files with
+                // deletes share a reader in small groups, so a delete file
+                // they have in common is loaded once.
+                let groups = credential_groups(tasks);
+                let applied = stream::iter(groups)
+                    .map(move |group| {
+                        let (profiles, profile, ident, location) = (
+                            profiles.clone(),
+                            profile.clone(),
+                            ident.clone(),
+                            location.clone(),
+                        );
+                        let (options, runtime) = (options.clone(), runtime.clone());
+                        let scan_metrics = scan_metrics.clone();
+                        async move {
+                            let file_io =
+                                profiles.table_file_io(&profile, &ident, &location).await?;
+                            let result = ArrowReaderBuilder::new(file_io, runtime)
+                                .with_options(options)
+                                .build()
+                                .read(Box::pin(stream::iter(group.into_iter().map(Ok))))
+                                .map_err(ice)?;
+                            if let Ok(mut all) = scan_metrics.lock() {
+                                all.push(result.metrics().clone());
+                            }
+                            Ok::<_, DataFusionError>(result.stream().map_err(ice))
+                        }
+                    })
+                    .buffer_unordered(APPLIED_READERS)
+                    .try_flatten_unordered(APPLIED_READERS);
                 let plain = stream::iter(plain).flatten();
-                let applied = stream::iter(applied).flatten();
                 Ok::<_, DataFusionError>(plain.chain(applied))
             }
         };
@@ -504,9 +560,11 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
             bytes_read: 0,
         };
         let finish = stream::once(async move {
-            let bytes_read = direct_bytes
-                .load(Ordering::Relaxed)
-                .saturating_add(scan_metrics.get().map_or(0, ScanMetrics::bytes_read));
+            let bytes_read = direct_bytes.load(Ordering::Relaxed).saturating_add(
+                scan_metrics
+                    .lock()
+                    .map_or(0, |all| all.iter().map(ScanMetrics::bytes_read).sum()),
+            );
             if let Some(plan) = plain_plan.get() {
                 let pruned = crate::parquet_read::Pruned::of(plan.as_ref());
                 pruned.count();
@@ -631,6 +689,62 @@ fn conform(schema: &SchemaRef, batch: RecordBatch) -> Result<RecordBatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_without_deletes_each_open_with_their_own_credential() {
+        use iceberg::scan::{FileScanTask, FileScanTaskDeleteFile};
+        use iceberg::spec::{DataContentType, DataFileFormat, Schema as IceSchema};
+        let schema = Arc::new(IceSchema::builder().build().unwrap());
+        let delete = FileScanTaskDeleteFile::builder()
+            .with_file_path("d".to_string())
+            .with_file_size_in_bytes(10)
+            .with_file_type(DataContentType::PositionDeletes)
+            .with_file_format(DataFileFormat::Parquet)
+            .with_partition_spec_id(0)
+            .build()
+            .unwrap();
+        let task = |path: &str, deletes: bool| -> FileScanTask {
+            FileScanTask::builder()
+                .with_file_size_in_bytes(100)
+                .with_start(0)
+                .with_length(100)
+                .with_data_file_path(path.to_string())
+                .with_data_file_format(DataFileFormat::Parquet)
+                .with_schema(schema.clone())
+                .with_project_field_ids(vec![])
+                .with_case_sensitive(true)
+                .with_deletes(if deletes {
+                    vec![delete.clone()]
+                } else {
+                    vec![]
+                })
+                .build()
+                .unwrap()
+        };
+        let tasks = vec![
+            task("a", false),
+            task("b", true),
+            task("c", false),
+            task("d1", true),
+            task("d2", true),
+            task("d3", true),
+            task("d4", true),
+        ];
+        let groups: Vec<Vec<String>> = credential_groups(tasks)
+            .into_iter()
+            .map(|g| g.iter().map(|t| t.data_file_path().to_string()).collect())
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                vec!["a"],
+                vec!["c"],
+                vec!["b", "d1", "d2", "d3"],
+                vec!["d4"],
+            ]
+        );
+        assert!(credential_groups(vec![]).is_empty());
+    }
     use crate::descriptor::TableBinding;
     use crate::planner::encode_schema;
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
