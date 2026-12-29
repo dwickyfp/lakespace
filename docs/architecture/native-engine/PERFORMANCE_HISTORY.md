@@ -130,6 +130,21 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Read path, phase 1 (#893)
+
+The gateway reuses catalog lookups within a statement, evaluates filters at
+the cached width where possible, and reuses physical plans after binding and
+authorization. A cancelled or failed execution discards its plan. The block
+cache groups consecutive missing 256 KiB blocks into requests of at most
+8 MiB and can overlap the next requested run. This cap is a candidate for
+measurement. RustFS throughput at each size is still unverified.
+
+Compare the gateway data-cache track against StarRocks native at SF5. Require
+all 22 answers to match, no cached query results, a warm geometric mean
+above 1.5× and cold parity in both the geometric mean and total time.
+The paired report records each trial independently. Two independent
+successful runs are needed before making a performance claim.
+
 ### Front door gate on the proxy's own cost (2026-12-29, #886)
 
 Not a TPC-H change: the BR0 gate (`backend/scripts/benchmark_front_door.py`,

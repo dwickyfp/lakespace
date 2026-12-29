@@ -70,8 +70,11 @@ not a term in Snowflake's documentation.
 - In `CountedStorage`'s Parquet `FileRead`, so both readers, footer probes,
   page indexes and delete files use it. Not opendal's FoyerLayer (owner rule:
   never for Parquet; it caches whole objects).
-- Fixed 1 MiB aligned blocks keyed `(store, path, file_size, block)`;
-  adjacent missing blocks are fetched in one request. Exact-range keys would
+- Fixed 256 KiB aligned blocks keyed `(store, path, file_size, block)`;
+  adjacent misses share a request of at most 8 MiB. One additional
+  requested run may be in flight. Cached blocks split the runs and the
+  last request ends at the manifest size. The decoded reader separately
+  pipelines up to three retained row groups and two ranges. Exact-range keys would
   rarely repeat once page pruning and coalescing vary by predicate. The block
   size is measured with TPC-H, cache on and off.
 - `store` is the endpoint and region (two stores can hold the same
@@ -199,3 +202,14 @@ RisingWave's documentation and foyer's RisingWave case study, read on
   new files' blocks to the disk tier, never memory, only when the files they
   replace were mostly cached. Then executor affinity by file path (section
   5). Measured once all of it is in: SF1 A/B and SF5 TPC-H and SSB.
+
+
+### Reusing physical plans
+
+A gateway keeps up to 256 physical read plans. Each statement binds and
+authorizes the read first. The cache key includes the governed plan, pinned
+scan bindings, principal, active role, policy revision, database, schema,
+parameters and planner options. A transaction, a missing identity or revision,
+a volatile function or a user function precludes reuse. A hit takes the plan
+out of the cache and resets its operators. Only a successful end of stream
+returns it. A cancellation or stream error discards it.

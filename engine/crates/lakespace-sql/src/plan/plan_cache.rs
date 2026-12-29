@@ -127,9 +127,8 @@ pub(super) struct PlanCandidate {
 }
 
 impl PlanCandidate {
-    /// `rows`, from `physical` run for this candidate: once they are done
-    /// (read to the end, failed or dropped), `physical` is kept for the next
-    /// run of the same key.
+    /// Keep the plan only after successful end-of-stream. A cancelled or
+    /// failed stream may still have work in flight.
     pub(super) fn keep_after(
         &self,
         rows: SendableRecordBatchStream,
@@ -142,7 +141,7 @@ impl PlanCandidate {
     }
 }
 
-/// Puts its plan back in the cache when its rows are dropped.
+/// Returns a plan to the cache after its last batch.
 struct KeepAfter {
     rows: SendableRecordBatchStream,
     keep: Option<(
@@ -152,19 +151,21 @@ struct KeepAfter {
     )>,
 }
 
-impl Drop for KeepAfter {
-    fn drop(&mut self) {
-        if let Some((cache, key, plan)) = self.keep.take() {
-            cache.plans.put(key, plan);
-        }
-    }
-}
-
 impl Stream for KeepAfter {
     type Item = DfResult<RecordBatch>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rows.as_mut().poll_next(cx)
+        let next = self.rows.as_mut().poll_next(cx);
+        match &next {
+            Poll::Ready(None) => {
+                if let Some((cache, key, plan)) = self.keep.take() {
+                    cache.plans.put(key, plan);
+                }
+            }
+            Poll::Ready(Some(Err(_))) => self.keep = None,
+            _ => {}
+        }
+        next
     }
 }
 

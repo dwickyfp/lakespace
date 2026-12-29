@@ -404,3 +404,21 @@ fn reads_that_may_answer_differently_keep_no_plan() {
         }
     });
 }
+
+#[test]
+fn dropping_an_unfinished_stream_discards_its_plan() {
+    run(|| async {
+        let f = Fixture::new();
+        let mut s = f.session("alice", "analyst", emp(1, &["eng", "ops"])).await;
+        let expected = rows(&mut s, QUERY).await;
+        let Output::Rows { stream, .. } = s.execute_stream(QUERY).await.unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(f.hits(), 1);
+        drop(stream);
+        assert_eq!(rows(&mut s, QUERY).await, expected);
+        assert_eq!(f.hits(), 1);
+        assert_eq!(rows(&mut s, QUERY).await, expected);
+        assert_eq!(f.hits(), 2);
+    });
+}
