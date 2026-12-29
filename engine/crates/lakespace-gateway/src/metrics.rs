@@ -262,6 +262,26 @@ pub fn exposition(metrics: &Metrics, sessions: &Sessions) -> String {
         "# TYPE lakespace_gateway_result_cache_entries gauge\nlakespace_gateway_result_cache_entries {}\n# TYPE lakespace_gateway_result_cache_bytes gauge\nlakespace_gateway_result_cache_bytes {}",
         stats.entries, stats.bytes
     );
+    let plans = sessions.plan_cache_stats();
+    body.push_str(
+        "# HELP lakespace_gateway_plan_cache_lookups_total Reads by whether they reused a kept physical plan: reused (hit), planned and kept (miss), not keepable (ineligible).\n\
+         # TYPE lakespace_gateway_plan_cache_lookups_total counter\n",
+    );
+    for (outcome, n) in [
+        ("hit", plans.hits),
+        ("miss", plans.misses),
+        ("ineligible", plans.ineligible),
+    ] {
+        let _ = writeln!(
+            body,
+            "lakespace_gateway_plan_cache_lookups_total{{outcome=\"{outcome}\"}} {n}"
+        );
+    }
+    let _ = writeln!(
+        body,
+        "# TYPE lakespace_gateway_plan_cache_entries gauge\nlakespace_gateway_plan_cache_entries {}",
+        plans.entries
+    );
     sessions.pools().render(&mut body);
     body.push_str(
         "# HELP lakespace_gateway_cache_weight_bytes Approximate weight of cached entries by memory tier, excluding buffers retained after eviction.\n\

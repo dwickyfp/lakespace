@@ -79,6 +79,7 @@ use crate::io_stats::{Counter, add};
 use crate::parquet_read::FileIoReader;
 
 mod fills;
+mod split_filter;
 
 /// One delete-free range.
 #[derive(Debug, Clone)]
@@ -397,21 +398,29 @@ impl RowFilter {
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let keep = match self.on_dictionaries(&current, arrays, rows) {
+        let split = split_filter::Split {
+            keys: &self.keys,
+            columns: &self.columns,
+        }
+        .keep(&current, arrays, rows)?;
+        let keep = match split.map(|k| Arc::new(k) as ArrayRef) {
             Some(keep) => keep,
-            None => {
-                let keys = self
-                    .columns
-                    .iter()
-                    .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
-                    .collect::<Result<Vec<_>>>()?;
-                let batch = RecordBatch::try_new_with_options(
-                    self.keys.clone(),
-                    keys,
-                    &RecordBatchOptions::new().with_row_count(Some(rows)),
-                )?;
-                current.evaluate(&batch)?.into_array(rows)?
-            }
+            None => match self.on_dictionaries(&current, arrays, rows) {
+                Some(keep) => keep,
+                None => {
+                    let keys = self
+                        .columns
+                        .iter()
+                        .map(|&i| widen(arrays[i].clone(), output.field(i).data_type()))
+                        .collect::<Result<Vec<_>>>()?;
+                    let batch = RecordBatch::try_new_with_options(
+                        self.keys.clone(),
+                        keys,
+                        &RecordBatchOptions::new().with_row_count(Some(rows)),
+                    )?;
+                    current.evaluate(&batch)?.into_array(rows)?
+                }
+            },
         };
         let (_, evaluated, micros) = self.kind.counters();
         add(evaluated, rows as u64);

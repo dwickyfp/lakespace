@@ -75,6 +75,10 @@ not a term in Snowflake's documentation.
   adjacent missing blocks are fetched in one request. Exact-range keys would
   rarely repeat once page pruning and coalescing vary by predicate. The block
   size is measured with TPC-H, cache on and off.
+- Each run of missing blocks is bounded at 8 MiB. One more requested run
+  may be in flight. Cached blocks split runs and the last request stops
+  at the manifest size. The decoded reader separately pipelines up to
+  three retained row groups and two ranges.
 - `store` is the endpoint and region (two stores can hold the same
   `s3://bucket/path`); `file_size` comes from the manifest, so a reused path
   with another size misses. No credential in the key.
@@ -222,3 +226,13 @@ RisingWave's documentation and foyer's RisingWave case study, read on
   a catalog-stack test in #901 checks disk hits after compaction. TPC-H
   and SSB do not compact, so their times do not measure this operation.
 - **Next.** Executor affinity by file path (section 5).
+
+### Reusing physical plans
+
+A gateway keeps up to 256 physical read plans. Each statement binds and
+authorizes the read first. The cache key includes the governed plan, pinned
+scan bindings, principal, active role, policy revision, database, schema,
+parameters and planner options. A transaction, a missing identity or revision,
+a volatile function or a user function precludes reuse. A hit takes the plan
+out of the cache and resets its operators. Only a successful end of stream
+returns it. A cancellation or stream error discards it.

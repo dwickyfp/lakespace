@@ -130,6 +130,51 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Read path, phase 1 (#893)
+
+The gateway reuses catalog lookups within a statement, evaluates filters at
+the cached width where possible, and reuses physical plans after binding and
+authorization. A cancelled or failed execution discards its plan. The block
+cache groups consecutive missing 256 KiB blocks into requests of at most
+8 MiB and can overlap the next requested run. This cap is a candidate for
+measurement. RustFS throughput at each size is still unverified.
+
+Compare the gateway data-cache track against StarRocks native at SF5. Require
+all 22 answers to match, no cached query results, a warm geometric mean
+above 1.5× and cold parity in both the geometric mean and total time.
+The paired report records each trial independently. Two independent
+successful runs are needed before making a performance claim.
+
+In the [first SF1 run](https://github.com/dwickyfp/lakespace/actions/runs/52583138196/job/162705478432)
+at `110dd399`, all 22 answers matched on each LakeSpace track. With
+the host-sized memory cache and 16 GiB disk tier, cold and warm p50
+totals were 2.335 s and 1.051 s. StarRocks native took 2.276 s and
+1.679 s. The per-query native-to-LakeSpace geometric means were 1.130
+cold and 1.665 warm. Warm Q5, Q7, Q9 and Q19 still trailed native.
+The 64 MiB memory and 2 GiB disk stress track is a separate comparison.
+Trino could not bind Q15's grouping alias. The follow-up uses the input
+column in Trino's GROUP BY and keeps the output alias for the join.
+
+The [SF5 workflow](https://github.com/dwickyfp/lakespace/actions/runs/52583138238)
+tested merge candidate `1bfb01ef` against `98abfd5d`. Each host matched
+all 22 LakeSpace answers with zero result cache hits. The first three
+ratios compare native with LakeSpace on the same host, so higher is better.
+The last column uses alternating passes with a fixed 512 MiB cache and
+reports candidate time divided by base time, so lower is better.
+
+| Trial | Warm geomean | Cold geomean | Cold total ratio | Cold seconds, LakeSpace / native | Paired candidate / base |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.222 | 1.051 | 0.854 | 11.23 / 9.59 | 1.003 |
+| 2 | 1.110 | 0.849 | 0.700 | 16.20 / 11.34 | 0.925 |
+| 3 | 1.021 | 0.923 | 0.837 | 17.32 / 14.50 | 0.989 |
+
+0 of 3 trials met the target. The median paired ratio was 0.989.
+Warm queries slower than native on every host included Q7, Q9, Q12, Q17, Q19, Q20.
+These trials belong to a single workflow run. SSB SF5 matched 13/13,
+with 6.00 s warm for the cache track and 2.84 s for DuckDB on Parquet.
+The four TPC-DS store-sales queries at SF1 matched, with both warm totals
+rounding to 0.06 s. The full TPC-DS workload remains unmeasured.
+
 ### Refill of compaction output to the disk tier (2026-12-29)
 
 The last step of the foyer design ([DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)

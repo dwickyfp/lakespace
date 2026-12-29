@@ -1364,9 +1364,11 @@ pub(crate) struct BlockRead {
     pub fetched: u64,
 }
 
+const COLD_RUN_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Reads `range` of `path`, a file of `size` bytes, through the block cache:
 /// cached blocks come from memory, then from the disk tier (and are kept in
-/// memory again), each run of blocks still missing is one `fetch` of whole
+/// memory again), adjacent misses share a fetch of up to 8 MiB of whole
 /// blocks, which are then kept unless a scan feeding a write reads the file
 /// or its noted size changed. `None` when the range is not within the
 /// file's recorded size; the caller then reads the store directly.
@@ -1438,40 +1440,54 @@ where
         }
     }
     stats.hits = blocks.iter().filter(|x| x.is_some()).count() as u64;
-    let mut i = 0;
-    while i < blocks.len() {
-        if blocks[i].is_some() {
-            i += 1;
-            continue;
+    if stats.hits < blocks.len() as u64 {
+        use futures::StreamExt;
+        let mut i = 0;
+        let mut runs = Vec::new();
+        while i < blocks.len() {
+            if blocks[i].is_some() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < blocks.len()
+                && blocks[i].is_none()
+                && i - start < (COLD_RUN_BYTES / DATA_BLOCK_BYTES) as usize
+            {
+                i += 1;
+            }
+            runs.push((start, i - 1));
         }
-        let mut j = i;
-        while j + 1 < blocks.len() && blocks[j + 1].is_none() {
-            j += 1;
+        // Prefetch one requested run. Dropping the scan drops both futures.
+        let mut reads = futures::stream::iter(runs)
+            .map(|(i, j)| {
+                let from = (first + i as u64) * b;
+                let to = (first + j as u64 + 1).saturating_mul(b).min(size);
+                let pending = fetch(from..to);
+                async move { (i, j, from, to, pending.await) }
+            })
+            .buffered(2);
+        while let Some((i, j, from, to, result)) = reads.next().await {
+            let bytes = match result {
+                Ok(bytes) => bytes,
+                Err(e) => return Some(Err(e)),
+            };
+            if bytes.len() as u64 != to - from {
+                return Some(Err(iceberg::Error::new(
+                    iceberg::ErrorKind::Unexpected,
+                    "a data file is shorter than its manifest records",
+                )));
+            }
+            stats.misses += (j - i + 1) as u64;
+            stats.fetched += to - from;
+            for (k, slot) in blocks[i..=j].iter_mut().enumerate() {
+                let start = k as u64 * b;
+                let end = (start + b).min(to - from);
+                let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
+                fetched.push((first + i as u64 + k as u64, block.clone(), now));
+                *slot = Some(block);
+            }
         }
-        let (from, to) = (
-            (first + i as u64) * b,
-            ((first + j as u64 + 1) * b).min(size),
-        );
-        let bytes = match fetch(from..to).await {
-            Ok(bytes) => bytes,
-            Err(e) => return Some(Err(e)),
-        };
-        if bytes.len() as u64 != to - from {
-            return Some(Err(iceberg::Error::new(
-                iceberg::ErrorKind::Unexpected,
-                "a data file is shorter than its manifest records",
-            )));
-        }
-        stats.misses += (j - i + 1) as u64;
-        stats.fetched += to - from;
-        for (k, slot) in blocks[i..=j].iter_mut().enumerate() {
-            let start = k as u64 * b;
-            let end = (start + b).min(to - from);
-            let block = Bytes::copy_from_slice(&bytes[start as usize..end as usize]);
-            fetched.push((first + i as u64 + k as u64, block.clone(), now));
-            *slot = Some(block);
-        }
-        i = j + 1;
     }
     if registered && !access.writing && !fetched.is_empty() {
         access.registered(path, |held| {
@@ -1718,6 +1734,44 @@ mod tests {
         )
         .unwrap();
         assert_ne!(other_store.key(file), orders.key(file));
+    }
+
+    #[tokio::test]
+    async fn cold_runs_are_bounded_and_prefetched_in_order() {
+        let path = "s3://lake/t/data/cold-runs.parquet";
+        let key: Arc<str> = Arc::from(format!("store\n{path}"));
+        let size = COLD_RUN_BYTES + 17;
+        note_data_file(path, size);
+        let started = tokio::sync::Notify::new();
+        let fetch = |r: std::ops::Range<u64>| {
+            let started = &started;
+            async move {
+                if r.start == 0 {
+                    assert_eq!(r.end, COLD_RUN_BYTES);
+                    started.notified().await;
+                    Ok(Bytes::from(vec![1; COLD_RUN_BYTES as usize]))
+                } else {
+                    assert_eq!(r, COLD_RUN_BYTES..size);
+                    started.notify_one();
+                    Ok(Bytes::from_static(&[2; 17]))
+                }
+            }
+        };
+        let (bytes, stats) = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_blocks(&key, path, size, 1..size, fetch),
+        )
+        .await
+        .expect("second requested run did not start")
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.fetched, size);
+        assert_eq!(stats.misses, size.div_ceil(DATA_BLOCK_BYTES));
+        assert_eq!(bytes.len() as u64, size - 1);
+        assert_eq!(
+            &bytes[COLD_RUN_BYTES as usize - 2..],
+            &[&[1u8][..], &[2; 17]].concat()
+        );
     }
 
     #[tokio::test]

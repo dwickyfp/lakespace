@@ -274,6 +274,13 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
         )
     }
 
+    /// The same scan for one more run (a kept plan reused): fresh metrics
+    /// and a fresh judgement of its dynamic filters, which their producer
+    /// resets.
+    fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(Arc::new(self.with_dynamic(Vec::new())))
+    }
+
     fn execute(
         &self,
         partition: usize,

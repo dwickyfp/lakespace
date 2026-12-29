@@ -26,6 +26,7 @@ mod ml_functions;
 mod notifications;
 mod parameters;
 mod pipes;
+mod plan_cache;
 mod plan_shape;
 mod planner;
 mod policy;

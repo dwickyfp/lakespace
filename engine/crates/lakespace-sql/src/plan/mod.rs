@@ -63,6 +63,7 @@ mod object;
 mod params;
 pub mod pipes;
 mod pivot;
+pub mod plan_cache;
 pub mod policy;
 mod prefetch;
 pub mod progress;
@@ -446,13 +447,27 @@ impl LakeSpaceSession {
 
     /// Runs a query's frame. With an observer, the query runs on its own
     /// view of the session's memory pool, counts its user functions'
-    /// evaluations ([`function_calls`]) and the observer gets its plan.
+    /// evaluations ([`function_calls`]) and the observer gets its plan. The
+    /// physical plan kept for `reuse` runs when there is one, and this run's
+    /// plan is kept after it ([`plan_cache`]).
     async fn observed_stream(
         &self,
         frame: datafusion::dataframe::DataFrame,
+        reuse: Option<&plan_cache::PlanCandidate>,
     ) -> datafusion::error::Result<datafusion::physical_plan::SendableRecordBatchStream> {
+        let kept = reuse.and_then(|r| r.cache.plans.take(&r.key));
+        let keep = |rows, physical| match reuse {
+            Some(r) => r.keep_after(rows, physical),
+            None => rows,
+        };
         let (Some(observer), Some(query_id)) = (&self.statement_observer, self.query_id()) else {
-            return frame.execute_stream().await;
+            let task = frame.task_ctx();
+            let physical = match kept {
+                Some(plan) => plan,
+                None => frame.create_physical_plan().await?,
+            };
+            let rows = datafusion::physical_plan::execute_stream(physical.clone(), Arc::new(task))?;
+            return Ok(keep(rows, physical));
         };
         let calls = Arc::new(function_calls::FunctionCalls::default());
         if let Some(ai) = &self.ai {
@@ -467,7 +482,10 @@ impl LakeSpaceSession {
             function_calls::count_calls(logical, &calls)?,
         );
         let task = frame.task_ctx();
-        let plan = frame.create_physical_plan().await?;
+        let plan = match kept {
+            Some(plan) => plan,
+            None => frame.create_physical_plan().await?,
+        };
         let memory = Arc::new(progress::TrackedMemory::new(
             task.runtime_env().memory_pool.clone(),
         ));
@@ -480,7 +498,11 @@ impl LakeSpaceSession {
             &query_id,
             progress::StatementPlan::new(plan.clone(), memory).with_calls(calls),
         );
-        datafusion::physical_plan::execute_stream(plan, Arc::new(task.with_runtime(runtime)))
+        let rows = datafusion::physical_plan::execute_stream(
+            plan.clone(),
+            Arc::new(task.with_runtime(runtime)),
+        )?;
+        Ok(keep(rows, plan))
     }
 
     /// Serves `AT` and `BEFORE`. Without it, time travel is
@@ -2081,18 +2103,26 @@ impl LakeSpaceSession {
                     };
                     return Ok(Output::Rows { schema, stream });
                 }
+                // Its key is the plan as bound and authorized now.
+                let reuse = self.plan_candidate(&plan, before.as_deref());
                 let plan = candidate.as_ref().map_or(plan, |q| q.plan.clone());
                 let position = stmt.position;
                 let started = std::time::Instant::now();
                 let stream = match self.on_cluster(&plan).await {
                     Some(stream) => stream,
                     None => {
+                        // The plan cache's pinned plan reads the same
+                        // snapshots as `plan`, as the result cache's does.
+                        let (plan, reuse) = match reuse {
+                            Some(r) => (r.plan.clone(), Some(r)),
+                            None => (plan, None),
+                        };
                         let frame = self
                             .ctx
                             .execute_logical_plan(plan)
                             .await
                             .map_err(engine_error)?;
-                        self.observed_stream(frame)
+                        self.observed_stream(frame, reuse.as_ref())
                             .await
                             .map_err(|e| engine_error(e).at_if_unset(Some(position)))?
                     }

@@ -495,6 +495,10 @@ impl Sessions {
         self.result_cache.stats()
     }
 
+    pub fn plan_cache_stats(&self) -> lakespace_sql::plan::plan_cache::PlanStats {
+        self.result_cache.plan_stats()
+    }
+
     /// The workload pools sessions run in.
     pub fn pools(&self) -> &Pools {
         &self.pools

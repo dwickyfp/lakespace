@@ -1822,9 +1822,12 @@ def trino(image: str, work: Path, values: dict[str, str], secrets: list[str],
 
 
 def trino_sql(query: str) -> str:
-    """The TPC-H text for Trino: StarRocks' form without the trailing
-    semicolon, which Trino's statement API refuses."""
-    return starrocks_sql(query).strip().rstrip(";")
+    """Trino requires the input column in Q15's GROUP BY and no final semicolon."""
+    sql = starrocks_sql(query).strip().rstrip(";")
+    if re.search(r"\bl_suppkey\s+AS\s+supplier_no\b", sql, flags=re.IGNORECASE):
+        sql = re.sub(r"\bGROUP\s+BY\s+supplier_no\b", "GROUP BY l_suppkey", sql,
+                     flags=re.IGNORECASE)
+    return sql
 
 
 def run_trino(image: str, values: dict[str, str], out: Path, lake: str, queries: list[str],

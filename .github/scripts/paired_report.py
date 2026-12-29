@@ -17,6 +17,39 @@ def distribution(values):
     }
 
 
+def native_performance(summary):
+    """Report the cache-on comparison separately from change/base A/B ratios."""
+    pair = next((
+        row for row in summary.get("comparisons", [])
+        if row["lakespace"] == "iceberg_data_cache" and row["other"] == "starrocks_native"
+    ), None)
+    if pair is None:
+        return None
+    rows = pair["queries"]
+    if len(rows) != len(QUERIES) or {r["query"] for r in rows} != set(QUERIES):
+        return None
+    ratios = {}
+    for phase in ("warm_p50", "cold"):
+        samples = {}
+        for row in rows:
+            ours = row[f"lakespace_{phase}_ms"]
+            native = row[f"other_{phase}_ms"]
+            if any(v is None or not math.isfinite(v) or v <= 0 for v in (ours, native)):
+                return None
+            samples[row["query"]] = native / ours
+        ratios[phase] = {
+            "native_over_lakespace": samples,
+            "geomean": statistics.geometric_mean(samples.values()),
+        }
+    cold_total = sum(r["other_cold_ms"] for r in rows) / sum(r["lakespace_cold_ms"] for r in rows)
+    return {
+        **ratios,
+        "cold_total_ratio": cold_total,
+        "meets_target": ratios["warm_p50"]["geomean"] > 1.5
+        and ratios["cold"]["geomean"] >= 1.0 and cold_total >= 1.0,
+    }
+
+
 def report(root):
     inputs = sorted(root.glob("tpch-*-gateway-trial-*"))
     if len(inputs) != 3:
@@ -87,6 +120,7 @@ def report(root):
             {
                 "host": env["host"],
                 "sum_of_medians_ms": totals,
+                "native": native_performance(summary),
                 "geomean_ratio": ab["geomean_ratio"],
             }
         )
@@ -98,6 +132,10 @@ def report(root):
         return {"not_comparable": not_comparable.pop(), "trials": trials}
     return {
         "inputs": identity,
+        "sf5_trials_meeting_target": (
+            sum(1 for trial in trials if trial["native"] and trial["native"]["meets_target"])
+            if str(identity["dataset"]["scale_factor"]) in ("5", "5.0") else None
+        ),
         "trials": trials,
         "geomean_ratio": distribution([t["geomean_ratio"] for t in trials]),
         "queries": {q: distribution(values) for q, values in ratios.items()},
