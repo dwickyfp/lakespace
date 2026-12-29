@@ -713,6 +713,19 @@ merge-on-read commit:
   output columns. The same runs below the aggregate give the touched groups;
   the query then runs over the new snapshots semi-joined (null-safe) to them,
   so every deterministic aggregate is exact.
+- `aggregate`: `grouped` where every aggregate is `SUM` or `AVG` of whole
+  numbers or decimals or `COUNT`, without `HAVING`, every output column a
+  grouping expression or an aggregate (each `SUM` and `COUNT` among them),
+  and `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
+  the query's own (`lakespace$rows`, and a non-NULL count per `SUM` and a
+  sum and count per `AVG`), which every read leaves out. An occurrence
+  aggregates the netted changes signed (removed rows negative), each scan's
+  changed rows joining the scans before it at their new snapshots and those
+  after it at their old ones, adds the totals to the touched groups' stored
+  ones and writes those groups; a group whose row count reaches zero is
+  removed. An `AVG` is the stored sum, scaled to the result's scale, divided
+  by the count and truncated, as the engine's `AVG` of decimals. A full
+  recomputation writes the state columns too. Migration 0043 adds the mode.
 - Otherwise §6 applies: one row-local source with appends only appends
   (`incremental`), anything else recomputes (`full`). Outer joins, window
   functions, subqueries, `UNION`, `LIMIT`, an aggregate without `GROUP BY`,
