@@ -46,7 +46,7 @@ yang ditautkan.
 | ID | Yang perlu diputuskan atau direview | Detail |
 |---|---|---|
 | REV-1 | Cache plan di #893: kunci cache dan aturan governance-nya, sebelum di-merge | [PR-2](#pr-2-893-read-path-fase-1) |
-| REV-2 | #875 (disk tier foyer 16 GiB default) sudah hijau tapi masih draft; ukuran disk per host | [PR-4](#pr-4-875-disk-tier-foyer-aktif-secara-default), [OPS-6](#ops-6-ukuran-disk-cache-data-per-host) |
+| REV-2 | #875 (disk tier foyer 16 GiB default) sudah di main; konfirmasi ukuran disk per host | [PR-4](#pr-4-875-disk-tier-foyer-aktif-secara-default), [OPS-6](#ops-6-ukuran-disk-cache-data-per-host) |
 | REV-3 | Kapan email lewat SMTP dikerjakan (ditunda atas keputusan Wave) | [FEAT-2](#feat-2-notifikasi-email-lewat-smtp) |
 | REV-4 | Rancangan rewrite query ke MV harus disetujui sebelum implementasi | [FEAT-27](#feat-27-rewrite-query-ke-materialized-view) |
 | REV-5 | Dependensi baru untuk vektor ANN, geospasial dan Python UDF (lisensi atau biaya) | [FEAT-24](#feat-24-tipe-vector-dan-indeks-ann) s.d. [FEAT-26](#feat-26-python-udf) |
@@ -70,7 +70,7 @@ Status CI dibaca 29 Desember 2026 sekitar 10.30 UTC.
 | [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS (riset I10) | Ready; CI berjalan, job frontend gagal (timeout tes editor notebook, PR tidak mengubah frontend) |
 | [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Draft; CI hijau untuk tiga bagian; bagian cold menunggu #875 |
 | [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; satu job CI dibatalkan (stack gates), perlu dijalankan ulang |
-| [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Draft; CI hijau (22 lolos) |
+| [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Di-merge ke main 29 Desember (51edcddd3) |
 
 ### PR-1: #897 SHOW PIPELINE EVENTS
 
@@ -121,8 +121,8 @@ Parquet 7,83 dtk.
 
 - [x] CI hijau setelah merge main terakhir
 - [ ] **[Review Wave]** Setujui 16 GiB sebagai default (lihat [OPS-6](#ops-6-ukuran-disk-cache-data-per-host))
-- [ ] Tandai ready dan merge; sesi thread foyer terakhir aktif 28 Desember 21.53 UTC, jadi perlu dibangunkan
-- [ ] Sesudah merge, beri tahu thread read path (#893) dan stabilitas (#882) karena keduanya menunggu
+- [x] Sinkron dengan main, tandai ready dan merge (51edcddd3)
+- [x] Sesudah merge, beri tahu thread read path (#893) dan stabilitas (#882) karena keduanya menunggu
 
 ---
 
@@ -151,10 +151,11 @@ concurrency `Benchmarks-refs/heads/main`, dan run terjadwal yang tertunda
 (08.17 UTC) menggantikan run SF5 yang masih antre. SF5 dijalankan ulang di
 run 52501400143.
 
-- [ ] Rangkum hasil run SF1: tabel per query dan tabel ringkasan (LakeSpace cache on/off, StarRocks native, StarRocks Iceberg, DuckDB Iceberg, Trino), geomean dan rasio A/B
+- [x] Rangkum hasil run SF1: cache on 1,71/1,36/1,28 dtk vs StarRocks native 3,41/2,13/1,87 dtk, geomean 1,745/1,545/1,378, 22/22 benar. A/B dengan d173b5c tidak jalan karena base tidak mengenal migrasi engine 0043 dan 0044
 - [x] Cari tahu kenapa run SF5 dibatalkan, lalu jalankan ulang (run 52501400143)
-- [ ] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
-- [ ] Rangkum SF5 dengan format yang sama, termasuk SSB SF5
+- [x] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
+- [x] Rangkum SF5 (run 52501400143, main b9868ff, sebelum #875): cache on 6,11/5,93/5,77 dtk vs native 5,07/6,21/5,36 dtk, geomean 0,862/0,989/0,951; cold 11,8–12,4 vs 7,3–8,6 dtk; SSB SF5 cache 9,63 dtk vs DuckDB Parquet 2,65 dtk
+- [ ] Benchmark SF1 dan SF5 berikutnya di atas main dengan #875 (disk tier) dan #893
 - [ ] Entri PERFORMANCE_HISTORY untuk benchmark akhir upgrade
 - [ ] **[Review Wave]** Konfirmasi definisi "jauh lebih cepat": geomean di atas 1,5× StarRocks native di SF5 warm, cold minimal setara, di dua run, kebenaran 22/22 lawan DuckDB (usulan di dokumen riset read path)
 
@@ -197,7 +198,7 @@ Dari run final #870, SF5 cache on, satu pass warm:
 - [ ] Cold total SF5 masih kalah (12,26 vs 9,71 dtk di #870; 19–27 vs 12–13 dtk di run #875): diserang oleh request cold yang digabung (PR-2) dan disk tier (PR-4)
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
 - [ ] Margin SF5 tipis dan berisik (geomean 0,97–1,22× di run yang berbeda); butuh margin di atas noise host 25%
-- [ ] SSB: setelah #875, cache 7,43 dtk vs DuckDB Parquet 7,83 dtk; pastikan tetap unggul di run berikutnya
+- [ ] SSB: DuckDB 2.0.1 jauh lebih cepat (Parquet 2,65 dtk di SF5) dibanding cache on kita 9,63 dtk tanpa #875 dan 7,43 dtk dengan #875 (run PR #875, waktu itu DuckDB 7,83 dtk); ini jarak terbesar sekarang
 - [ ] Skala lebih besar dan beban lain: TPC-H di atas SF5, TPC-DS penuh (sekarang subset SF1 Q3, Q52, Q55, Q96), ClickBench
 
 ### PERF-6: lanjutan cache foyer

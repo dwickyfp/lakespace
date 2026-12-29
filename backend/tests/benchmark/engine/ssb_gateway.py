@@ -47,6 +47,7 @@ from tests.benchmark.engine.tpch_gateway import (
     DATA_CACHE_TRACK,
     KEY,
     PRINCIPAL,
+    PRODUCT_DATA_DISK_BYTES,
     ROLE,
     Contract,
     canonical,
@@ -405,7 +406,8 @@ def run(config: dict[str, Any], out: Path, args: argparse.Namespace, lake: str, 
                 cache_hits["gateway"] = result_cache_hits(config["metrics_listen"]) - hits
                 run_data_cache(config, out, database, lake, queries, answers, positions, args,
                                raw, tracks, cache_hits, track=DATA_CACHE_TRACK,
-                               memory=DATA_CACHE_BYTES, disk=0, hits_key="data_cache",
+                               memory=DATA_CACHE_BYTES, disk=PRODUCT_DATA_DISK_BYTES,
+                               hits_key="data_cache",
                                contracts=contracts, query_ids=query_ids)
         finally:
             for table in counts:

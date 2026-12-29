@@ -110,10 +110,21 @@ while the gateway is stopped; it is not part of a backup. Without the key,
 the gateway makes a random one at start and empties the directory, so the
 cache lasts only as long as the process.
 
+Table data blocks that do not fit the memory cache go to the
+`gateway_data_cache` volume, at most 16 GiB
+(`LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES`, 0 turns it off), so a working set
+larger than memory is read from local disk instead of the object store. Each
+block is encrypted with AES-256-GCM under the same `gateway_cache_key`, and
+the same age limit and drops apply. Give the volume's disk at least that much
+free space; it can be deleted while the gateway is stopped and is not part
+of a backup. In the multi-node file each executor keeps its own, emptied at
+every start.
+
 The gateway's memory caches (metadata, footers and up to 512 MiB of table
-data blocks, `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`) are taken from the
-`default` pool's memory: its queries get that much less. The gateway refuses
-to start when the caches would take more than half of it.
+data blocks, `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`) and the disk cache's
+120 MiB of queue and write buffers are taken from the `default` pool's
+memory: its queries get that much less. The gateway refuses to start when
+the caches would take more than half of it.
 
 A deployment created before `LAKESPACE_METADATA_DATABASE` existed has its
 metadata in `nova_control`. Set that name on the setting's line in the new <!-- rebrand-r7: keep, rebrand-r8d: keep -->
@@ -342,7 +353,7 @@ in the deployment's off-host backup: a lost key cannot be recovered.
 | `polaris_owner_password`, `polaris_app_password`, `polaris_root_secret`, `polaris_token_key`, `polaris_s3_secret_key` | 10020 | Polaris's schema owner, server login, realm root, token signing key and storage user |
 | `lake_root_password` | 10001 | The object store's root login |
 | `stage_vendor_secret_key` | 10010 | The gateway's stage vendor (W5 R17): a storage user limited to the lake's `_stages/` folder |
-| `gateway_cache_key` | 10010 | Seals every entry of the gateway's metadata disk cache (AES-256-GCM). Replacing it makes the cached entries unreadable; they are then read again from the store |
+| `gateway_cache_key` | 10010 | Seals every entry of the gateway's metadata and data disk caches (AES-256-GCM). Replacing it makes the cached entries unreadable; they are then read again from the store |
 | `gateway_notification_key` | 10010 | Seals the webhook URL of every notification integration (AES-256-GCM). Back it up with the database: a new key leaves each stored URL unreadable until an administrator sets it again with `ALTER NOTIFICATION INTEGRATION ... SET URL` |
 | `edge_tls_cert`, `edge_tls_key` | 101 | **Owner supplies.** The public HTTPS certificate chain and key for `PROXY_PUBLIC_HOST` |
 
