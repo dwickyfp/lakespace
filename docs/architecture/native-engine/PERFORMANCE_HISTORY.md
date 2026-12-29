@@ -130,6 +130,17 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Refill of compaction output to the disk tier (2026-12-29)
+
+The last step of the foyer design ([DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)
+section 6): after a binpack rewrite or `compact` commits, when at least half
+of the replaced files were cached in the process, the new files go to the
+data block disk tier in 16 MiB runs, never to memory
+(`data_disk_cache_refilled`). Not measured: TPC-H and SSB do not compact, so
+their numbers are those of #875 below. Unit tests cover the threshold, the
+disk-only fill, the seal, a later scan served without a store read and the
+drop with the file.
+
 ### Front door gate on the proxy's own cost (2026-12-29, #886)
 
 Not a TPC-H change: the BR0 gate (`backend/scripts/benchmark_front_door.py`,

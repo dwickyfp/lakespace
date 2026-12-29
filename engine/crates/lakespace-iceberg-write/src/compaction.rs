@@ -646,6 +646,10 @@ async fn rewrite(
     let files_added = added.len();
     let bytes_added = added.iter().map(|f| f.file.file_size_in_bytes()).sum();
     let deletes_removed = removed_deletes.len();
+    let refill = refill_plan(
+        removed_data.iter().map(String::as_str),
+        added.iter().map(|f| &f.file),
+    );
     let change = Change {
         operation: Some(Operation::Replace),
         validate_deletes_after: Some(txn.base.metadata().last_sequence_number()),
@@ -655,12 +659,46 @@ async fn rewrite(
         ..Default::default()
     };
     let commit = c.commit(&mut txn, change).await?;
+    refill_after_rewrite(c, table, refill).await;
     Ok(Rewritten {
         commit,
         files_added,
         bytes_added,
         deletes_removed,
     })
+}
+
+/// The files a rewrite adds, to put on the data block disk tier after its
+/// commit, when the files it replaces were mostly cached in this process
+/// (RisingWave's refill after compaction). Empty otherwise.
+pub(crate) fn refill_plan<'a>(
+    removed: impl IntoIterator<Item = &'a str>,
+    added: impl IntoIterator<Item = &'a iceberg::spec::DataFile>,
+) -> Vec<(String, u64)> {
+    if !lakespace_iceberg::io_cache::replaced_were_cached(removed) {
+        return Vec::new();
+    }
+    added
+        .into_iter()
+        .map(|f| (f.file_path().to_string(), f.file_size_in_bytes()))
+        .collect()
+}
+
+/// Refills `files` of `table` in the background: the next scans of the
+/// rewritten table find them on local disk instead of the store. A refill
+/// that fails only leaves them to be read from the store.
+pub(crate) async fn refill_after_rewrite(c: &Coordinator, table: &str, files: Vec<(String, u64)>) {
+    let Some((first, _)) = files.first() else {
+        return;
+    };
+    match c.file_io(table, first).await {
+        Ok(io) => {
+            tokio::spawn(async move {
+                lakespace_iceberg::io_cache::refill(&io, &files).await;
+            });
+        }
+        Err(e) => log::debug!("refill after rewriting {table} skipped: {e}"),
+    }
 }
 
 async fn rewrite_local(

@@ -1487,6 +1487,117 @@ where
     Some(Ok((out, stats)))
 }
 
+// ── refill after a rewrite (RisingWave's cache refill) ────────────────
+
+/// Blocks read from the store in one request when refilling: 64 blocks of
+/// 256 KiB, as RisingWave's refill unit (64 consecutive blocks).
+pub const REFILL_UNIT_BLOCKS: u64 = 64;
+
+/// Whether the files a rewrite replaced were mostly cached here: at least
+/// half of them (RisingWave's refill threshold) have data blocks or decoded
+/// chunks in this process's caches. A table nobody reads lately is not
+/// refilled.
+pub fn replaced_were_cached<'a>(replaced: impl IntoIterator<Item = &'a str>) -> bool {
+    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut all, mut cached) = (0usize, 0usize);
+    for path in replaced {
+        all += 1;
+        if index
+            .get(path)
+            .is_some_and(|held| held.size.is_some() && !held.stores.is_empty())
+        {
+            cached += 1;
+        }
+    }
+    all > 0 && cached * 2 >= all
+}
+
+/// Puts the blocks of `added`, data files a rewrite just committed (path and
+/// size), on the data block disk tier, never in memory, so the first scans
+/// after a compaction read them from local disk instead of the store, as
+/// RisingWave refills its file cache after compaction. Reads go to the store
+/// in [`REFILL_UNIT_BLOCKS`] runs through `io`, which must be the table's
+/// storage: its credential's location decides which files may be refilled,
+/// as for every disk entry. The files are noted at their size, so DROP
+/// TABLE, expiry and file deletes drop the refilled blocks like any other.
+/// Nothing happens without a disk tier or a covered location; any read
+/// error stops that file's refill and is not an error of the rewrite.
+/// Returns the blocks written.
+pub async fn refill(io: &iceberg::io::FileIO, added: &[(String, u64)]) -> u64 {
+    let Some(tier) = data_disk().await else {
+        return 0;
+    };
+    let Some(covers) = covers(io.config()) else {
+        return 0;
+    };
+    let mut written = 0;
+    for (path, size) in added {
+        let size = *size;
+        let Some(prefix) = covers.key(path) else {
+            continue;
+        };
+        let prefix: Arc<str> = Arc::from(prefix.as_str());
+        // Opened before the file is noted, so its reads go to the store and
+        // add nothing to the memory tiers.
+        let Ok(reader) = async { io.new_input(path)?.reader().await }.await else {
+            continue;
+        };
+        note_data_file(path, size);
+        let Some(generation) = with_held(path, |held| {
+            push_bounded(&mut held.stores, prefix.clone(), |k| drop_blocks(k, size));
+            held.generation
+        }) else {
+            continue;
+        };
+        let unit = REFILL_UNIT_BLOCKS * DATA_BLOCK_BYTES;
+        let mut from = 0;
+        while from < size {
+            let to = (from + unit).min(size);
+            let bytes = match reader.read(from..to).await {
+                Ok(bytes) if bytes.len() as u64 == to - from => bytes,
+                _ => break,
+            };
+            let first = from / DATA_BLOCK_BYTES;
+            let key_prefix = prefix.clone();
+            let sealed = tokio::task::spawn_blocking(move || {
+                let now = now_secs();
+                bytes
+                    .chunks(DATA_BLOCK_BYTES as usize)
+                    .enumerate()
+                    .filter_map(|(i, block)| {
+                        let key = block_disk_key(&key_prefix, size, first + i as u64);
+                        let sealed = seal(&tier.cipher, &key, now, block)?;
+                        Some((key, sealed))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            // Inserted under the index lock, as an evicted block is, only
+            // while the file is still listed at this size and generation.
+            let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+            let listed = index.get(path.as_str()).is_some_and(|held| {
+                held.generation == generation
+                    && held.size == Some(size)
+                    && held.stores.contains(&prefix)
+            });
+            if !listed {
+                break;
+            }
+            for (key, sealed) in sealed {
+                if !tier.cache.contains(&key) {
+                    tier.cache.insert(key, sealed);
+                    written += 1;
+                }
+            }
+            drop(index);
+            from = to;
+        }
+    }
+    add(Counter::DataDiskRefilled, written);
+    written
+}
+
 /// Whether the scans of a statement may add data blocks to the cache. The
 /// gateway sets it on a session for each statement: `false` for a statement
 /// that writes, so a scan feeding CTAS, INSERT, UPDATE, DELETE or MERGE reads
@@ -2193,7 +2304,96 @@ mod tests {
         write_evicted(tier, &(key.clone(), size, 0), &block);
         assert!(gone(tier, &disk_key).await);
         check_delayed_eviction(tier).await;
+        check_refill(tier).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn check_refill(tier: &DiskTier) {
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        let io = FileIOBuilder::new(Arc::new(MemoryStorageFactory))
+            .with_prop(COVERS_PROP, "memory://warehouse/refill")
+            .build();
+        // A file of more than one refill unit, not a whole number of blocks.
+        let path = "memory://warehouse/refill/data/new.parquet";
+        let size = (REFILL_UNIT_BLOCKS + 6) * DATA_BLOCK_BYTES + 5;
+        let file: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        io.new_output(path)
+            .unwrap()
+            .write(Bytes::from(file.clone()))
+            .await
+            .unwrap();
+
+        // Refilled only when at least half of the replaced files are cached.
+        let hot = "memory://warehouse/refill/data/old-hot.parquet";
+        let cold = "memory://warehouse/refill/data/old-cold.parquet";
+        let other = "memory://warehouse/refill/data/old-other.parquet";
+        let key: Arc<str> = Arc::from(format!("store\n{hot}").as_str());
+        note_data_file(hot, 4);
+        read_blocks(&key, hot, 4, 0..4, |_| async {
+            Ok(Bytes::from_static(b"abcd"))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        note_data_file(cold, 4);
+        assert!(replaced_were_cached([hot]));
+        assert!(replaced_were_cached([hot, cold]));
+        assert!(!replaced_were_cached([hot, cold, other]));
+        assert!(!replaced_were_cached(std::iter::empty::<&str>()));
+
+        // Every block goes to disk sealed, none to memory.
+        let refilled = crate::io_stats::get(Counter::DataDiskRefilled);
+        let blocks = size.div_ceil(DATA_BLOCK_BYTES);
+        assert_eq!(refill(&io, &[(path.to_string(), size)]).await, blocks);
+        assert_eq!(
+            crate::io_stats::get(Counter::DataDiskRefilled) - refilled,
+            blocks
+        );
+        tier.cache.storage().wait().await;
+        let prefix: Arc<str> = Arc::from(covers(io.config()).unwrap().key(path).unwrap());
+        for n in 0..blocks {
+            assert!(data().unwrap().get(&(prefix.clone(), size, n)).is_none());
+            assert!(tier.cache.contains(&block_disk_key(&prefix, size, n)));
+        }
+        let raw = tier
+            .cache
+            .get(&block_disk_key(&prefix, size, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !raw.value()
+                .windows(64)
+                .any(|w| w == &file[DATA_BLOCK_BYTES as usize..][..64])
+        );
+        // A scan reads them from disk, the store is not asked.
+        let fetched = std::sync::atomic::AtomicU64::new(0);
+        let (bytes, st) = read_blocks(&prefix, path, size, 3..size, |_| {
+            fetched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async { Ok(Bytes::new()) }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&bytes[..], &file[3..]);
+        assert_eq!((st.disk_hits, st.misses), (blocks, 0));
+        assert_eq!(fetched.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // Refilling again writes nothing new; dropping the file drops them.
+        assert_eq!(refill(&io, &[(path.to_string(), size)]).await, 0);
+        evict_file(path);
+        tier.cache.storage().wait().await;
+        for n in [0, blocks - 1] {
+            assert!(
+                tier.cache
+                    .get(&block_disk_key(&prefix, size, n))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // A storage that covers nothing refills nothing.
+        let uncovered = FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build();
+        assert_eq!(refill(&uncovered, &[(path.to_string(), size)]).await, 0);
     }
 
     async fn check_delayed_eviction(tier: &DiskTier) {

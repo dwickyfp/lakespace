@@ -339,3 +339,95 @@ async fn binpack_compaction_keeps_rows_lineage_and_concurrent_deletes() {
     )
     .unwrap();
 }
+
+/// Cache settings and counters are process-wide. The child runs only this
+/// test, with a private disk directory and fresh caches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn compaction_refills_the_disk_tier() {
+    use lakespace_iceberg::io_cache;
+    use lakespace_iceberg::io_stats::{Counter, get};
+    use std::time::Duration;
+
+    const CHILD_DIR: &str = "LAKESPACE_TEST_REFILL_DIR";
+    let Some(dir) = std::env::var_os(CHILD_DIR) else {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "compaction::compaction_refills_the_disk_tier",
+                "--nocapture",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(dir.path().join("verified").is_file());
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    io_cache::configure_data_disk(io_cache::DATA_DISK_MIN_BYTES, Some(dir.join("blocks"))).unwrap();
+    let stack = CatalogStack::load();
+    let config = stack.catalog_config(WRITER);
+    let writer = catalog::connect(&config).await.unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer.namespace_exists(&ns).await.unwrap() {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let c = Coordinator {
+        port: Arc::new(RestCommitPort::connect(&config).await.unwrap()),
+        store: IntentStore::postgres(&stack.engine_db_config())
+            .await
+            .unwrap(),
+        profiles: StorageProfiles::new()
+            .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
+        profile: LAKE_WRITE.into(),
+    };
+    let name = format!("refill_{}", uuid::Uuid::now_v7().simple());
+    let ident = fresh_table(&writer, &name, FormatVersion::V3).await;
+    let table = format!("{WRITE_NS}.{name}");
+    append(&c, &table, 0..100).await;
+    append(&c, &table, 100..200).await;
+    let before = c.load(&ident).await.unwrap();
+    let live = live_files(&before).await.unwrap();
+    assert_eq!(live.data.len(), 2);
+    for entry in &live.data {
+        let path = entry.file.file_path();
+        io_cache::note_data_file(path, entry.file.file_size_in_bytes());
+        let io = c.file_io(&table, path).await.unwrap();
+        let reader = io.new_input(path).unwrap().reader().await.unwrap();
+        assert_eq!(&reader.read(0..4).await.unwrap()[..], b"PAR1");
+    }
+    assert!(io_cache::replaced_were_cached(
+        live.data.iter().map(|e| e.file.file_path())
+    ));
+    let initial = get(Counter::DataDiskRefilled);
+    let report = actions::compact(&c, &table).await.unwrap();
+    assert_eq!(report.state, TxnState::Done);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while get(Counter::DataDiskRefilled) == initial {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("no compaction output reached the disk tier");
+    let after = c.load(&ident).await.unwrap();
+    let rewritten = live_files(&after).await.unwrap();
+    assert_eq!(rewritten.data.len(), 1);
+    let path = rewritten.data[0].file.file_path();
+    assert!(live.data.iter().all(|e| e.file.file_path() != path));
+    let io = c.file_io(&table, path).await.unwrap();
+    let reader = io.new_input(path).unwrap().reader().await.unwrap();
+    let hits = get(Counter::DataDiskHits);
+    let reads = get(Counter::ParquetReads);
+    assert_eq!(&reader.read(0..4).await.unwrap()[..], b"PAR1");
+    assert!(get(Counter::DataDiskHits) > hits);
+    assert_eq!(get(Counter::ParquetReads), reads);
+    assert_eq!(rows(&after).await, rows(&before).await);
+    writer.drop_table(&ident).await.unwrap();
+    std::fs::write(dir.join("verified"), b"ok").unwrap();
+}

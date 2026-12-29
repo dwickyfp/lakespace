@@ -60,6 +60,9 @@ pub enum Counter {
     /// and those not written because the writer's queue was full.
     DataDiskWrites,
     DataDiskSkipped,
+    /// Blocks of files a compaction wrote, put on the disk tier after its
+    /// commit because the files it replaced were cached ([`crate::io_cache::refill`]).
+    DataDiskRefilled,
     /// Cache entries read back from disk that failed their seal check (another
     /// key, or altered): a miss, never an error.
     CacheIntegrityMisses,
@@ -132,7 +135,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 52] = [
+    pub const ALL: [Counter; 53] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -151,6 +154,7 @@ impl Counter {
         Counter::DataDiskHits,
         Counter::DataDiskWrites,
         Counter::DataDiskSkipped,
+        Counter::DataDiskRefilled,
         Counter::CacheIntegrityMisses,
         Counter::CacheEvictedFiles,
         Counter::PlainRanges,
@@ -208,6 +212,7 @@ impl Counter {
             Counter::DataDiskHits => "data_disk_cache_hits",
             Counter::DataDiskWrites => "data_disk_cache_writes",
             Counter::DataDiskSkipped => "data_disk_cache_skipped",
+            Counter::DataDiskRefilled => "data_disk_cache_refilled",
             Counter::CacheIntegrityMisses => "cache_integrity_misses",
             Counter::CacheEvictedFiles => "cache_evicted_files",
             Counter::PlainRanges => "plain_ranges",
