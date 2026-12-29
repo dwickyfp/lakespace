@@ -106,7 +106,7 @@ services:
   # loopback only; the backend is its sole caller (docs/arch-20-lakespace-notebook.md).
   opensandbox-server:
     logging: *default-logging
-    image: opensandbox/server:release-1.2.0@sha256:25bebdcf1cf7724eb923faecbdbbf82d4038c6ab35c736151574726d14006f30
+    image: opensandbox/server:release-1.3.1@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
     container_name: lakespace-opensandbox-server
     environment:
       SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml

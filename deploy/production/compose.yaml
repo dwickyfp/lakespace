@@ -1008,7 +1008,7 @@ services:
   # infrastructure credential.
   lakespace-opensandbox:
     logging: *logging
-    image: opensandbox/server:release-1.2.0@sha256:25bebdcf1cf7724eb923faecbdbbf82d4038c6ab35c736151574726d14006f30
+    image: opensandbox/server:release-1.3.1@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
     restart: unless-stopped
     entrypoint: ["sh", "/lakespace/secret-env.sh", "opensandbox-server"]
     command: ["--config", "/lakespace/opensandbox.toml"]
@@ -1322,7 +1322,7 @@ configs:
 
   lakespace-opensandbox:
     content: |
-      # OpenSandbox release-1.2.0: the notebook runtime control plane
+      # OpenSandbox release-1.3.1: the notebook runtime control plane
       # (docker/opensandbox/config.toml explains each setting).
       [server]
       host = "0.0.0.0"
@@ -1337,7 +1337,7 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.0@sha256:c75836c46ef4302afccec182d5d7339eb2f905f51e3d73b7aa17bb76c832526c"
+      execd_image = "opensandbox/execd:release-1.3.1@sha256:773e18fdef801f446f084bda3ed38271731e79549abf27e505a3e8cc8915cda8"
 
       [storage]
       allowed_host_paths = ["/nonexistent-lakespace-no-host-binds"]
@@ -1360,6 +1360,6 @@ configs:
       mode = "direct"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.0@sha256:a3d30246e557525f3fa44d16226258268cea175532e652822bd1eb4e83e0f54d"
+      image = "opensandbox/egress:release-1.3.1@sha256:848590c0e39639f6054337834b200bbc610e3cb3a0769bad5faf978b2956c9dd"
       mode = "dns+nft"
       readiness_timeout_seconds = 30.0
