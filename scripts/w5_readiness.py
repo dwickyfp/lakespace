@@ -374,8 +374,13 @@ def ownership_evidence(row: Prerequisite, inventory: str, repo: Repo) -> None:
     created = created_tables("\n".join(
         repo.read(f) for f in repo.files if f.startswith(MIGRATIONS + "/") and f.endswith(".sql")))
     for record in records:
-        target = record.get("target_pg_table", "").split(".")[-1].lower()
-        if record["cutover_status"] == "PG_AUTHORITY_ACTIVE" and target and target not in created:
+        if record["cutover_status"] != "PG_AUTHORITY_ACTIVE":
+            continue
+        target = (record.get("target_pg_table") or "").rsplit(".", 1)[-1].strip().lower()
+        if not target:
+            row.evidence_failures.append(
+                f"inventory: {record['source_table']} needs target_pg_table when active")
+        elif target not in created:
             row.evidence_failures.append(
                 f"inventory: {record['source_table']} targets {target}, which no migration creates")
     summary = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items()))
