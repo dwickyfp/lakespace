@@ -557,3 +557,87 @@ input:-webkit-autofill:active {
 .monaco-editor .iPadShowKeyboard {
   display: none !important;
 }
+
+/* Home | Studio (surface-switch.tsx). Only this change of page is named, so
+   other navigation keeps no extra layers. */
+html:active-view-transition-type(surface-to-home, surface-to-studio) {
+  [data-slot="surface-switch"] {
+    view-transition-name: surface-switch;
+  }
+  [data-slot="surface-switch-thumb"] {
+    view-transition-name: surface-thumb;
+  }
+  [data-surface="home"] {
+    view-transition-name: surface-home;
+  }
+  [data-surface="studio"] {
+    view-transition-name: surface-studio;
+  }
+  [data-slot="content-surface"] {
+    view-transition-name: surface-content;
+  }
+}
+
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html:active-view-transition-type(surface-to-studio) {
+  --surface-shift: 24px;
+}
+
+html:active-view-transition-type(surface-to-home) {
+  --surface-shift: -24px;
+}
+
+html[dir="rtl"]:active-view-transition-type(surface-to-studio) {
+  --surface-shift: -24px;
+}
+
+html[dir="rtl"]:active-view-transition-type(surface-to-home) {
+  --surface-shift: 24px;
+}
+
+/* The two sidebars change one after the other, so their texts never overlap.
+   The canvas shows in between. */
+::view-transition {
+  background: var(--background);
+}
+
+::view-transition-old(root) {
+  animation-duration: 90ms;
+}
+
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-delay: 80ms;
+  animation-fill-mode: both;
+}
+
+/* The new page comes in over the old one, so the surface stays opaque. */
+::view-transition-old(surface-content) {
+  animation: none;
+}
+
+::view-transition-new(surface-content) {
+  animation-name: surface-content-in;
+}
+
+@keyframes surface-content-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--surface-shift, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    /* The named rules above are more specific than (*). */
+    animation: none !important;
+  }
+}
