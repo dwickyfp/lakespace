@@ -143,6 +143,29 @@ class StreamSummary(BaseModel):
     created_at: datetime | None = None
 
 
+class StreamPipelineSummary(BaseModel):
+    """A stream pipeline in this schema the caller may monitor or operate.
+
+    Its target is a table of the same name; the explorer lists it here and
+    not under tables.
+    """
+
+    name: str
+    state: str | None = None
+    suspended: bool = False
+    refresh_mode: str | None = None
+    requested_mode: str | None = None
+    primary_key: str | None = None
+    schema_evolution: str | None = None
+    auto_compact: str | None = None
+    compact_every: int | None = None
+    check_interval_seconds: int | None = None
+    lag_seconds: int | None = None
+    last_state: str | None = None
+    last_refresh_mode: str | None = None
+    refresh_reason: str | None = None
+
+
 class EntitySummary(BaseModel):
     id: str
     name: str
@@ -178,6 +201,7 @@ class DatabaseObjectsResponse(BaseModel):
     stages: list[StageSummary]
     tasks: list[TaskSummary] = Field(default_factory=list)
     streams: list[StreamSummary] = Field(default_factory=list)
+    stream_pipelines: list[StreamPipelineSummary] = Field(default_factory=list)
     entities: list[EntitySummary] = Field(default_factory=list)
     semantic_views: list[SemanticViewSummary] = Field(default_factory=list)
     feature_views: list[FeatureViewSummary] = Field(default_factory=list)

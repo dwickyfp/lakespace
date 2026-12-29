@@ -172,6 +172,8 @@ ALTER STREAM PIPELINE shop_city_revenue RESUME;
 ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 ```
 
+- In **Database Explorer**, each schema lists its pipelines under
+  **Stream pipelines**, with their state and how they run.
 - `SUSPEND` stops following the sources; the target keeps its rows.
   `RESUME` catches up with every change made meanwhile.
 - `REFRESH` runs the pipeline now. When no source changed since the last

@@ -1,10 +1,10 @@
 import { toast } from 'sonner'
-import { Columns3, Copy, FileCode, HardDrive, Info, MessageSquare, Rows3, Terminal, Table } from 'lucide-react'
+import { Columns3, Copy, FileCode, HardDrive, Info, MessageSquare, Rows3, Terminal, Table, Waves } from 'lucide-react'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CatalogMetadataSection } from './catalog-metadata-section'
-import { compactCount, formatBytes, getNodeTypeLabel, qualifiedNameOf, stripBackticks } from './helpers'
+import { compactCount, formatBytes, getNodeTypeLabel, pipelineState, qualifiedNameOf, stripBackticks } from './helpers'
 import { DetailCard, ObjectBody, ObjectHeader, PropertyList, type Fact } from './object-header'
 import { PreviewDataTab } from './preview-data-tab'
 import { SqlCodeBlock } from './sql-code-block'
@@ -16,9 +16,16 @@ import { useExplorerLayout } from './layout-context'
 import { TabletTablePage } from './tablet-table'
 import { useAssistant } from '@/features/assistant/assistant-provider'
 import { formatRelativeTime } from '@/features/dashboard/home-data'
-import type { ExplorerNode, TableDetailResponse } from './types'
+import { PipelineTab } from './pipeline-tab'
+import type { ExplorerNode, StreamPipelineSummary, TableDetailResponse } from './types'
 
-export type TableTab = 'insights' | 'columns' | 'preview' | 'lineage' | 'access' | 'ddl' | 'history' | 'details'
+export type TableTab = 'insights' | 'columns' | 'preview' | 'lineage' | 'access' | 'ddl' | 'history' | 'details' | 'pipeline'
+
+/** The header dot of a stream pipeline: green while it runs, amber suspended, red after a failed run. */
+function pipelineDot(pipeline: StreamPipelineSummary): 'success' | 'warning' | 'danger' {
+  const state = pipelineState(pipeline)
+  return state === 'Failed' ? 'danger' : state === 'Running' ? 'success' : 'warning'
+}
 
 function Tag({ children }: { children: React.ReactNode }) {
   return (
@@ -42,11 +49,14 @@ export function TableDetail({
   tab: requestedTab,
   onTabChange,
   onQuery,
+  pipeline,
 }: {
   node: ExplorerNode
   tableDetail: TableDetailResponse
   isSourceRelation: boolean
   sourceLabel?: string
+  /** A stream pipeline: its target is this table, and its Pipeline tab shows how it runs. */
+  pipeline?: StreamPipelineSummary
   tab: TableTab
   onTabChange: (tab: TableTab) => void
   onQuery?: (sql: string) => void
@@ -55,16 +65,24 @@ export function TableDetail({
   const tab: TableTab =
     isSourceRelation && (requestedTab === 'insights' || requestedTab === 'access' || requestedTab === 'history')
       ? 'columns'
-      : requestedTab
+      : requestedTab === 'pipeline' && !pipeline
+        ? 'columns'
+        : requestedTab
   const catalog = node.catalog ?? ''
   const qualified = qualifiedNameOf(node) ?? tableDetail.name
-  const kind = isSourceRelation ? tableDetail.kind || getNodeTypeLabel(node.type) : 'Table'
+  const kind = pipeline
+    ? 'Stream pipeline'
+    : isSourceRelation
+      ? tableDetail.kind || getNodeTypeLabel(node.type)
+      : 'Table'
+  const KindIcon = pipeline ? Waves : Table
   const standing = useTableStanding(catalog, tableDetail.database, tableDetail.name, !isSourceRelation)
   const ddl = tableDetail.properties.create_ddl
   const tablet = useExplorerLayout() === 'tablet'
 
   const facts: Fact[] = [
-    { icon: Table, label: kind },
+    { icon: KindIcon, label: kind },
+    ...(pipeline ? [{ dot: pipelineDot(pipeline), label: pipelineState(pipeline) }] : []),
     ...(sourceLabel ? [{ icon: HardDrive, label: sourceLabel }] : []),
     ...(tableDetail.row_count != null ? [{ icon: Rows3, label: `${compactCount(tableDetail.row_count, true)} rows` }] : []),
     ...(!isSourceRelation && tableDetail.data_size ? [{ icon: HardDrive, label: formatBytes(tableDetail.data_size) }] : []),
@@ -91,7 +109,7 @@ export function TableDetail({
     <div className='flex flex-col'>
       {tablet ? null : <ObjectHeader
         node={node}
-        icon={Table}
+        icon={KindIcon}
         parents={[catalog, tableDetail.database]}
         name={tableDetail.name}
         facts={facts}
@@ -126,7 +144,8 @@ export function TableDetail({
       />}
 
       <Tabs value={tab} onValueChange={(value) => onTabChange(value as TableTab)} className='gap-0'>
-        {tablet ? null : <TabsList aria-label='Table views' className='w-full px-5'>
+        {tablet ? null : <TabsList aria-label={pipeline ? 'Stream pipeline views' : 'Table views'} className='w-full px-5'>
+          {pipeline ? <TabsTrigger value='pipeline'>Pipeline</TabsTrigger> : null}
           {isSourceRelation ? null : <TabsTrigger value='insights'>Insights</TabsTrigger>}
           <TabsTrigger value='columns'>
             Columns
@@ -140,6 +159,12 @@ export function TableDetail({
               tables keep their Details tab, since they have no load history. */}
           {isSourceRelation ? <TabsTrigger value='details'>Details</TabsTrigger> : <TabsTrigger value='history'>Load history</TabsTrigger>}
         </TabsList>}
+
+        {pipeline ? (
+          <TabsContent value='pipeline'>
+            <PipelineTab qualified={qualified} pipeline={pipeline} onQuery={onQuery} />
+          </TabsContent>
+        ) : null}
 
         {isSourceRelation ? null : (
           <TabsContent value='history'>
@@ -253,6 +278,7 @@ export function TableDetail({
   )
   if (!tablet) return page
   const tabletTabs: Array<[TableTab, string, number?]> = [
+    ...(pipeline ? [['pipeline', 'Pipeline'] as [TableTab, string]] : []),
     ...(isSourceRelation ? [] : [['insights', 'Insights'] as [TableTab, string]]),
     ['columns', 'Columns', tableDetail.columns.length],
     ['preview', 'Data preview'],
