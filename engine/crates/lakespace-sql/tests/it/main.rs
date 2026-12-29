@@ -17,6 +17,7 @@ mod discovery;
 mod distributed;
 mod dml;
 mod errors;
+mod events;
 mod frontend;
 mod grammar_reference;
 mod linked;

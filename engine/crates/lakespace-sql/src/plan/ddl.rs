@@ -444,6 +444,16 @@ pub trait TableDdl: Debug + Send + Sync {
     ) -> Result<Vec<super::dynamic::DynamicStatus>> {
         Ok(vec![])
     }
+    /// The newest `limit` refreshes of the live dynamic tables and stream
+    /// pipelines of `database` whose object IDs are `ids`, newest first.
+    async fn dynamic_refreshes(
+        &self,
+        _database: &str,
+        _ids: &[String],
+        _limit: usize,
+    ) -> Result<Vec<super::dynamic::RefreshEvent>> {
+        Ok(vec![])
+    }
     async fn change_dynamic(
         &self,
         _name: &TableReference,

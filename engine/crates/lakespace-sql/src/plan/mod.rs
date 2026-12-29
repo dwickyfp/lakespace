@@ -37,6 +37,7 @@ pub mod distributed;
 pub mod dml;
 pub mod dynamic;
 mod effective_access;
+pub mod events;
 mod explain;
 pub mod feature_view;
 mod flatten;
@@ -876,6 +877,9 @@ impl LakeSpaceSession {
                         ObjectView::Tasks => self.list_tasks(&show, tasks::TaskKind::Task).await?,
                         ObjectView::TaskRuns => self.list_task_runs(&show, self.show_limit).await?,
                         ObjectView::Loads => self.list_loads(&show, self.show_limit).await?,
+                        ObjectView::PipelineEvents => {
+                            self.list_pipeline_events(&show, self.show_limit).await?
+                        }
                         ObjectView::DynamicTables => self.dynamic_rows(Some(&show), None).await?,
                     })
                 }
@@ -1672,6 +1676,13 @@ impl LakeSpaceSession {
             Statement::Show(show) if show.kind == ["LOADS"] => {
                 let batch = self
                     .show_loads(show)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::Show(show) if show.kind == ["PIPELINE", "EVENTS"] => {
+                let batch = self
+                    .show_pipeline_events(show)
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))

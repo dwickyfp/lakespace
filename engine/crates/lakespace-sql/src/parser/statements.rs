@@ -1526,6 +1526,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["STREAMS"], Some("pipeline.stream")),
     (&["TASKS"], Some("pipeline.task")),
     (&["TASK", "RUNS"], Some("pipeline.task")),
+    (&["PIPELINE", "EVENTS"], Some("pipeline.events")),
     (&["LOADS"], None),
     (&["STAGES"], None),
     (&["USER", "FUNCTIONS"], None),

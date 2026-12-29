@@ -226,6 +226,46 @@ impl ObjectCatalog {
         rows.iter().map(read_integration).collect()
     }
 
+    /// The newest `limit` messages of every integration, newest first:
+    /// where each delivery stands, never its text.
+    pub async fn deliveries(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<lakespace_sql::plan::notifications::DeliveryEvent>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = self
+            .reader()
+            .await?
+            .query(
+                &format!(
+                    "SELECT n.notification_id::text, i.integration_name, n.source, n.source_id, n.state, \
+                            n.attempts::bigint, n.created_at, n.sent_at, n.last_error \
+                     FROM {} n JOIN {} i ON i.integration_id = n.integration_id \
+                     ORDER BY n.created_at DESC, n.notification_id DESC LIMIT $1",
+                    self.notifications_table(),
+                    self.integrations_table()
+                ),
+                &[&limit],
+            )
+            .await
+            .map_err(pg)?;
+        rows.iter()
+            .map(|r| {
+                Ok(lakespace_sql::plan::notifications::DeliveryEvent {
+                    id: r.try_get(0).map_err(|_| unreadable())?,
+                    integration: r.try_get(1).map_err(|_| unreadable())?,
+                    source: r.try_get(2).map_err(|_| unreadable())?,
+                    source_id: r.try_get(3).map_err(|_| unreadable())?,
+                    state: r.try_get(4).map_err(|_| unreadable())?,
+                    attempts: r.try_get(5).map_err(|_| unreadable())?,
+                    created_at: r.try_get(6).map_err(|_| unreadable())?,
+                    sent_at: r.try_get(7).map_err(|_| unreadable())?,
+                    last_error: r.try_get(8).map_err(|_| unreadable())?,
+                })
+            })
+            .collect()
+    }
+
     /// The sealed URL of the integration with `id`; `None` once dropped.
     pub async fn sealed_url(&self, id: &str) -> Result<Option<(String, SealedUrl)>> {
         let client = self.reader().await?;
