@@ -86,12 +86,28 @@ pub const MAX_AGE_SECS: u64 = 24 * 3600;
 pub const DISK_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 /// The smallest data block disk tier: foyer writes 16 MiB blocks.
 pub const DATA_DISK_MIN_BYTES: u64 = 64 * 1024 * 1024;
-/// Memory the data block disk tier takes when it is on: foyer's own memory
-/// tier (sealed entries) and the blocks waiting to be written.
-pub const DATA_DISK_MEMORY: u64 = 16 * 1024 * 1024;
-/// Evicted blocks waiting to be written to disk at most; past it a block is
-/// not written (counted), which also bounds the disk's write rate.
-const DATA_DISK_QUEUE: usize = 8;
+/// foyer's own memory tier in front of a disk tier: sealed entries.
+const DISK_MEMORY_BYTES: usize = 8 * 1024 * 1024;
+/// Bytes of evicted blocks waiting to be sealed and written, per flusher of
+/// the data block disk tier; past it a block is not written (counted), which
+/// also bounds the disk's write rate to what the writers and the disk keep
+/// up with.
+const DATA_DISK_QUEUE_PER_FLUSHER: u64 = 8 * 1024 * 1024;
+/// foyer's write unit on disk (its default block size).
+const DISK_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Memory a data block disk tier of `disk_bytes` takes (0 when off): foyer's
+/// memory tier, its submit queue (one block), and per flusher a write
+/// buffer (one block) and the evicted blocks waiting to be sealed. 120 MiB
+/// from 4 GiB of disk (four flushers), 72 MiB at 1 GiB.
+pub fn data_disk_memory(disk_bytes: u64) -> u64 {
+    if disk_bytes == 0 {
+        return 0;
+    }
+    let flushers = Tuning::data(usize::try_from(disk_bytes).unwrap_or(usize::MAX)).flushers as u64;
+    let block = DISK_BLOCK_BYTES as u64;
+    DISK_MEMORY_BYTES as u64 + block + flushers * (block + DATA_DISK_QUEUE_PER_FLUSHER)
+}
 /// The directory of the disk tier; by default `lakespace-iceberg-metadata`
 /// in the system's temporary directory. One process uses a directory at a
 /// time: a process that finds it in use keeps metadata in memory only.
@@ -117,7 +133,7 @@ pub struct CacheBudget {
     pub metadata: u64,
     pub footers: u64,
     pub decoded_footers: u64,
-    /// The memory of the data block disk tier ([`DATA_DISK_MEMORY`] when it
+    /// The memory of the data block disk tier ([`data_disk_memory`] when it
     /// is on, else 0); its disk is not memory.
     pub data_disk_memory: u64,
 }
@@ -154,7 +170,7 @@ impl CacheBudget {
 
     /// The budget with a data block disk tier of `disk_bytes` (0: none).
     pub fn with_data_disk(mut self, disk_bytes: u64) -> Self {
-        self.data_disk_memory = if disk_bytes > 0 { DATA_DISK_MEMORY } else { 0 };
+        self.data_disk_memory = data_disk_memory(disk_bytes);
         self
     }
 
@@ -748,6 +764,7 @@ type Disk = foyer::HybridCache<String, Bytes>;
 struct DiskTier {
     cache: Disk,
     cipher: Aes256Gcm,
+    tuning: Tuning,
     /// Held open, and the directory locked, for the process.
     _lock: std::fs::File,
 }
@@ -784,8 +801,46 @@ async fn open_disk(dir: &std::path::Path, key: Option<Key<Aes256Gcm>>) -> Result
         key,
         DISK_CACHE_BYTES,
         "lakespace-iceberg-metadata-disk",
+        Tuning::metadata(),
     )
     .await
+}
+
+/// How many writers and buffers foyer gives a disk tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tuning {
+    /// Blocks written at once.
+    flushers: usize,
+    /// Blocks reclaimed (emptied for reuse) at once.
+    reclaimers: usize,
+    /// Threads of the tier's own runtime, which runs foyer's disk I/O.
+    threads: usize,
+}
+
+impl Tuning {
+    /// The metadata tier: small entries, written when read, at the rate of
+    /// table planning.
+    fn metadata() -> Self {
+        Tuning {
+            flushers: 1,
+            reclaimers: 1,
+            threads: 2,
+        }
+    }
+
+    /// The data block tier, which takes every block the memory tier evicts:
+    /// up to four flushers and two reclaimers as RisingWave's file cache,
+    /// fewer on a small tier, whose few 16 MiB blocks must not all be
+    /// buffers (foyer wants many more blocks than flushers and clean
+    /// blocks).
+    fn data(capacity: usize) -> Self {
+        let blocks = capacity / DISK_BLOCK_BYTES;
+        Tuning {
+            flushers: (blocks / 32).clamp(1, 4),
+            reclaimers: (blocks / 64).clamp(1, 2),
+            threads: 4,
+        }
+    }
 }
 
 /// Opens a disk tier of `capacity` bytes in `dir`, locked while it is open.
@@ -796,6 +851,7 @@ async fn open_tier(
     key: Option<Key<Aes256Gcm>>,
     capacity: usize,
     name: &'static str,
+    tuning: Tuning,
 ) -> Result<DiskTier, String> {
     use foyer::{
         BlockEngineConfig, DeviceBuilder, FsDeviceBuilder, HybridCacheBuilder, HybridCachePolicy,
@@ -837,7 +893,7 @@ async fn open_tier(
         .map_err(|e| e.to_string())?;
     // Its own runtime: the cache outlives any one caller's runtime.
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(tuning.threads)
         .thread_name(name)
         .enable_all()
         .build()
@@ -846,10 +902,20 @@ async fn open_tier(
         .with_name(name)
         // Written to disk when read, so a restart finds it.
         .with_policy(HybridCachePolicy::WriteOnInsertion)
-        .memory(8 * 1024 * 1024)
+        .memory(DISK_MEMORY_BYTES)
         .with_weighter(|k: &String, v: &Bytes| k.len() + v.len())
         .storage()
-        .with_engine_config(BlockEngineConfig::new(device))
+        .with_engine_config(
+            BlockEngineConfig::new(device)
+                .with_block_size(DISK_BLOCK_BYTES)
+                .with_flushers(tuning.flushers)
+                .with_reclaimers(tuning.reclaimers)
+                .with_clean_block_threshold(tuning.reclaimers)
+                // 16 MiB of write buffer per flusher, so one buffer holds a
+                // whole block; the submit queue in front of them 16 MiB.
+                .with_buffer_pool_size(tuning.flushers * DISK_BLOCK_BYTES)
+                .with_submit_queue_size_threshold(DISK_BLOCK_BYTES),
+        )
         .with_recover_mode(RecoverMode::Quiet)
         .with_spawner(runtime.into())
         .build()
@@ -858,6 +924,7 @@ async fn open_tier(
     Ok(DiskTier {
         cache,
         cipher: Aes256Gcm::new(&key),
+        tuning,
         _lock: lock,
     })
 }
@@ -1001,8 +1068,12 @@ struct DataDisk {
 
 static DATA_DISK_SETTINGS: OnceLock<Option<DataDisk>> = OnceLock::new();
 static DATA_DISK: tokio::sync::OnceCell<Option<DiskTier>> = tokio::sync::OnceCell::const_new();
-/// Blocks the memory tier evicted, on their way to the disk tier's writer.
-static EVICTED: OnceLock<std::sync::mpsc::SyncSender<(BlockKey, Block)>> = OnceLock::new();
+/// Blocks the memory tier evicted, on their way to the disk tier's writers.
+static EVICTED: OnceLock<std::sync::mpsc::Sender<(BlockKey, Block)>> = OnceLock::new();
+/// Bytes of the blocks queued for the writers or being written now.
+static QUEUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The most [`QUEUED`] may reach: [`DATA_DISK_QUEUE_PER_FLUSHER`] per flusher.
+static QUEUE_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Turns the data block disk tier on with `bytes` of disk in `dir` (by
 /// default `lakespace-iceberg-data` in the system's temporary directory),
@@ -1040,7 +1111,14 @@ async fn data_disk() -> Option<&'static DiskTier> {
             let opened = match configured_key() {
                 Ok(key) => {
                     let capacity = usize::try_from(settings.bytes).unwrap_or(usize::MAX);
-                    open_tier(dir, key, capacity, "lakespace-parquet-data-disk").await
+                    open_tier(
+                        dir,
+                        key,
+                        capacity,
+                        "lakespace-parquet-data-disk",
+                        Tuning::data(capacity),
+                    )
+                    .await
                 }
                 Err(e) => Err(e),
             };
@@ -1063,29 +1141,64 @@ async fn data_disk() -> Option<&'static DiskTier> {
     tier
 }
 
-/// Starts, once, the thread that writes evicted blocks to `tier`.
+/// Threads that seal evicted blocks and hand them to foyer: half the CPUs,
+/// one to four. Sealing (AES-256-GCM) is the CPU part of a disk write; one
+/// thread kept up with a few blocks of a scan and skipped the rest.
+fn disk_writers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
+}
+
+/// Starts, once, the threads that write evicted blocks to `tier`.
 fn start_disk_writer(tier: &'static DiskTier) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let (send, receive) = std::sync::mpsc::sync_channel(DATA_DISK_QUEUE);
-        let spawned = std::thread::Builder::new()
-            .name("lakespace-data-disk-writer".into())
-            .spawn(move || {
-                while let Ok((key, block)) = receive.recv() {
-                    write_evicted(tier, &key, &block);
-                }
-            });
-        if spawned.is_ok() {
+        QUEUE_LIMIT.store(
+            tier.tuning.flushers as u64 * DATA_DISK_QUEUE_PER_FLUSHER,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let (send, receive) = std::sync::mpsc::channel::<(BlockKey, Block)>();
+        let receive = Arc::new(Mutex::new(receive));
+        let mut started = 0;
+        for n in 0..disk_writers() {
+            let receive = receive.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("lakespace-data-disk-writer-{n}"))
+                .spawn(move || {
+                    loop {
+                        let next = receive
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .recv();
+                        let Ok((key, block)) = next else { break };
+                        write_evicted(tier, &key, &block);
+                        QUEUED.fetch_sub(
+                            block.bytes.len() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                });
+            started += usize::from(spawned.is_ok());
+        }
+        if started > 0 {
             let _ = EVICTED.set(send);
         }
     });
 }
 
 /// A block the memory tier evicted for room, to be written to disk if there
-/// is a disk tier and room in its queue; otherwise it is not kept.
+/// is a disk tier and room in its queue ([`DATA_DISK_QUEUE_PER_FLUSHER`]);
+/// otherwise it is not kept. Runs in moka's eviction, so it only queues.
 fn queue_evicted(key: &BlockKey, block: Block) {
+    use std::sync::atomic::Ordering::Relaxed;
     let Some(send) = EVICTED.get() else { return };
-    if send.try_send((key.clone(), block)).is_err() {
+    let len = block.bytes.len() as u64;
+    if QUEUED.fetch_add(len, Relaxed) + len > QUEUE_LIMIT.load(Relaxed) {
+        QUEUED.fetch_sub(len, Relaxed);
+        add(Counter::DataDiskSkipped, 1);
+        return;
+    }
+    if send.send((key.clone(), block)).is_err() {
+        QUEUED.fetch_sub(len, Relaxed);
         add(Counter::DataDiskSkipped, 1);
     }
 }
@@ -1277,25 +1390,29 @@ where
         && blocks.iter().any(Option::is_none)
         && let Some(tier) = data_disk().await
     {
-        for (i, slot) in blocks.iter_mut().enumerate() {
-            if slot.is_some() {
-                continue;
-            }
-            let n = first + i as u64;
-            let disk_key = block_disk_key(key, size, n);
-            let Ok(Some(entry)) = tier.cache.get(&disk_key).await else {
-                continue;
-            };
-            if access.registered(path, |_| ()).is_none() {
-                break;
-            }
-            match served_at(&tier.cipher, &disk_key, entry.value(), now, max_age) {
-                Some((written, bytes)) if bytes.len() as u64 == b.min(size - n * b) => {
-                    stats.disk_hits += 1;
-                    fetched.push((n, bytes.clone(), written));
-                    *slot = Some(bytes);
+        // Every block missing from memory is looked for on disk at once:
+        // one by one, a range of 32 blocks waited for 32 disk reads in turn.
+        let missing: Vec<(usize, String)> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.is_none())
+            .map(|(i, _)| (i, block_disk_key(key, size, first + i as u64)))
+            .collect();
+        let entries =
+            futures::future::join_all(missing.iter().map(|(_, k)| tier.cache.get(k))).await;
+        // A file dropped while the reads ran is served none of them.
+        if access.registered(path, |_| ()).is_some() {
+            for ((i, disk_key), entry) in missing.iter().zip(entries) {
+                let Ok(Some(entry)) = entry else { continue };
+                let n = first + *i as u64;
+                match served_at(&tier.cipher, disk_key, entry.value(), now, max_age) {
+                    Some((written, bytes)) if bytes.len() as u64 == b.min(size - n * b) => {
+                        stats.disk_hits += 1;
+                        fetched.push((n, bytes.clone(), written));
+                        blocks[*i] = Some(bytes);
+                    }
+                    _ => tier.cache.remove(disk_key),
                 }
-                _ => tier.cache.remove(&disk_key),
             }
         }
     }
@@ -1852,7 +1969,7 @@ mod tests {
         // A data block disk tier takes a little memory, not its disk.
         assert_eq!(
             small.with_data_disk(8 << 30).total(),
-            small.total() + DATA_DISK_MEMORY
+            small.total() + data_disk_memory(8 << 30)
         );
         assert_eq!(small.with_data_disk(0).total(), small.total());
         // A data cache set larger than the pool can hold is refused.
@@ -1908,6 +2025,23 @@ mod tests {
     }
 
     #[test]
+    fn the_data_disk_tier_gets_more_writers_as_it_grows_within_its_memory() {
+        let small = Tuning::data(DATA_DISK_MIN_BYTES as usize);
+        assert_eq!((small.flushers, small.reclaimers), (1, 1));
+        let large = Tuning::data(16 << 30);
+        assert_eq!((large.flushers, large.reclaimers), (4, 2));
+        assert_eq!(Tuning::data(1 << 40).flushers, 4);
+        // foyer's memory, the queue, the write buffers and the submit queue
+        // are what the budget reserves, growing with the flushers.
+        let mib = 1024 * 1024;
+        assert_eq!(data_disk_memory(0), 0);
+        assert_eq!(data_disk_memory(16 << 30), 120 * mib);
+        assert_eq!(data_disk_memory(1 << 30), 72 * mib);
+        assert_eq!(data_disk_memory(DATA_DISK_MIN_BYTES), 48 * mib);
+        assert!((1..=4).contains(&disk_writers()));
+    }
+
+    #[test]
     fn a_data_disk_tier_too_small_for_foyer_is_refused() {
         let err = configure_data_disk(DATA_DISK_MIN_BYTES - 1, None).unwrap_err();
         assert!(err.contains("at least 64 MiB"), "{err}");
@@ -1926,6 +2060,7 @@ mod tests {
                         None,
                         DATA_DISK_MIN_BYTES as usize,
                         "lakespace-data-disk-test",
+                        Tuning::data(DATA_DISK_MIN_BYTES as usize),
                     )
                     .await
                     .unwrap(),
@@ -2004,6 +2139,33 @@ mod tests {
         let (_, st) = read(0..10).await.unwrap().unwrap();
         assert_eq!((st.hits, st.disk_hits), (1, 0));
         assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // A range of several blocks, all evicted: every one comes from disk,
+        // looked for together, and the store is not asked.
+        let (_, st) = read(0..size).await.unwrap().unwrap();
+        assert_eq!((st.hits, st.misses), (1, 2));
+        for n in 0..3 {
+            let block_key = (key.clone(), size, n);
+            let block = data().unwrap().get(&block_key).unwrap();
+            data().unwrap().invalidate(&block_key);
+            queue_evicted(&block_key, block);
+        }
+        for n in 0..3 {
+            let k = block_disk_key(&key, size, n);
+            for _ in 0..500 {
+                if tier.cache.contains(&k) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(tier.cache.contains(&k), "block {n} was not written to disk");
+        }
+        tier.cache.storage().wait().await;
+        let before = fetches.load(std::sync::atomic::Ordering::Relaxed);
+        let (bytes, st) = read(1..size).await.unwrap().unwrap();
+        assert_eq!(&bytes[..], &file[1..]);
+        assert_eq!((st.hits, st.disk_hits, st.misses), (3, 3, 0));
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), before);
 
         // An altered entry fails its check: a miss, fetched from the store.
         data().unwrap().invalidate(&(key.clone(), size, 0));

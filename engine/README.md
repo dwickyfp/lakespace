@@ -153,13 +153,18 @@ Warnings from the engine go to standard error, one line each;
 - `data_disk_cache_bytes` (default 0: off; at least 64 MiB when on) and
   `data_disk_cache_dir` (default `lakespace-iceberg-data` in the system's
   temporary directory) add a disk tier for data blocks: a block the memory
-  tier evicts for room is written there in the background (at most 8
-  waiting; past that it is not kept, counted as `data_disk_cache_skipped`),
-  and a block missing from memory is looked for there before the store.
-  Sealed like the metadata disk tier, with the same key, age limit and
-  evictions. 16 MiB of memory is taken from the `default` pool for it. Put
-  the directory on a volume of that size: on a tmpfs it is memory. A worker
-  takes the same two settings.
+  tier evicts for room is sealed by up to four threads and written by up to
+  four foyer flushers (8 MiB of blocks waiting per flusher; past that a
+  block is not kept, counted as `data_disk_cache_skipped`), and the blocks
+  of a read missing from memory are looked for there together before the
+  store. Sealed like the metadata disk tier, with the same key, age limit
+  and evictions. Its queue and write buffers are taken from the `default`
+  pool: 48 MiB for 64 MiB of disk, 72 MiB at 1 GiB, 120 MiB from 4 GiB.
+  Put the directory on a volume of that size: on a tmpfs it is memory. A
+  worker takes the same two settings. The engine image's bootstrap turns it
+  on at 16 GiB in `/var/cache/lakespace-data` for the gateway
+  (`LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES`) and for executors
+  (`LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES`); 0 turns it off.
 - `metrics_listen` serves Prometheus metrics at `GET /metrics` (text format
   0.0.4): `lakespace_gateway_statements_total{role,outcome}`,
   `lakespace_gateway_statement_errors_total{role,code}`, the latency histogram
