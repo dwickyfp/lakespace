@@ -4,6 +4,7 @@ use crate::ast::{Create, CreateBody, Duration, DurationUnit, Property, PropertyV
 use crate::error::{ErrorCode, LakeSpaceError, Result};
 use datafusion::common::TableReference;
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 pub struct DynamicDefinition {
     pub table: ddl::NewTable,
@@ -329,6 +330,32 @@ pub struct DynamicStatus {
     pub last_mode: Option<String>,
     /// Set for a stream pipeline.
     pub pipeline: Option<PipelineOptions>,
+}
+
+/// One recorded refresh of a dynamic table or stream pipeline, for
+/// `SHOW PIPELINE EVENTS`. Never a value the refresh read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshEvent {
+    pub run_id: String,
+    /// The object's ID.
+    pub id: String,
+    /// The dynamic table's or pipeline's current name.
+    pub name: TableReference,
+    /// `create`, `manual`, `lag`, `downstream`, `change`, `compact` or
+    /// `evolve`.
+    pub reason: String,
+    /// `pending`, `running`, `reconciling`, `succeeded`, `failed`,
+    /// `cancelled` or `up_to_date`.
+    pub state: String,
+    /// The refresh's mode once chosen (`full`, `incremental`, ...).
+    pub mode: Option<String>,
+    pub run_as_user: String,
+    pub run_as_role: String,
+    pub requested_by: Option<String>,
+    pub created_at: SystemTime,
+    pub started_at: Option<SystemTime>,
+    pub finished_at: Option<SystemTime>,
+    pub error_code: Option<String>,
 }
 
 /// Which kind of maintained table a statement names.
