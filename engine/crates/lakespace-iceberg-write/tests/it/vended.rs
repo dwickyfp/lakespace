@@ -401,6 +401,9 @@ async fn executors_load_their_own_vended_credentials() {
     .await
     .unwrap();
     local.register_table("src", Arc::new(provider)).unwrap();
+    // The scans above left `src` in this process's caches, which serve it
+    // without opening a file: drop it so every file is read from the store.
+    lakespace_iceberg::io_cache::evict_location(src_meta.split("/metadata/").next().unwrap());
     let before = eager.vended_loads(LAKE).unwrap();
     assert_eq!(
         totals(&local, "src").await,
