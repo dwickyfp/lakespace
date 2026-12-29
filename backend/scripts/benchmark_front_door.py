@@ -13,8 +13,9 @@ through the proxy on this host:
   throughput by default, shared by the client processes): the added p99 latency.
 * A 32-frame SSE stream: added p99 delay of each frame against the direct
   stream, first frame included.
-* The proxy's own CPU time per proxied read, from its process accounting
-  during the saturated rounds.
+* The proxy's own CPU time per proxied read, as a share of the application's
+  CPU time for the same reads, from process accounting during the saturated
+  proxied rounds.
 
 The app, the proxy and the client each get their own CPUs (the app one,
 the proxy one on another physical core, the client the rest), so the client
@@ -27,11 +28,15 @@ interquartile range is over 10% of its median reruns the whole measurement
 once; noise that stays fails the run. Exits non-zero when a limit is broken.
 
 The gate is the front door's own cost: the added p99 latency, the SSE frame
-delay and the proxy's CPU per request. The throughput ratio is reported and
-does not fail the run (owner decision, 29 December 2026): it divides by the
-application's rate, so a faster application makes the same proxy look dearer.
-After the FastAPI and Starlette upgrade the app answered about four times
-faster and the ratio fell from 0.99 to 0.94-0.97 with no change in the proxy.
+delay and the proxy's CPU per request as a share of the application's. The
+throughput ratio is reported and does not fail the run (owner decision, 29
+December 2026): it divides by the application's rate, so a faster application
+makes the same proxy look dearer. After the FastAPI and Starlette upgrade the
+app answered about four times faster and the ratio fell from 0.99 to
+0.94-0.97 with no change in the proxy. The CPU limit is a share, not
+microseconds, because runner speed varies: the same proxy spent 38 us per read
+on one host and 95-97 us on a CI runner where the app itself ran at half the
+rate of an earlier run.
 
     uv run python scripts/benchmark_front_door.py --server ../engine/target/release/lakespace-server
 """
@@ -61,9 +66,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 #: Proposed acceptance limits for BR0 alone (BACKEND_RUST.md).
 ADDED_P99_MS = 1.0
 SSE_FRAME_ADDED_P99_MS = 20.0
-#: The proxy's CPU (user and system) per proxied read; about 37 us on the CI
-#: runner's class of host in December 2026.
-PROXY_CPU_US = 60.0
+#: The proxy's CPU (user and system) per proxied read, as a share of the
+#: application's CPU for the same reads (about 0.15 locally and 0.21 in CI in
+#: December 2026).
+PROXY_CPU_SHARE = 0.25
 #: Reported, not gated: proxied over direct throughput (see the module docstring).
 THROUGHPUT_RATIO = 0.95
 #: Baseline interquartile range over median that makes a run noisy.
@@ -433,15 +439,19 @@ async def measure(
     args: argparse.Namespace,
     clients: list[set[int] | None],
     proxy_pid: int,
+    app_pid: int,
 ) -> dict:
-    direct_rounds, proxied_rounds, proxy_cpu = [], [], []
+    direct_rounds, proxied_rounds, proxy_cpu, cpu_share = [], [], [], []
     # Each client process sends an equal share; the remainder is not sent.
     sent = (args.requests // len(clients)) * len(clients)
     for _ in range(args.rounds):  # interleaved, so drift hits both sides
         direct_rounds.append(await asyncio.to_thread(saturated, direct, args, clients))
-        before = cpu_seconds(proxy_pid)
+        proxy_before, app_before = cpu_seconds(proxy_pid), cpu_seconds(app_pid)
         proxied_rounds.append(await asyncio.to_thread(saturated, proxied, args, clients))
-        proxy_cpu.append((cpu_seconds(proxy_pid) - before) * 1e6 / sent)
+        proxy_spent = cpu_seconds(proxy_pid) - proxy_before
+        app_spent = cpu_seconds(app_pid) - app_before
+        proxy_cpu.append(proxy_spent * 1e6 / sent)
+        cpu_share.append(proxy_spent / app_spent if app_spent > 0 else float("inf"))
     direct_reads, proxied_reads = median(direct_rounds), median(proxied_rounds)
     # Each pair ran back to back, so its own ratio cancels drift between pairs.
     ratios = [
@@ -478,6 +488,8 @@ async def measure(
         "added_p99_ms": proxied_p99 - direct_p99,
         "proxy_cpu_us_per_request": statistics.median(proxy_cpu),
         "proxy_cpu_us_per_round": proxy_cpu,
+        "proxy_cpu_share": statistics.median(cpu_share),
+        "proxy_cpu_share_per_round": cpu_share,
         "throughput_ratio": statistics.median(ratios),
         "throughput_ratios": ratios,
         "direct_noise": noise([round_.per_second for round_ in direct_rounds]),
@@ -545,14 +557,14 @@ def main() -> int:
             wait_ready(f"{target}/api/v1/bench/items")
             wait_ready(f"http://127.0.0.1:{health_port}/healthz")
             proxied_url = f"http://127.0.0.1:{proxy_port}"
-            result = asyncio.run(measure(target, proxied_url, args, clients, proxy.pid))
+            result = asyncio.run(measure(target, proxied_url, args, clients, proxy.pid, app.pid))
             if result["direct_noise"] > NOISE:
                 # BACKEND_RUST.md: a noisy baseline triggers one whole paired rerun.
                 print(
                     f"backend-performance: noisy runner ({result['direct_noise']:.2f}), rerunning",
                     file=sys.stderr,
                 )
-                rerun = asyncio.run(measure(target, proxied_url, args, clients, proxy.pid))
+                rerun = asyncio.run(measure(target, proxied_url, args, clients, proxy.pid, app.pid))
                 result = rerun | {"rerun": True}
         finally:
             for process in (proxy, app):
@@ -567,9 +579,12 @@ def main() -> int:
         failures.append(f"unresolved noise: baseline IQR/median {result['direct_noise']:.2f}")
     if result["added_p99_ms"] > ADDED_P99_MS:
         failures.append(f"added p99 {result['added_p99_ms']:.2f} ms > {ADDED_P99_MS} ms")
-    if result["proxy_cpu_us_per_request"] > PROXY_CPU_US:
-        cpu = result["proxy_cpu_us_per_request"]
-        failures.append(f"proxy CPU {cpu:.1f} us per request > {PROXY_CPU_US} us")
+    if result["proxy_cpu_share"] > PROXY_CPU_SHARE:
+        share, cpu = result["proxy_cpu_share"], result["proxy_cpu_us_per_request"]
+        failures.append(
+            f"proxy CPU {share:.0%} of the application's ({cpu:.1f} us per request) "
+            f"> {PROXY_CPU_SHARE:.0%}"
+        )
     if result["throughput_ratio"] < THROUGHPUT_RATIO:
         print(
             f"backend-performance: throughput {result['throughput_ratio']:.3f}x "

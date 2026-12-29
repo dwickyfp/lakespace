@@ -145,9 +145,13 @@ front of one Uvicorn worker.
   0.941 and 0.969 over three CI runs. Locally the proxy spends 37-39 us of
   CPU per proxied read (strace: two writes and two reads per request).
 - Owner decision: the gate now fails on the proxy's own cost, added p99 over
-  1 ms, an SSE frame delayed by over 20 ms or proxy CPU over 60 us per read,
-  and reports the throughput ratio without failing on it, since that ratio
-  divides by the application's rate.
+  1 ms, an SSE frame delayed by over 20 ms or proxy CPU over 25% of the
+  application's CPU for the same reads, and reports the throughput ratio
+  without failing on it, since that ratio divides by the application's rate.
+- A first limit of 60 us of proxy CPU per read failed in CI: the proxy spent
+  95-97 us per read there, on a runner where the app itself answered 2,193
+  reads/s against 4,668 in an earlier run. Microseconds follow the runner's
+  speed, so the limit is a share: about 0.15-0.18 locally and 0.21 in CI.
 
 ### String dictionaries in the decoded cache, faster executor loss and the final run (2026-12-28, #870)
 
