@@ -264,9 +264,6 @@ function Editor({ dashboardId, workspaceId, onBack, refreshToken, onContextChang
   const [announcement, setAnnouncement] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [textOpen, setTextOpen] = useState(false)
-  // Each opening gets a fresh dialog, so opening it again while the last one is
-  // still closing never reuses the closing one.
-  const [textDialog, setTextDialog] = useState(0)
   const [renaming, setRenaming] = useState(false)
   const [undo, setUndo] = useState<{ forward: Change[]; backward: Change[] }[]>([])
   const [redo, setRedo] = useState<{ forward: Change[]; backward: Change[] }[]>([])
@@ -1098,7 +1095,7 @@ function Editor({ dashboardId, workspaceId, onBack, refreshToken, onContextChang
       <Button variant='ghost' size='sm' className={INSERT_ITEM} disabled={pageFull} {...dragged({ kind: 'chart', visual: 'bar' })} onClick={() => setInspector({ mode: 'new', visual: 'bar' })}><BarChart3 /><ToolLabel>Chart</ToolLabel></Button>
       <Button variant='ghost' size='sm' className={INSERT_ITEM} disabled={pageFull} {...dragged({ kind: 'chart', visual: 'kpi' })} onClick={() => setInspector({ mode: 'new', visual: 'kpi' })}><Hash /><ToolLabel>KPI</ToolLabel></Button>
       <Button variant='ghost' size='sm' className={INSERT_ITEM} disabled={pageFull} {...dragged({ kind: 'chart', visual: 'table' })} onClick={() => setInspector({ mode: 'new', visual: 'table' })}><Table2 /><ToolLabel>Table</ToolLabel></Button>
-      <Button variant='ghost' size='sm' className={INSERT_ITEM} disabled={pageFull} {...dragged({ kind: 'text' })} onClick={() => { setTextAt(null); setTextDialog(n => n + 1); setTextOpen(true) }}><Type /><ToolLabel>Text</ToolLabel></Button>
+      <Button variant='ghost' size='sm' className={INSERT_ITEM} disabled={pageFull} {...dragged({ kind: 'text' })} onClick={() => { setTextAt(null); setTextOpen(true) }}><Type /><ToolLabel>Text</ToolLabel></Button>
       <ShapesPicker disabled={pageFull || status === 'saving'} iconOnly={insertTight}
         onShape={(shape, pointer) => {
           if (!pointer) { run(insert.addShapeCommand(page, shape, crypto.randomUUID())); return }
@@ -1225,7 +1222,7 @@ function Editor({ dashboardId, workspaceId, onBack, refreshToken, onContextChang
             onEditChart={(widget, chart, visual) => setInspector({ mode: 'edit', widget, chart, visual })}
             onDropWidget={(item, cell) => {
               if (pageFull) toast.info(PAGE_FULL)
-              else if (item.kind === 'text') { setTextAt(cell); setTextDialog(n => n + 1); setTextOpen(true) }
+              else if (item.kind === 'text') { setTextAt(cell); setTextOpen(true) }
               else setInspector({ mode: 'new', visual: item.visual as Visual, at: cell })
             }}
             onDuplicate={duplicate} onRemove={widget => void apply(removal(widget))}
@@ -1386,7 +1383,7 @@ function Editor({ dashboardId, workspaceId, onBack, refreshToken, onContextChang
           await reload()
         } catch (error) { toast.error(message(error)) }
       }} />
-    <TextDialog key={textDialog} open={textOpen} onOpenChange={open => { setTextOpen(open); if (!open) setTextAt(null) }} onAdd={addText} />
+    <TextDialog open={textOpen} onOpenChange={open => { setTextOpen(open); if (!open) setTextAt(null) }} onAdd={addText} />
   </div>
   {/* D4, D14, D15, D18: a right pane runs the full height of the surface, beside the header, toolbar and page. */}
   <div ref={setRightSlot} className='flex min-h-0 shrink-0 empty:hidden' />
