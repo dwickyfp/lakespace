@@ -115,8 +115,13 @@ BASELINE.
   statistics are table data) and to any later disk tier. Directory 0700,
   non-root. Built.
 - **Deleted data: bounded.** A maximum age per entry (default 24 h), and
-  DROP TABLE, snapshot expiry and orphan removal drop every entry under the
-  table's location, memory and disk, through an index by location. Built.
+  DROP TABLE evicts the location. Deletes evict their paths. Empty, pinned-only
+  and dry-run expiries leave the cache intact. After a committed expiry, the
+  process checks its indexed paths against the retained metadata and manifests
+  outside the commit gate. This costs a retained-file walk when paths are
+  indexed. If the walk fails, eviction covers the whole location. It never
+  deletes objects. The index has 64 independently locked shards by path,
+  each capped at 3,125 files. Same-path changes stay serialized.
 - **Same path, same size: guarded without a request per read.** Iceberg data
   files are write-once with unique names (an assumption). The chosen guard
   was the ETag of the GET that fills a file's blocks, used only if that GET

@@ -318,11 +318,6 @@ async fn run(
         rounds += 1;
         let base = c.load(&ident).await?;
         let md = base.metadata();
-        if !opts.dry_run {
-            // What the expired snapshots referenced leaves this process's
-            // caches (the whole table's entries: they refill when read).
-            lakespace_iceberg::io_cache::evict_location(md.location());
-        }
         let phase1 = candidates(md, now_ms(), opts)?;
         let mut report = ExpireReport {
             table: table.to_string(),
@@ -375,6 +370,9 @@ async fn run(
         }
         match outcome? {
             Round::Done { plan, sends } => {
+                if !plan.expirable.is_empty() {
+                    evict_expired(c, pins, &ident, table, md, &plan.expirable).await;
+                }
                 report.expired = plan.expirable;
                 report.kept_by_pins = plan.protected;
                 report.suspect_pins = plan.suspect_pins;
@@ -390,6 +388,54 @@ async fn run(
                     format!("{CONFLICT}: expiry of {table} kept conflicting: {m}"),
                 ));
             }
+        }
+    }
+}
+
+/// Run only after a successful commit and outside the commit gate.
+/// Keep files still referenced by any snapshot (including tags, branches
+/// and pinned snapshots). An unreadable retained set must never turn a
+/// committed expiry into a reported failure or leave expired bytes cached.
+async fn evict_expired(
+    c: &Coordinator,
+    pins: &SnapshotPins,
+    ident: &iceberg::TableIdent,
+    table: &str,
+    base: &TableMetadata,
+    expired: &[i64],
+) {
+    use crate::orphan::{normalize, visit_references};
+    use lakespace_iceberg::io_cache::{evict_file, evict_location, indexed_paths};
+
+    let paths = indexed_paths(base.location());
+    if paths.is_empty() {
+        return;
+    }
+    let mut stale: BTreeSet<_> = paths.iter().map(|p| normalize(p)).collect();
+    let result = async {
+        let current = c.load(ident).await?;
+        let md = current.metadata();
+        if md.uuid() != base.uuid() || expired.iter().any(|id| md.snapshot_by_id(*id).is_some()) {
+            return Err(Error::new(
+                ErrorKind::Unexpected,
+                "cannot confirm retained snapshots",
+            ));
+        }
+        let pinned = pins.active_metadata_locations(table).await?;
+        visit_references(&current, &pinned, |path| {
+            stale.remove(&normalize(path));
+        })
+        .await
+    }
+    .await;
+    if let Err(e) = result {
+        log::warn!("evicting the table cache after expiry of {table}: {e}");
+        evict_location(base.location());
+        return;
+    }
+    for path in paths {
+        if stale.contains(&normalize(&path)) {
+            evict_file(&path);
         }
     }
 }

@@ -302,8 +302,19 @@ async fn ctas_commits_the_table_and_its_rows_together() {
         ["1|east|NULL", "3|east|NULL"]
     );
 
-    // A query that fails part-way: no table under its name or any other.
-    let before: Vec<TableIdent> = catalog.list_tables(&ns).await.unwrap();
+    // Concurrent tests share WRITE_NS. Compare this fixture's exact names,
+    // including staging names like <target>_lakespace_creating_<uuid>.
+    let fixture = suffix.to_string();
+    let names = |tables: &[TableIdent]| {
+        tables
+            .iter()
+            .map(TableIdent::name)
+            .filter(|name| name.contains(&fixture))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = names(&catalog.list_tables(&ns).await.unwrap());
+    assert!(before.contains(&src));
     let (code, message) = refused(
         &mut cy,
         &format!(
@@ -323,7 +334,7 @@ async fn ctas_commits_the_table_and_its_rows_together() {
         0,
         "{after:?}"
     );
-    assert_eq!(after.len(), before.len());
+    assert_eq!(names(&after), before);
     let (code, _) = refused(&mut cy, &format!("SELECT * FROM {}", full(&broken))).await;
     assert_eq!(code, ErrorCode::ObjectNotFound);
 

@@ -40,7 +40,7 @@
 //! Every entry, in every tier, is served for at most the maximum age
 //! ([`MAX_AGE_SECS`] by default). Each file the caches hold is listed in an
 //! index by path, so [`evict_location`] drops a table's files from every
-//! tier at once: DROP TABLE, snapshot expiry and file deletes call it. Disk
+//! tier. Snapshot expiry and deletes can evict individual files. Disk
 //! entries from before a restart join the index when first read; the others
 //! go by age.
 //!
@@ -401,7 +401,7 @@ pub(crate) struct FooterAccess {
 
 impl FooterAccess {
     pub(crate) fn new(scope: Scope, path: &str, size: Option<u64>) -> Self {
-        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
         let held = index
             .get(path)
             .filter(|h| h.size.is_some_and(|n| size.is_none_or(|s| s == n)));
@@ -421,7 +421,7 @@ impl FooterAccess {
     // the eviction lock, including on hits. No storage I/O runs here.
     fn registered<T>(&self, path: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
         let generation = self.generation?;
-        let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
         let held = index.get_mut(path)?;
         (held.generation == generation).then(|| f(held))
     }
@@ -506,15 +506,24 @@ struct Held {
     stores: Vec<Arc<str>>,
 }
 
-/// Files the index lists at most. Past it, the oldest go first, with what
-/// the caches hold of them.
-const INDEX_FILES: usize = 200_000;
+/// Shard by full path so an eviction and a registration of the same
+/// file stay serialized, without blocking every unrelated table. Never
+/// take more than one shard at a time, even for a location or a write.
+const SHARDS: usize = 64;
+const INDEX_FILES: usize = 200_000 / SHARDS;
 /// Credentials, footer ranges or stores listed per file at most.
 const PER_FILE: usize = 32;
 
-fn index() -> &'static Mutex<BTreeMap<String, Held>> {
-    static INDEX: OnceLock<Mutex<BTreeMap<String, Held>>> = OnceLock::new();
-    INDEX.get_or_init(|| Mutex::new(BTreeMap::new()))
+type Shard = Mutex<BTreeMap<String, Held>>;
+
+fn shards() -> &'static [Shard; SHARDS] {
+    static INDEX: OnceLock<[Shard; SHARDS]> = OnceLock::new();
+    INDEX.get_or_init(|| std::array::from_fn(|_| Mutex::new(BTreeMap::new())))
+}
+
+fn index(path: &str) -> &'static Shard {
+    static HASH: OnceLock<RandomState> = OnceLock::new();
+    &shards()[HASH.get_or_init(RandomState::new).hash_one(path) as usize % SHARDS]
 }
 
 fn push_bounded<T: PartialEq>(list: &mut Vec<T>, item: T, drop: impl Fn(&T)) {
@@ -531,7 +540,7 @@ fn push_bounded<T: PartialEq>(list: &mut Vec<T>, item: T, drop: impl Fn(&T)) {
 /// locked: a cache entry is added only inside `f`, so every entry is listed
 /// before an eviction can look for it. `None` when the index is full.
 fn with_held<R>(path: &str, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
-    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
     if !index.contains_key(path) && index.len() >= INDEX_FILES {
         prune(&mut index);
     }
@@ -614,7 +623,7 @@ pub fn decoded_cache_on() -> bool {
 /// noted the file with its manifest size, and `covers` allows it.
 pub(crate) fn decoded_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64, u64)> {
     decoded()?;
-    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
     let held = index.get(path)?;
     Some((Arc::from(covers.key(path)?), held.size?, held.generation))
 }
@@ -690,27 +699,35 @@ fn forget(path: &str, held: &Held) {
     add(Counter::CacheEvictedFiles, 1);
 }
 
-/// Drops every cached entry of a file under `location` (a table's
-/// location, or a folder), in every tier. Returns the files dropped.
-pub fn evict_location(location: &str) -> usize {
+/// Paths registered in this process below a table or folder. The
+/// caller must still use the normal generation checks to access data.
+pub fn indexed_paths(location: &str) -> Vec<String> {
     let prefix = format!("{}/", location.trim_end_matches('/'));
-    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
-    let paths: Vec<String> = index
-        .range(prefix.clone()..)
-        .take_while(|(p, _)| p.starts_with(&prefix))
-        .map(|(p, _)| p.clone())
-        .collect();
+    let mut paths = Vec::new();
+    for shard in shards() {
+        let entries = shard.lock().unwrap_or_else(PoisonError::into_inner);
+        paths.extend(
+            entries
+                .range(prefix.clone()..)
+                .take_while(|(p, _)| p.starts_with(&prefix))
+                .map(|(p, _)| p.clone()),
+        );
+    }
+    paths
+}
+
+/// Drop the entries registered under this location, in every tier.
+pub fn evict_location(location: &str) -> usize {
+    let paths = indexed_paths(location);
     for path in &paths {
-        if let Some(held) = index.remove(path) {
-            forget(path, &held);
-        }
+        evict_file(path);
     }
     paths.len()
 }
 
 /// Drops every cached entry of one file.
 pub fn evict_file(path: &str) {
-    let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(held) = index.remove(path) {
         forget(path, &held);
     }
@@ -1227,7 +1244,9 @@ fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
             && held.stores.contains(prefix)
     };
     let wanted = {
-        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let index = index(key_path(prefix))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         index.get(key_path(prefix)).is_some_and(listed)
     };
     if !wanted || tier.cache.contains(&disk_key) {
@@ -1238,7 +1257,9 @@ fn write_evicted(tier: &DiskTier, key: &BlockKey, block: &Block) {
     };
     // Sealing may race eviction. Recheck under the same lock as removal
     // through Foyer's synchronous insert and enqueue, without awaiting I/O.
-    let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+    let index = index(key_path(prefix))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if index.get(key_path(prefix)).is_some_and(listed) {
         tier.cache.insert(disk_key, sealed);
         add(Counter::DataDiskWrites, 1);
@@ -1304,8 +1325,8 @@ pub fn reading_for_write<'a>(paths: impl IntoIterator<Item = &'a str>) -> WriteR
 
 impl Drop for WriteReads {
     fn drop(&mut self) {
-        let mut index = index().lock().unwrap_or_else(PoisonError::into_inner);
         for (path, registration) in &self.registrations {
+            let mut index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
             // Eviction may have replaced this path while the scan was running.
             if let Some(held) = index.get_mut(path)
                 && let Some(current) = &held.writer_registration
@@ -1325,7 +1346,7 @@ impl Drop for WriteReads {
 pub(crate) fn data_file(covers: &Covers, path: &str) -> Option<(Arc<str>, u64)> {
     data()?;
     let size = {
-        let index = index().lock().unwrap_or_else(PoisonError::into_inner);
+        let index = index(path).lock().unwrap_or_else(PoisonError::into_inner);
         index.get(path)?.size?
     };
     Some((Arc::from(covers.key(path)?), size))
@@ -1804,7 +1825,7 @@ mod tests {
     async fn writer_counts_follow_the_registration_across_size_changes() {
         let a = "memory://nested/a.parquet";
         let b = "memory://nested/b.parquet";
-        let count = |path: &str| index().lock().unwrap()[path].writers;
+        let count = |path: &str| index(path).lock().unwrap()[path].writers;
         let outer = reading_for_write([a, b]);
         note_data_file(a, 4);
         let inner = reading_for_write([a, a]);
@@ -1862,6 +1883,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((st.hits, st.misses), (1, 0));
+    }
+
+    #[test]
+    fn unrelated_files_can_register_while_another_shard_is_busy() {
+        let a = "memory://shard-test/one/a";
+        let b = (0..256)
+            .map(|n| format!("memory://shard-test/two/{n}"))
+            .find(|p| !std::ptr::eq(index(a), index(p)))
+            .unwrap();
+        let guard = index(a).lock().unwrap();
+        note_data_file(&b, 17);
+        drop(guard);
+        assert_eq!(indexed_paths("memory://shard-test/two"), vec![b.clone()]);
+        evict_file(&b);
     }
 
     #[tokio::test]
