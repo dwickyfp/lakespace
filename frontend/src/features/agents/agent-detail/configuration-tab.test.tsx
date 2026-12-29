@@ -271,7 +271,7 @@ describe("AgentConfigurationTab", () => {
     await screen.getByRole("tab", { name: "Instructions" }).click();
     const select = screen.getByRole("button", { name: "Model", exact: true });
     await expect.element(select).toBeEnabled();
-    await expect.element(select).toHaveTextContent("shared-model");
+    await expect.element(select).toMatchTextContent("shared-model");
     await select.click();
     await expect
       .element(screen.getByRole("option", { name: /Embedding/ }))

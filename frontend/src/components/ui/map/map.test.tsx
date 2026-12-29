@@ -267,13 +267,13 @@ it("offers in-map icon actions with a name, tooltip, pressed state and keyboard 
     .toHaveAttribute("aria-pressed", "true");
   expect(show.element().hasAttribute("aria-pressed")).toBe(false);
   (show.element() as HTMLElement).focus();
-  await expect.element(screen.getByRole("tooltip")).toHaveTextContent("Show all locations");
+  await expect.element(screen.getByRole("tooltip")).toMatchTextContent("Show all locations");
   await userEvent.keyboard("{Enter}");
   expect(fit).toHaveBeenCalledTimes(1);
   const offline = screen.getByRole("button", { name: "Offline" });
   await expect.element(offline).toHaveAttribute("aria-disabled", "true");
   (offline.element() as HTMLElement).focus();
-  await expect.element(screen.getByRole("tooltip")).toHaveTextContent("Offline could not load");
+  await expect.element(screen.getByRole("tooltip")).toMatchTextContent("Offline could not load");
   await userEvent.keyboard("{Enter}");
   expect(unavailable).not.toHaveBeenCalled();
 });

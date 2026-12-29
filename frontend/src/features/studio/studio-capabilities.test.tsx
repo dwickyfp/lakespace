@@ -244,7 +244,7 @@ describe("Studio personal capabilities", () => {
     );
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("Add a description.");
+      .toMatchTextContent("Add a description.");
     await expect
       .element(page.getByRole("textbox", { name: "SKILL.md" }))
       .toHaveValue(documentText);
@@ -328,7 +328,7 @@ describe("Studio personal capabilities", () => {
     chooseFiles(new File([contents], "SKILL.md"));
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("5 MB or smaller together");
+      .toMatchTextContent("5 MB or smaller together");
     expect(verify).not.toHaveBeenCalled();
     chooseFiles(new File([contents.subarray(0, MAX_SKILL_BYTES)], "SKILL.md"));
     await expect.poll(() => verify.mock.calls.length).toBe(1);
@@ -337,11 +337,11 @@ describe("Studio personal capabilities", () => {
     chooseFiles(new File(["code,reason\nD1,Damaged\n"], "refund_reasons.csv"));
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("5 MB or smaller together");
+      .toMatchTextContent("5 MB or smaller together");
     chooseFiles(new File(["x"], "notes.md"), new File(["y"], "SKILL.md"), new File(["z"], "skill.md"));
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("Choose one SKILL.md, plus any files it refers to.");
+      .toMatchTextContent("Choose one SKILL.md, plus any files it refers to.");
   });
 
   it("tries the unsaved skill on one question and reports the answer, queries and time", async () => {
@@ -381,7 +381,7 @@ describe("Studio personal capabilities", () => {
       .mock.calls.find(([path]) => path === "/agents/studio/skills/verify")![1];
     expect(sent.files.map(({ name, media_type }) => [name, media_type])).toEqual([["refund_reasons.csv", "text/csv"]]);
     await userEvent.upload(page.getByLabelText("Upload SKILL.md and its files"), new File(["#!/bin/sh"], "run.sh"));
-    await expect.element(page.getByRole("alert")).toHaveTextContent("run.sh is not a text file a skill can keep");
+    await expect.element(page.getByRole("alert")).toMatchTextContent("run.sh is not a text file a skill can keep");
     await userEvent.click(page.getByRole("button", { name: "Save skill", exact: true }));
     await expect.poll(() => mocks.upload.mock.calls.length).toBe(1);
     expect(mocks.upload.mock.calls[0][1]).toEqual([
@@ -423,11 +423,11 @@ describe("Studio personal capabilities", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Loading your skills");
+      .toMatchTextContent("Loading your skills");
     reject(new Error("Unavailable"));
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Your skills could not be loaded.");
+      .toMatchTextContent("Your skills could not be loaded.");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await expect
       .element(screen.getByText("Get started with skills"))

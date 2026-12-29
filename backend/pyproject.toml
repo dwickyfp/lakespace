@@ -26,7 +26,7 @@ dependencies = [
     "flaml[automl]>=2.3.6",
     "statsforecast>=2.0.1",
     "pyod>=2.0.5",
-    "pandas>=2.2.3",
+    "pandas>=3.1",
     "pypdf>=6.21.4,<7.0",
     "pillow>=13.0,<14.0",
     "prometheus-client>=0.21,<1",
@@ -73,7 +73,13 @@ default-groups = ["dev"]
 # flaml[automl] pulls xgboost, whose Linux wheel requires NVIDIA NCCL (proprietary
 # license). NCCL is only used for multi-GPU training, which LakeSpace does not run, so it
 # is never installed; CPU xgboost works without it. scripts/check_licenses.py enforces this.
-override-dependencies = ["nvidia-nccl-cu12; sys_platform == 'never'"]
+#
+# statsforecast 2.1.1 still declares pandas<3, though its main branch supports
+# pandas 3 for local dataframes through utilsforecast 0.2.17 (statsforecast#1258);
+# LakeSpace never uses its distributed (fugue) backends. Drop the pandas override
+# once a statsforecast release declares pandas 3.
+override-dependencies = ["nvidia-nccl-cu12; sys_platform == 'never'", "pandas>=3.1"]
+constraint-dependencies = ["utilsforecast>=0.2.17"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -111,7 +117,9 @@ plugins = ["pydantic.mypy"]
 # These pinned third-party packages do not ship type information. Keep this
 # exception at their import boundary; application modules remain checked.
 [[tool.mypy.overrides]]
-module = ["asyncmy", "asyncmy.*", "sklearn", "sklearn.*", "statsforecast", "statsforecast.*", "pyod", "pyod.*", "joblib", "joblib.*", "tavily", "tavily.*"]
+# pyarrow 24 shipped a placeholder stub that typed every name as Any; 25 and
+# later ship none, so this keeps the same Any at the import boundary.
+module = ["asyncmy", "asyncmy.*", "sklearn", "sklearn.*", "statsforecast", "statsforecast.*", "pyod", "pyod.*", "joblib", "joblib.*", "tavily", "tavily.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

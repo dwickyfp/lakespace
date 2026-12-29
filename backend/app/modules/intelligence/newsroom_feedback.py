@@ -93,7 +93,7 @@ def rank(stories: list[dict], rows: list[dict]) -> list[dict]:
     """
     interest = _interest(rows)
     reacted = {row["story_id"]: row["reaction"] for row in rows}
-    scored = []
+    scored: list[dict] = []
     for story in stories:
         traits = features(story)
         pull = {

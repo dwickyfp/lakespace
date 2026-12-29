@@ -37,13 +37,13 @@ describe("answer source", () => {
       <MessageList messages={[answer({ kind: "glossary", trusted: true })]} />,
     );
     await expect.element(trusted.getByTestId("answer-source"))
-      .toHaveTextContent("Trusted·From the business glossary");
+      .toMatchTextContent("Trusted·From the business glossary");
     trusted.unmount();
     const plain = await render(
       <MessageList messages={[answer({ kind: "query", trusted: false })]} />,
     );
     await expect.element(plain.getByTestId("answer-source"))
-      .toHaveTextContent("From a query on your data");
+      .toMatchTextContent("From a query on your data");
     expect(plain.container.textContent).not.toContain("Trusted");
   });
 

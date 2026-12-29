@@ -78,7 +78,7 @@ describe('Format and layers panel', () => {
     await expect.poll(() => last()?.message).toBe('Fill changed')
     expect(last().changes![0]).toMatchObject({ op: 'elements.update', updates: [{ element_id: 's', set: { style: { fill: { kind: 'solid', token: 'chart-2' } } } }] })
     // The swatch shows the colour it draws, in hex.
-    await expect.element(screen.getByLabelText('Fill')).toHaveTextContent(/^#[0-9A-F]{6}$/)
+    await expect.element(screen.getByLabelText('Fill')).toMatchTextContent(/^#[0-9A-F]{6}$/)
     await screen.getByRole('switch', { name: 'Show shadow' }).click()
     await expect.poll(() => last()?.message).toBe('Shadow on')
     // The fill chosen before is kept: the change merges.
@@ -201,11 +201,11 @@ describe('Format and layers panel', () => {
   it('refuses another file type before sending it, and shows a refusal from the server', async () => {
     const screen = await render(<Harness initial={start([image('i')])} selected={['i']} />)
     await pick('logo.gif')
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('Other files are not accepted')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('Other files are not accepted')
     expect(stubUpload).not.toHaveBeenCalled()
     stubUpload.mockRejectedValueOnce(new Error('This PNG picture is damaged'))
     await pick('broken.png')
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('This PNG picture is damaged')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('This PNG picture is damaged')
     expect(ran).toHaveLength(0)
   })
 

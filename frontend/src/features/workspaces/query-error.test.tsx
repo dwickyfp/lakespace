@@ -52,7 +52,7 @@ describe("a LakeSpace engine error", () => {
         onAskFix={() => {}}
       />,
     );
-    await expect.element(page.getByRole("alert")).toHaveTextContent("file_format is not a LakeSpace property");
+    await expect.element(page.getByRole("alert")).toMatchTextContent("file_format is not a LakeSpace property");
     await expect.element(page.getByText("Line 2, column 3. Hint: use FORMAT =")).toBeVisible();
     await expect.element(page.getByText("LAKESPACE_SYNONYM_NOT_ALLOWED", { exact: true })).toBeVisible();
     await expect.element(page.getByText("LAKESPACE SYNONYM NOT ALLOWED")).not.toBeInTheDocument();

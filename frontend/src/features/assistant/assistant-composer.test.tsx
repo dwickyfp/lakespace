@@ -144,7 +144,7 @@ describe("AssistantComposer", () => {
     transfer.items.add(new File(["x"], "setup.exe"));
     input.files = transfer.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    await expect.element(getByRole("alert")).toHaveTextContent("unsupported file type");
+    await expect.element(getByRole("alert")).toMatchTextContent("unsupported file type");
     await expect.element(getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 });

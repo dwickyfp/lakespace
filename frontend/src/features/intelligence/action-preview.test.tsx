@@ -155,7 +155,7 @@ it("blocks preview while configured timezone is missing and recovers through ret
   const screen = await mount();
   await expect
     .element(screen.getByRole("alert"))
-    .toHaveTextContent("configured timezone is unavailable");
+    .toMatchTextContent("configured timezone is unavailable");
   await expect
     .element(screen.getByRole("button", { name: "Preview monitor action" }))
     .toBeDisabled();
@@ -185,14 +185,14 @@ it("keeps loading and timezone errors usable at narrow widths in both themes", a
   const screen = await mount();
   await expect
     .element(screen.getByRole("status"))
-    .toHaveTextContent("Loading configured timezone");
+    .toMatchTextContent("Loading configured timezone");
   await expect
     .element(screen.getByRole("button", { name: "Preview monitor action" }))
     .toBeDisabled();
   reject(new Error("Timezone permission changed"));
   await expect
     .element(screen.getByRole("alert"))
-    .toHaveTextContent("Timezone permission changed");
+    .toMatchTextContent("Timezone permission changed");
   for (const theme of ["", "dark"]) {
     document.documentElement.classList.toggle("dark", theme === "dark");
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);

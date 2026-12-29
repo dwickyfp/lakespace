@@ -40,12 +40,12 @@ describe('ThemeProvider with the System theme', () => {
     const setSystemDark = fakeSystemScheme(true)
     await render(<ThemeProvider defaultTheme='system'><Probe /></ThemeProvider>)
     const resolved = page.getByRole('status', { name: 'Resolved theme' })
-    await expect.element(resolved).toHaveTextContent('dark')
+    await expect.element(resolved).toMatchTextContent('dark')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
 
     // The OS switches to light: consumers such as the SQL editor must see it too.
     setSystemDark(false)
-    await expect.element(resolved).toHaveTextContent('light')
+    await expect.element(resolved).toMatchTextContent('light')
     expect(document.documentElement.classList.contains('light')).toBe(true)
     expect(document.documentElement.classList.contains('dark')).toBe(false)
   })

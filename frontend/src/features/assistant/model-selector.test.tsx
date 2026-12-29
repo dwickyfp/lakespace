@@ -120,7 +120,7 @@ describe("ModelSelector", () => {
     });
     await expect
       .element(getByRole("combobox", { name: "Model" }))
-      .toHaveTextContent("Default model");
+      .toMatchTextContent("Default model");
   });
 
   it("shows the selected model label once a choice is made", async () => {
@@ -130,7 +130,7 @@ describe("ModelSelector", () => {
     });
     await expect
       .element(getByRole("combobox", { name: "Model" }))
-      .toHaveTextContent("DeepSeek V4");
+      .toMatchTextContent("DeepSeek V4");
   });
 
   it("drops a stale selection that is no longer offered", async () => {

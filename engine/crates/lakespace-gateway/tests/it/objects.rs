@@ -68,12 +68,14 @@ const UP: &str = concat!(
     include_str!("../../migrations/0031_manual_task_runs.sql"),
     include_str!("../../migrations/0035_load_history.sql"),
     include_str!("../../migrations/0042_stream_pipelines.sql"),
+    include_str!("../../migrations/0043_pipeline_aggregate_state.sql"),
     include_str!("../../migrations/0044_notifications.sql"),
     include_str!("../../migrations/0045_alerts.sql"),
 );
 const DOWN: &str = concat!(
     include_str!("../../migrations/down/0045_alerts.sql"),
     include_str!("../../migrations/down/0044_notifications.sql"),
+    include_str!("../../migrations/down/0043_pipeline_aggregate_state.sql"),
     include_str!("../../migrations/down/0042_stream_pipelines.sql"),
     include_str!("../../migrations/down/0035_load_history.sql"),
     include_str!("../../migrations/down/0031_manual_task_runs.sql"),

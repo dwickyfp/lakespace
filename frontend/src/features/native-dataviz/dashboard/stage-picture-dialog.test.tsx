@@ -51,6 +51,6 @@ describe('From a stage (D12)', () => {
     mount()
     await browser.getByRole('combobox', { name: 'Stage' }).click()
     await browser.getByRole('option', { name: '@finance_private' }).click()
-    await expect.element(browser.getByRole('alert')).toHaveTextContent(/denied|could not/i)
+    await expect.element(browser.getByRole('alert')).toMatchTextContent(/denied|could not/i)
   })
 })

@@ -282,7 +282,7 @@ describe("workspace table hover card", () => {
     resolve([result({ success: false, error: "access denied", rows: [] })]);
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("Could not load preview data.");
+      .toMatchTextContent("Could not load preview data.");
     vi.mocked(api.post).mockResolvedValueOnce([
       result({ rows: [], row_count: 0 }),
     ]);

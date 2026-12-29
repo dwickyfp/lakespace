@@ -121,7 +121,7 @@ describe("ThreadHistory", () => {
 
     await view.getByRole("button", { name: "Actions for Revenue analysis" }).click();
     await view.getByRole("menuitem", { name: "Delete" }).click();
-    await expect.element(view.getByRole("alertdialog")).toHaveTextContent("cannot be undone");
+    await expect.element(view.getByRole("alertdialog")).toMatchTextContent("cannot be undone");
     await view.getByRole("button", { name: "Delete" }).click();
     await expect.poll(() => deleted.mock.calls.length).toBe(1);
     expect(deleted).toHaveBeenCalledWith("t-1");

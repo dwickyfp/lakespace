@@ -138,7 +138,7 @@ describe("useAssistantConversation", () => {
     );
 
     await holder.current!.sendMessage("hi");
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
 
     await view.rerender(
       <Harness
@@ -147,7 +147,7 @@ describe("useAssistantConversation", () => {
         ensureThread={async () => "thread-b"}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("0");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("0");
   });
 
   it("restores a retained binding's transcript when the key changes back", async () => {
@@ -164,7 +164,7 @@ describe("useAssistantConversation", () => {
     );
 
     await holder.current!.sendMessage("hi");
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
 
     await view.rerender(
       <Harness
@@ -174,7 +174,7 @@ describe("useAssistantConversation", () => {
         retainOnLeave={retainGlobal}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("0");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("0");
 
     await view.rerender(
       <Harness
@@ -184,7 +184,7 @@ describe("useAssistantConversation", () => {
         retainOnLeave={retainGlobal}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
   });
 
   it("discards a non-retained binding's transcript when the key changes", async () => {
@@ -199,7 +199,7 @@ describe("useAssistantConversation", () => {
     );
 
     await holder.current!.sendMessage("hi");
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
 
     await view.rerender(
       <Harness
@@ -208,7 +208,7 @@ describe("useAssistantConversation", () => {
         ensureThread={async () => "thread-b"}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("0");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("0");
 
     await view.rerender(
       <Harness
@@ -217,7 +217,7 @@ describe("useAssistantConversation", () => {
         ensureThread={async () => "thread-a"}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("0");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("0");
   });
 
   it("does not reset the transcript when only the context changes", async () => {
@@ -232,7 +232,7 @@ describe("useAssistantConversation", () => {
     );
 
     await holder.current!.sendMessage("hi");
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
 
     await view.rerender(
       <Harness
@@ -241,7 +241,7 @@ describe("useAssistantConversation", () => {
         ensureThread={async () => "thread-a"}
       />,
     );
-    await expect.element(view.getByTestId("count")).toHaveTextContent("2");
+    await expect.element(view.getByTestId("count")).toMatchTextContent("2");
   });
 
   it("keeps attachments and the typed text on the stored user message", async () => {
@@ -259,13 +259,13 @@ describe("useAssistantConversation", () => {
 
     await expect
       .element(view.getByTestId("attachment-count"))
-      .toHaveTextContent("1");
+      .toMatchTextContent("1");
     await expect
       .element(view.getByTestId("display-text"))
-      .toHaveTextContent("change it");
+      .toMatchTextContent("change it");
     // The model still receives the serialized preamble.
     await expect
       .element(view.getByTestId("content"))
-      .toHaveTextContent("[Attached query");
+      .toMatchTextContent("[Attached query");
   });
 });

@@ -68,7 +68,7 @@ it.each([
   expect(put).toHaveBeenCalledWith("/ai/default-model", { model_id: "flash" });
   await expect
     .element(screen.getByRole("status"))
-    .toHaveTextContent("Default model saved.");
+    .toMatchTextContent("Default model saved.");
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   await page.screenshot();
 });
@@ -87,7 +87,7 @@ it("keeps an unavailable model visible and denies editing for a data role", asyn
   );
   await expect
     .element(screen.getByRole("combobox"))
-    .toHaveTextContent("Configured model unavailable");
+    .toMatchTextContent("Configured model unavailable");
   await expect.element(screen.getByRole("combobox")).toBeDisabled();
   await expect
     .element(screen.getByRole("button", { name: "Save default" }))
@@ -116,8 +116,8 @@ it("shows a failed save without claiming the new default was saved", async () =>
   await screen.getByRole("button", { name: "Save default" }).click();
   await expect
     .element(screen.getByRole("alert"))
-    .toHaveTextContent("Model is no longer active");
-  await expect.element(screen.getByRole("status")).toHaveTextContent("");
+    .toMatchTextContent("Model is no longer active");
+  await expect.element(screen.getByRole("status")).toMatchTextContent("");
   await expect
     .element(screen.getByRole("button", { name: "Save default" }))
     .toBeEnabled();

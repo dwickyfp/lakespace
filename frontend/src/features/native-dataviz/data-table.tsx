@@ -1,5 +1,11 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
+import {
+  columnSizingFeature,
+  columnVisibilityFeature,
+  tableFeatures,
+  useTable,
+  type ColumnDef,
+} from '@tanstack/react-table'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { cn } from '@/lib/utils'
 import type { DatasetField, DatasetPreview } from './contracts'
@@ -15,6 +21,9 @@ type DataTableProps = {
   contextKey: string
   className?: string
 }
+
+// Column widths and the visible leaf columns are all this grid reads from the table.
+const features = tableFeatures({ columnSizingFeature, columnVisibilityFeature })
 
 const ROW_HEIGHT = 36
 const HEADER_HEIGHT = 36
@@ -50,13 +59,13 @@ function DataGrid({ fields, rows, label, className }: DataTableProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const id = useId()
   const [active, setActive] = useState({ row: 0, column: 0 })
-  const columns = useMemo<ColumnDef<Row>[]>(() => fields.map((field, index) => ({
+  const columns = useMemo<ColumnDef<typeof features, Row>[]>(() => fields.map((field, index) => ({
     id: field.field_id,
     header: field.name,
     accessorFn: row => row[index],
     size: columnWidth(field),
   })), [fields])
-  const table = useReactTable({ data: rows, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features, data: rows, columns })
   const model = table.getRowModel().rows
   const leafColumns = table.getVisibleLeafColumns()
   const virtualRows = useVirtualizer({

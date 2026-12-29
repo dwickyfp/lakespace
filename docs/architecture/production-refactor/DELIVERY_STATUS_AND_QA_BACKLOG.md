@@ -415,6 +415,14 @@ findings. In particular:
     CPU), the ratio is 0.979 at 1,610 requests/s; `--requests` defaults to
     8,000 so a round still takes seconds. CI evidence for the new fixture
     is still to be recorded.
+    On 29 December 2026 (#886) the FastAPI and Starlette upgrade made that
+    fixture about four times faster (4,668 reads/s direct in CI) and the
+    ratio read 0.938, 0.941 and 0.969 with the proxy's CPU at about 37 us
+    per read. Owner decision: the gate fails on the proxy's own cost (added
+    p99 over 1 ms, SSE frame delay over 20 ms, proxy CPU over 25% of the
+    application's CPU for the same reads) and reports the throughput ratio
+    without failing on it. A fixed 60 us limit failed first: CI measured
+    95-97 us on a runner that ran the app at half an earlier run's rate.
 
 - User DDL in the SQL worksheet (13 December 2026). On prod-local v0.1.7,
   `CREATE USER x DEFAULT_ROLE = R` in a worksheet failed with

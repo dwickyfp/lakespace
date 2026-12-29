@@ -58,6 +58,6 @@ describe('dataset SQL database picker', () => {
   it('says no database is available only when the role sees none', async () => {
     fetchMock.mockResolvedValue(json({ catalogs: [{ ...explorerCatalogsForAccountAdmin.catalogs[0], databases: [] }] }))
     const screen = await mount()
-    await expect.element(screen.getByRole('status')).toHaveTextContent('No databases are available with your current role.')
+    await expect.element(screen.getByRole('status')).toMatchTextContent('No databases are available with your current role.')
   })
 })

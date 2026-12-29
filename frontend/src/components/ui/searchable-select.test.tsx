@@ -41,7 +41,7 @@ describe('searchable select', () => {
     await new Promise(resolve => setTimeout(resolve, 300))
     expect(lists()).toHaveLength(1)
     await screen.getByRole('button', { name: 'Revenue', exact: true }).click()
-    await expect.element(screen.getByRole('button', { name: 'Second list' })).toHaveTextContent('Revenue')
+    await expect.element(screen.getByRole('button', { name: 'Second list' })).toMatchTextContent('Revenue')
   })
 
   it('returns focus to its trigger after a choice made from the keyboard', async () => {
@@ -49,7 +49,7 @@ describe('searchable select', () => {
     await screen.getByRole('button', { name: 'First list' }).click()
     await expect.element(screen.getByRole('textbox', { name: 'Search first list' })).toHaveFocus()
     await userEvent.keyboard('{Tab}{Enter}')
-    await expect.element(screen.getByRole('button', { name: 'First list' })).toHaveTextContent('Sales')
+    await expect.element(screen.getByRole('button', { name: 'First list' })).toMatchTextContent('Sales')
     await expect.element(screen.getByRole('button', { name: 'First list' })).toHaveFocus()
   })
 })
