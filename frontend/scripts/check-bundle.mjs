@@ -6,7 +6,11 @@ import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 
 const BUDGETS = {
-  total: 4_000_000,        // every JavaScript file the app can load (3.68 MB on 2026-11-16)
+  // Every JavaScript file the app can load (3.68 MB on 2026-11-16; 4.00 MB on
+  // 2026-12-29 before the dependency upgrade, 4.12 MB after it). Most of the
+  // growth is Monaco 0.58's editor core, Recharts 3.11 and React Flow 13; first
+  // load grew 55 kB and stays under its own budget.
+  total: 4_200_000,
   largestChunk: 175_000,   // any single chunk (158.6 kB vendor chunk on 2026-11-16)
   firstLoad: 690_000,      // scripts index.html loads before any route (626.5 kB on 2026-11-16)
 }
