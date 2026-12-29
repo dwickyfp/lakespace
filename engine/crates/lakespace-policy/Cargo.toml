@@ -12,6 +12,7 @@ lakespace-sql = { path = "../lakespace-sql" }
 datafusion = { workspace = true }
 sqlparser = { workspace = true }
 sha2 = { workspace = true }
+hex = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 

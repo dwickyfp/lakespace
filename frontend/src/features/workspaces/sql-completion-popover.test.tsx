@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
+import * as monaco from "monaco-editor/editor";
 import "./monaco-setup";
 import { api } from "@/lib/api-client";
 import { lakespaceCompletionFields } from "./sql-completion-fields";
@@ -80,9 +80,9 @@ describe("SqlCompletionPopover", () => {
   it("lists each suggestion with its kind and the focused table's columns", async () => {
     await openSuggestions();
     const options = page.getByRole("listbox", { name: "Suggestions" }).getByRole("option");
-    await expect.element(options.nth(0)).toHaveTextContent("regionstable");
-    await expect.element(options.nth(2)).toHaveTextContent("revenue_dailyview");
-    await expect.element(options.nth(3)).toHaveTextContent("regexp_extractfunction");
+    await expect.element(options.nth(0)).toMatchTextContent("regionstable");
+    await expect.element(options.nth(2)).toMatchTextContent("revenue_dailyview");
+    await expect.element(options.nth(3)).toMatchTextContent("regexp_extractfunction");
     await expect.element(options.nth(0)).toHaveAttribute("aria-selected", "true");
     await expect.element(page.getByText("sales_db.regions")).toBeVisible();
     await expect.element(page.getByText("6 rows · 2 columns")).toBeVisible();

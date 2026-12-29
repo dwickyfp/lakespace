@@ -125,7 +125,7 @@ describe('shared dashboard Data tab', () => {
       ? Promise.resolve(json({ ...snapshot, revision: 4,
         definition: { ...definition, title: 'Wrong newer definition' } })) : route(url))
     const screen = await mount()
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('This dataset is unavailable')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('This dataset is unavailable')
     expect(screen.container.textContent).not.toContain('Wrong newer definition')
     await expect.element(screen.getByRole('button', { name: 'Run preview' })).not.toBeInTheDocument()
   })
@@ -140,7 +140,7 @@ describe('shared dashboard Data tab', () => {
     await screen.getByRole('textbox', { name: 'Dataset name' }).fill('Prior-role draft')
     fetchMock.mockResolvedValue(json({ detail: 'private-denial-marker' }, 403))
     useAuthStore.getState().auth.setUser({ username: 'alice', roles: ['VIEWER'], activeRole: 'VIEWER' })
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('Datasets are unavailable')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('Datasets are unavailable')
     expect(screen.container.textContent).not.toContain('private-denial-marker')
     expect(screen.container.textContent).not.toContain('Pinned revenue')
     expect(screen.container.textContent).not.toContain('100000000000000000.123456789012')

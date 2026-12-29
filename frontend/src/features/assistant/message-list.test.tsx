@@ -74,7 +74,7 @@ describe("MessageList", () => {
     );
     await expect
       .element(getByRole("status"))
-      .toHaveTextContent("Running query");
+      .toMatchTextContent("Running query");
   });
 
   it("renders plain text without interpreting markup", async () => {

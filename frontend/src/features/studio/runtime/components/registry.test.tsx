@@ -98,7 +98,7 @@ describe("DatavizChart", () => {
     const screen = await show(
       <DatavizChart props={{ title: "Revenue by region", chart, draft_ref: REF }} ready />,
     );
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("made under another role");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("made under another role");
     expect(screen.container.querySelector("canvas")).toBeNull();
   });
 

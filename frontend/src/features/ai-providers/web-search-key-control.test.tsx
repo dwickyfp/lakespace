@@ -43,7 +43,7 @@ it.each([
   await expect.element(screen.getByText("Tavily API key saved.")).toBeVisible();
   // Once stored, only the public prefix and a fixed mask are shown; the key is gone.
   const masked = screen.getByRole("status", { name: "Stored web search key, hidden" });
-  await expect.element(masked).toHaveTextContent(/^tvly-dev-•{20}$/);
+  await expect.element(masked).toMatchTextContent(/^tvly-dev-•{20}$/);
   await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain(KEY);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
@@ -70,7 +70,7 @@ it("replaces or removes a stored key", async () => {
   });
   await expect
     .element(screen.getByRole("status", { name: "Stored web search key, hidden" }))
-    .toHaveTextContent(/^tvly-•+$/);
+    .toMatchTextContent(/^tvly-•+$/);
 
   await screen.getByRole("button", { name: "Remove" }).click();
   expect(remove).toHaveBeenCalledWith("/ai/web-search/api-key");
@@ -100,6 +100,6 @@ it("reports a save failure without echoing the key", async () => {
   const screen = await render(<WebSearchKeyControl />);
   await screen.getByRole("textbox", { name: "Web search key" }).fill(KEY);
   await screen.getByRole("button", { name: "Save key" }).click();
-  await expect.element(screen.getByRole("alert")).toHaveTextContent("Enter a valid Tavily API key.");
+  await expect.element(screen.getByRole("alert")).toMatchTextContent("Enter a valid Tavily API key.");
   await expect.element(screen.getByText("Not set")).toBeVisible();
 });

@@ -107,7 +107,7 @@ store test does not establish the owning API, object-store lifecycle or cutover.
 For DB access, SQL execution, auth, storage, or proxy changes, run the
 integration suites CI runs for the area: `gateway` suites start the
 `lakespace-gateway` binary on loopback, and `metadata_pg` suites need an
-explicitly disposable PostgreSQL 17 database with verified TLS. Use CI's
+explicitly disposable PostgreSQL 18 database with verified TLS. Use CI's
 commands, fixtures and environment ([CI](../.github/workflows/ci.yml)), with
 real throwaway signing and encryption keys. Never point a reseeding suite at
 development or production data. Inspect collection, skips and the report: an

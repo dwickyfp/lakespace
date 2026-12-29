@@ -25,14 +25,14 @@ the requested target; they do not authorize unrelated effects or destructive
 tests. The user's request and the repository's current contracts govern delivery.
 
 The development baseline was schema **47**, with an active epoch. The handoff's
-schema-45 observation is historical. After 38 isolated PG17 document/migrator
+schema-45 observation is historical. After 38 isolated PG18 document/migrator
 checks passed, the separate operator froze metadata, backed it up, applied
 additive migration 0048, verified unchanged counts in 180 existing tables and
 the preserved epoch, then reopened writes and restarted the original checkout.
 Development was then upgraded to schema **49**, preserving its epoch and counts
 in all 193 existing tables after a verified backup. Migrations 0048 and 0049 are
 applied and immutable; corrections require a later migration. Migration 0050
-was subsequently applied after 63 native/migrator PG17 tests passed, following
+was subsequently applied after 63 native/migrator PG18 tests passed, following
 the same freeze, verified backup, count reconciliation and unfreeze procedure.
 It is also immutable. See [schema-50 evidence](../../reports/native-dataviz/development-schema-50.json).
 See the [upgrade evidence](../../reports/native-dataviz/development-schema-48.json).
@@ -172,7 +172,7 @@ publications. Reference creation locks the target against concurrent deletion.
 Only the resource owner can tombstone a document; revisions and receipts are
 retained indefinitely, with no application purge privilege. A deleted document's
 receipt remains limited to its original caller/login/role/context. These deletion
-contracts passed the native PG17 suite, including both delete/reference race
+contracts passed the native PG18 suite, including both delete/reference race
 orders, shared-chart dependencies and a schema-49 upgrade with existing data.
 The definer lock projection allows row locking but rejects updated rows under
 that identity. HTTP reads and replay continue through the caller's forced RLS.
@@ -455,13 +455,13 @@ these references even before chart widgets exist, using the same workspace,
 RLS and immutable-revision checks. Drafts and retained publications keep their
 deletion protection. Empty registries are omitted from serialization so existing
 v2 definitions and operation digests remain byte-compatible after parsing.
-Real PG17 tests cover hidden/cross-workspace references, version pinning, removal
+Real PG18 tests cover hidden/cross-workspace references, version pinning, removal
 from the current draft and protection by an earlier publication. A later live
 draft-only test exposed a missing PostgreSQL dependency edge: the original
 extractor recognizes `dataset_revision`, while this registry uses `revision`.
 Migration 52 extends the extractor and backfills prior revisions without changing
 their definitions or digests. It refuses activation if the dependency closure of
-an active draft or retained publication contains a deleted resource. The PG17
+an active draft or retained publication contains a deleted resource. The PG18
 regression reproduces the old failure, verifies upgrade and rollback, and the
 governed gateway now refuses the draft-only deletion. Schema 52 is deployed with
 the same epoch and unchanged unrelated table counts. The retained failure and
@@ -614,12 +614,12 @@ reconciler when no registry row holds them. See ADR-001, "Images (P2, part 3)".
 
 Active: the contract, upcaster, adapters, migration, the frame renderer and
 P2 parts 1 and 2. Tested: server golden, property and digest tests, the browser
-upcaster against the same goldens, the PG17 upgrade from schema 62 (CI),
+upcaster against the same goldens, the PG18 upgrade from schema 62 (CI),
 `frame.test.ts`, `authoring.test.ts`, `qa-authoring.test.tsx`, `drag-budget.perf.test.tsx` (the 60-item drag frame
 budget, judged over five drags by `frame-budget.ts` and run alone by
 `pnpm test:perf`), `insert.test.ts`, `item-panel.test.tsx`, the
 keyboard-only editor test and the editor browser suites. Part 3 is tested by
-`test_native_viz_assets.py`, `test_metadata_viz_assets.py` (PG17, CI) and the
+`test_native_viz_assets.py`, `test_metadata_viz_assets.py` (PG18, CI) and the
 image browser tests; it is active only where migration 0064 is applied, and
 SVG or pictures over 2 MB only where 0082 is applied. Open:
 reference scenario 9 on the shared development database after 0064 is applied,
@@ -651,7 +651,7 @@ caller; no service credential or HTTP hop is involved.
 
 Covered by `tests/unit/test_native_dataviz_assistant_tools.py` and
 `tests/eval/test_native_dataviz_trajectory.py` with faked services. No live
-model, PG17 or browser run has exercised these tools yet.
+model, PG18 or browser run has exercised these tools yet.
 
 ## Failure and recovery boundaries
 

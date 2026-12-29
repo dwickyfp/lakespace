@@ -183,6 +183,7 @@ impl LakeSpaceSession {
             retries: 0,
             timeout: None,
             comment,
+            error_integration: None,
         };
 
         let replace = if c.or_replace {
@@ -252,7 +253,7 @@ impl LakeSpaceSession {
             .filter(|f| pattern.as_ref().is_none_or(|p| p.is_match(&f.path)))
             .collect();
         let store = self.open_stage_store(stage).await?;
-        self.create_inferred_table(target, auto, &store, &files, &format)
+        self.create_inferred_table(target, auto, &store, &files, &format, stage.path.as_deref())
             .await
     }
 }

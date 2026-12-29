@@ -82,7 +82,7 @@ describe("Improve overview", () => {
       .toBeVisible();
     // The first unfinished step is the next one.
     const next = screen.getByRole("listitem").filter({ hasText: "Next step" });
-    await expect.element(next).toHaveTextContent("Check the data it reads");
+    await expect.element(next).toMatchTextContent("Check the data it reads");
 
     await screen.getByRole("button", { name: "Add a test question" }).click();
     expect(onOpen).toHaveBeenCalledWith("quality");

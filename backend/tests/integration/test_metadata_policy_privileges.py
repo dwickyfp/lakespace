@@ -1,4 +1,4 @@
-"""Privileges in the LakeSpace policy store on PG17 (0069): grants on one object
+"""Privileges in the LakeSpace policy store on PG18 (0069): grants on one object
 are keyed by the engine object ID, grants on the account, a database and the
 ALL and FUTURE scopes by name; only privileges the parser allows for the kind
 are stored; administrators, the object's owner and holders with grant option
@@ -134,14 +134,19 @@ async def test_only_privileges_of_the_kind_are_stored(store):  # noqa: F811
     await store.create("analyst")
     for kind, privilege in (("table", "USAGE"), ("view", "INSERT"), ("task", "SELECT"),
                             ("schema", "SELECT"), ("database", "USAGE"), ("account", "MONITOR"),
-                            ("table", "OWNERSHIP"), ("widget", "SELECT")):
+                            ("table", "OWNERSHIP"), ("widget", "SELECT"),
+                            ("alert", "SELECT"), ("task", "CREATE ALERT")):
         with pytest.raises(MetadataIntegrityViolation):
             await grant(store, uuid4(), kind, privilege, "analyst")
     for kind, privilege in (("schema", "create dynamic table"), ("dynamic_table", "OPERATE"),
                             ("stage", "write"), ("masking_policy", "APPLY"),
                             ("model", "USAGE"), ("stream", "SELECT"),
                             # 0129: semantic views are created in a schema.
-                            ("schema", "CREATE SEMANTIC VIEW")):
+                            ("schema", "CREATE SEMANTIC VIEW"),
+                            # 0145: alerts are created in a schema and
+                            # operated and monitored one by one.
+                            ("schema", "CREATE ALERT"), ("alert", "OPERATE"),
+                            ("alert", "monitor")):
         assert await grant(store, uuid4(), kind, privilege, "analyst") == "granted"
     # One object has one kind; the grantee must exist; a privilege is named.
     table = uuid4()

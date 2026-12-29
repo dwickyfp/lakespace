@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from starlette.datastructures import State
 
 from app import main
 from app.core.config import Settings, settings
@@ -194,8 +195,11 @@ def probe(monkeypatch):
     lifecycle = SimpleNamespace(execute=execute)
     monkeypatch.setattr(main, "current_engine", lambda: SimpleNamespace(admin=lambda _: lifecycle))
     monkeypatch.setattr(main.session_store, "_redis", Redis())
-    monkeypatch.setattr(main.app.state, "started", True, raising=False)
-    monkeypatch.setattr(main.app.state, "metadata", Metadata(), raising=False)
+    # A fresh State for the test, so a test that patches it again is undone
+    # onto attributes that exist.
+    monkeypatch.setattr(main.app, "state", State())
+    main.app.state.started = True
+    main.app.state.metadata = Metadata()
     return state
 
 

@@ -328,7 +328,7 @@ impl SparkConnectGateway {
 
 /// The SHA-256 of a plan as sent, for audit.
 fn digest(plan: &sc::Plan) -> String {
-    format!("{:x}", Sha256::digest(plan.encode_to_vec()))
+    hex::encode(Sha256::digest(plan.encode_to_vec()))
 }
 
 fn validated(stmt: &ParsedStatement) -> Result<(), LakeSpaceError> {

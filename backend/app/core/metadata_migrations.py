@@ -56,7 +56,7 @@ async def _connect(config: MetadataPoolConfig) -> psycopg.AsyncConnection[dict[s
             "-c synchronous_commit=on -c timezone=UTC"
         ),
     )
-    if conn.info.server_version // 10000 != 17:
+    if conn.info.server_version // 10000 != 18:
         await conn.close()
         raise MetadataSchemaMismatch()
     return conn

@@ -40,7 +40,14 @@ queries as your active role and switches role only when you approve it.
 - **Own analytical engine.** `lakespace-gateway` plans and runs queries with
   DataFusion (distributed through Ballista) over Iceberg v3 tables, including
   row-level `UPDATE`, `DELETE` and `MERGE`, deletion vectors, snapshots, streams
-  on change-tracked tables and table maintenance.
+  on change-tracked tables, enforced `CHECK` constraints, partition evolution,
+  `EXPLAIN ANALYZE` and table maintenance that also runs on its own, within
+  each table's retention (removing orphan files stays a manual step).
+- **Pipelines and loading.** `CREATE STREAM PIPELINE INTO <target> AS SELECT ...`
+  keeps a table equal to a query's result by writing only the rows a source
+  change affects, by key or by group. `COPY INTO` and pipes load files from a
+  stage, and Auto Loader creates the table from the files, adds new columns as
+  they arrive and keeps values that do not fit in a rescued-data column.
 - **LakeSpace SQL.** A strict dialect inspired by Snowflake SQL: one spelling
   per type and function, lowercase identifier folding and strict transactions.
   It is not Snowflake-compatible and makes no compatibility claim
@@ -95,7 +102,7 @@ flowchart LR
     App["Python services<br/>API · LakeStudio agents · AI/ML · notebooks"]
     Proxy["MySQL wire proxy"]
     GW["lakespace-gateway (Rust)<br/>LakeSpace SQL · DataFusion · policy engine"]
-    PG["PostgreSQL 17<br/>control metadata · users · policy store · audit"]
+    PG["PostgreSQL 18<br/>control metadata · users · policy store · audit"]
     Polaris["Apache Polaris<br/>Iceberg REST catalog · RBAC"]
     Lake["Object storage<br/>Iceberg v3 tables · stages"]
     Redis["Redis<br/>sessions · cache · wakeups"]
@@ -123,7 +130,7 @@ flowchart LR
 | **User store** | LakeSpace users with Argon2id password hashes in PostgreSQL ([USER_STORE.md](docs/architecture/native-engine/USER_STORE.md)). The app opens gateway sessions with a signed identity assertion, never a password ([contract](docs/architecture/native-engine/IDENTITY_ASSERTION.md)) |
 | **Protocols** | Flight SQL on the gateway. The MySQL wire proxy on `4406` keeps BI and JDBC clients working and reaches the gateway over Flight SQL |
 | **Python services** | FastAPI app and workers: LakeStudio agents, assistant, semantic layer, ontology, Dataviz, AI/ML and the notebook runtime. Code: [`backend/`](backend/README.md) |
-| **Control plane** | PostgreSQL 17 holds control metadata, durable jobs, outbox and audit. Redis holds sessions, caches and wakeups |
+| **Control plane** | PostgreSQL 18 holds control metadata, durable jobs, outbox and audit. Redis holds sessions, caches and wakeups |
 | **Deployment** | One single-host Compose file ([deploy/production](deploy/production/README.md)) |
 
 ### What makes LakeSpace fast
@@ -147,12 +154,22 @@ work is there:
 - **Not reading twice.** Three caches, each limited to what its storage
   credential may read:
   - Metadata and Parquet footers, in memory and in an encrypted disk tier.
-  - Data blocks in aligned 1 MiB pieces, charged to the query memory pool.
-  - Decoded column chunks, kept in the narrowest integer type that holds
-    their values and widened one batch at a time.
+  - Data blocks in aligned 256 KiB pieces, charged to the query memory
+    pool. The cache grows with the pool: half of the pool's memory beyond
+    2 GiB. An encrypted disk tier for blocks is available.
+  - Decoded column chunks, three quarters of the data cache by default,
+    kept in the narrowest integer type that holds their values and widened
+    one batch at a time. A string chunk with at most 256 distinct values is
+    kept as one-byte keys, and a filter on it is evaluated once per value.
 
-  An entry is dropped when its file is deleted, when its table is dropped,
-  or at a maximum age. Writes never fill a cache.
+  The data block and decoded caches evict by TinyLFU, which keeps what is
+  read most often, so one statement larger than the cache does not empty it. An entry is dropped
+  when its file is deleted, when its table is dropped, or at a maximum age.
+  Writes never fill a cache.
+- **Fewer, larger files.** One statement writes through one rolling
+  writer, so `INSERT` and `CREATE TABLE AS SELECT` produce files at the
+  table's target size with full 128 Ki-row groups, and a scan opens fewer
+  files and makes larger requests.
 - **Decoding and computing in columns.** Execution is Apache Arrow and
   DataFusion, vectorized and spread across cores; distributed reads run on
   Ballista executors. Release builds use thin LTO and one code generation
@@ -161,16 +178,18 @@ work is there:
   expressions in the same plan, so they are optimized with the query. They
   do not need a second pass.
 
-These are measured, not assumed. CI runs TPC-H at scale factor 1 against
-StarRocks, on the same Iceberg tables and on its native tables, and against
-DuckDB. Every answer is checked, and nothing is tuned per query. Across
-recent runs at scale factor 1, warm queries with the caches on are about as
-fast as StarRocks native tables: between 9% faster and 3% slower by
-geometric mean. That holds only while the data fits the decoded column
-cache. At scale factor 5, run nightly, it does not fit, and LakeSpace is
-about five times slower than StarRocks native tables. It is still faster
-than DuckDB and StarRocks reading the same Iceberg tables. Cold first runs
-and runs without the caches are slower at both sizes. The
+These are measured, not assumed. CI runs TPC-H against StarRocks, on the
+same Iceberg tables and on its native tables, against DuckDB and against
+Trino on the same Iceberg tables; scale factor 5 and the SSB benchmark run
+nightly. Every answer is checked, and nothing is tuned per query. In the
+latest full run (one 4-CPU host, 28 December 2026), warm queries with the
+cache at its default size took 1.82 s at scale factor 1 against 2.90 s on
+StarRocks native tables (19 of 22 queries faster), and 5.78 s against
+7.69 s at scale factor 5 (16 of 22 faster). With the caches off, LakeSpace
+was faster than StarRocks and Trino reading the same Iceberg tables at both
+sizes. Cold first runs are still slower than StarRocks native tables, and
+these are single runs on one host, where times move by up to a quarter
+between runs. The
 [performance history](docs/architecture/native-engine/PERFORMANCE_HISTORY.md)
 records each change, its result and the ideas that were dropped.
 
@@ -180,18 +199,17 @@ move to a Rust front door after W5, is in the
 
 ## Cutover status (W5)
 
-The architecture above is the approved target. The switch of the running
-product to it is roadmap wave **W5**, and it has not happened yet.
+Roadmap wave **W5** moves the product to the architecture above. On
+7 December 2026 the owner cancelled the migration from StarRocks:
+LakeSpace starts fresh on the Rust engine, and StarRocks remains only as an
+external catalog type that users can add.
 
-- **On `main` and tested in CI:** the gateway, the LakeSpace SQL frontend,
-  Iceberg v3 reads and writes, the policy engine, Flight SQL, the MySQL proxy
-  on the gateway, the user and policy stores (prepared, not active), table and
-  policy migration tools, recovery drills and the production Compose template.
-- **Not yet done:** the product path still runs on the legacy engine and its
-  authorization service. Moving every app engine path to the gateway, making
-  the gateway the only SQL parser, activating the PostgreSQL user and policy
-  stores, migrating existing tables to Iceberg v3 and the production rehearsal
-  are W5 readiness items.
+- **Done:** every app engine path runs on the gateway, which is the only
+  SQL parser; the PostgreSQL user and policy stores are active; the MySQL
+  proxy, tasks, streams and pipes run on the gateway; production Compose,
+  recovery on the new engine and the stage credential vendor are in place.
+- **Open:** the readiness check for control metadata (R10) and the signed
+  benchmark report, which waits for the owner's sign-off (R14).
 
 Each item, its gate and its current state is tracked in the
 [W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md).

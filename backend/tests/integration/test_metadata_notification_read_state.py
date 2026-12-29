@@ -1,4 +1,4 @@
-"""0088: the bell's read state and its feed queries, on the real PG17 fixture."""
+"""0088: the bell's read state and its feed queries, on the real PG18 fixture."""
 
 from __future__ import annotations
 

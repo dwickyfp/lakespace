@@ -77,15 +77,15 @@ async function pick(screen: Screen, label: string, option: string) {
   await expect.element(choice).toBeVisible();
   await choice.click();
   await expect.element(choice).not.toBeInTheDocument();
-  await expect.element(field).toHaveTextContent(option);
+  await expect.element(field).toMatchTextContent(option);
 }
 
 describe("Access Control", () => {
   it("keeps the policy store status with the page, not with one tab", async () => {
     const screen = await mount();
     const status = screen.getByLabelText("Authorization status");
-    await expect.element(status).toHaveTextContent("Enforcing");
-    await expect.element(status).toHaveTextContent("3 changes syncing");
+    await expect.element(status).toMatchTextContent("Enforcing");
+    await expect.element(status).toMatchTextContent("3 changes syncing");
     // The status sits before the tabs and stays put when a tab changes.
     const tabs = screen.getByRole("tablist").element();
     expect(
@@ -103,7 +103,7 @@ describe("Access Control", () => {
     );
     const screen = await mount();
     const status = screen.getByLabelText("Authorization status");
-    await expect.element(status).toHaveTextContent("Policy store unreachable");
+    await expect.element(status).toMatchTextContent("Policy store unreachable");
     expect(document.body.textContent ?? "").not.toMatch(/Ranger/);
   });
 
@@ -132,7 +132,7 @@ describe("Access Control", () => {
     await expect
       .element(screen.getByRole("listitem").filter({ hasText: "Target and roles" }))
       .toHaveAttribute("aria-current", "step");
-    await expect.element(screen.getByRole("combobox", { name: "Allowed to" })).toHaveTextContent("Read");
+    await expect.element(screen.getByRole("combobox", { name: "Allowed to" })).toMatchTextContent("Read");
     // Review stays closed until the form names a role and a table.
     await expect.element(screen.getByRole("button", { name: "Review" })).toBeDisabled();
     await screen.getByRole("button", { name: "Back" }).click();
@@ -185,7 +185,7 @@ describe("Access Control", () => {
       await expect.element(choice).toBeVisible();
       await choice.click();
       await expect.element(choice).not.toBeInTheDocument();
-      await expect.element(field).toHaveTextContent(option);
+      await expect.element(field).toMatchTextContent(option);
     };
     await screen.getByRole("radio", { name: "User", exact: true }).click();
     await pick("Person", "ana");

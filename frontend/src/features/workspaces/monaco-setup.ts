@@ -2,55 +2,56 @@
 // code from a public CDN, which leaves the editor blank on a deployment
 // without internet access and adds an outside origin to every SQL session.
 import { loader } from "@monaco-editor/react";
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
+import * as monaco from "monaco-editor/editor";
 // The editing features the SQL, Python and Markdown editors use, instead of
-// editor.all.js: no language here has code lenses, inlay hints, colours,
+// every feature: no language here has code lenses, inlay hints, colours,
 // symbols, rename, inline completions or a diff view, so those stay out of the bundle.
-import "monaco-editor/esm/vs/editor/internal/initialize.js";
-import "monaco-editor/esm/vs/editor/browser/coreCommands.js";
-import "monaco-editor/esm/vs/editor/browser/widget/codeEditor/codeEditorWidget.js";
-import "monaco-editor/esm/vs/editor/contrib/anchorSelect/browser/anchorSelect.js";
-import "monaco-editor/esm/vs/editor/contrib/bracketMatching/browser/bracketMatching.js";
-import "monaco-editor/esm/vs/editor/contrib/caretOperations/browser/caretOperations.js";
-import "monaco-editor/esm/vs/editor/contrib/caretOperations/browser/transpose.js";
-import "monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard.js";
-import "monaco-editor/esm/vs/editor/contrib/comment/browser/comment.js";
-import "monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu.js";
-import "monaco-editor/esm/vs/editor/contrib/cursorUndo/browser/cursorUndo.js";
-import "monaco-editor/esm/vs/editor/contrib/dnd/browser/dnd.js";
-import "monaco-editor/esm/vs/editor/contrib/find/browser/findController.js";
-import "monaco-editor/esm/vs/editor/contrib/folding/browser/folding.js";
-import "monaco-editor/esm/vs/editor/contrib/fontZoom/browser/fontZoom.js";
-import "monaco-editor/esm/vs/editor/contrib/format/browser/formatActions.js";
-import "monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution.js";
-import "monaco-editor/esm/vs/editor/contrib/indentation/browser/indentation.js";
-import "monaco-editor/esm/vs/editor/contrib/insertFinalNewLine/browser/insertFinalNewLine.js";
-import "monaco-editor/esm/vs/editor/contrib/lineSelection/browser/lineSelection.js";
-import "monaco-editor/esm/vs/editor/contrib/linesOperations/browser/linesOperations.js";
-import "monaco-editor/esm/vs/editor/contrib/longLinesHelper/browser/longLinesHelper.js";
-import "monaco-editor/esm/vs/editor/contrib/multicursor/browser/multicursor.js";
-import "monaco-editor/esm/vs/editor/contrib/placeholderText/browser/placeholderText.contribution.js";
-import "monaco-editor/esm/vs/editor/contrib/smartSelect/browser/smartSelect.js";
-import "monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetController2.js";
-import "monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js";
-import "monaco-editor/esm/vs/editor/contrib/tokenization/browser/tokenization.js";
-import "monaco-editor/esm/vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode.js";
-import "monaco-editor/esm/vs/editor/contrib/unusualLineTerminators/browser/unusualLineTerminators.js";
-import "monaco-editor/esm/vs/editor/contrib/wordHighlighter/browser/wordHighlighter.js";
-import "monaco-editor/esm/vs/editor/contrib/wordOperations/browser/wordOperations.js";
-import "monaco-editor/esm/vs/editor/contrib/wordPartOperations/browser/wordPartOperations.js";
-import "monaco-editor/esm/vs/editor/contrib/readOnlyMessage/browser/contribution.js";
-import "monaco-editor/esm/vs/editor/common/standaloneStrings.js";
-import "monaco-editor/esm/vs/editor/standalone/browser/iPadShowKeyboard/iPadShowKeyboard.js";
-import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneHelpQuickAccess.js";
-import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js";
-import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneCommandsQuickAccess.js";
-import "monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css";
-import "monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon-modifiers.css";
-import "monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution.js";
-import "monaco-editor/esm/vs/basic-languages/python/python.contribution.js";
-import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js";
-import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
+import "monaco-editor/features/codeEditor/register";
+import "monaco-editor/features/codicon/register";
+import "monaco-editor/features/anchorSelect/register";
+import "monaco-editor/features/bracketMatching/register";
+import "monaco-editor/features/caretOperations/register";
+import "monaco-editor/features/clipboard/register";
+import "monaco-editor/features/comment/register";
+import "monaco-editor/features/contextmenu/register";
+import "monaco-editor/features/cursorUndo/register";
+import "monaco-editor/features/dnd/register";
+import "monaco-editor/features/find/register";
+import "monaco-editor/features/folding/register";
+import "monaco-editor/features/fontZoom/register";
+import "monaco-editor/features/format/register";
+import "monaco-editor/features/hover/register";
+import "monaco-editor/features/indentation/register";
+import "monaco-editor/features/insertFinalNewLine/register";
+import "monaco-editor/features/lineSelection/register";
+import "monaco-editor/features/linesOperations/register";
+import "monaco-editor/features/longLinesHelper/register";
+import "monaco-editor/features/multicursor/register";
+import "monaco-editor/features/placeholderText/register";
+import "monaco-editor/features/smartSelect/register";
+import "monaco-editor/features/snippet/register";
+import "monaco-editor/features/tokenization/register";
+import "monaco-editor/features/toggleTabFocusMode/register";
+import "monaco-editor/features/unusualLineTerminators/register";
+import "monaco-editor/features/wordHighlighter/register";
+import "monaco-editor/features/wordOperations/register";
+import "monaco-editor/features/wordPartOperations/register";
+import "monaco-editor/features/readOnlyMessage/register";
+import "monaco-editor/features/iPadShowKeyboard/register";
+import "monaco-editor/features/quickHelp/register";
+import "monaco-editor/features/gotoLine/register";
+import "monaco-editor/features/quickCommand/register";
+// The editor core the feature entry points leave to the full bundle: cursor and
+// editing commands, the caret commands, the suggestion widget and its strings.
+import "monaco-editor/editor/browser/coreCommands.js";
+import "monaco-editor/editor/contrib/caretOperations/browser/caretOperations.js";
+import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
+import "monaco-editor/editor/common/standaloneStrings.js";
+import "./monaco-codicon-modifiers.css";
+import "monaco-editor/languages/definitions/markdown/register";
+import "monaco-editor/languages/definitions/python/register";
+import "monaco-editor/languages/definitions/sql/register";
+import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 
 // The basic SQL, Python and Markdown languages run on the generic editor worker.
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };

@@ -132,6 +132,9 @@ impl LakeSpaceSession {
         if let Ok(mut r) = self.task_run.lock() {
             *r = run;
         }
+        // Notifications are counted from the run's first statement.
+        self.notifications_sent
+            .store(0, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn task_run(&self) -> Option<LoadRun> {

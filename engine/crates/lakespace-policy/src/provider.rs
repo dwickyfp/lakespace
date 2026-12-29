@@ -639,6 +639,7 @@ pub fn object_of(securable: &Securable) -> Option<Object> {
         Securable::DynamicTable(table) => Object::DynamicTable(full_name(table)?),
         Securable::Task(task) => Object::Task(full_name(task)?),
         Securable::Pipe(pipe) => Object::Pipe(full_name(pipe)?),
+        Securable::Alert(alert) => Object::Alert(full_name(alert)?),
         Securable::Table(table) => Object::Table(full_name(table)?),
         Securable::Account => Object::Account,
         Securable::Connection(c) => Object::Connection(c.clone()),

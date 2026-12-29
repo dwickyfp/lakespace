@@ -49,7 +49,7 @@ source "$stack/.env"
 dst_pg=$(POSTGRES_PASSWORD="$CATALOG_DB_ADMIN_PASSWORD" \
     POLARIS_OWNER_PASSWORD="$POLARIS_OWNER_PASSWORD" POLARIS_APP_PASSWORD="$POLARIS_APP_PASSWORD" \
     docker run --detach --rm --name "$db_name" --network "$net" \
-    --tmpfs /var/lib/postgresql/data:rw,size=512m \
+    --tmpfs /var/lib/postgresql:rw,size=512m \
     --mount "type=bind,src=$stack/db-init.sh,dst=/docker-entrypoint-initdb.d/10-polaris.sh,readonly" \
     -e POSTGRES_DB=polaris -e POSTGRES_USER=catalog_admin -e POSTGRES_PASSWORD \
     -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 -e POLARIS_OWNER_PASSWORD -e POLARIS_APP_PASSWORD \
@@ -102,7 +102,7 @@ SELECT count(*) FROM lakespace_engine.write_intents WHERE table_name = :'fixture
 SQL
 )
 [[ $commits == 2 ]]
-echo "Independent PG17 cluster restored both dumps. The offline catalog held verification. SCRAM rejected the incorrect app password and the authenticated engine app read both committed intents."
+echo "Independent PG18 cluster restored both dumps. The offline catalog held verification. SCRAM rejected the incorrect app password and the authenticated engine app read both committed intents."
 
 # The new server uses the original listener and object store endpoint. Its only
 # metadata connection points to the catalog just restored on the new PG.

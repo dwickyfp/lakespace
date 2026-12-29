@@ -76,7 +76,7 @@ describe('KPI card', () => {
   it('states a share in percentage points and colours a rise red where lower is better', async () => {
     respond(() => ({ columns: [meas('m0', 'refund_rate'), meas('m1', 'refund_rate_lw')], rows: [[d('0.041'), d('0.033')]] }))
     const screen = await show(kpi({ polarity: 'lower_is_better' }, PCT, 'rotate-ccw'), { kpiLabel: 'Refund rate' })
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('4.1%')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('4.1%')
     await expect.element(screen.getByText('+0.8 pt')).toBeVisible()
     expect(screen.getByTestId('kpi-change').element().className).toContain('text-status-danger')
     // No trend field, no second query and no sparkline.

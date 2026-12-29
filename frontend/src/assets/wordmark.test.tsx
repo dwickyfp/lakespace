@@ -31,7 +31,7 @@ function consoleSidebar(open: boolean) {
 }
 
 function studioSidebar(open: boolean) {
-  return (
+  const ui = (
     <TooltipProvider>
       <StudioSidebar
         view="chat"
@@ -45,6 +45,11 @@ function studioSidebar(open: boolean) {
       />
     </TooltipProvider>
   );
+  const router = createRouter({
+    routeTree: createRootRoute({ component: () => ui }),
+    history: createMemoryHistory({ initialEntries: ["/studio"] }),
+  });
+  return <RouterProvider router={router} />;
 }
 
 describe("Wordmark", () => {

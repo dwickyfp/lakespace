@@ -91,13 +91,13 @@ describe('Business context', () => {
     await screen.getByRole('radio', { name: 'Explicit' }).click()
 
     // The views the agent used start pinned at their active version; the plain picker is gone.
-    await expect.element(screen.getByRole('list', { name: 'Pinned views' })).toHaveTextContent('orders')
+    await expect.element(screen.getByRole('list', { name: 'Pinned views' })).toMatchTextContent('orders')
     expect(screen.getByRole('heading', { name: 'Semantic views', exact: true }).query()).toBeNull()
 
     await screen.getByRole('button', { name: 'Add ontology' }).click()
     await screen.getByRole('option', { name: 'Sales' }).click()
     // The current release is the default.
-    await expect.element(screen.getByRole('combobox', { name: 'Release of Sales' })).toHaveTextContent('rel_s2')
+    await expect.element(screen.getByRole('combobox', { name: 'Release of Sales' })).toMatchTextContent('rel_s2')
     await screen.getByRole('combobox', { name: 'Release of Sales' }).click()
     await screen.getByRole('option', { name: /rel_s1/ }).click()
 
@@ -127,9 +127,9 @@ describe('Business context', () => {
         semantic_views: [{ view_id: 'v_orders', version: 3 }],
       },
     })
-    await expect.element(screen.getByRole('list', { name: 'Pinned ontologies' })).toHaveTextContent('Sales')
+    await expect.element(screen.getByRole('list', { name: 'Pinned ontologies' })).toMatchTextContent('Sales')
     await screen.getByRole('radio', { name: 'Legacy' }).click()
-    await expect.element(screen.getByRole('alertdialog')).toHaveTextContent('pinned ontology releases and view versions are cleared')
+    await expect.element(screen.getByRole('alertdialog')).toMatchTextContent('pinned ontology releases and view versions are cleared')
     await screen.getByRole('button', { name: 'Cancel' }).click()
     await expect.element(screen.getByRole('list', { name: 'Pinned ontologies' })).toBeVisible()
 
@@ -192,6 +192,6 @@ describe('Business context', () => {
       agent_context: { context_mode: 'EXPLICIT', ontology_pins: [{ ontology_id: 'ont_sales', release_id: 'rel_x' }], semantic_views: [] },
     })
     await screen.getByRole('button', { name: 'Preview', exact: true }).click()
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('Release rel_x is not published')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('Release rel_x is not published')
   })
 })

@@ -116,7 +116,7 @@ it("does not invent a timezone when runtime configuration is unavailable", async
     .toHaveValue("");
   await expect
     .element(screen.getByRole("alert"))
-    .toHaveTextContent("Enter the monitor timezone explicitly");
+    .toMatchTextContent("Enter the monitor timezone explicitly");
   await expect
     .element(screen.getByRole("button", { name: "Save monitor" }))
     .toBeDisabled();

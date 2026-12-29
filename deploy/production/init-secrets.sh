@@ -70,6 +70,9 @@ cmp -s "$dir/web_internal_token" "$dir/gateway_internal_token" || {
 password | put stage_vendor_secret_key "$GATEWAY" 600
 # The gateway's disk cache key: 32 random bytes as 64 hexadecimal digits.
 openssl rand -hex 32 | put gateway_cache_key "$GATEWAY" 600
+# The key notification integrations' webhook URLs are sealed with, in the
+# same form. Never regenerated: a new key leaves the stored URLs unreadable.
+openssl rand -hex 32 | put gateway_notification_key "$GATEWAY" 600
 
 openssl rand -hex 32 | put app_secret_key "$APP" 600
 openssl rand 32 | openssl base64 -A | tr '+/' '-_' | put app_fernet_key "$APP" 600

@@ -12,10 +12,10 @@ implemented now.
 | [ddl.md](ddl.md) | Common object forms, database, schema, table, view, connection, model, semantic view, `SHOW`, `DESCRIBE`, `USE`, session, `EXPLAIN` |
 | [query.md](query.md) | `SELECT`, expressions, variant paths, `LATERAL FLATTEN`, `ASOF JOIN`, `PIVOT`, time travel, `CHANGES`, `FORECAST` and `PREDICT` |
 | [dml.md](dml.md) | `INSERT [OVERWRITE]`, `UPDATE`, `DELETE`, `MERGE`, transactions |
-| [pipelines.md](pipelines.md) | Stage, `COPY INTO`, pipe, stream, task, dynamic table |
+| [pipelines.md](pipelines.md) | Stage, `COPY INTO` (with Auto Loader's schema evolution options), pipe, stream, task, dynamic table, `CREATE STREAM PIPELINE` |
 | [governance.md](governance.md) | Roles, users, grants, row access and masking policies, tags |
 | [ai_functions.md](ai_functions.md) | The registered AI functions (`AI_COMPLETE` and the others): what they do, the gateway's calls to the app and the limits per statement |
-| [maintenance.md](maintenance.md) | `ALTER TABLE ... OPTIMIZE`, `EXPIRE SNAPSHOTS`, table health |
+| [maintenance.md](maintenance.md) | `ALTER TABLE ... OPTIMIZE`, `EXPIRE SNAPSHOTS`, table health, automatic maintenance |
 | [conformance.md](conformance.md) | Conformance test IDs per family |
 
 The grammar was written for LakeSpace from the owner decisions and LakeSpace's own

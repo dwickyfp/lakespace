@@ -199,8 +199,8 @@ describe("AgentHarnessTab", () => {
     const save = screen.getByRole("button", { name: "Save" });
     await expect.element(save).toBeDisabled();
     const problems = screen.getByRole("list", { name: "Fix before saving" });
-    await expect.element(problems).toHaveTextContent(/add at least one phrase to match/);
-    await expect.element(problems).toHaveTextContent(/message of at least 8 characters/);
+    await expect.element(problems).toMatchTextContent(/add at least one phrase to match/);
+    await expect.element(problems).toMatchTextContent(/message of at least 8 characters/);
     await userEvent.type(
       screen.getByLabelText(/Matches any of these phrases/),
       "salesman",
@@ -225,6 +225,6 @@ describe("AgentHarnessTab", () => {
     const screen = await setup();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent(/Save a new draft version and run the experiment on it/);
+      .toMatchTextContent(/Save a new draft version and run the experiment on it/);
   });
 });

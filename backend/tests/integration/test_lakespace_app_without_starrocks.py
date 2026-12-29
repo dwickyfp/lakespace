@@ -1,7 +1,7 @@
 """The application starts and serves a query on the LakeSpace engine with no StarRocks.
 
 After the W5 cutover StarRocks is gone, so the API process must start, report
-ready and answer a query from the gateway and the PostgreSQL 17 metadata store
+ready and answer a query from the gateway and the PostgreSQL 18 metadata store
 alone. The process runs its real lifespan here: metadata admitted with its own
 workload login, the session store, the control-plane bootstrap and the gateway
 readiness.

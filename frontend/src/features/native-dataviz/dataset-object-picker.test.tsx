@@ -65,7 +65,7 @@ describe('native source catalog picker', () => {
     await page.getByRole('button', { name: 'lake.other', exact: true }).click()
     expect(selected).toHaveBeenLastCalledWith(null)
     await expect.element(screen.getByRole('button', { name: 'Dataset table or view' }))
-      .toHaveTextContent('Choose a table or view')
+      .toMatchTextContent('Choose a table or view')
   })
 
   // UI QA 2026-12-11 D3: an older build looked only in `default_catalog`, which
@@ -95,7 +95,7 @@ describe('native source catalog picker', () => {
   it('refuses dependency errors without exposing private error details', async () => {
     fetchMock.mockResolvedValue(json({ detail: 'private-source-marker' }, 403))
     const screen = await mount()
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('Sources could not be loaded')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('Sources could not be loaded')
     expect(screen.container.textContent).not.toContain('private-source-marker')
     expect(selected).not.toHaveBeenCalled()
     fetchMock.mockResolvedValue(json(catalog))
@@ -115,7 +115,7 @@ describe('native source catalog picker', () => {
     const signal = fetchMock.mock.calls[1][1].signal as AbortSignal
     useAuthStore.getState().auth.setUser({ username: 'alice', roles: ['VIEWER'], activeRole: 'VIEWER' })
     await expect.element(screen.getByRole('button', { name: 'Dataset database' }))
-      .toHaveTextContent('Choose a database')
+      .toMatchTextContent('Choose a database')
     expect(signal.aborted).toBe(true)
     finish(json({ database: 'Sales', tables: [{ name: 'Private late table' }], views: [] }))
     await expect.poll(() => clients[0].isFetching()).toBe(0)
@@ -128,7 +128,7 @@ describe('native source catalog picker', () => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
     fetchMock.mockResolvedValue(json({ catalogs: [] }))
     const screen = await mount()
-    await expect.element(screen.getByRole('status')).toHaveTextContent('No sources are available')
+    await expect.element(screen.getByRole('status')).toMatchTextContent('No sources are available')
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320)
     await expect.element(screen.getByRole('button', { name: 'Dataset database' })).toBeVisible()
     await expect.element(screen.getByRole('button', { name: 'Dataset table or view' })).toBeVisible()

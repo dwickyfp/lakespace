@@ -1,4 +1,4 @@
-"""Migration fault tests on the existing explicitly disposable PG17 fixture.
+"""Migration fault tests on the existing explicitly disposable PG18 fixture.
 
 Never provision a server or remove pre-existing schemas/roles. The application
 epoch is set only in synthetic test cases; migrate() cannot activate a cutover.
@@ -55,7 +55,7 @@ class MigrationEnvironment:
 async def migration_environment(tmp_path):
     dsn = os.environ.get("LAKESPACE_TEST_METADATA_ADMIN_DSN")
     if not dsn:
-        pytest.skip("Dedicated PG17 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN")
+        pytest.skip("Dedicated PG18 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN")
     if os.environ.get("LAKESPACE_TEST_METADATA_DISPOSABLE") != "acknowledged":
         pytest.fail("PG migration fixture requires disposable database acknowledgement")
     if conninfo_to_dict(dsn).get("dbname") != "lakespace_control":
@@ -67,8 +67,8 @@ async def migration_environment(tmp_path):
     async with await psycopg.AsyncConnection.connect(
         dsn, autocommit=True, row_factory=dict_row,
     ) as admin:
-        if admin.info.server_version // 10000 != 17:
-            pytest.fail("Migration acceptance requires PostgreSQL 17")
+        if admin.info.server_version // 10000 != 18:
+            pytest.fail("Migration acceptance requires PostgreSQL 18")
         cursor = await admin.execute(
             "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='lakespace_meta') "
             "OR EXISTS(SELECT 1 FROM pg_roles WHERE rolname=ANY(%s)) AS occupied",

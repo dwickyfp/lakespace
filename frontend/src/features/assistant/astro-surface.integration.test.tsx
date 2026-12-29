@@ -62,7 +62,7 @@ describe("Astro page integration", () => {
       </QueryClientProvider>,
     );
     await screen.getByRole("button", { name: "filter with Astro" }).click();
-    await expect.element(screen.getByTestId("status")).toHaveTextContent("ERROR");
+    await expect.element(screen.getByTestId("status")).toMatchTextContent("ERROR");
     // A done action shows on the page; the panel adds no status line.
     await vi.waitFor(() => expect(acknowledged).toHaveLength(1));
     expect(screen.container.textContent).not.toContain("Page action applied");
@@ -128,7 +128,7 @@ describe("Astro page integration", () => {
         <AssistantProvider loadWorkspaceDefaults={false}><RefreshPage /></AssistantProvider>
       </QueryClientProvider>,
     );
-    await expect.element(screen.getByTestId("query-status")).toHaveTextContent("ready");
+    await expect.element(screen.getByTestId("query-status")).toMatchTextContent("ready");
     await screen.getByRole("button", { name: "refresh with Astro" }).click();
     await vi.waitFor(() => expect(failed).toHaveBeenCalledWith("Refresh failed"));
     expect(acknowledged).toEqual([expect.objectContaining({

@@ -53,7 +53,7 @@ it.each([1280, 320])('registers and edits an LLM provider at %ipx', async (width
   // Each provider is a list row with its own overflow menu.
   await expect
     .element(screen.getByRole('listitem').filter({ hasText: 'Gateway' }))
-    .toHaveTextContent('OpenAI compatible · no key needed')
+    .toMatchTextContent('OpenAI compatible · no key needed')
   const actions = screen.getByRole('button', { name: /^Actions for .*gateway$/i })
   await actions.click()
   await screen.getByRole('menuitem', { name: 'Edit provider' }).click()
@@ -75,7 +75,7 @@ it.each([1280, 320])('registers and edits an LLM provider at %ipx', async (width
   await screen.getByRole('menuitem', { name: 'Add model' }).click()
   await expect
     .element(screen.getByRole('combobox', { name: 'Type', exact: true }))
-    .toHaveTextContent('LLM')
+    .toMatchTextContent('LLM')
   await expect.element(screen.getByLabelText('Max tokens')).toBeInTheDocument()
   await screen.getByRole('combobox', { name: 'Type', exact: true }).click()
   await expect
@@ -105,11 +105,11 @@ it('adds an Anthropic provider at its default endpoint with the models the test 
   await screen.getByLabelText('Name', { exact: true }).fill('anthropic_backup')
   await expect
     .element(screen.getByRole('combobox', { name: 'Endpoint' }))
-    .toHaveTextContent('Anthropic default')
+    .toMatchTextContent('Anthropic default')
   await screen.getByRole('button', { name: 'Test connection' }).click()
   await expect
     .element(screen.getByRole('status'))
-    .toHaveTextContent(/Connected in \d+ ms · 2 models available/)
+    .toMatchTextContent(/Connected in \d+ ms · 2 models available/)
   await screen.getByRole('button', { name: 'Continue' }).click()
   await screen.getByRole('checkbox', { name: 'claude-haiku-5-5' }).click()
   await screen.getByRole('button', { name: 'Create provider' }).click()

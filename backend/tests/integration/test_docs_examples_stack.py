@@ -65,7 +65,7 @@ def _stack_values(stack: Path, name: str = ".env") -> dict[str, str]:
 #: What the reader role holds on each schema it creates or selects.
 _SCHEMA_PRIVILEGES = (
     "create", "ownership", "create task", "create stage", "create pipe",
-    "create dynamic table", "create function",
+    "create alert", "create dynamic table", "create function",
 )
 
 
@@ -300,7 +300,10 @@ async def test_every_docs_example_runs_on_the_engine(gateway) -> None:
         await _wait_for_runs(scope)
         failed = [run for run in await _runs(scope) if run["state"] not in _FINE]
         assert not failures, "\n".join(failures)
-        assert not failed, failed
+        assert not failed, [
+            (r["name"], r["trigger"], r["state"], r.get("error_code"), r.get("reason"))
+            for r in failed
+        ]
     finally:
         # The section's schemas go; its databases stay for the next run.
         for name in reversed(_schemas(section)):

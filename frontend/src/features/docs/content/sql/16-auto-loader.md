@@ -1,6 +1,6 @@
 ---
 title: Load new files with Auto Loader
-description: Load files into a table that LakeSpace creates from the files, and keep loading as new files and new columns arrive, without losing values that do not fit.
+description: Load files into a table that LakeSpace creates from the files, keep loading as new files, columns and folders arrive without losing values that do not fit, and tidy up the files once they are loaded.
 ---
 
 ## What it is
@@ -95,11 +95,40 @@ have:
 | Mode | What happens |
 | --- | --- |
 | `ADD_NEW_COLUMNS` | The column is added to the table, and the file loads. |
+| `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING` | As `ADD_NEW_COLUMNS`, and a column whose files have a wider type takes that type, for example `INT` to `BIGINT`. |
 | `RESCUE` | The table stays as it is; the column's values go into `_rescued_data`. |
 | `FAIL_ON_NEW_COLUMNS` | The file does not load until you add the column to the table. |
 | `NONE` | The column is left out. |
 
-A column never changes its type and is never removed.
+A column is never removed, and only `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING`
+changes a column's type.
+
+### Widen a column's type
+
+When a file brings bigger values than a column takes, the widening mode
+changes the column's type in place before the file loads. It works with
+Parquet files, and with JSON files when `INFER_COLUMN_TYPES = TRUE`:
+
+```sql
+CREATE TABLE widen_demo (id INT, amount REAL);
+
+COPY INTO @landing/widen/ FROM (
+  SELECT CAST(5000000000 AS BIGINT) AS id, CAST(1.5 AS DOUBLE) AS amount
+) FORMAT = (TYPE = PARQUET);
+
+COPY INTO widen_demo
+  FROM @landing/widen/
+  FORMAT = (TYPE = PARQUET)
+  SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS_WITH_TYPE_WIDENING;
+
+DESCRIBE TABLE widen_demo;
+```
+
+`id` becomes `BIGINT` and `amount` becomes `DOUBLE`, and the message says
+which columns were widened. A type can widen from `SMALLINT` to `INT` or
+`BIGINT`, from `INT` to `BIGINT`, from `REAL` to `DOUBLE`, and from `DECIMAL`
+to a larger precision with the same scale. Any other change of type, such as
+text in a number column, goes into `_rescued_data`.
 
 ## Values that do not fit
 
@@ -126,6 +155,77 @@ WHERE _rescued_data IS NOT NULL;
 `_rescued_data` holds the values as a JSON object, for example
 `{"_file_path":"events/data_..._0.json","event_id":"four"}`. A row with
 nothing to rescue has `NULL` there.
+
+## Columns from folder names
+
+Folders named `name=value` in a file's path become columns. This is how many
+tools lay out files by date or region:
+
+```sql
+COPY INTO @landing/sales/region=ID/ FROM (
+  SELECT 1 AS sale_id, 120 AS amount
+) FORMAT = (TYPE = JSON);
+
+COPY INTO @landing/sales/region=SG/ FROM (
+  SELECT 2 AS sale_id, 80 AS amount
+) FORMAT = (TYPE = JSON);
+
+COPY INTO sales_bronze
+  FROM @landing/sales/
+  FORMAT = (TYPE = JSON)
+  SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS
+  INFER_COLUMN_TYPES = TRUE;
+
+SELECT sale_id, amount, region FROM sales_bronze ORDER BY sale_id;
+```
+
+`sales_bronze` gets the column `region`, filled with `ID` and `SG` from the
+folder names. With `INFER_COLUMN_TYPES = TRUE`, a folder value that is a whole
+number becomes `BIGINT` and a date written as `2026-12-28` becomes `DATE`;
+otherwise it is `VARCHAR`.
+
+A table made from the files gets a column for every folder name it finds.
+After that, a load fills the folder names the table has a column for. To add
+a new folder level later, name it with `PARTITION_COLUMNS = ('hour')`. A
+folder value that is empty, or `__HIVE_DEFAULT_PARTITION__`, is `NULL`.
+
+## Remove or move loaded files
+
+`CLEAN_SOURCE` tidies the folder after files load, so it does not keep
+growing:
+
+| Option | What it does |
+| --- | --- |
+| `CLEAN_SOURCE = OFF` | The default. Files stay where they are. |
+| `CLEAN_SOURCE = DELETE` | Files the table loaded are removed. |
+| `CLEAN_SOURCE = MOVE` | Files the table loaded are moved to `CLEAN_SOURCE_MOVE_TO`, a folder of the same stage outside the folder the load reads. |
+| `CLEAN_SOURCE_RETENTION = <duration>` | How long a loaded file stays first, for example `7 DAYS`. Without it, 30 days. |
+
+Only files that this table has loaded are touched, and only once their
+retention has passed, at a later load. Move the sales files to an archive
+folder now:
+
+```sql
+COPY INTO sales_bronze
+  FROM @landing/sales/
+  FORMAT = (TYPE = JSON)
+  SCHEMA_EVOLUTION_MODE = ADD_NEW_COLUMNS
+  INFER_COLUMN_TYPES = TRUE
+  CLEAN_SOURCE = MOVE
+  CLEAN_SOURCE_MOVE_TO = 'archive/sales'
+  CLEAN_SOURCE_RETENTION = 0 SECONDS;
+
+LIST @landing/archive/sales/;
+```
+
+Each moved file's row in the result says `already loaded; moved to
+archive/sales/...`. The files keep their folders below `sales/`, so
+`region=ID/` is kept. Cleaning needs `WRITE` on the stage. A stage that reads
+a connection's storage is read-only, so `CLEAN_SOURCE` is not available
+there.
+
+> **Warning:** `CLEAN_SOURCE` removes files for every reader. Do not use it on
+> a folder that another table or pipe also loads.
 
 ## Choose the columns' types
 
@@ -168,6 +268,11 @@ AS COPY INTO events_bronze
 
 ALTER PIPE events_pipe REFRESH;
 ```
+
+A file you put in the stage through LakeSpace, with **Upload**, `PUT` or
+`COPY INTO @stage`, starts the running pipes of that stage right away, so it
+loads within seconds instead of at the next scheduled look. Files written to
+a connection's storage by other tools are found on the schedule.
 
 `ALTER PIPE ... REFRESH` loads what is there now, once. A pipe loads at most
 1000 new files a run unless you set `MAX_FILES_PER_RUN`, so a large backlog
@@ -213,10 +318,14 @@ GROUP BY kind;
 | `no file to infer the table's columns from` | The folder has no files yet. Add a file, give `SCHEMA_HINTS`, or create the table first. |
 | `... reads CSV columns by name; the FORMAT needs HEADER = TRUE` | Add `HEADER = TRUE` to the `FORMAT`. |
 | `file ... has columns table ... does not have` | `FAIL_ON_NEW_COLUMNS` stopped a file. Add the columns with `ALTER TABLE ... ADD COLUMN`; the next load loads the file. |
+| `CLEAN_SOURCE_MOVE_TO ... is inside the folder ... the load reads` | Move the files to a folder outside the one the load reads, so they are not loaded again. |
+| `... loaded files could not be cleaned` | The rows loaded; some files could not be moved or removed. The next load tries again. |
 
 - The table is created from up to 100 files, the oldest first.
 - A new CSV column is added as `VARCHAR` unless `SCHEMA_HINTS` gives its type.
 - Auto Loader matches columns by name, so `COPY INTO` with a column list and
   `MATCH_BY_NAME = FALSE` are not available with it.
-- A pipe looks for new files on its schedule; the stage does not send an
-  event when a file arrives. Files are not removed or moved after they load.
+- A file written to a connection's storage by other tools is found on the
+  pipe's schedule, because that storage does not tell LakeSpace when a file
+  arrives.
+- A table made from the files is not partitioned by the folder columns.

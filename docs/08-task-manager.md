@@ -233,7 +233,7 @@ editor's `sql-statements.ts`). Inside a block, `CASE … END` is tracked so its
 
 ### Metadata
 
-App tasks live in PostgreSQL 17, database `lakespace_control`, schema
+App tasks live in PostgreSQL 18, database `lakespace_control`, schema
 `lakespace_meta` (metadata migrations `0016_task_orchestration.sql` and later).
 Startup creates no tables; the one-shot metadata migrator does.
 

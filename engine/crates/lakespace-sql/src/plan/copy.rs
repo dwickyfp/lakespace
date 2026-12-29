@@ -77,6 +77,9 @@ pub struct CopyTarget {
     pub columns: Vec<InsertColumn>,
     /// The [`file_key`]s that version's history records as loaded.
     pub loaded: BTreeSet<String>,
+    /// When each of [`Self::loaded`] was last loaded, as far as the kept
+    /// history tells (`CLEAN_SOURCE` waits its retention from then).
+    pub loaded_at: std::collections::BTreeMap<String, SystemTime>,
     /// Whether the history reaches back to the table's first snapshot.
     pub complete: bool,
     /// When the oldest snapshot of the history was made.
@@ -145,7 +148,25 @@ pub(super) struct Options {
     /// Auto Loader: schema inference and evolution
     /// (`SCHEMA_EVOLUTION_MODE` and the options that go with it).
     pub(super) auto: Option<super::autoload::AutoLoad>,
+    /// `CLEAN_SOURCE`: what becomes of a loaded file once its retention
+    /// has passed.
+    clean: Clean,
+    /// `CLEAN_SOURCE_RETENTION`.
+    clean_retention: std::time::Duration,
 }
+
+/// What `CLEAN_SOURCE` does with a file the table loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Clean {
+    Off,
+    Delete,
+    /// To this folder of the same stage.
+    Move(String),
+}
+
+/// How long a loaded file stays before `CLEAN_SOURCE` removes or moves it,
+/// unless `CLEAN_SOURCE_RETENTION` says otherwise.
+pub const CLEAN_RETENTION: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 
 fn unsupported(what: &str) -> LakeSpaceError {
     LakeSpaceError::new(
@@ -184,7 +205,12 @@ pub(super) fn options(properties: &[Property]) -> Result<Options> {
         force: false,
         max_files: None,
         auto: None,
+        clean: Clean::Off,
+        clean_retention: CLEAN_RETENTION,
     };
+    let mut clean = None;
+    let mut move_to = None;
+    let mut retention = None;
     let mut auto = super::autoload::AutoOptions::default();
     let mut match_by_name = None;
     for p in properties {
@@ -208,6 +234,18 @@ pub(super) fn options(properties: &[Property]) -> Result<Options> {
             }
             ("MATCH_BY_NAME", PropertyValue::Boolean(b)) => match_by_name = Some(*b),
             ("FORCE", PropertyValue::Boolean(b)) => o.force = *b,
+            ("CLEAN_SOURCE", PropertyValue::Name(n)) => {
+                clean = Some(n.to_string().to_ascii_uppercase());
+            }
+            ("CLEAN_SOURCE_MOVE_TO", PropertyValue::String(path)) => {
+                move_to =
+                    Some(stages::stage_path(path)?.ok_or_else(|| {
+                        invalid("CLEAN_SOURCE_MOVE_TO names a folder of the stage")
+                    })?);
+            }
+            ("CLEAN_SOURCE_RETENTION", PropertyValue::Duration(d)) => {
+                retention = Some(super::maintenance::seconds(d, "CLEAN_SOURCE_RETENTION")?);
+            }
             ("MAX_FILES_PER_RUN", PropertyValue::Number(n)) => {
                 o.max_files = Some(
                     n.parse::<usize>()
@@ -227,6 +265,33 @@ pub(super) fn options(properties: &[Property]) -> Result<Options> {
         }
     }
     o.auto = auto.finish()?;
+    o.clean = match (clean.as_deref(), move_to) {
+        (None | Some("OFF"), None) => Clean::Off,
+        (Some("DELETE"), None) => Clean::Delete,
+        (Some("MOVE"), Some(folder)) => Clean::Move(folder),
+        (Some("MOVE"), None) => {
+            return Err(invalid("CLEAN_SOURCE = MOVE needs CLEAN_SOURCE_MOVE_TO"));
+        }
+        (_, Some(_)) => {
+            return Err(invalid(
+                "CLEAN_SOURCE_MOVE_TO goes with CLEAN_SOURCE = MOVE",
+            ));
+        }
+        (Some(other), None) => {
+            return Err(invalid(format!(
+                "CLEAN_SOURCE is OFF, DELETE or MOVE, not {other}"
+            )));
+        }
+    };
+    match (retention, &o.clean) {
+        (Some(_), Clean::Off) => {
+            return Err(invalid(
+                "CLEAN_SOURCE_RETENTION goes with CLEAN_SOURCE = DELETE or MOVE",
+            ));
+        }
+        (Some(r), _) => o.clean_retention = r,
+        (None, _) => {}
+    }
     o.match_by_name = match (match_by_name, &o.auto) {
         (Some(false), Some(_)) => {
             return Err(LakeSpaceError::new(
@@ -456,6 +521,11 @@ impl LakeSpaceSession {
         if o.auto.is_some() {
             by_name_format(&format)?;
         }
+        // CLEAN_SOURCE removes files: WRITE on the stage, checked first.
+        let cleaning = match &o.clean {
+            Clean::Off => None,
+            clean => Some(self.clean_stage(stage_ref, &stage, clean).await?),
+        };
 
         // The files below the reference, oldest first.
         let mut files: Vec<StagedFile> = self
@@ -470,8 +540,15 @@ impl LakeSpaceSession {
         match &o.auto {
             None => target = hook.copy_target(&reference).await?,
             Some(auto) if target.is_none() => {
-                self.create_inferred_table(&reference, auto, &store, &files, &format)
-                    .await?;
+                self.create_inferred_table(
+                    &reference,
+                    auto,
+                    &store,
+                    &files,
+                    &format,
+                    stage.path.as_deref(),
+                )
+                .await?;
                 target = hook.copy_target(&reference).await?;
                 self.authorize(policy::Privilege::Insert, &insert).await?;
             }
@@ -537,7 +614,28 @@ impl LakeSpaceSession {
             }
             _ => {}
         }
+        // CLEAN_SOURCE: the files this table loaded in an earlier commit,
+        // retention ago or more, that this statement does not load again.
+        let now = SystemTime::now();
+        let to_clean: Vec<&StagedFile> = match &cleaning {
+            None => vec![],
+            Some(_) => files
+                .iter()
+                .filter(|f| {
+                    !loading.iter().any(|(l, _)| l.path == f.path)
+                        && target
+                            .loaded_at
+                            .get(&file_key(&stage.id, f))
+                            .and_then(|at| now.duration_since(*at).ok())
+                            .is_some_and(|age| age >= o.clean_retention)
+                })
+                .collect(),
+        };
         if loading.is_empty() {
+            if let Some(cleaning) = &cleaning {
+                self.clean_files(cleaning, &stage, &to_clean, &mut outcomes)
+                    .await;
+            }
             return result(&outcomes);
         }
         let started = SystemTime::now();
@@ -546,7 +644,13 @@ impl LakeSpaceSession {
             let mut opened = vec![];
             for (f, key) in loading {
                 let df = self.read_files(vec![store.location(f)], &format).await?;
-                opened.push((f, key, null_if(df, &format)?));
+                let mut df = null_if(df, &format)?;
+                if let Some(auto) = &o.auto {
+                    df = auto.with_partitions(df, f, stage.path.as_deref(), false, |k| {
+                        auto.fills_partition(k, &target.columns, false)
+                    })?;
+                }
+                opened.push((f, key, df));
             }
             if let Some(auto) = &o.auto {
                 opened = self
@@ -593,6 +697,10 @@ impl LakeSpaceSession {
             .record_load(reference.catalog().unwrap_or_default(), &record)
             .await;
         attempt?;
+        if let Some(cleaning) = &cleaning {
+            self.clean_files(cleaning, &stage, &to_clean, &mut outcomes)
+                .await;
+        }
         let batch = result(&outcomes)?;
         if recorded.is_err() {
             return with_warning(batch, super::loads::UNRECORDED);
@@ -719,6 +827,116 @@ impl LakeSpaceSession {
         .map(|_| ())
     }
 
+    /// `CLEAN_SOURCE`: the stage resolved for `WRITE` (the privilege is
+    /// checked now), after checking that it can take the change: an
+    /// external stage is read-only, and `MOVE` goes to a folder outside the
+    /// one the load reads, so a moved file is never loaded again.
+    async fn clean_stage(
+        &self,
+        stage_ref: &crate::ast::StageRef,
+        read: &ResolvedStage,
+        clean: &Clean,
+    ) -> Result<Cleaning> {
+        if !matches!(read.location, stages::StageLocation::Internal { .. }) {
+            return Err(unsupported("CLEAN_SOURCE on an external stage")
+                .with_hint("an external stage's files are read-only in LakeSpace"));
+        }
+        if let Clean::Move(to) = clean {
+            let Some(folder) = &read.path else {
+                return Err(invalid(
+                    "CLEAN_SOURCE = MOVE needs the load to read a folder of the stage, \
+                     so the files it moves stay outside the load",
+                ));
+            };
+            if to == folder || to.starts_with(&format!("{folder}/")) {
+                return Err(invalid(format!(
+                    "CLEAN_SOURCE_MOVE_TO {to} is inside the folder {folder} the load reads"
+                )));
+            }
+        }
+        let write = self.resolve_stage(stage_ref, StageAccess::Write).await?;
+        Ok(Cleaning {
+            write,
+            clean: clean.clone(),
+        })
+    }
+
+    /// Removes or moves `files`, which the table loaded, and says so in
+    /// their outcome's note. The load has committed: a file that cannot be
+    /// removed or moved stays where it is for the next load to try, and
+    /// the statement's notice counts them.
+    async fn clean_files(
+        &self,
+        cleaning: &Cleaning,
+        read: &ResolvedStage,
+        files: &[&StagedFile],
+        outcomes: &mut [Outcome],
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let mut done: Vec<(String, String)> = vec![];
+        let mut failed = 0usize;
+        let storage = self.stage_storage.clone();
+        let cleaned = async {
+            let storage = storage.ok_or_else(|| unsupported("removing the files of a stage"))?;
+            let mut removable: Vec<(String, String)> = vec![];
+            match &cleaning.clean {
+                Clean::Off => return Ok(()),
+                Clean::Delete => {
+                    removable = files
+                        .iter()
+                        .map(|f| (f.path.clone(), "deleted".to_owned()))
+                        .collect();
+                }
+                Clean::Move(to) => {
+                    let source = self.stage_store(read).await?;
+                    let target = self.stage_store(&cleaning.write).await?;
+                    let folder = read.path.as_deref().unwrap_or_default();
+                    for f in files {
+                        let below = f
+                            .path
+                            .strip_prefix(&format!("{folder}/"))
+                            .unwrap_or(&f.path);
+                        let moved = format!("{to}/{below}");
+                        match copy_file(&source, &target, &f.path, &moved).await {
+                            Ok(()) => removable.push((f.path.clone(), format!("moved to {moved}"))),
+                            Err(_) => failed += 1,
+                        }
+                    }
+                }
+            }
+            if removable.is_empty() {
+                return Ok(());
+            }
+            self.check_stage(&cleaning.write).await?;
+            let paths: Vec<String> = removable.iter().map(|(p, _)| p.clone()).collect();
+            storage.remove(&cleaning.write, &paths).await?;
+            done = removable;
+            Ok::<_, LakeSpaceError>(())
+        }
+        .await;
+        if cleaned.is_err() {
+            failed = files.len() - done.len();
+        }
+        for (path, what) in &done {
+            if let Some(o) = outcomes.iter_mut().find(|o| &o.path == path) {
+                let note = o.note().unwrap_or_default();
+                *o.note.lock().unwrap_or_else(|p| p.into_inner()) = Some(
+                    format!("{note}; {what}")
+                        .trim_start_matches("; ")
+                        .to_owned(),
+                );
+            }
+        }
+        if failed > 0 {
+            self.leave_notice(format!(
+                "{failed} loaded {} could not be cleaned (CLEAN_SOURCE); the next load tries again",
+                if failed == 1 { "file" } else { "files" }
+            ));
+        }
+    }
+
     /// The stage's store, registered with the session's runtime until the
     /// returned guard drops.
     pub(super) async fn open_stage_store(&self, stage: &ResolvedStage) -> Result<OpenStore> {
@@ -749,6 +967,7 @@ impl LakeSpaceSession {
         store: &OpenStore,
         files: &[StagedFile],
         format: &FileFormat,
+        base: Option<&str>,
     ) -> Result<()> {
         self.authorize(
             policy::Privilege::Create,
@@ -774,6 +993,9 @@ impl LakeSpaceSession {
         let mut schemas = vec![];
         for f in sample {
             let df = self.read_inferring(store.location(f), format, auto).await?;
+            let df = auto.with_partitions(df, f, base, auto.infer_types, |k| {
+                auto.fills_partition(k, &[], true)
+            })?;
             schemas.push(
                 df.schema()
                     .fields()
@@ -859,6 +1081,8 @@ impl LakeSpaceSession {
             .filter(|c| !has(&target.columns, &c.name))
             .collect();
         let mut kept = vec![];
+        // Columns the files' types widen, with their new type.
+        let mut widening: Vec<(String, crate::types::LakeSpaceType)> = vec![];
         for (f, key, df) in opened {
             let fields: Vec<Field> = df
                 .schema()
@@ -867,8 +1091,35 @@ impl LakeSpaceSession {
                 .map(|f| f.as_ref().clone())
                 .collect();
             let new = auto.new_columns(&fields, &target.columns);
+            if auto.mode == Evolution::AddNewColumnsWithTypeWidening
+                && auto.types_given(format.format_type)
+            {
+                for field in &fields {
+                    let Some(column) = target.columns.iter().find(|t| {
+                        !auto.reserved(&t.name) && t.name.eq_ignore_ascii_case(field.name())
+                    }) else {
+                        continue;
+                    };
+                    let (Some(from), to) = (
+                        super::types::lakespace_type(&column.field()),
+                        super::autoload::inferred_type(field),
+                    ) else {
+                        continue;
+                    };
+                    let wider = |a: &crate::types::LakeSpaceType,
+                                 b: &crate::types::LakeSpaceType| {
+                        a != b && super::ddl::promotable(&column.name, a, b).is_ok()
+                    };
+                    match widening.iter_mut().find(|(n, _)| *n == column.name) {
+                        Some((_, current)) if wider(current, &to) => *current = to,
+                        Some(_) => {}
+                        None if wider(&from, &to) => widening.push((column.name.clone(), to)),
+                        None => {}
+                    }
+                }
+            }
             match auto.mode {
-                Evolution::AddNewColumns => {
+                Evolution::AddNewColumns | Evolution::AddNewColumnsWithTypeWidening => {
                     for field in new {
                         if !adding
                             .iter()
@@ -904,7 +1155,7 @@ impl LakeSpaceSession {
             }
             kept.push((f, key, df));
         }
-        if adding.is_empty() {
+        if adding.is_empty() && widening.is_empty() {
             return Ok(kept);
         }
         self.authorize(
@@ -931,26 +1182,50 @@ impl LakeSpaceSession {
                 }
             }
         }
+        for (column, to) in &widening {
+            ddl.alter_table(
+                reference,
+                &super::ddl::TableChange::SetDataType {
+                    column: column.clone(),
+                    to: to.clone(),
+                },
+            )
+            .await?;
+        }
         *target = hook.copy_target(reference).await?.ok_or_else(|| {
             LakeSpaceError::new(
                 ErrorCode::ObjectNotFound,
                 format!("table {reference} does not exist"),
             )
         })?;
-        self.leave_notice(format!(
-            "table {reference} gained {} {}: {}",
-            adding.len(),
-            if adding.len() == 1 {
-                "column"
-            } else {
-                "columns"
-            },
-            adding
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        let mut changes = vec![];
+        if !adding.is_empty() {
+            changes.push(format!(
+                "gained {} {}: {}",
+                adding.len(),
+                if adding.len() == 1 {
+                    "column"
+                } else {
+                    "columns"
+                },
+                adding
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !widening.is_empty() {
+            changes.push(format!(
+                "widened {}",
+                widening
+                    .iter()
+                    .map(|(c, t)| format!("{c} to {t}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        self.leave_notice(format!("table {reference} {}", changes.join("; ")));
         Ok(kept)
     }
 
@@ -1093,6 +1368,45 @@ impl Drop for OpenStore {
             .object_store_registry
             .deregister_store(self.url.as_ref());
     }
+}
+
+/// The stage `CLEAN_SOURCE` changes, resolved for `WRITE`, and what it does.
+struct Cleaning {
+    write: ResolvedStage,
+    clean: Clean,
+}
+
+/// Copies the stage file `from` (read with `source`) to `to` (written with
+/// `target`), streaming it in parts.
+async fn copy_file(
+    source: &stages::StageStore,
+    target: &stages::StageStore,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    use datafusion::object_store::{ObjectStoreExt, WriteMultipart};
+    let failed = |_| {
+        LakeSpaceError::new(
+            ErrorCode::StorageUnavailable,
+            format!("file {from} could not be moved to {to}"),
+        )
+    };
+    let read = datafusion::object_store::path::Path::from(format!("{}/{from}", source.root));
+    let written = datafusion::object_store::path::Path::from(format!("{}/{to}", target.root));
+    let mut parts = source.store.get(&read).await.map_err(failed)?.into_stream();
+    let upload = target.store.put_multipart(&written).await.map_err(failed)?;
+    let mut writer = WriteMultipart::new(upload);
+    while let Some(part) = parts.next().await {
+        match part {
+            Ok(bytes) => writer.write(&bytes),
+            Err(e) => {
+                let _ = writer.abort().await;
+                return Err(failed(e));
+            }
+        }
+    }
+    writer.finish().await.map_err(failed)?;
+    Ok(())
 }
 
 /// Auto Loader reads columns by name: a CSV file needs its header line.

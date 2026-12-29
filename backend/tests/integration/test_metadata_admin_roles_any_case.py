@@ -1,4 +1,4 @@
-"""Administrator roles in any case on PG17 (0121).
+"""Administrator roles in any case on PG18 (0121).
 
 A LakeSpace session carries its active role folded to lower case, so the
 access-control administrator checks compare the folded name: a lowercase

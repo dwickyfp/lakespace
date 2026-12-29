@@ -70,6 +70,6 @@ describe('Phone layout editor (M16)', () => {
     ;(screen.getByRole('button', { name: /^Take KPI · Net revenue off the phone/ }).element() as HTMLElement).focus()
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     expect(apply.mock.calls[2][0][0].mobile.order.slice(0, 2)).toEqual([ARROW.element_id, visual(1, 0, '').element_id])
-    await expect.element(screen.getByRole('status')).toHaveTextContent('KPI · Net revenue, 2 of 3 on the phone')
+    await expect.element(screen.getByRole('status')).toMatchTextContent('KPI · Net revenue, 2 of 3 on the phone')
   })
 })

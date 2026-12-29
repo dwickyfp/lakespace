@@ -164,6 +164,9 @@ export default defineConfig(({ command, mode }) => ({
   test: {
     silent: "passed-only",
     unstubEnvs: true,
+    // Vitest 5 clears mocks between tests by default; the suites were written
+    // to reset what they need themselves.
+    clearMocks: false,
     coverage: {
       // Report over all source so untested modules surface at 0% instead of
       // vanishing from the denominator. No `thresholds` yet: the floor is
@@ -195,6 +198,9 @@ export default defineConfig(({ command, mode }) => ({
             enabled: true,
             provider: playwright(),
             instances: [{ browser: "chromium" }],
+            // Vitest 5 locators match text exactly by default; these suites
+            // locate by partial names, as Vitest 4 did.
+            locators: { exact: false },
           },
         },
       },
@@ -211,6 +217,9 @@ export default defineConfig(({ command, mode }) => ({
             enabled: true,
             provider: playwright(),
             instances: [{ browser: "chromium" }],
+            // Vitest 5 locators match text exactly by default; these suites
+            // locate by partial names, as Vitest 4 did.
+            locators: { exact: false },
           },
         },
       },

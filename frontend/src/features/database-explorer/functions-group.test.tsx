@@ -56,7 +56,7 @@ describe('FunctionsGroup (frame 07)', () => {
     await expect.element(page.getByText('1 SQL · 1 Python')).toBeVisible()
     // The caller sees only their own statements, and the column says so.
     await expect.element(page.getByText('Your own queries over the last 30 days')).toBeVisible()
-    await expect.element(page.getByRole('row', { name: /net_revenue/ })).toHaveTextContent(/net_revenue\(DECIMAL\)\s*SQL\s*DECIMAL\s*182K\s*FINANCE/)
+    await expect.element(page.getByRole('row', { name: /net_revenue/ })).toMatchTextContent(/net_revenue\(DECIMAL\)\s*SQL\s*DECIMAL\s*182K\s*FINANCE/)
 
     await userEvent.click(page.getByRole('tab', { name: /Python/ }))
     await expect.element(page.getByRole('row', { name: /net_revenue/ })).not.toBeInTheDocument()

@@ -1,4 +1,4 @@
-"""0085: reference files beside a personal skill, on the real PG17 fixture."""
+"""0085: reference files beside a personal skill, on the real PG18 fixture."""
 
 from __future__ import annotations
 

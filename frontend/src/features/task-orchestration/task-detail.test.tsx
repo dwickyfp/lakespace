@@ -194,8 +194,8 @@ describe("TaskDetail", () => {
     const failedNode = screen
       .getByRole("listitem")
       .filter({ hasText: "INSERT failed" });
-    await expect.element(failedNode).toHaveTextContent(/^load/);
-    await expect.element(failedNode).not.toHaveTextContent("id_load");
+    await expect.element(failedNode).toMatchTextContent(/^load/);
+    await expect.element(failedNode).not.toMatchTextContent("id_load");
   });
 
   it("keeps the step SQL open when a node run state refreshes", async () => {
@@ -207,8 +207,8 @@ describe("TaskDetail", () => {
     // The page opens on the first step.
     const sql = screen.getByLabelText("Task SQL syntax highlighted code");
     await expect.element(sql).toBeVisible();
-    await expect.element(sql).toHaveTextContent(/INSERT INTO\s+extract_target/);
-    await expect.element(sql).toHaveTextContent(/FROM\s+source_table/);
+    await expect.element(sql).toMatchTextContent(/INSERT INTO\s+extract_target/);
+    await expect.element(sql).toMatchTextContent(/FROM\s+source_table/);
     client.setQueryData(["task-orchestration", "graph", detail.graph_id], {
       ...detail,
       nodes: detail.nodes.map((node) => ({ ...node, last_state: "running" })),
@@ -217,7 +217,7 @@ describe("TaskDetail", () => {
       .element(screen.getByText("SQL · Running").first())
       .toBeVisible();
     await expect.element(sql).toBeVisible();
-    await expect.element(sql).toHaveTextContent(/extract_target/);
+    await expect.element(sql).toMatchTextContent(/extract_target/);
   });
 
   it.each([1280, 320])(
@@ -243,7 +243,7 @@ describe("TaskDetail", () => {
       }
       await expect
         .element(inspector.getByLabelText("Task SQL syntax highlighted code"))
-        .toHaveTextContent(/INSERT INTO\s+extract_target/);
+        .toMatchTextContent(/INSERT INTO\s+extract_target/);
       await userEvent.click(
         inspector.getByRole("button", { name: "Close step" }),
       );
@@ -252,7 +252,7 @@ describe("TaskDetail", () => {
       const load = screen.getByRole("complementary", { name: "Step load" });
       await expect
         .element(load.getByLabelText("Task SQL syntax highlighted code"))
-        .toHaveTextContent(/INSERT INTO\s+load_target/);
+        .toMatchTextContent(/INSERT INTO\s+load_target/);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       await page.screenshot();
       await page.viewport(1280, 800);

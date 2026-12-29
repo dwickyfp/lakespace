@@ -106,7 +106,7 @@ services:
   # loopback only; the backend is its sole caller (docs/arch-20-lakespace-notebook.md).
   opensandbox-server:
     logging: *default-logging
-    image: opensandbox/server:release-1.2.0@sha256:25bebdcf1cf7724eb923faecbdbbf82d4038c6ab35c736151574726d14006f30
+    image: opensandbox/server:release-1.3.1@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
     container_name: lakespace-opensandbox-server
     environment:
       SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
@@ -127,7 +127,7 @@ services:
   # ── Redis (session store + cache) ─────────────────────────────────
   redis:
     logging: *default-logging
-    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: lakespace-redis
     ports:
       - "${REDIS_PORT:-6379}:6379"
@@ -180,15 +180,27 @@ services:
   lakespace-catalog-db:
     logging: *default-logging
     profiles: ["lakespace-engine"]
-    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     environment:
       POSTGRES_DB: polaris
       POSTGRES_USER: catalog_admin
       POSTGRES_PASSWORD: ${LAKESPACE_CATALOG_DB_ADMIN_PASSWORD:-}
       POLARIS_OWNER_PASSWORD: ${LAKESPACE_POLARIS_OWNER_PASSWORD:-}
       POLARIS_APP_PASSWORD: ${LAKESPACE_POLARIS_APP_PASSWORD:-}
+    # PostgreSQL 18 data under 18/docker in a new volume. The PostgreSQL 17
+    # volume is mounted read-only only so that a start refuses until
+    # scripts/postgres-upgrade.sh has copied it (HOW_TO_RUN.md).
+    entrypoint:
+      - sh
+      - -c
+      - if [ ! -s /var/lib/postgresql/18/docker/PG_VERSION ] && [ -s /lakespace-pg17/PG_VERSION ];
+        then echo "lakespace-catalog-db refuses to start because the PostgreSQL 17 data is not upgraded yet; run scripts/postgres-upgrade.sh first (HOW_TO_RUN.md)" >&2; exit 1; fi
+        && exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
+    command: ["postgres"]
     volumes:
-      - lakespace_catalog_db:/var/lib/postgresql/data
+      - lakespace_catalog_db_pg18:/var/lib/postgresql
+      - lakespace_catalog_db:/lakespace-pg17:ro
       - ../engine/catalog-stack/db-init.sh:/docker-entrypoint-initdb.d/10-polaris.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U catalog_admin -d polaris"]
@@ -304,6 +316,9 @@ services:
     depends_on:
       lakespace-engine-bootstrap: { condition: service_completed_successfully }
     command: ["--config", "/lakespace-engine/gateway.json"]
+    environment:
+      # Seals notification integrations' webhook URLs; the bootstrap makes it once.
+      LAKESPACE_NOTIFICATION_KEY_FILE: /lakespace-engine/notification.key
     volumes:
       - lakespace_engine_state:/lakespace-engine:ro
       - lakespace_gateway_metadata_cache:/var/cache/lakespace-metadata
@@ -373,6 +388,8 @@ volumes:
     name: docker_opensandbox_data
   lakespace_catalog_db:
     name: docker_nova_catalog_db  # rebrand-r8d: keep, rebrand-r8: keep (existing data)
+  lakespace_catalog_db_pg18:
+    name: docker_lakespace_catalog_db_pg18
   lakespace_lake:
     name: docker_lakespace_lake
   lakespace_engine_state:

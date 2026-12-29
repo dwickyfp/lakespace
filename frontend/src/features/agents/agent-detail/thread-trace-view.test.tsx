@@ -287,7 +287,7 @@ describe("ThreadTraceView", () => {
     // A semantic query is its context, its SQL execution and the tool call inside it.
     await thread.getByRole("button", { name: /^Tool call · semantic_query/ }).click();
     await expect.element(detail.getByText("Generated SQL", { exact: true })).toBeVisible();
-    await expect.element(thread.getByRole("button", { name: /^SQL execution/ })).toHaveTextContent("700 ms");
+    await expect.element(thread.getByRole("button", { name: /^SQL execution/ })).toMatchTextContent("700 ms");
 
     // The table in the answer opens the step that produced it.
     await screen.container.querySelector<HTMLElement>('[data-content-id="content-1"]')?.click();
@@ -458,9 +458,9 @@ describe("ThreadTraceView", () => {
     const row = (name: string) =>
       screen.getByRole("button", { name: new RegExp(`^${name}`) });
     // The planning call had no provider step of its own; it is still shown.
-    await expect.element(row("LLM planning")).toHaveTextContent("9 s");
-    await expect.element(row("Preparation")).toHaveTextContent("1.1 s");
-    await expect.element(row("LLM response generation")).toHaveTextContent("1.7 s");
+    await expect.element(row("LLM planning")).toMatchTextContent("9 s");
+    await expect.element(row("Preparation")).toMatchTextContent("1.1 s");
+    await expect.element(row("LLM response generation")).toMatchTextContent("1.7 s");
     // The compose phase the response call covers is not a second row.
     expect(screen.getByText("Composing from verified evidence").elements()).toHaveLength(0);
   });

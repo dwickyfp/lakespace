@@ -126,7 +126,7 @@ describe('native dashboard editor', () => {
   it('renders governed widget values and text without interpreting markup', async () => {
     const screen = await mount()
     await expect.element(screen.getByRole('heading', { name: 'Sales overview' })).toBeVisible()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     await expect.element(screen.getByText('<b>Plain</b> notes')).toBeVisible()
     expect(document.querySelector('.lakespace-dataviz-canvas b')).toBeNull()
     const query = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/query'))!
@@ -186,7 +186,7 @@ describe('native dashboard editor', () => {
     }]
     const screen = await mount()
     await expect.element(screen.getByTestId('kpi-value')).toBeVisible()
-    await expect.element(screen.getByLabelText('Region filter, set by the dashboard')).toHaveTextContent('Jakarta')
+    await expect.element(screen.getByLabelText('Region filter, set by the dashboard')).toMatchTextContent('Jakarta')
     await expect.element(screen.getByText('Your access shows the dashboard as published')).toBeVisible()
     await expect.element(screen.getByRole('button', { name: 'Region filter' })).not.toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
@@ -676,11 +676,11 @@ describe('canvas authoring in the editor', () => {
     await expect.element(dialog).toBeVisible()
     const columns = dialog.getByLabelText('Columns')
     await columns.fill('30')
-    await expect.element(dialog.getByRole('alert')).toHaveTextContent('Enter a whole number for columns (1–24).')
+    await expect.element(dialog.getByRole('alert')).toMatchTextContent('Enter a whole number for columns (1–24).')
     await expect.element(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
     await columns.fill('24')
     await dialog.getByLabelText('Gutter (px)').fill('64')
-    await expect.element(dialog.getByRole('alert')).toHaveTextContent('The columns do not fit the page width.')
+    await expect.element(dialog.getByRole('alert')).toMatchTextContent('The columns do not fit the page width.')
     await dialog.getByLabelText('Gutter (px)').fill('16')
     await columns.fill('6')
     await dialog.getByRole('button', { name: 'Save' }).click()

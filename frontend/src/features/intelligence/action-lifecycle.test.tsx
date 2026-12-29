@@ -482,8 +482,8 @@ describe("governed action lifecycle", () => {
     const readback = readbackHeading.element().parentElement!;
     await expect
       .element(readback)
-      .toHaveTextContent("Monitor monitor-1 · revision 8 · schedule disabled");
-    await expect.element(readback).not.toHaveTextContent(original);
+      .toMatchTextContent("Monitor monitor-1 · revision 8 · schedule disabled");
+    await expect.element(readback).not.toMatchTextContent(original);
     await expect
       .element(screen.getByText(original, { exact: true }))
       .toBeVisible();
@@ -534,7 +534,7 @@ describe("governed action lifecycle", () => {
       .click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Connection failed");
+      .toMatchTextContent("Connection failed");
     await screen
       .getByRole("button", { name: "Preview monitor action" })
       .click();
@@ -581,6 +581,6 @@ describe("governed action lifecycle", () => {
       .click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Role changed");
+      .toMatchTextContent("Role changed");
   });
 });

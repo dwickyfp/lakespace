@@ -1,5 +1,5 @@
 //! The gateway's durable query records (`queries.rs`, migration
-//! `0018_gateway_queries.sql`) on the catalog stack's PostgreSQL 17.
+//! `0018_gateway_queries.sql`) on the catalog stack's PostgreSQL 18.
 //!
 //! Each test builds a scratch schema as the schema owner, applies the
 //! migration there, grants the engine's application login as

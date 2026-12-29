@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { CheckIcon } from '@radix-ui/react-icons'
 import { PlusIcon } from 'lucide-react'
-import { type Column } from '@tanstack/react-table'
+import { type CellData, type Column, type RowData, type StockFeatures } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import {
   Command,
@@ -18,8 +18,8 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 
-type DataTableFacetedFilterProps<TData, TValue> = {
-  column?: Column<TData, TValue>
+type DataTableFacetedFilterProps<TData extends RowData, TValue extends CellData> = {
+  column?: Column<StockFeatures, TData, TValue>
   title?: string
   options: {
     label: string
@@ -28,7 +28,7 @@ type DataTableFacetedFilterProps<TData, TValue> = {
   }[]
 }
 
-export function DataTableFacetedFilter<TData, TValue>({
+export function DataTableFacetedFilter<TData extends RowData, TValue extends CellData>({
   column,
   title,
   options,

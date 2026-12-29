@@ -1,4 +1,4 @@
-"""Dashboard widget counts for Home pin captions ("14 widgets"), evaluated by real PG17."""
+"""Dashboard widget counts for Home pin captions ("14 widgets"), evaluated by real PG18."""
 
 from __future__ import annotations
 

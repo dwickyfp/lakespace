@@ -1,4 +1,4 @@
-"""Real PG17 imports preserve rows and resume only committed immutable chunks."""
+"""Real PG18 imports preserve rows and resume only committed immutable chunks."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 # Databases, catalogs, views and dynamic tables
 
-Keywords: sql-views-catalog, database, schema, catalog, view, dynamic table, target lag, refresh, external, iceberg, postgres, snowflake, semantic view.
+Keywords: sql-views-catalog, database, schema, catalog, view, dynamic table, target lag, refresh, stream pipeline, incremental, external, iceberg, postgres, snowflake, semantic view.
 
 LakeSpace has databases containing schemas containing tables and views. Name
 an object as database.schema.name, schema.name or name. External catalogs
@@ -45,6 +45,12 @@ refreshes change it. `ALTER DYNAMIC TABLE ... SUSPEND` and `RESUME` pause and
 restart refreshes. `DESCRIBE DYNAMIC TABLE` shows the state and time of the
 last refresh; check it before claiming the rows are current. A view or dynamic
 table cannot read a stage.
+
+`CREATE STREAM PIPELINE INTO <target> [PRIMARY KEY (...)] AS <query>` keeps
+a read-only target equal to the query, applying only the rows each source
+commit changes (`refresh_mode` grouped, keyed, incremental or full in
+`DESCRIBE STREAM PIPELINE`). It needs `CREATE DYNAMIC TABLE`; sources are
+tables in the same database. See the Stream pipelines docs page.
 
 External catalogs are added with Add catalog (PostgreSQL, Snowflake or
 StarRocks sources); their connection properties and secrets belong to

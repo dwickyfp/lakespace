@@ -1,4 +1,4 @@
-"""The app's policy store API (``LakeSpacePolicyRepository``) on PG17.
+"""The app's policy store API (``LakeSpacePolicyRepository``) on PG18.
 
 The repository calls the store's fixed functions (0068-0070) in the caller's
 actor-bound transaction. These tests drive it as the users and roles
