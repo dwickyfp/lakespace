@@ -163,6 +163,8 @@ pub struct NewTask {
     pub retries: u32,
     pub timeout: Option<std::time::Duration>,
     pub comment: Option<String>,
+    /// The notification integration failed runs are reported to, by name.
+    pub error_integration: Option<String>,
 }
 
 /// Settings `ALTER TASK SET | UNSET` changes; `None` leaves one as it is.
@@ -174,6 +176,9 @@ pub struct TaskSettings {
     pub retries: Option<u32>,
     pub timeout: Option<Option<std::time::Duration>>,
     pub comment: Option<Option<String>>,
+    /// `ERROR_INTEGRATION`: the notification integration failed runs are
+    /// reported to.
+    pub error_integration: Option<Option<String>>,
 }
 
 /// A change `ALTER TASK` makes.
@@ -234,6 +239,8 @@ pub struct TaskStatus {
     pub timeout_seconds: Option<u64>,
     pub definition: String,
     pub comment: Option<String>,
+    /// The notification integration failed runs are reported to.
+    pub error_integration: Option<String>,
     pub created_at: Option<SystemTime>,
     pub next_run_at: Option<SystemTime>,
     pub last_run_state: Option<String>,
@@ -335,6 +342,13 @@ impl LakeSpaceSession {
                 }
                 ("COMMENT", PropertyValue::String(c)) => s.comment = Some(Some(c.clone())),
                 ("COMMENT", PropertyValue::Null) => s.comment = Some(None),
+                ("ERROR_INTEGRATION", PropertyValue::Name(n)) => {
+                    let name = super::notifications::integration_name(n)?;
+                    // The setting role must be allowed to use it; each failed
+                    // run checks the task's run role again.
+                    self.usable_integration(&name, self.role.as_deref()).await?;
+                    s.error_integration = Some(Some(name));
+                }
                 ("LANGUAGE", PropertyValue::Name(n))
                     if n.to_string().eq_ignore_ascii_case("SQL") => {}
                 ("LANGUAGE", _) => {
@@ -653,6 +667,7 @@ impl LakeSpaceSession {
             retries: s.retries.unwrap_or(0),
             timeout: s.timeout.flatten(),
             comment: s.comment.flatten(),
+            error_integration: s.error_integration.flatten(),
         };
         let replace = if c.or_replace {
             self.task_id(&reference, TaskKind::Task).await?
@@ -752,6 +767,7 @@ impl LakeSpaceSession {
                         "TIMEOUT" => s.timeout = Some(None),
                         "COMMENT" => s.comment = Some(None),
                         "FINALIZER_OF" => s.finalizer_of = Some(None),
+                        "ERROR_INTEGRATION" => s.error_integration = Some(None),
                         other => {
                             return Err(invalid(format!(
                                 "the task property {other} cannot be unset"
@@ -1011,6 +1027,7 @@ const GIVEN: &[super::discovery::Given] = &[
     ("comment", None),
     ("after", None),
     ("finalizer_of", None),
+    ("error_integration", None),
 ];
 
 /// `SHOW TASKS` columns.
@@ -1045,6 +1062,7 @@ fn status_schema() -> Arc<Schema> {
         text("after", true),
         text("finalizer_of", true),
         time("last_scheduled_at"),
+        text("error_integration", true),
     ]))
 }
 
@@ -1090,6 +1108,7 @@ fn status_batch(rows: &[TaskStatus]) -> Result<RecordBatch> {
         text(&|r| r.after.clone()),
         text(&|r| r.finalizer_of.clone()),
         time(&|r| r.last_scheduled_at),
+        text(&|r| r.error_integration.clone()),
     ];
     RecordBatch::try_new(status_schema(), columns).map_err(|e| engine_error(e.into()))
 }

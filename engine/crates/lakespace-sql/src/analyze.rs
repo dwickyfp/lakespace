@@ -402,8 +402,10 @@ fn ctes_in<V: Visit>(node: &V) -> BTreeSet<String> {
 }
 
 /// Property keys whose value is a credential or a reference to one.
-const SECRET_KEYS: [&str; 7] = [
+const SECRET_KEYS: [&str; 8] = [
     "PASSWORD",
+    // A notification integration's webhook URL carries the service's token.
+    "URL",
     "SECRET",
     "TOKEN",
     "PRIVATE_KEY",
@@ -444,7 +446,12 @@ impl Analyzer<'_> {
             .collect();
         let (d, s) = (self.database.to_owned(), self.schema.to_owned());
         match kind {
-            Some(ObjectKind::Role | ObjectKind::User | ObjectKind::Connection) => parts,
+            Some(
+                ObjectKind::Role
+                | ObjectKind::User
+                | ObjectKind::Connection
+                | ObjectKind::NotificationIntegration,
+            ) => parts,
             Some(ObjectKind::Database) => parts,
             Some(ObjectKind::Schema) => match parts.as_slice() {
                 [one] => vec![d, one.clone()],
@@ -874,7 +881,9 @@ impl Analyzer<'_> {
             CreateBody::Pipe { copy, .. } => {
                 e = e.or(self.copy(copy));
             }
-            CreateBody::Connection { properties } | CreateBody::User { properties } => {
+            CreateBody::Connection { properties }
+            | CreateBody::NotificationIntegration { properties }
+            | CreateBody::User { properties } => {
                 self.secret |= has_secret(properties);
             }
             CreateBody::Model { query, .. } => {

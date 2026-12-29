@@ -294,6 +294,7 @@ impl Validator<'_> {
             | CreateBody::Stage { .. }
             | CreateBody::Function(_)
             | CreateBody::Connection { .. }
+            | CreateBody::NotificationIntegration { .. }
             | CreateBody::Role { .. }
             | CreateBody::User { .. }
             | CreateBody::Tag { .. } => Ok(()),

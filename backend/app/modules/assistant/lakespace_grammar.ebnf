@@ -156,8 +156,8 @@ undrop_stmt  ::= UNDROP kind object_name [ RENAME TO object_name ]           -- 
 
 -- source: ddl.md#1-common-object-forms
 kind ::= DATABASE | SCHEMA | TABLE | VIEW | DYNAMIC TABLE | STREAM PIPELINE | STREAM | TASK
-       | STAGE | FUNCTION | PIPE | CONNECTION | ROLE | USER | MODEL | SEMANTIC VIEW
-       | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
+       | STAGE | FUNCTION | PIPE | CONNECTION | NOTIFICATION INTEGRATION | ROLE | USER
+       | MODEL | SEMANTIC VIEW | ROW ACCESS POLICY | MASKING POLICY | TAG | SECURE VIEW
 
 -- source: ddl.md#2-database-and-schema
 -- [v1]
@@ -250,6 +250,17 @@ create_connection ::= CREATE [ OR REPLACE ] CONNECTION [ IF NOT EXISTS ] object_
 -- required: TYPE = POSTGRES | STARROCKS | SNOWFLAKE | S3 | ...
 --           ENDPOINT = string, SECRET = string (a reference to a managed secret)
 -- optional: COMMENT
+
+-- source: ddl.md#5a-notification-integration-v1
+create_notification_integration ::= CREATE [ OR REPLACE ] NOTIFICATION INTEGRATION [ IF NOT EXISTS ]
+                                    object_name property+
+-- required: TYPE = WEBHOOK, URL = string (an https:// webhook URL)
+-- optional: ALLOWED_ROLES = ( role_name, ... ), COMMENT
+
+-- source: ddl.md#5a-notification-integration-v1
+alter_notification_integration ::= ALTER NOTIFICATION INTEGRATION [ IF EXISTS ] object_name
+                                   ( SET property+ | UNSET name ( ',' name )* )
+-- SET URL | ALLOWED_ROLES | COMMENT; UNSET ALLOWED_ROLES | COMMENT
 
 -- source: ddl.md#6-model-v1-and-semantic-view-p2
 create_model ::= CREATE [ OR REPLACE ] MODEL [ IF NOT EXISTS ] object_name
@@ -587,6 +598,7 @@ task_property ::= SCHEDULE '=' schedule
                 | PACKAGES '=' '(' list(string_literal) ')'   -- PYTHON only
                 | RETRIES '=' integer_literal
                 | TIMEOUT '=' duration
+                | ERROR_INTEGRATION '=' object_name           -- a notification integration
                 | COMMENT '=' string_literal
 
 -- source: pipelines.md#5-task-v1-python-v1x
