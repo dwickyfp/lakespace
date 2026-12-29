@@ -129,18 +129,18 @@ async fn forward(
             return unavailable(StatusCode::BAD_GATEWAY);
         }
     };
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let repeatable = is_repeatable(&parts.method, &parts.headers);
-    let headers = request_headers(&parts.headers, &parts.uri, peer);
-    let path_and_query = parts
+    let headers = upstream_headers(std::mem::take(&mut parts.headers), &parts.uri, peer);
+    // The path and query as the client sent them, parsed once for every attempt.
+    let target = parts
         .uri
         .path_and_query()
-        .map_or("/", |p| p.as_str())
-        .to_owned();
+        .map_or_else(|| Uri::from_static("/"), |p| Uri::from(p.clone()));
     let build = |body: Body| {
         let mut upstream_request = http::Request::new(body);
         *upstream_request.method_mut() = parts.method.clone();
-        *upstream_request.uri_mut() = Uri::try_from(path_and_query.as_str()).unwrap_or_default();
+        *upstream_request.uri_mut() = target.clone();
         *upstream_request.version_mut() = Version::HTTP_11;
         *upstream_request.headers_mut() = headers.clone();
         upstream_request
@@ -254,7 +254,23 @@ fn is_repeatable(method: &Method, headers: &HeaderMap) -> bool {
 /// `X-Forwarded-For`. Forwarded headers are kept only from the trusted edge
 /// (see the module documentation).
 pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> HeaderMap {
-    let mut headers = without_hop_by_hop(incoming);
+    upstream_headers(incoming.clone(), uri, peer)
+}
+
+/// [`request_headers`], changing the client's own header map in place rather
+/// than building a copy: each request pays one pass over its headers.
+fn upstream_headers(mut headers: HeaderMap, uri: &Uri, peer: SocketAddr) -> HeaderMap {
+    let from_edge = trusted_edge(peer.ip());
+    // The edge's own X-Forwarded-For, read before anything is removed.
+    let forwarded_for = match headers
+        .get("x-forwarded-for")
+        .filter(|_| from_edge)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(previous) => format!("{previous}, {}", peer.ip()),
+        None => peer.ip().to_string(),
+    };
+    strip_hop_by_hop(&mut headers);
     headers.remove(&INTERNAL_TOKEN);
     if !headers.contains_key(header::HOST)
         && let Some(authority) = uri.authority()
@@ -262,7 +278,6 @@ pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> Hea
     {
         headers.insert(header::HOST, value);
     }
-    let from_edge = trusted_edge(peer.ip());
     if !from_edge {
         for claimed in [
             "forwarded",
@@ -275,17 +290,6 @@ pub fn request_headers(incoming: &HeaderMap, uri: &Uri, peer: SocketAddr) -> Hea
             headers.remove(claimed);
         }
     }
-    let previous = if from_edge {
-        incoming
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-    } else {
-        None
-    };
-    let forwarded_for = match previous {
-        Some(previous) => format!("{previous}, {}", peer.ip()),
-        None => peer.ip().to_string(),
-    };
     if let Ok(value) = HeaderValue::from_str(&forwarded_for) {
         headers.insert(HeaderName::from_static("x-forwarded-for"), value);
     }
@@ -320,37 +324,44 @@ fn trusted_edge(ip: IpAddr) -> bool {
 /// `headers` without the hop-by-hop headers of RFC 9110 §7.6.1, including
 /// those `Connection` names.
 pub fn without_hop_by_hop(headers: &HeaderMap) -> HeaderMap {
-    let listed: Vec<HeaderName> = headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
-        .collect();
-    let mut kept = HeaderMap::with_capacity(headers.len());
-    for (name, value) in headers {
-        let hop = matches!(
-            name.as_str(),
-            "connection"
-                | "keep-alive"
-                | "proxy-connection"
-                | "proxy-authenticate"
-                | "proxy-authorization"
-                | "te"
-                | "trailer"
-                | "transfer-encoding"
-                | "upgrade"
-        ) || listed.contains(name);
-        if !hop {
-            kept.append(name.clone(), value.clone());
+    let mut kept = headers.clone();
+    strip_hop_by_hop(&mut kept);
+    kept
+}
+
+/// Removes the hop-by-hop headers of RFC 9110 §7.6.1 from `headers`, including
+/// those `Connection` names.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    if headers.contains_key(header::CONNECTION) {
+        let listed: Vec<HeaderName> = headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+            .collect();
+        for name in listed {
+            headers.remove(name);
         }
     }
-    kept
+    for hop in [
+        header::CONNECTION,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
+        header::PROXY_AUTHENTICATE,
+        header::PROXY_AUTHORIZATION,
+        header::TE,
+        header::TRAILER,
+        header::TRANSFER_ENCODING,
+        header::UPGRADE,
+    ] {
+        headers.remove(hop);
+    }
 }
 
 fn response_from(response: http::Response<hyper::body::Incoming>) -> Response {
     let (mut parts, body) = response.into_parts();
-    parts.headers = without_hop_by_hop(&parts.headers);
+    strip_hop_by_hop(&mut parts.headers);
     Response::from_parts(parts, Body::new(body))
 }
 

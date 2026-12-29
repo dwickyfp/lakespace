@@ -1526,6 +1526,18 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # A failed browser test leaves a screenshot of its page; keep it to read
+      # the failure without rerunning.
+      - name: Upload browser test screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-screenshots
+          path: frontend/.vitest/attachments
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: true
+
   notebook-runtime:
     name: Notebook runtime image (build, kernel tests)
     needs: [changes]
