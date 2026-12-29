@@ -1,11 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { render } from "vitest-browser-react";
+import { render as renderBare } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StudioSidebar } from "./studio-sidebar";
 import { relativeUpdatedAt } from "./thread-time";
 import type { AgentThread } from "@/features/agents/api";
 import "@/styles/index.css";
+
+/** The Home | Studio switch holds links, so the sidebar renders inside a router. */
+function render(ui: React.ReactNode) {
+  const router = createRouter({
+    routeTree: createRootRoute({ component: () => ui }),
+    history: createMemoryHistory({ initialEntries: ["/studio"] }),
+  });
+  return renderBare(<RouterProvider router={router} />);
+}
 
 function thread(overrides: Partial<AgentThread> = {}): AgentThread {
   return {
