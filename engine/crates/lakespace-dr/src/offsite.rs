@@ -190,7 +190,7 @@ impl Target {
         if let Some(f) = out {
             f.flush().await.map_err(|e| fail(format!("{key}: {e}")))?;
         }
-        Ok((format!("{:x}", hash.finalize()), size))
+        Ok((hex::encode(hash.finalize()), size))
     }
 
     fn failed(&self, key: &str, e: &opendal::Error) -> crate::Error {

@@ -245,7 +245,7 @@ async fn a_checkpoint_restores_verified_and_an_unfinished_write_holds() {
     let dump = pg(&["pg_dump", "-U", "catalog_admin", "-Fc", "-d", engine_db]);
     assert!(dump.status.success());
     use sha2::{Digest, Sha256};
-    let digest = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+    let digest = |data: &[u8]| hex::encode(Sha256::digest(data));
     let mut upgraded = m.clone();
     let ledger = upgraded["engine_db"]["schema_migrations"]
         .as_array_mut()
@@ -654,7 +654,7 @@ async fn stream_cursor_drill(
         use sha2::{Digest, Sha256};
         std::fs::write(
             mixed.join("manifest.sha256"),
-            format!("{:x}", Sha256::digest(&text)),
+            hex::encode(Sha256::digest(&text)),
         )
         .unwrap();
         std::fs::write(mixed.join("manifest.json"), &text).unwrap();
