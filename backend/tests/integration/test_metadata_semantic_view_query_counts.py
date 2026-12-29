@@ -1,4 +1,4 @@
-"""0095: how often each Semantic View is queried, on the real PG17 fixture.
+"""0095: how often each Semantic View is queried, on the real PG18 fixture.
 
 The Semantic Views list (frame 14) shows everyone's queries of a view over
 seven days. Usage rows stay personal; the function returns a count per view

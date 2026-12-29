@@ -11,7 +11,7 @@ Sources: `AGENTS.md` (State and effects), `backend/metadata_migrations/`, `backe
 
 | State | Where it lives |
 |---|---|
-| Control metadata (configuration, audit, catalog store, AI and ML registries, tasks, workspaces, agents, dashboards) | PostgreSQL 17, database `lakespace_control`, schema `lakespace_meta` |
+| Control metadata (configuration, audit, catalog store, AI and ML registries, tasks, workspaces, agents, dashboards) | PostgreSQL 18, database `lakespace_control`, schema `lakespace_meta` |
 | Users, roles, privileges, row access and masking policies | The PG user and policy stores in `lakespace_meta` (`lakespace_users`, `lakespace_user_roles`, policy-store tables; see [POLICY_STORE.md](../architecture/native-engine/POLICY_STORE.md)) |
 | Governed analytical data | The LakeSpace engine: Iceberg tables in the Polaris catalog, files in the object store |
 | Stages | Schema objects of the LakeSpace engine ([02](02-stage-queries.md)) |

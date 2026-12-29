@@ -78,7 +78,7 @@ async fn restores_checkpoint_and_warehouse_objects_from_an_independent_copy() {
         assert_eq!(owner, table);
         assert!(path.starts_with(&root), "object outside fixture table");
         let bytes = io.new_input(path).unwrap().read().await.unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest);
         fs::write(objects.join(digest), bytes).unwrap();
         paths.push((path, digest));
     }
@@ -95,7 +95,12 @@ async fn restores_checkpoint_and_warehouse_objects_from_an_independent_copy() {
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("manifest.json is missing"));
     for &(path, _) in &paths {
         io.delete(path).await.unwrap();
-        assert!(!io.exists(path).await.unwrap());
+        // Vended credentials may not list the bucket: a missing object can
+        // answer access denied rather than not found, as on S3.
+        assert!(
+            !matches!(io.exists(path).await, Ok(true)),
+            "{path} still exists"
+        );
     }
 
     // Inject a same-length transfer error. Only the independent copy

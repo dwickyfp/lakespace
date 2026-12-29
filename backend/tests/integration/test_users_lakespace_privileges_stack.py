@@ -1,7 +1,7 @@
 """Role privileges and data policies against a real gateway (W5 R1 and R2).
 
 The gateway runs on the CI catalog stack with the policy store on the
-disposable PG17 metadata fixture. An administrator creates a role through
+disposable PG18 metadata fixture. An administrator creates a role through
 ``LakeSpaceRoleAdmin`` on the web login, grants it ``SELECT`` on a table
 through the caller's own gateway session (``GRANT`` written to the store by
 the gateway as the signed-in user), reads it back with ``SHOW GRANTS TO ROLE``

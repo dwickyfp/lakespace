@@ -1,4 +1,4 @@
-"""Role administration on the LakeSpace engine (``LakeSpaceRoleAdmin``) on PG17.
+"""Role administration on the LakeSpace engine (``LakeSpaceRoleAdmin``) on PG18.
 
 The users router sends its role endpoints here on LakeSpace. These tests drive
 it as an administrator through the web login against the real policy and user

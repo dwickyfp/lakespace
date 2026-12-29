@@ -198,6 +198,10 @@ column_option ::= NOT NULL
 table_constraint ::= [ CONSTRAINT identifier ] PRIMARY KEY '(' list(column_name) ')'
                    -- informational only: not enforced, used by the optimizer and
                    -- semantic views; NOT ENFORCED is implied and not written
+                   | [ CONSTRAINT identifier ] CHECK '(' expr ')'
+                   -- enforced on every write; the condition reads the table's
+                   -- columns, literals, comparisons, arithmetic, AND/OR/NOT,
+                   -- IS NULL, IN, BETWEEN, LIKE, LENGTH/LOWER/UPPER/ABS/COALESCE
 
 -- source: ddl.md#3-table-v1
 table_clause  ::= PARTITION BY '(' list(partition_transform) ')'
@@ -213,6 +217,8 @@ partition_transform ::= column_name
 -- source: ddl.md#3-table-v1
 table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | DROP COLUMN [ IF EXISTS ] column_name
+               | ADD CONSTRAINT identifier CHECK '(' expr ')'
+               | DROP CONSTRAINT [ IF EXISTS ] identifier
                | RENAME COLUMN column_name TO column_name
                | ALTER COLUMN column_name column_change
                | PARTITION BY '(' list(partition_transform) ')'   -- partition evolution
@@ -528,12 +534,17 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
                 | FORCE '=' boolean_literal           -- reload already loaded files
                 | MAX_FILE_SIZE '=' integer_literal   -- unload only, bytes
                 | MAX_FILES_PER_RUN '=' integer_literal
-                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS | RESCUE
-                                            | FAIL_ON_NEW_COLUMNS | NONE )
+                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS
+                                            | ADD_NEW_COLUMNS_WITH_TYPE_WIDENING
+                                            | RESCUE | FAIL_ON_NEW_COLUMNS | NONE )
                 | SCHEMA_HINTS '=' string_literal     -- 'name type, ...'
                 | INFER_COLUMN_TYPES '=' boolean_literal
                 | RESCUED_DATA_COLUMN '=' column_name
                 | INCLUDE_METADATA '=' boolean_literal
+                | PARTITION_COLUMNS '=' '(' list(string_literal) ')'
+                | CLEAN_SOURCE '=' ( OFF | DELETE | MOVE )
+                | CLEAN_SOURCE_MOVE_TO '=' string_literal   -- a folder of the stage
+                | CLEAN_SOURCE_RETENTION '=' duration
 
 -- source: pipelines.md#3-pipe-v1x
 create_pipe ::= CREATE [ OR REPLACE ] PIPE [ IF NOT EXISTS ] object_name

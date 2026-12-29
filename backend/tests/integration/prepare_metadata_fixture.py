@@ -1,4 +1,4 @@
-"""Write a private PG17/TLS test configuration; never start or stop containers."""
+"""Write a private PG18/TLS test configuration; never start or stop containers."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import yaml
 from psycopg.conninfo import make_conninfo
 
 PG_IMAGE = (
-    "postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994"
+    "postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0"
 )
 
 
@@ -128,7 +128,7 @@ def prepare(directory: Path, *, port: int = 55432) -> None:
                     "-c ssl_key_file=/run/pg-tls/key -c ssl_cert_file=/run/pg-tls/cert",
                 ],
                 "volumes": [
-                    "lakespace_control_pg:/var/lib/postgresql/data",
+                    "lakespace_control_pg18:/var/lib/postgresql",
                     f"{directory}/server.key:/certs/server.key:ro",
                     f"{directory}/server.crt:/certs/server.crt:ro",
                 ],
@@ -145,7 +145,7 @@ def prepare(directory: Path, *, port: int = 55432) -> None:
             },
         },
         "volumes": {
-            "lakespace_control_pg": {"name": "${COMPOSE_PROJECT_NAME}_lakespace_control_pg"},
+            "lakespace_control_pg18": {"name": "${COMPOSE_PROJECT_NAME}_lakespace_control_pg18"},
         },
     }
     dsn = make_conninfo(

@@ -102,7 +102,7 @@ jobs:
   metadata-pg:
     # Two shards balanced by measured run time, each under the 45-minute limit.
     # A new PG test file goes in the shard with less time.
-    name: PostgreSQL 17 metadata boundaries (${{ matrix.shard }})
+    name: PostgreSQL 18 metadata boundaries (${{ matrix.shard }})
     needs: [changes]
     if: needs.changes.outputs.backend == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
@@ -512,7 +512,7 @@ jobs:
         run: uv run --locked pytest tests/integration/test_mysql_gateway_transactions.py -m gateway -v
 
       # The W5 pipe migration (W5 R8): GRANT OWNERSHIP ON PIPE writes the
-      # policy store, here the metadata job's disposable PG17 TLS fixture
+      # policy store, here the metadata job's disposable PG18 TLS fixture
       # (its own Compose project, port 55432) beside the catalog stack.
       - name: Build pinned metadata test runtime and transaction pooler
         timeout-minutes: 8
@@ -547,8 +547,8 @@ jobs:
         run: bash scripts/offhost-copy.sh
 
       - name: Ignored gates (fixtures and stacks)
-        # policy_store:: needs the metadata PG17 fixture and runs in the
-        # "Engine policy store (PostgreSQL 17)" job.
+        # policy_store:: needs the metadata PG18 fixture and runs in the
+        # "Engine policy store (PostgreSQL 18)" job.
         run: "cargo test --workspace --locked -- --ignored --test-threads=1 --skip policy_store:: --skip postgres_service_loss:: --skip warehouse_service_loss:: --skip offhost_copy::"
 
       - name: Keep the mutation cost matrix
@@ -596,12 +596,12 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      # StarRocks 4.2.0 all-in-one (reads Iceberg v3), pinned by digest. CI only:
+      # StarRocks 4.2.1 all-in-one (reads Iceberg v3), pinned by digest. CI only:
       # StarRocks is a benchmark baseline, never part of the product.
-      STARROCKS_IMAGE: starrocks/allin1-ubuntu@sha256:2c7afcae44e549b9e79655984f39fef23107645dc18ed2b81636eeb0a5027984
-      # Trino 479 (Iceberg REST connector), pinned by digest. CI only: a
+      STARROCKS_IMAGE: starrocks/allin1-ubuntu:4.2.1@sha256:70cebd049fbdc9b557b233841f51131b24f30ede0c3682122ee7a1dc69a2506d
+      # Trino 484 (Iceberg REST connector), pinned by digest. CI only: a
       # baseline on the same Iceberg tables, never part of the product.
-      TRINO_IMAGE: trinodb/trino@sha256:6af989b0846d5cc48d8b4aa4e46036cd0d766910b671e076bf756e19ff6fcd58
+      TRINO_IMAGE: trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1
     steps:
       - uses: actions/checkout@v4
 
@@ -687,13 +687,13 @@ jobs:
         run: if [ -f .env ]; then docker compose down -v; fi
 
   engine-policy-store:
-    # The gateway's policy store client against PostgreSQL 17 with the LakeSpace
+    # The gateway's policy store client against PostgreSQL 18 with the LakeSpace
     # metadata schema (docs/architecture/native-engine/POLICY_STORE.md): the
     # metadata job's disposable TLS fixture, a deployment migrated and
-    # activated by engine/scripts/policy-store-pg17.py, and the ignored
+    # activated by engine/scripts/policy-store-pg18.py, and the ignored
     # tests in lakespace-gateway tests/it/policy_store.rs. Secrets are generated
     # per run and never printed.
-    name: Engine policy store (PostgreSQL 17)
+    name: Engine policy store (PostgreSQL 18)
     needs: [changes]
     if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
@@ -744,14 +744,14 @@ jobs:
         run: |
           LAKESPACE_TEST_METADATA_ADMIN_DSN=$(jq -r .admin_dsn "$RUNNER_TEMP/lakespace-metadata-pg/connection.json")
           export LAKESPACE_TEST_METADATA_ADMIN_DSN LAKESPACE_TEST_METADATA_DISPOSABLE=acknowledged
-          uv run python ../engine/scripts/policy-store-pg17.py "$BINARY"
+          uv run python ../engine/scripts/policy-store-pg18.py "$BINARY"
       - name: Tear down PostgreSQL
         if: always()
         run: docker compose -p lakespace-metadata-ci -f "$RUNNER_TEMP/lakespace-metadata-pg/compose.yaml" down -v || true
 
   engine-catalog:
     # The production-shaped catalog (engine/catalog-stack): Polaris on
-    # PostgreSQL 17, engine principals and credential vending through the object store's
+    # PostgreSQL 18, engine principals and credential vending through the object store's
     # STS, checked by its acceptance script. Its own Compose project on
     # 127.0.0.1; secrets are generated per run and never printed.
     name: Engine catalog acceptance (Polaris + PostgreSQL + STS)
@@ -915,7 +915,7 @@ jobs:
             uv run pytest tests/eval -m requires_gateway -q -rs
 
       # Sign-in on the LakeSpace engine: the user store on the metadata job's
-      # disposable PG17 TLS fixture, the gateway on loopback.
+      # disposable PG18 TLS fixture, the gateway on loopback.
       - name: Build pinned metadata test runtime and transaction pooler
         timeout-minutes: 8
         run: docker build -f docker/metadata-test.Dockerfile -t lakespace-metadata-test:ci .
@@ -1108,6 +1108,8 @@ jobs:
         run: bash deploy/production/check-startup.sh
       - name: Local upgrade guards (secret rollback, image commit)
         run: bash deploy/production/local/check-upgrade-guards.sh
+      - name: PostgreSQL 18 to 18 upgrade keeps data and passwords
+        run: bash deploy/production/check-postgres-upgrade.sh
 
   production-full-stack:
     name: Production full-stack startup and gateway AI (${{ matrix.compose }})

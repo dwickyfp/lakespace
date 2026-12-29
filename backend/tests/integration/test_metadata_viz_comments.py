@@ -1,4 +1,4 @@
-"""Dashboard comments on PG17 (0055): View reads, Comment writes and resolves,
+"""Dashboard comments on PG18 (0055): View reads, Comment writes and resolves,
 the author or a manager removes, text never changes, every change is audited."""
 
 from __future__ import annotations

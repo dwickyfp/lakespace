@@ -130,7 +130,7 @@ Gateway menjalankan query `INPUT` sebagai pemanggil (grant, row filter dan mask 
 
 ## 5. Metadata LakeSpace (dulu `LAKESPACE_SYSTEM`)
 
-Database `LAKESPACE_SYSTEM` sudah tidak ada. Metadata kontrol sekarang hanya ada di PostgreSQL 17 (`lakespace_control`, schema `lakespace_meta`) dan **tidak** dapat diakses sebagai koneksi SQL user. Contoh query `SELECT ... FROM LAKESPACE_SYSTEM.ML_MODELS` atau `LAKESPACE_SYSTEM.AUDIT_LOG` tidak lagi berlaku.
+Database `LAKESPACE_SYSTEM` sudah tidak ada. Metadata kontrol sekarang hanya ada di PostgreSQL 18 (`lakespace_control`, schema `lakespace_meta`) dan **tidak** dapat diakses sebagai koneksi SQL user. Contoh query `SELECT ... FROM LAKESPACE_SYSTEM.ML_MODELS` atau `LAKESPACE_SYSTEM.AUDIT_LOG` tidak lagi berlaku.
 
 | Data | Sekarang |
 |---|---|

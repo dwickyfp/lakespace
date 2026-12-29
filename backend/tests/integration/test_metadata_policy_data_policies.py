@@ -1,4 +1,4 @@
-"""Row access and masking policies in the policy store (migration 0079) on PG17.
+"""Row access and masking policies in the policy store (migration 0079) on PG18.
 
 Administrators create, attach, detach and drop policies through fixed
 functions, on the web login and, as the signed-in USER, on the engine's

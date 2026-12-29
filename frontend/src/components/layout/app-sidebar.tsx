@@ -38,6 +38,7 @@ import { NavUser } from './nav-user'
 import { PhoneMenu } from './phone-menu'
 import { openShellDialog } from './shell-dialogs'
 import { useNavSections } from './sidebar-layout'
+import { SurfaceSwitch } from './surface-switch'
 import { type NavLink, type NavSection } from './types'
 
 const focusRing =
@@ -145,11 +146,7 @@ function ExpandedSidebar({ activeUrl, activeSection }: { activeUrl: string | nul
       </SidebarHeader>
       <SidebarContent className='gap-0'>
         <SidebarGroup className='pb-1'>
-          <SidebarMenu>
-            {sidebarData.top.map((item) => (
-              <NavItem key={String(item.url)} item={item} active={String(item.url) === activeUrl} />
-            ))}
-          </SidebarMenu>
+          <SurfaceSwitch surface='home' isPage={activeUrl === '/'} />
         </SidebarGroup>
         {sections.map((section) => (
           <NavSectionGroup
@@ -296,12 +293,12 @@ function RailSidebar({ activeUrl }: { activeUrl: string | null }) {
     .map((entry) =>
       'link' in entry
         ? entry
-        : { section: { ...entry.section, items: entry.section.items.filter((item) => item.newTab || shown.has(String(item.url))) } }
+        : { section: { ...entry.section, items: entry.section.items.filter((item) => !sectionPages.has(String(item.url)) || shown.has(String(item.url))) } }
     )
     .filter((entry) =>
       'link' in entry
         ? !sectionPages.has(String(entry.link.url)) || shown.has(String(entry.link.url))
-        : entry.section.items.some((item) => !item.newTab)
+        : entry.section.items.some((item) => sectionPages.has(String(item.url)))
     )
   return (
     <nav
@@ -332,9 +329,7 @@ function RailSidebar({ activeUrl }: { activeUrl: string | null }) {
         )
       ) : (
         <>
-          {sidebarData.top.map((item) => (
-            <RailLink key={String(item.url)} item={item} active={String(item.url) === activeUrl} labelled={labelled} />
-          ))}
+          <SurfaceSwitch surface='home' isPage={activeUrl === '/'} collapsed />
           <div aria-hidden='true' className='my-1.5 h-px w-5 shrink-0 bg-input' />
           {sections.map((section) => (
             <RailSection key={section.key} section={section} activeUrl={activeUrl} labelled={labelled} />

@@ -66,12 +66,12 @@ role may read the complete audit trail. The readonly login cannot append.
 Runtime identities cannot UPDATE, DELETE, TRUNCATE, disable triggers, forge
 actor fields or read partition tables directly. PostgreSQL RLS does not govern
 TRUNCATE, so the missing grant is part of this boundary, as described in the
-[PG17 row-security reference](https://www.postgresql.org/docs/17/ddl-rowsecurity.html).
+[PG18 row-security reference](https://www.postgresql.org/docs/17/ddl-rowsecurity.html).
 
 The installer creates the current UTC month and two future monthly partitions,
 plus a default partition that preserves older or otherwise uncovered events.
 Partition keys and primary-key shape follow
-[PG17 partitioning constraints](https://www.postgresql.org/docs/17/ddl-partitioning.html).
+[PG18 partitioning constraints](https://www.postgresql.org/docs/17/ddl-partitioning.html).
 The parent routes normal reads/writes; leaves have no runtime grants and force
 RLS. Partition maintenance, default-partition redistribution and retention
 after verified export/backup remain open. No retention deletion is implemented.

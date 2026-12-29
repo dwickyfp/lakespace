@@ -90,6 +90,11 @@ pub struct Intent {
     pub state: TxnState,
     pub base_snapshot_id: Option<i64>,
     pub base_schema_id: i32,
+    /// The table's `CHECK` constraints ([`crate::checks::CHECKS`]) when the
+    /// transaction began, the rows were written against them. A commit
+    /// under other constraints aborts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_checks: Option<String>,
     /// Every data, delete and fragment file of this transaction lives here.
     pub write_prefix: String,
     /// Fixed at COMMITTING: the data files the commit adds (paths).
@@ -946,6 +951,7 @@ mod tests {
             state: TxnState::Open,
             base_snapshot_id: None,
             base_schema_id: 0,
+            base_checks: None,
             write_prefix: "file:/tmp/x".into(),
             data_files: vec![],
             delete_files: vec![],

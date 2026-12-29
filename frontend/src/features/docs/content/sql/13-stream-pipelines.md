@@ -216,3 +216,6 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 - Sources are tables in the same database. A stage, a view or an external
   catalog can't be a source.
 - Time travel with `AT` or `BEFORE` is not available on the target.
+- If one source can't be read for a while, only the pipelines that read it
+  wait; the others keep running, and the waiting pipeline catches up once
+  the source can be read again.

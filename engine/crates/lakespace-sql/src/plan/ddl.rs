@@ -106,6 +106,8 @@ pub struct NewTable {
     /// The clustering keys (`CLUSTER BY`), in order: kept as a table
     /// property; writes sort by them and `OPTIMIZE` clusters by them.
     pub cluster_by: Vec<String>,
+    /// `CHECK` constraints every row meets, checked on every write.
+    pub checks: Vec<super::checks::NewCheck>,
 }
 
 /// What `CREATE TABLE ... CLONE` makes.
@@ -188,6 +190,17 @@ pub enum TableChange {
     ClusterBy(Vec<String>),
     /// No clustering keys any more (`DROP CLUSTER BY`).
     DropClusterBy,
+    /// A `CHECK` constraint (`ADD CONSTRAINT`), added once no row breaks it.
+    AddCheck(super::checks::NewCheck),
+    /// `DROP CONSTRAINT [IF EXISTS] name`.
+    DropConstraint {
+        name: String,
+        if_exists: bool,
+    },
+    /// A new partition spec (`PARTITION BY (...)`): rows written from now
+    /// on are partitioned by it; files already written keep the spec they
+    /// were written with until `OPTIMIZE` rewrites them.
+    PartitionBy(Vec<Partition>),
 }
 
 /// What a `CREATE` left besides the new object: a warning the statement
@@ -522,6 +535,14 @@ pub trait TableDdl: Debug + Send + Sync {
     }
 
     /// Drops `task`; pending runs are cancelled.
+    /// Brings the next run of every started pipe of `database` that loads
+    /// from the stage `stage_id` forward to now: a file was just written
+    /// to the stage through LakeSpace. Returns how many pipes it woke.
+    async fn wake_pipes(&self, database: &str, stage_id: &str) -> Result<u64> {
+        let _ = (database, stage_id);
+        Ok(0)
+    }
+
     async fn drop_task(&self, task: &TableReference, id: &str) -> Result<()> {
         let _ = (task, id);
         Err(unsupported("DROP TASK"))
@@ -778,8 +799,21 @@ pub(crate) fn plan_create(c: &Create) -> Result<CreatePlan> {
         parquet_compression,
         primary_key,
         cluster_by: cluster_keys(&t.cluster_by)?,
+        checks: vec![],
     };
     clustered_columns(&definition)?;
+    let mut definition = definition;
+    if !t.checks.is_empty() {
+        if definition.columns.is_empty() {
+            return Err(
+                unsupported("CHECK in CREATE TABLE ... AS SELECT without columns").with_hint(
+                    "write the columns, or add the constraint with ALTER TABLE ... ADD CONSTRAINT",
+                ),
+            );
+        }
+        let names: Vec<String> = definition.columns.iter().map(|c| c.name.clone()).collect();
+        definition.checks = super::checks::create_checks(&t.checks, &names)?;
+    }
     if let Some(query) = &t.as_query {
         // The query's columns are known once it is planned.
         if !definition.columns.is_empty() {
@@ -981,8 +1015,33 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             }
             _ => return Err(unsupported("this column change")),
         },
-        AlterAction::Table(TableAction::PartitionBy(_)) => {
-            return Err(unsupported("partition evolution through ALTER TABLE"));
+        AlterAction::Table(TableAction::AddCheck { name, expr }) => {
+            let (sql, columns) = super::checks::condition(expr)?;
+            TableChange::AddCheck(super::checks::NewCheck {
+                name: column_name(name),
+                sql,
+                columns,
+            })
+        }
+        AlterAction::Table(TableAction::DropConstraint { name, if_exists }) => {
+            TableChange::DropConstraint {
+                name: column_name(name),
+                if_exists: *if_exists,
+            }
+        }
+        AlterAction::Table(TableAction::PartitionBy(transforms)) => {
+            if transforms.is_empty() {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SyntaxError,
+                    "PARTITION BY names at least one transform",
+                ));
+            }
+            TableChange::PartitionBy(
+                transforms
+                    .iter()
+                    .map(partition)
+                    .collect::<Result<Vec<_>>>()?,
+            )
         }
         AlterAction::Table(TableAction::ClusterBy(keys)) => {
             let keys = cluster_keys(keys)?;
@@ -1023,7 +1082,7 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
 
 /// Checks a type change: only the promotions the table format makes
 /// without a rewrite.
-fn promotable(column: &str, from: &LakeSpaceType, to: &LakeSpaceType) -> Result<()> {
+pub(super) fn promotable(column: &str, from: &LakeSpaceType, to: &LakeSpaceType) -> Result<()> {
     let ok = match (from, to) {
         (LakeSpaceType::SmallInt, LakeSpaceType::Int | LakeSpaceType::BigInt)
         | (LakeSpaceType::Varchar(Some(_)), LakeSpaceType::Varchar(None))

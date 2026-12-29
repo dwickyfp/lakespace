@@ -1,4 +1,4 @@
-"""0089: pausing an agent and its usage figures, on the real PG17 fixture."""
+"""0089: pausing an agent and its usage figures, on the real PG18 fixture."""
 
 from __future__ import annotations
 

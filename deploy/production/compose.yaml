@@ -155,7 +155,7 @@ services:
   # holds no secret and reaches no network.
   lakespace-config:
     logging: *logging
-    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: "no"
     entrypoint:
       - sh
@@ -189,7 +189,7 @@ services:
   # to the MySQL proxy (TLS end to end).
   lakespace-edge:
     <<: *unprivileged
-    image: nginxinc/nginx-unprivileged:1.29-alpine-slim@sha256:59678856b05324b7f6371f26eb1520be7fcd8bdc8ab380fc4913db8503e5a842
+    image: nginxinc/nginx-unprivileged:1.31.7-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
     user: "101:101"
     restart: unless-stopped
     entrypoint: ["sh", "/lakespace/secret-env.sh"]
@@ -497,11 +497,11 @@ services:
     pids_limit: 128
     networks: [app]
 
-  # ── control metadata (PostgreSQL 17) ─────────────────────────
+  # ── control metadata (PostgreSQL 18) ─────────────────────────
 
   lakespace-metadata-db:
     logging: *logging
-    image: postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     restart: unless-stopped
     # Starts as root to prepare its key and data directory, then runs as
     # the image's postgres user.
@@ -510,7 +510,8 @@ services:
       - /lakespace/secret-env.sh
       - sh
       - -c
-      - install -d -o postgres -g postgres -m 0700 /run/lakespace-tls
+      - if [ ! -s /var/lib/postgresql/18/docker/PG_VERSION ] && [ -s /lakespace-pg17/PG_VERSION ]; then echo "lakespace-metadata-db refuses to start because the PostgreSQL 17 data in the metadata_db volume is not upgraded yet; run scripts/postgres-upgrade.sh first (deploy/production/README.md)" >&2; exit 1; fi
+        && install -d -o postgres -g postgres -m 0700 /run/lakespace-tls
         && install -o postgres -g postgres -m 0600 /run/secrets/metadata_tls_key /run/lakespace-tls/server.key
         && exec docker-entrypoint.sh "$$@"
       - docker-entrypoint.sh
@@ -539,7 +540,11 @@ services:
     secrets: [metadata_admin_password, metadata_tls_cert, metadata_tls_key]
     volumes:
       - *config
-      - metadata_db:/var/lib/postgresql/data
+      # PostgreSQL 18 keeps its cluster under 18/docker in this volume. The
+      # PostgreSQL 17 volume is mounted read-only only so that a start refuses
+      # until scripts/postgres-upgrade.sh has copied it here.
+      - metadata_db_pg18:/var/lib/postgresql
+      - metadata_db:/lakespace-pg17:ro
     tmpfs:
       - /run/lakespace-tls:size=1m
     security_opt: ["no-new-privileges:true"]
@@ -611,7 +616,7 @@ services:
 
   lakespace-redis:
     logging: *logging
-    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     read_only: true
     security_opt: ["no-new-privileges:true"]
@@ -654,7 +659,7 @@ services:
   # user (uid 10001 in the RustFS image).
   lakespace-volume-init:
     logging: *logging
-    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: "no"
     entrypoint: ["chown", "10001:10001", "/lake"]
     read_only: true
@@ -668,7 +673,7 @@ services:
 
   lakespace-lake:
     <<: *unprivileged
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     user: "10001:10001"
     restart: unless-stopped
     entrypoint: ["sh", "/lakespace/secret-env.sh", "/etc/rustfs/entrypoint.sh"]
@@ -704,7 +709,7 @@ services:
   # bucket and user.
   lakespace-lake-init:
     logging: *logging
-    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     # Root only to read the secret files; the client talks to the store over
     # the network and writes nothing outside /tmp.
     user: "0:0"
@@ -742,9 +747,16 @@ services:
 
   lakespace-catalog-db:
     logging: *logging
-    image: postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     restart: unless-stopped
-    entrypoint: ["sh", "/lakespace/secret-env.sh", "docker-entrypoint.sh"]
+    entrypoint:
+      - sh
+      - /lakespace/secret-env.sh
+      - sh
+      - -c
+      - if [ ! -s /var/lib/postgresql/18/docker/PG_VERSION ] && [ -s /lakespace-pg17/PG_VERSION ]; then echo "lakespace-catalog-db refuses to start because the PostgreSQL 17 data in the catalog_db volume is not upgraded yet; run scripts/postgres-upgrade.sh first (deploy/production/README.md)" >&2; exit 1; fi
+        && exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
     command: ["postgres", "-c", "password_encryption=scram-sha-256"]
     environment:
       POSTGRES_DB: polaris
@@ -761,7 +773,10 @@ services:
         source: catalog_initdb
         target: /docker-entrypoint-initdb.d
         read_only: true
-      - catalog_db:/var/lib/postgresql/data
+      # As for the metadata database: PostgreSQL 18 data, and the 17 volume
+      # read-only so that a start refuses until it is upgraded.
+      - catalog_db_pg18:/var/lib/postgresql
+      - catalog_db:/lakespace-pg17:ro
     security_opt: ["no-new-privileges:true"]
     depends_on:
       lakespace-config: { condition: service_completed_successfully }
@@ -784,7 +799,7 @@ services:
     # The image's own working directory (/home/polaris) is private to its
     # built-in user; this service runs as another one.
     working_dir: /tmp
-    image: apache/polaris-admin-tool@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
+    image: apache/polaris-admin-tool:1.10.0@sha256:b56c48d12b462833e15753cadf0ce2bf63be1aa2f52cce0970224cea3b5134cc
     user: "10020:0"
     restart: "no"
     entrypoint: ["sh", "/lakespace/secret-env.sh", "sh", "-c"]
@@ -813,7 +828,7 @@ services:
   lakespace-polaris:
     <<: *unprivileged
     working_dir: /tmp
-    image: apache/polaris@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
+    image: apache/polaris:1.10.0@sha256:995bc8a05662032b966fb8de4e4fc0c20e08e10eb7cc0f48ee98eb9b1994c101
     user: "10020:0"
     restart: unless-stopped
     entrypoint: ["sh", "/lakespace/secret-env.sh", "/opt/jboss/container/java/run/run-java.sh"]
@@ -993,7 +1008,7 @@ services:
   # infrastructure credential.
   lakespace-opensandbox:
     logging: *logging
-    image: opensandbox/server:release-1.2.0@sha256:25bebdcf1cf7724eb923faecbdbbf82d4038c6ab35c736151574726d14006f30
+    image: opensandbox/server:release-1.3.1@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
     restart: unless-stopped
     entrypoint: ["sh", "/lakespace/secret-env.sh", "opensandbox-server"]
     command: ["--config", "/lakespace/opensandbox.toml"]
@@ -1042,8 +1057,12 @@ networks:
 volumes:
   config:
     name: "${COMPOSE_PROJECT_NAME}_config"
+  # PostgreSQL 17 data, kept read-only after scripts/postgres-upgrade.sh: the
+  # copy to go back to, removable once the stack runs on PostgreSQL 18.
   metadata_db:
     name: "${COMPOSE_PROJECT_NAME}_metadata_db"
+  metadata_db_pg18:
+    name: "${COMPOSE_PROJECT_NAME}_metadata_db_pg18"
   redis_data:
     name: "${COMPOSE_PROJECT_NAME}_redis_data"
   # The RustFS data. The MinIO-era `<project>_lake_data` volume is no longer
@@ -1053,6 +1072,8 @@ volumes:
     name: "${COMPOSE_PROJECT_NAME}_object_store_data"
   catalog_db:
     name: "${COMPOSE_PROJECT_NAME}_catalog_db"
+  catalog_db_pg18:
+    name: "${COMPOSE_PROJECT_NAME}_catalog_db_pg18"
   engine_state:
     name: "${COMPOSE_PROJECT_NAME}_engine_state"
   engine_tls:
@@ -1301,7 +1322,7 @@ configs:
 
   lakespace-opensandbox:
     content: |
-      # OpenSandbox release-1.2.0: the notebook runtime control plane
+      # OpenSandbox release-1.3.1: the notebook runtime control plane
       # (docker/opensandbox/config.toml explains each setting).
       [server]
       host = "0.0.0.0"
@@ -1316,7 +1337,7 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.0@sha256:c75836c46ef4302afccec182d5d7339eb2f905f51e3d73b7aa17bb76c832526c"
+      execd_image = "opensandbox/execd:release-1.3.1@sha256:773e18fdef801f446f084bda3ed38271731e79549abf27e505a3e8cc8915cda8"
 
       [storage]
       allowed_host_paths = ["/nonexistent-lakespace-no-host-binds"]
@@ -1339,6 +1360,6 @@ configs:
       mode = "direct"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.0@sha256:a3d30246e557525f3fa44d16226258268cea175532e652822bd1eb4e83e0f54d"
+      image = "opensandbox/egress:release-1.3.1@sha256:848590c0e39639f6054337834b200bbc610e3cb3a0769bad5faf978b2956c9dd"
       mode = "dns+nft"
       readiness_timeout_seconds = 30.0

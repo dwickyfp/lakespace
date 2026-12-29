@@ -232,7 +232,7 @@ class MetadataDatabase:
             asyncio.timeout(self._config.acquire_timeout),
             pool.connection() as conn,
         ):
-            if conn.info.server_version // 10000 != 17:
+            if conn.info.server_version // 10000 != 18:
                 raise MetadataSchemaMismatch()
             if not await logging_is_private(conn):
                 raise MetadataSchemaMismatch()

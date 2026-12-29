@@ -223,7 +223,7 @@ impl MemoryPool for TrackedMemory {
         // Never below zero, whatever the order of concurrent calls.
         let _ = self
             .held
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
                 Some(held.saturating_sub(shrink))
             });
     }

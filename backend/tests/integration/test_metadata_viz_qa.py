@@ -1,4 +1,4 @@
-"""Release QA scenarios for native documents on PG17: refused writes leave no
+"""Release QA scenarios for native documents on PG18: refused writes leave no
 trace, races have one consistent outcome, and deletion is audited."""
 
 from __future__ import annotations

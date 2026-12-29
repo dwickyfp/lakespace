@@ -5,7 +5,7 @@ Panduan ini menjelaskan cara menjalankan environment development LakeSpace.
 Refactor produksi sedang berlangsung mengikuti
 [kontrak acceptance](docs/architecture/production-refactor/ACCEPTANCE.md) dan
 [baseline terverifikasi](docs/architecture/production-refactor/BASELINE_AUDIT.md).
-Runtime memakai caller PostgreSQL dan mensyaratkan PG17 serta metadata epoch
+Runtime memakai caller PostgreSQL dan mensyaratkan PG18 serta metadata epoch
 yang sudah dipublikasikan. Operator memasang schema dan mengimpor data sebelum
 aplikasi dimulai; startup hanya memverifikasi authority. Lihat
 [status delivery](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
@@ -16,7 +16,7 @@ development di bawah tetap memakai stack yang ada, tanpa membuat stack duplikat.
 
 Komponen development:
 
-- Infrastructure: PostgreSQL 17 untuk metadata, LakeSpace engine (gateway,
+- Infrastructure: PostgreSQL 18 untuk metadata, LakeSpace engine (gateway,
   katalog Polaris dan lake), Redis, dan object storage
 - Web API: port `8000`; query API: `8001`; proxy MySQL: `4406`
 - Scheduler serta worker task, ML, notebook, automation, Autopilot,
@@ -75,10 +75,10 @@ Stack lokal ada di `docker/docker-compose-engine.yml`:
 | Bagian | Service | Isi |
 |---|---|---|
 | Default | `redis`, `lakespace-lake`, `lakespace-lake-init`, `opensandbox-server` | Redis, satu object store RustFS untuk aplikasi dan engine (bucket `stages`, `exports`, `temp`; dengan profile `lakespace-engine` juga bucket lake dan user storage Polaris), dan server OpenSandbox untuk runtime notebook |
-| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 17 untuk Polaris dan database engine, katalog Iceberg REST Polaris 1.9.1 di atas `lakespace-lake` (STS), bootstrap sekali jalan, dan gateway |
+| Profile `lakespace-engine` | `lakespace-catalog-db`, `lakespace-polaris-bootstrap`, `lakespace-polaris`, `lakespace-engine-bootstrap`, `lakespace-gateway` | LakeSpace engine: PostgreSQL 18 untuk Polaris dan database engine, katalog Iceberg REST Polaris 1.10.0 di atas `lakespace-lake` (STS), bootstrap sekali jalan, dan gateway |
 | Profile `catalog-test` | `catalog-test-postgres` | Sumber PostgreSQL sekali pakai untuk acceptance katalog |
 
-PostgreSQL 17 untuk metadata LakeSpace (database `lakespace_control`, schema
+PostgreSQL 18 untuk metadata LakeSpace (database `lakespace_control`, schema
 `lakespace_meta`) tidak ada di file ini. Operator menyiapkannya terpisah dan
 memasang schema dengan migrator sekali jalan
 ([panduan metadata](backend/metadata_migrations/AGENTS.md)); startup tidak
@@ -857,7 +857,7 @@ User berikutnya dibuat dari halaman Access. Detailnya ada di
 
 ## Mode Development Cepat (hot reload)
 
-Selama development, infrastruktur (PG17, LakeSpace engine, Redis, object store
+Selama development, infrastruktur (PG18, LakeSpace engine, Redis, object store
 RustFS) yang berjalan di Docker. Backend, scheduler, worker, dan Vite
 berjalan di host lewat satu perintah, sehingga perubahan kode langsung berlaku
 tanpa rebuild image:
@@ -984,6 +984,29 @@ hasil `docker compose config`. Ganti referensi file konfigurasi lokal menjadi
 dengan tag baru. Untuk volume engine yang sudah berisi sertifikat, ikuti
 [rotasi sertifikat offline](docker/lakespace-engine/README.md#offline-certificate-rotation).
 
+## Upgrade: PostgreSQL 17 ke 18
+
+`lakespace-catalog-db` di stack development sekarang PostgreSQL 18 dan
+menyimpan datanya di volume baru `docker_lakespace_catalog_db_pg18`. Volume
+PostgreSQL 17 yang lama (`docker_nova_catalog_db`) dipasang read-only hanya <!-- rebrand-r8: keep -->
+sebagai pengaman: service menolak start selama volume 18 kosong dan volume 17
+masih berisi cluster. Sebelum start pertama dengan versi ini, hentikan stack
+lalu salin datanya dengan `pg_upgrade`:
+
+```bash
+docker compose -f docker/docker-compose-engine.yml --profile lakespace-engine stop
+POSTGRES_UPGRADE_OLD_VOLUME="$(docker compose -f docker/docker-compose-engine.yml config --format json | jq -r '.volumes.lakespace_catalog_db.name')" \
+POSTGRES_UPGRADE_NEW_VOLUME=docker_lakespace_catalog_db_pg18 \
+POSTGRES_UPGRADE_SUPERUSER=catalog_admin \
+POSTGRES_UPGRADE_PASSWORD_FILE=<file berisi LAKESPACE_CATALOG_DB_ADMIN_PASSWORD> \
+  scripts/postgres-upgrade.sh
+```
+
+Volume 17 tidak diubah dan tetap bisa dipakai untuk kembali ke versi lama.
+Hapus volume itu setelah stack berjalan normal di PostgreSQL 18. Stack
+produksi punya langkah yang sama untuk dua database
+([deploy/production/README.md](deploy/production/README.md#from-postgresql-17-to-18)).
+
 ## Menghentikan LakeSpace
 
 Hentikan launcher `dev.sh` dengan `Ctrl+C`; launcher meneruskan shutdown ke
@@ -1039,7 +1062,7 @@ skip otomatis bila salah satunya tidak ada.
   statement di jalur SQL yang di-govern.
 - `test_task_worker_owner_run_stack.py` (juga marker `metadata_pg`): run
   terjadwal berjalan sebagai pemilik task lewat grant `IMPERSONATE` di policy
-  store, dan ditolak setelah grant dicabut. Test ini juga butuh PG17 sekali
+  store, dan ditolak setelah grant dicabut. Test ini juga butuh PG18 sekali
   pakai (`LAKESPACE_TEST_METADATA_ADMIN_DSN` dan
   `LAKESPACE_TEST_METADATA_DISPOSABLE=acknowledged`) dan skip tanpa itu.
 

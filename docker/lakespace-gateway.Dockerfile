@@ -4,7 +4,7 @@
 # Built from the engine workspace with its pinned toolchain and lockfile;
 # the runtime image holds the binary only and runs as an unprivileged user.
 
-FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS build
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 # aws-lc-sys (TLS) builds with CMake.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends cmake \
@@ -20,7 +20,7 @@ RUN cargo build --locked --release ${LAKESPACE_CARGO_JOBS:+--jobs "$LAKESPACE_CA
       -p lakespace-server --bin lakespace-server \
       -p lakespace-worker --bin lakespace-worker
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \

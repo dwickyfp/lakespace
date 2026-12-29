@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use iceberg::spec::MAIN_BRANCH;
 use iceberg::spec::{
     FormatVersion, Literal, NestedField, NestedFieldRef, PrimitiveType, Schema, Transform, Type,
     UnboundPartitionField, UnboundPartitionSpec,
@@ -652,4 +653,121 @@ pub async fn set_properties(
         send(c, &ident, table, requirements, updates, landed).await
     })
     .await
+}
+
+/// How often [`add_check`] validates the rows again when a write lands
+/// while it validates.
+const CHECK_ATTEMPTS: usize = 4;
+
+/// Adds the `CHECK` constraint `rule` to `table`, once no live row breaks
+/// it. The rows are validated outside the commit gate (writers are not held
+/// for the scan) at the table's current snapshot, and the constraint commits
+/// only while `main` is still that snapshot; a write that landed meanwhile
+/// means validating again. A transaction that began before the constraint
+/// and commits after it aborts ([`crate::txn`]), so no row skips it.
+pub async fn add_check(
+    c: &Coordinator,
+    table: &str,
+    rule: &crate::checks::CheckRule,
+) -> Result<AlterReport> {
+    use crate::checks::{CHECKS, compile, property, rules, violations};
+    let ident = parse_ident(table)?;
+    for _ in 0..CHECK_ATTEMPTS {
+        let base = c.load(&ident).await?;
+        let md = base.metadata();
+        let mut current = rules(md.properties())?;
+        if current.iter().any(|r| r.name == rule.name) {
+            return Err(invalid(format!(
+                "constraint '{}' already exists",
+                rule.name
+            )));
+        }
+        compile(
+            std::slice::from_ref(rule),
+            crate::files::arrow_schema(md.current_schema())?.as_ref(),
+        )
+        .map_err(|_| {
+            invalid(format!(
+                "constraint '{}' does not apply to the table's columns",
+                rule.name
+            ))
+        })?;
+        if violations(&base, rule).await? > 0 {
+            return Err(invalid(format!(
+                "existing rows break constraint '{}'",
+                rule.name
+            )));
+        }
+        current.push(rule.clone());
+        let value = property(&current).expect("one rule at least");
+        let main = md.snapshot_for_ref(MAIN_BRANCH).map(|s| s.snapshot_id());
+        let requirements = vec![
+            TableRequirement::UuidMatch { uuid: md.uuid() },
+            TableRequirement::RefSnapshotIdMatch {
+                r#ref: MAIN_BRANCH.to_string(),
+                snapshot_id: main,
+            },
+            TableRequirement::CurrentSchemaIdMatch {
+                current_schema_id: md.current_schema_id(),
+            },
+        ];
+        let updates = vec![TableUpdate::SetProperties {
+            updates: [(CHECKS.to_string(), value.clone())].into(),
+        }];
+        let landed =
+            |t: &Table| (t.metadata().properties().get(CHECKS) == Some(&value)).then_some(0);
+        let sent = gated(c, table, async |c: &Coordinator| {
+            send(c, &ident, table, requirements, updates, landed).await
+        })
+        .await;
+        match sent {
+            Err(e) if e.message().contains(crate::producer::CONFLICT) => continue,
+            other => return other,
+        }
+    }
+    Err(Error::new(
+        ErrorKind::DataInvalid,
+        format!(
+            "{}: {table} kept changing while its rows were validated",
+            crate::producer::CONFLICT
+        ),
+    ))
+}
+
+/// Removes the `CHECK` constraint `name` from `table`. `Ok(false)` when the
+/// table has no constraint of that name.
+pub async fn drop_check(c: &Coordinator, table: &str, name: &str) -> Result<bool> {
+    use crate::checks::{CHECKS, property, rules};
+    let ident = parse_ident(table)?;
+    let mut found = false;
+    gated(c, table, async |c: &Coordinator| {
+        let base = c.load(&ident).await?;
+        let md = base.metadata();
+        let mut current = rules(md.properties())?;
+        let before = current.len();
+        current.retain(|r| r.name != name);
+        if current.len() == before {
+            return Ok(AlterReport {
+                table: table.to_string(),
+                new_id: 0,
+                sends: 0,
+            });
+        }
+        found = true;
+        let requirements = vec![TableRequirement::UuidMatch { uuid: md.uuid() }];
+        let value = property(&current);
+        let updates = vec![match &value {
+            Some(v) => TableUpdate::SetProperties {
+                updates: [(CHECKS.to_string(), v.clone())].into(),
+            },
+            None => TableUpdate::RemoveProperties {
+                removals: vec![CHECKS.to_string()],
+            },
+        }];
+        let landed =
+            |t: &Table| (t.metadata().properties().get(CHECKS) == value.as_ref()).then_some(0);
+        send(c, &ident, table, requirements, updates, landed).await
+    })
+    .await?;
+    Ok(found)
 }

@@ -34,8 +34,8 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "snowflake-connector-python>=4.0,<5",
     "tavily-python>=0.7",
-    "opensandbox==1.2.0",
-    "opensandbox-code-interpreter==1.2.0",
+    "opensandbox==1.3.1",
+    "opensandbox-code-interpreter==1.3.1",
     "psycopg-pool>=3.2,<4",
     "jsonschema>=4.23,<5",
     "argon2-cffi>=25.1.0",
@@ -81,7 +81,7 @@ testpaths = ["tests"]
 addopts = "--strict-markers"
 markers = [
     "requires_gateway: unit test whose logic needs the real gateway's SQL analysis (LAKESPACE_GATEWAY_BIN); deselected without it",
-    "metadata_pg: requires an explicitly disposable PostgreSQL 17 database with verified TLS",
+    "metadata_pg: requires an explicitly disposable PostgreSQL 18 database with verified TLS",
     "engine_session: uses the real held engine session of a dataset read (connection faked)",
     "gateway: requires the lakespace-gateway binary on loopback; no Docker and no StarRocks",
     "functional_sql: exhaustive SQL matrix against explicitly configured LakeSpace proxy and API",

@@ -46,6 +46,8 @@ help. Messages never contain the values from your data.
 | `CREATE [OR REPLACE] TABLE <name> CLONE <table> [AT (...) \| BEFORE (...)]`, `CREATE SCHEMA <name> CLONE <schema>` | [Copy a table or schema without copying its data](/docs/administration/backup-and-restore#copy-a-table-or-schema-without-copying-its-data) |
 | `CREATE SCHEMA`, `DROP SCHEMA [CASCADE]`, `SHOW SCHEMAS`, `USE SCHEMA <database>.<schema>` | [Create schemas and tables](/docs/sql/databases-and-tables#create-a-schema) |
 | `CREATE [OR REPLACE] TABLE <name> (<columns>) [PARTITION BY (...)] [CLUSTER BY (...)] [COMMENT = ...] [RETENTION = <n> DAYS]` | [Create a table](/docs/sql/databases-and-tables#create-a-table) |
+| `CREATE TABLE ... ([CONSTRAINT <name>] CHECK (<condition>))`, `ALTER TABLE ... ADD CONSTRAINT <name> CHECK (<condition>)`, `ALTER TABLE ... DROP CONSTRAINT [IF EXISTS] <name>` | [Check constraints](/docs/sql/databases-and-tables#check-constraints) |
+| `ALTER TABLE ... PARTITION BY (<transforms>)` | [Change how a table is partitioned](/docs/sql/databases-and-tables#change-how-a-table-is-partitioned) |
 | `ALTER TABLE ... CLUSTER BY (<columns>)`, `ALTER TABLE ... DROP CLUSTER BY` | [Cluster a table](/docs/sql/databases-and-tables#cluster-a-table) |
 | `CREATE TABLE <name> [(<columns>)] AS <query>` | [Create a table from a query](/docs/sql/databases-and-tables#create-a-table-from-a-query) |
 | `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`, `ALTER COLUMN ... SET DATA TYPE`, `SET COMMENT` | [Change a table](/docs/sql/databases-and-tables#change-a-table) |
@@ -62,7 +64,7 @@ help. Messages never contain the values from your data.
 | Statement | More |
 | --- | --- |
 | `SELECT`, `WITH`, joins, `UNION [ALL] [BY NAME]`, window functions | [Query data with SELECT](/docs/sql/querying-data) |
-| `EXPLAIN <query>` | [See how a query runs](/docs/sql/querying-data#see-how-a-query-runs) |
+| `EXPLAIN <query>`, `EXPLAIN ANALYZE <query>` | [See how a query runs](/docs/sql/querying-data#see-how-a-query-runs) |
 | `INSERT [OVERWRITE] INTO`, `UPDATE [... FROM]`, `DELETE [... USING]`, `MERGE INTO` | [Add, change, and delete rows](/docs/sql/changing-data) |
 | `BEGIN`, `COMMIT`, `ROLLBACK` | [Group changes in a transaction](/docs/sql/changing-data#group-changes-in-a-transaction) |
 
@@ -76,6 +78,7 @@ help. Messages never contain the values from your data.
 | `COPY INTO <table> FROM @<stage>/<path> [FORMAT = (...)] [PATTERN = ...]`, `SHOW LOADS` | [Load data from files](/docs/sql/load-data-from-files) |
 | `COPY INTO @<stage>/<folder>/ FROM <table> \| (<query>) [FORMAT = (...)]` | [Unload data to a stage](/docs/sql/unload-data-to-stages) |
 | `CREATE PIPE ... AS COPY INTO ...`, `ALTER PIPE ... REFRESH \| RESUME \| SUSPEND`, `SHOW PIPES`, `DROP PIPE` | [Load files continuously with pipes](/docs/sql/pipes) |
+| `COPY INTO <table> FROM @<stage>/<path> SCHEMA_EVOLUTION_MODE = ... [INFER_COLUMN_TYPES = TRUE] [INCLUDE_METADATA = TRUE]` | [Load new files with Auto Loader](/docs/sql/auto-loader) |
 
 ## Tasks and streams
 
@@ -83,6 +86,14 @@ help. Messages never contain the values from your data.
 `SHOW TASK RUNS`, `DESCRIBE TASK`, `CREATE STREAM`, `DROP STREAM`,
 `SHOW STREAMS` and `DESCRIBE STREAM` are described in the
 [Tasks and streams reference](/docs/tasks/reference).
+
+## Stream pipelines
+
+| Statement | More |
+| --- | --- |
+| `CREATE STREAM PIPELINE [IF NOT EXISTS] INTO <target> [PRIMARY KEY (<columns>)] [<properties>] AS <query>` | [Create a pipeline](/docs/sql/stream-pipelines#create-a-pipeline) |
+| `SHOW STREAM PIPELINES`, `DESCRIBE STREAM PIPELINE <name>`, `ALTER STREAM PIPELINE <name> SET ... \| SUSPEND \| RESUME \| REFRESH` | [Manage a pipeline](/docs/sql/stream-pipelines#manage-a-pipeline) |
+| `DROP STREAM PIPELINE <name>` | [Remove a pipeline](/docs/sql/stream-pipelines#remove-a-pipeline) |
 
 ## Connections and external catalogs
 

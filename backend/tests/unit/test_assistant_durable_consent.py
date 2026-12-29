@@ -4,7 +4,7 @@ The ledger double keeps the SQL's compare-and-swap rules (pending -> decided
 once, approved -> consumed once, row visibility by the full login stamp) so
 these tests pin the broker's side: what it records, when it claims, how a
 decision taken in another process reaches the holder, and that secure input
-and uploads never reach the ledger. The SQL itself is exercised on PG17 by
+and uploads never reach the ledger. The SQL itself is exercised on PG18 by
 ``tests/integration/test_metadata_assistant_tool_consents.py``.
 """
 

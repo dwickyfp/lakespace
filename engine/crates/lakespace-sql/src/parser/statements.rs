@@ -725,6 +725,14 @@ fn parse_table_clauses(p: &mut Parser) -> Result<(Vec<PartitionTransform>, Vec<I
     }
 }
 
+/// `( <condition> )` of a `CHECK` constraint.
+fn parse_check_condition(p: &mut Parser) -> Result<sqlparser::ast::Expr> {
+    expect_token(p, Token::LParen)?;
+    let e = parse_expr(p)?;
+    expect_token(p, Token::RParen)?;
+    Ok(e)
+}
+
 fn parse_column_def(p: &mut Parser, ctx: &mut Ctx) -> Result<ColumnDef> {
     let name = parse_ident(p)?;
     let data_type = lakespace_type(p, ctx)?;
@@ -787,6 +795,7 @@ fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
     if let Some(clone) = parse_clone(p, ctx)? {
         return Ok(CreateTable {
             columns: Vec::new(),
+            checks: Vec::new(),
             primary_key: None,
             partition_by: Vec::new(),
             cluster_by: Vec::new(),
@@ -804,6 +813,7 @@ fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
     }
     let mut t = CreateTable {
         columns: Vec::new(),
+        checks: Vec::new(),
         primary_key: None,
         partition_by: Vec::new(),
         cluster_by: Vec::new(),
@@ -816,12 +826,22 @@ fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
         has_elements = true;
         loop {
             let tok = p.peek_token();
-            if peek_is(p, "CONSTRAINT") || peek_is(p, "PRIMARY") {
+            if peek_is(p, "CONSTRAINT") || peek_is(p, "PRIMARY") || peek_is(p, "CHECK") {
                 let name = if eat(p, "CONSTRAINT") {
                     Some(parse_ident(p)?)
                 } else {
                     None
                 };
+                if eat(p, "CHECK") {
+                    t.checks.push(TableCheck {
+                        name,
+                        expr: Box::new(parse_check_condition(p)?),
+                    });
+                    if !p.consume_token(&Token::Comma) {
+                        break;
+                    }
+                    continue;
+                }
                 expect_words(p, &["PRIMARY", "KEY"])?;
                 let cols = parse_paren_ident_list(p)?;
                 if peek_is(p, "NOT") && peek_nth_is(p, 1, "ENFORCED") {
@@ -838,10 +858,10 @@ fn parse_create_table(p: &mut Parser, ctx: &mut Ctx) -> Result<CreateTable> {
                     .at(location(&tok)));
                 }
                 t.primary_key = Some((name, cols));
-            } else if peek_is(p, "UNIQUE") || peek_is(p, "FOREIGN") || peek_is(p, "CHECK") {
+            } else if peek_is(p, "UNIQUE") || peek_is(p, "FOREIGN") {
                 return Err(syntax_at(
                     &tok,
-                    "the only table constraint is an informational PRIMARY KEY",
+                    "the table constraints are an informational PRIMARY KEY and CHECK",
                 ));
             } else {
                 t.columns.push(parse_column_def(p, ctx)?);
@@ -1238,11 +1258,30 @@ fn parse_table_action(p: &mut Parser, ctx: &mut Ctx) -> Result<AlterAction> {
             policy,
             columns: parse_paren_ident_list(p)?,
         }
+    } else if eat_all(p, &["ADD", "CONSTRAINT"]) {
+        let name = parse_ident(p)?;
+        let at = p.peek_token();
+        if !eat(p, "CHECK") {
+            return Err(syntax_at(&at, "expected CHECK (<condition>)").with_hint(
+                "ALTER TABLE adds a CHECK constraint; a PRIMARY KEY is set at CREATE TABLE",
+            ));
+        }
+        TableAction::AddCheck {
+            name,
+            expr: Box::new(parse_check_condition(p)?),
+        }
     } else if peek_is(p, "ADD") {
-        return Err(
-            syntax_at(&tok, "expected ADD COLUMN or ADD ROW ACCESS POLICY")
-                .with_hint("write ADD COLUMN"),
-        );
+        return Err(syntax_at(
+            &tok,
+            "expected ADD COLUMN, ADD CONSTRAINT or ADD ROW ACCESS POLICY",
+        )
+        .with_hint("write ADD COLUMN"));
+    } else if eat_all(p, &["DROP", "CONSTRAINT"]) {
+        let if_exists = eat_all(p, &["IF", "EXISTS"]);
+        TableAction::DropConstraint {
+            if_exists,
+            name: parse_ident(p)?,
+        }
     } else if eat_all(p, &["DROP", "COLUMN"]) {
         let if_exists = eat_all(p, &["IF", "EXISTS"]);
         TableAction::DropColumn {

@@ -395,5 +395,5 @@ fn effective_digest(
         part(name.as_bytes());
         part(&field_id(field).ok_or_else(denied)?.to_be_bytes());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }

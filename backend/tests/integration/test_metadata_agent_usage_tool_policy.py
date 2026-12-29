@@ -1,4 +1,4 @@
-"""0091: agent usage detail, tool policies and tool use, on the real PG17 fixture."""
+"""0091: agent usage detail, tool policies and tool use, on the real PG18 fixture."""
 
 from __future__ import annotations
 

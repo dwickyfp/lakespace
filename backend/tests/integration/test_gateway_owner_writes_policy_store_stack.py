@@ -1,7 +1,7 @@
 """Owners and grantees write, track and load under the policy store.
 
 The gateway runs on the CI catalog stack with the policy store on the
-disposable PG17 metadata fixture, its only source of grants. A role that is
+disposable PG18 metadata fixture, its only source of grants. A role that is
 not an administrator creates a schema, and in it a table, a stream, a stage
 and a pipe. It owns each one, and an owner holds every privilege on its
 object (grammar/governance.md section 2), so no grant comes between creating

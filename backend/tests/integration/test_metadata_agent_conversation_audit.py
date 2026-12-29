@@ -1,4 +1,4 @@
-"""0094: who reads conversations with an agent, on the real PG17 fixture.
+"""0094: who reads conversations with an agent, on the real PG18 fixture.
 
 Decision B: everyone reads their own; only a security administrator reads other
 people's, read-only, and each such open is audited before content is returned.

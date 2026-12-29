@@ -1,4 +1,4 @@
-"""The assistant's memory key on PG17: rows stored under the old key move to
+"""The assistant's memory key on PG18: rows stored under the old key move to
 ``astro-assistant`` in the projection, the revision history and the evidence,
 with memory ids and facts kept and other agents' rows untouched. Re-running
 moves nothing, and the reversal returns the rows."""
