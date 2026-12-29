@@ -442,6 +442,12 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             require(&properties, &["TYPE", "ENDPOINT", "SECRET"], &at)?;
             CreateBody::Connection { properties }
         }
+        ObjectKind::NotificationIntegration => {
+            let at = p.peek_token();
+            let properties = parse_properties(p, table)?;
+            require(&properties, &["TYPE", "URL"], &at)?;
+            CreateBody::NotificationIntegration { properties }
+        }
         ObjectKind::Role => CreateBody::Role {
             properties: parse_properties(p, table)?,
         },
@@ -1464,6 +1470,10 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["USER", "FUNCTIONS"], None),
     (&["PIPES"], Some("pipeline.pipe")),
     (&["CONNECTIONS"], Some("ddl.connection")),
+    (
+        &["NOTIFICATION", "INTEGRATIONS"],
+        Some("ddl.notification_integration"),
+    ),
     (&["ROLES"], None),
     (&["USERS"], None),
     (&["MODELS"], Some("ddl.model")),
@@ -1743,7 +1753,7 @@ fn privileges_for(kind: Option<ObjectKind>) -> &'static [&'static str] {
         Some(ObjectKind::RowAccessPolicy | ObjectKind::MaskingPolicy) => &["APPLY"],
         // A service principal's role acts as the user (IDENTITY_ASSERTION.md).
         Some(ObjectKind::User) => &["IMPERSONATE"],
-        Some(ObjectKind::Role | ObjectKind::Tag) => &[],
+        Some(ObjectKind::Role | ObjectKind::Tag | ObjectKind::NotificationIntegration) => &[],
     }
 }
 

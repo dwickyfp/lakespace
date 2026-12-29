@@ -54,6 +54,7 @@ pub mod maintenance;
 pub mod materialized;
 pub mod merge;
 pub mod ml_functions;
+pub mod notifications;
 mod numeric;
 mod object;
 mod params;
@@ -199,6 +200,8 @@ pub struct LakeSpaceSession {
     table_maintenance: Option<Arc<dyn maintenance::TableMaintenance>>,
     /// Keeps the account's connections.
     connections: Option<Arc<dyn connections::ConnectionCatalog>>,
+    /// Keeps the account's notification integrations.
+    notifications: Option<Arc<dyn notifications::NotificationCatalog>>,
     linked_catalog: Option<Arc<dyn linked::LinkedCatalog>>,
     /// Makes and serves the deployment catalog's databases.
     internal_databases: Option<Arc<dyn internal::InternalDatabases>>,
@@ -329,6 +332,7 @@ impl LakeSpaceSession {
             table_write: None,
             table_maintenance: None,
             connections: None,
+            notifications: None,
             linked_catalog: None,
             internal_databases: None,
             reader_session: None,
@@ -501,6 +505,13 @@ impl LakeSpaceSession {
     /// Without it, they are `LAKESPACE_FEATURE_UNSUPPORTED`.
     pub fn set_connections(&mut self, catalog: Arc<dyn connections::ConnectionCatalog>) {
         self.connections = Some(catalog);
+    }
+
+    /// Serves `CREATE`, `ALTER`, `DROP`, `SHOW` and `DESCRIBE NOTIFICATION
+    /// INTEGRATION`, and a task's `ERROR_INTEGRATION`. Without it, they are
+    /// `LAKESPACE_FEATURE_UNSUPPORTED`.
+    pub fn set_notifications(&mut self, catalog: Arc<dyn notifications::NotificationCatalog>) {
+        self.notifications = Some(catalog);
     }
 
     /// Serves `CREATE`, `ALTER`, `DROP`, `SHOW` and `DESCRIBE STAGE`, and
@@ -3444,23 +3455,36 @@ fn account_or_stage(statement: &Statement) -> bool {
     match statement {
         Statement::Show(show) => {
             show.kind == ["CONNECTIONS"]
+                || show.kind == ["NOTIFICATION", "INTEGRATIONS"]
                 || show.kind == ["STAGES"]
                 || show.kind == ["USER", "FUNCTIONS"]
         }
         Statement::Describe(Describe::Object(kind, _)) => {
-            matches!(kind, ObjectKind::Connection | ObjectKind::Stage)
+            matches!(
+                kind,
+                ObjectKind::Connection | ObjectKind::NotificationIntegration | ObjectKind::Stage
+            )
         }
         Statement::Create(c) => {
             matches!(
                 c.body,
-                CreateBody::Connection { .. } | CreateBody::Stage { .. } | CreateBody::Function(_)
+                CreateBody::Connection { .. }
+                    | CreateBody::NotificationIntegration { .. }
+                    | CreateBody::Stage { .. }
+                    | CreateBody::Function(_)
             )
         }
         Statement::Drop(d) => matches!(
             d.kind,
-            ObjectKind::Connection | ObjectKind::Stage | ObjectKind::Function
+            ObjectKind::Connection
+                | ObjectKind::NotificationIntegration
+                | ObjectKind::Stage
+                | ObjectKind::Function
         ),
-        Statement::Alter(a) => matches!(a.kind, ObjectKind::Connection | ObjectKind::Stage),
+        Statement::Alter(a) => matches!(
+            a.kind,
+            ObjectKind::Connection | ObjectKind::NotificationIntegration | ObjectKind::Stage
+        ),
         Statement::List(_) | Statement::Remove(_) | Statement::Get(_) | Statement::Put(_) => true,
         _ => false,
     }
@@ -3473,6 +3497,26 @@ impl LakeSpaceSession {
         Ok(match statement {
             Statement::Show(show) if show.kind == ["CONNECTIONS"] => {
                 rows_of(self.show_connections(show).await?)
+            }
+            Statement::Show(show) if show.kind == ["NOTIFICATION", "INTEGRATIONS"] => {
+                rows_of(self.show_notification_integrations(show).await?)
+            }
+            Statement::Describe(Describe::Object(ObjectKind::NotificationIntegration, name)) => {
+                rows_of(self.describe_notification_integration(name).await?)
+            }
+            Statement::Create(c)
+                if matches!(c.body, CreateBody::NotificationIntegration { .. }) =>
+            {
+                self.create_notification_integration(c).await?;
+                Output::Done
+            }
+            Statement::Drop(d) if d.kind == ObjectKind::NotificationIntegration => {
+                self.drop_notification_integration(d).await?;
+                Output::Done
+            }
+            Statement::Alter(a) if a.kind == ObjectKind::NotificationIntegration => {
+                self.alter_notification_integration(a).await?;
+                Output::Done
             }
             Statement::Show(show) if show.kind == ["USER", "FUNCTIONS"] => {
                 rows_of(self.show_user_functions(show).await?)

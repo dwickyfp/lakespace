@@ -21,6 +21,7 @@ mod grammar_reference;
 mod linked;
 mod listing;
 mod ml_functions;
+mod notifications;
 mod parameters;
 mod pipes;
 mod plan_shape;

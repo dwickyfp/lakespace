@@ -183,6 +183,7 @@ impl LakeSpaceSession {
             retries: 0,
             timeout: None,
             comment,
+            error_integration: None,
         };
 
         let replace = if c.or_replace {
