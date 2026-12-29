@@ -2254,6 +2254,7 @@ async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
 async fn failed_task_runs_queue_one_message_to_their_integration() {
     use lakespace_gateway::objects::notifications::{Delivery, SealedUrl};
     use lakespace_gateway::objects::tasks::RunOutcome;
+    use lakespace_sql::plan::schedule::Schedule;
     use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskKind};
     use std::time::Duration;
 
@@ -2301,7 +2302,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
             run_role: "builder".into(),
             body: vec!["SELECT 1".into()],
             bindings: Default::default(),
-            schedule: None,
+            schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
             when_streams: vec![],
             when_connectives: vec![],
             overlap: Overlap::Queue,
