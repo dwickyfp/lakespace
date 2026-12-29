@@ -125,6 +125,25 @@ class LineTest(unittest.TestCase):
         self.assertTrue(guard.has_old_name("NOVA-54 and nova_x", self.allow))
         self.assertFalse(guard.has_old_name("LakeSpace and Astro", self.allow))
 
+    def test_a_token_can_be_confined_to_one_inventory(self) -> None:
+        rule = """[[tokens]]
+file = "docs/inventory.csv"
+pattern = "nova-code"
+reason = "historical source label"
+removed_in = "never"
+"""
+        allow = guard.load_allowlist(rule, guard.load_phases(PHASES))
+        here = "docs/inventory.csv"
+        self.assertEqual(guard.scan_text(here, "nova-code", allow)[:2], (0, 0))
+        for path in ("docs/inventory.csv.bak", "src/inventory.csv", "docs/other.csv"):
+            self.assertEqual(guard.scan_text(path, "nova-code", allow)[:2], (1, 1))
+        self.assertTrue(guard.counts_line("nova-code and NOVA_SYNTAX_ERROR", allow, here))
+        with self.assertRaisesRegex(ValueError, "unknown token fields"):
+            guard.load_allowlist(rule.replace("file =", "files ="))
+        for invalid in ("", "docs/**", "/inventory", "../inventory"):
+            with self.assertRaisesRegex(ValueError, "exact repository path"):
+                guard.load_allowlist(rule.replace(here, invalid))
+
     def test_a_phase_with_paths_counts_only_there(self) -> None:
         allow = guard.load_allowlist(ALLOW, guard.load_phases(SCOPED))
         self.assertTrue(guard.counts_line("use nova_sql::x;", allow, "engine/a.rs"))
