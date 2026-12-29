@@ -302,16 +302,18 @@ pub(crate) enum ObjectView {
     TaskRuns,
     Loads,
     PipelineEvents,
+    Freshness,
 }
 
 impl ObjectView {
-    const ALL: [ObjectView; 6] = [
+    const ALL: [ObjectView; 7] = [
         ObjectView::Streams,
         ObjectView::Tasks,
         ObjectView::DynamicTables,
         ObjectView::TaskRuns,
         ObjectView::Loads,
         ObjectView::PipelineEvents,
+        ObjectView::Freshness,
     ];
 
     fn name(self) -> &'static str {
@@ -322,6 +324,7 @@ impl ObjectView {
             ObjectView::TaskRuns => "task_runs",
             ObjectView::Loads => "loads",
             ObjectView::PipelineEvents => "pipeline_events",
+            ObjectView::Freshness => "table_freshness",
         }
     }
 
@@ -336,6 +339,7 @@ impl ObjectView {
                 ObjectView::TaskRuns => vec!["TASK", "RUNS"],
                 ObjectView::Loads => vec!["LOADS"],
                 ObjectView::PipelineEvents => vec!["PIPELINE", "EVENTS"],
+                ObjectView::Freshness => vec!["FRESHNESS"],
             },
             like: None,
             scope: Some(Scope::Database(ObjectName(vec![

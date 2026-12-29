@@ -236,6 +236,17 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
                 | SET COMMENT '=' string_literal | UNSET COMMENT
                 | SET MASKING POLICY object_name | UNSET MASKING POLICY        -- [v1]
 
+-- source: ddl.md#table-freshness
+alter_freshness ::= ALTER TABLE object_name
+                    ( SET FRESHNESS = duration [ FRESHNESS_INTEGRATION = object_name ]
+                    | SET FRESHNESS_INTEGRATION = object_name
+                    | UNSET ( FRESHNESS | FRESHNESS_INTEGRATION ) )
+
+-- source: ddl.md#table-freshness
+show_freshness ::= SHOW FRESHNESS [ LIKE string_literal ]
+                   [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
+                   [ LIMIT integer_literal ]
+
 -- source: ddl.md#4-view-v1
 create_view ::= CREATE [ OR REPLACE ] [ SECURE ] VIEW [ IF NOT EXISTS ] object_name
                 [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]

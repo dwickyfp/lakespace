@@ -146,6 +146,32 @@ Each run has its `run_id`, `name`, `trigger` (`execute` for a manual run,
 `failed_statement`, `error_code` and `reason`. The same rows are in
 `information_schema.task_runs`.
 
+### Check whether a table is up to date
+
+A freshness target sets the longest expected gap between data commits.
+For a table that has never received data, the clock starts when you set
+the target. Compacting files leaves the clock unchanged.
+
+Use a role with `ALTER` on the table. This example uses `lake.task_demo.orders` from
+the example tables. Run each statement separately in the SQL workspace.
+
+```sql
+ALTER TABLE lake.task_demo.orders SET FRESHNESS = 1 HOUR;
+SHOW FRESHNESS IN SCHEMA lake.task_demo;
+```
+
+You can see tables you have `SELECT` or `ALTER` on. The state starts as
+`pending`. After the first check it becomes `on_time` or `late`. See
+`last_commit_at`, `late_since` and `checked_at` for the times in UTC.
+You can also query `lake.information_schema.table_freshness`.
+
+To send a message when the table becomes late, use an existing notification
+integration that allows your active role. For an integration named `ops`, run
+`ALTER TABLE lake.task_demo.orders SET FRESHNESS_INTEGRATION = ops`. A table
+that stays late sends no reminders. After it recovers, a new delay can
+trigger another message. To stop monitoring and remove the integration
+from this table, run `ALTER TABLE lake.task_demo.orders UNSET FRESHNESS`.
+
 ### All pipeline events in one list
 
 `SHOW PIPELINE EVENTS` lists, newest first, what your pipelines did: task,
@@ -157,12 +183,14 @@ SHOW PIPELINE EVENTS IN SCHEMA lake.task_demo LIMIT 20;
 ```
 
 Each row has `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
-`dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+`dynamic_table`, `stream_pipeline`, `freshness` or `notification`), `database_name`,
 `schema_name`, `name`, `event` (what started it, such as `schedule`,
 `execute` or a refresh's reason), `state`, `error_code`, `role` and `id`.
 `LIKE` matches the object's name. You see the events of the objects your role
 may monitor or operate, your own loads, and messages of the integrations your
-role may use. A message sent outside a task or alert run is listed only with
+role may use. A late table you can read or alter appears once as
+`freshness` until it recovers or its target is removed. A standalone
+message sent with `SYSTEM$SEND_NOTIFICATION` is listed only with
 `IN ACCOUNT`. The same rows are in `information_schema.pipeline_events`.
 
 Remove a task:

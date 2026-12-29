@@ -41,6 +41,13 @@ impl PolicyProvider for Grants {
         Ok("r".into())
     }
     fn may(&self, role: &str, privilege: Privilege, object: &Securable) -> Result<bool> {
+        if let Securable::Table(t) = object {
+            return Ok(t.table() == "shipments"
+                && matches!(
+                    (role, privilege),
+                    ("analyst", Privilege::Select) | ("builder", Privilege::Alter)
+                ));
+        }
         Ok(role == "watcher"
             && privilege == Privilege::Monitor
             && match object {
@@ -130,6 +137,25 @@ impl TableDdl for Store {
     }
     async fn drop_table(&self, _: &TableReference, _: bool) -> Result<()> {
         unreachable!()
+    }
+    async fn freshness(
+        &self,
+        database: &str,
+    ) -> Result<Vec<lakespace_sql::plan::freshness::FreshnessStatus>> {
+        Ok(["shipments", "private"]
+            .into_iter()
+            .map(|name| lakespace_sql::plan::freshness::FreshnessStatus {
+                id: name.into(),
+                name: TableReference::full(database.to_owned(), "sales", name.to_owned()),
+                target_seconds: 60,
+                integration: None,
+                set_role: "builder".into(),
+                set_at: at(1),
+                last_commit_at: Some(at(7)),
+                checked_at: Some(at(9)),
+                late_since: Some(at(8)),
+            })
+            .collect())
     }
     async fn task_status(
         &self,
@@ -395,4 +421,40 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         .await
         .unwrap();
     assert_eq!(column(&out, "kind")[0], "notification");
+}
+
+#[tokio::test]
+async fn late_tables_use_table_grants_even_without_an_integration() {
+    for role in ["analyst", "builder", "clerk"] {
+        let mut s = session(role);
+        for sql in [
+            "show freshness in schema lake.sales",
+            "select table_name from lake.information_schema.table_freshness",
+        ] {
+            let out = s.execute(sql).await.unwrap();
+            let expected: Vec<String> = if role == "clerk" {
+                vec![]
+            } else {
+                vec!["shipments".into()]
+            };
+            assert_eq!(column(&out, "table_name"), expected, "{role} {sql}");
+        }
+        for sql in [
+            "show pipeline events like 'ship%' in schema lake.sales",
+            "select kind, state from lake.information_schema.pipeline_events where kind = 'freshness'",
+        ] {
+            let out = s.execute(sql).await.unwrap();
+            if role == "clerk" {
+                assert!(column(&out, "kind").is_empty());
+            } else {
+                assert_eq!(column(&out, "kind"), ["freshness"]);
+                assert_eq!(column(&out, "state"), ["late"]);
+            }
+        }
+        let out = s
+            .execute("show pipeline events like 'ship%' in schema lake.other")
+            .await
+            .unwrap();
+        assert!(column(&out, "kind").is_empty());
+    }
 }

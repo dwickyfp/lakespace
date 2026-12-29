@@ -814,11 +814,15 @@ show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
   tables and stream pipelines, and notification deliveries.
   `information_schema.pipeline_events` holds the same rows.
 - Columns: `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
-  `dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+  `dynamic_table`, `stream_pipeline`, `freshness` or `notification`), `database_name`,
   `schema_name`, `name`, `event` (a run's trigger, a refresh's reason,
   `pipe` or `copy` for a load, a message's source), `state`, `error_code`
   (a message's last failure reason), `role` and `id`. Never a value a run
   read, a statement's text or a message.
+- A late table contributes one `freshness` row with event `deadline` and
+  state `late` until recovery or removal of the target. The row uses the
+  deadline as its event time and follows the same table privileges as
+  `SHOW FRESHNESS`. Its notification delivery is a separate event.
 - Each source keeps its own visibility rule: runs of the tasks, pipes and
   alerts the role may monitor or operate; loads of the signed-in user or of
   pipes the role may monitor (`accountadmin` sees all); refreshes of the

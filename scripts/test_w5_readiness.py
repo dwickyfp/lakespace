@@ -249,6 +249,16 @@ class EvidenceTest(unittest.TestCase):
             "the plan's counts 3/2/1 differ from the inventory's 4/3/0",
         ])
 
+    def test_active_inventory_row_requires_a_target_even_when_counts_match(self):
+        for missing in ("", "  ", "lakespace_meta."):
+            with self.subTest(target=missing):
+                inventory = INVENTORY.replace("lakespace_meta.config_a", missing)
+                make_repo(self.root, extra={w5.OWNERSHIP: inventory})
+                row = by_id(w5.readiness(self.root, run_compose=False)[0])["R10"]
+                self.assertEqual(row.status, w5.OPEN)
+                self.assertEqual(row.evidence_failures, [
+                    "inventory: A needs target_pg_table when active"])
+
     def test_migration_gaps_and_duplicates_are_reported(self):
         self.assertEqual(w5.migrations_contiguous([1, 2, 2, 5]), [
             "duplicate migration numbers 0002", "missing migration numbers 0003, 0004"])

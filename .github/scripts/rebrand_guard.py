@@ -87,6 +87,8 @@ class Allowlist:
     enforced: tuple[Phase, ...] = ()
     # True once a blocking phase is active: every old name counts.
     blocking: bool = False
+    # Historical references can be meaningful in one inventory only.
+    file_tokens: tuple[tuple[str, re.Pattern[str]], ...] = ()
 
 
 def glob_regex(glob: str) -> re.Pattern[str]:
@@ -189,10 +191,21 @@ def load_allowlist(text: str, phases: tuple[Phase, ...] = ()) -> Allowlist:
                     f"allowlist {section} entry {entry[key]!r} outlived phase"
                     f" {entry['removed_in']}, which is done: remove it"
                 )
+    for entry in data.get("tokens", []):
+        extra = set(entry) - {"pattern", "file", "reason", "removed_in"}
+        if extra:
+            raise ValueError(f"unknown token fields: {sorted(extra)}")
+        if "file" in entry:
+            path = entry["file"]
+            if (not isinstance(path, str) or not path or path.startswith("/")
+                    or any(c in path for c in "*?[]\\") or ".." in path.split("/")):
+                raise ValueError("token file must be an exact repository path")
     blocking = blocking_phases(phases)
     return Allowlist(
         paths=tuple(glob_regex(e["glob"]) for e in data.get("paths", [])),
-        tokens=tuple(re.compile(e["pattern"]) for e in data.get("tokens", [])),
+        tokens=tuple(re.compile(e["pattern"]) for e in data.get("tokens", []) if "file" not in e),
+        file_tokens=tuple((e["file"], re.compile(e["pattern"]))
+                          for e in data.get("tokens", []) if "file" in e),
         enforced=tuple(p for p in phases if p.done and p not in blocking) + blocking,
         blocking=bool(blocking),
     )
@@ -203,24 +216,27 @@ def area_of(path: str) -> str:
     return top if top in AREAS else "other"
 
 
-def strip_tokens(line: str, allow: Allowlist) -> str | None:
+def strip_tokens(line: str, allow: Allowlist, path: str = "") -> str | None:
     """The line without allowlisted tokens, or None when no old name is left."""
     if not OLD_NAME.search(line):
         return None
     for token in allow.tokens:
         line = token.sub("", line)
+    for file, token in allow.file_tokens:
+        if path == file:
+            line = token.sub("", line)
     return line if OLD_NAME.search(line) else None
 
 
-def has_old_name(line: str, allow: Allowlist) -> bool:
+def has_old_name(line: str, allow: Allowlist, path: str = "") -> bool:
     """True when the line carries any old name after allowlisted tokens."""
-    return strip_tokens(line, allow) is not None
+    return strip_tokens(line, allow, path) is not None
 
 
 def counts_line(line: str, allow: Allowlist, path: str = "") -> bool:
     """True when the line, in ``path``, carries a name of a finished phase
     that applies there and the line does not mark as kept for that phase."""
-    rest = strip_tokens(line, allow)
+    rest = strip_tokens(line, allow, path)
     if rest is None:
         return False
     return any(
@@ -243,7 +259,7 @@ def scan_text(path: str, text: str, allow: Allowlist) -> tuple[int, int, list[st
     total = 0
     misspelled = []
     for number, line in enumerate(text.splitlines(), 1):
-        if has_old_name(line, allow):
+        if has_old_name(line, allow, path):
             total += 1
             if counts_line(line, allow, path):
                 count += 1

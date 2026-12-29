@@ -349,6 +349,29 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   is left pointing at a dropped column. Without a table of that name it
   creates one. `OR REPLACE` on a schema stays `LAKESPACE_FEATURE_UNSUPPORTED`.
 
+### Table freshness
+
+```ebnf
+alter_freshness ::= ALTER TABLE object_name
+                    ( SET FRESHNESS = duration [ FRESHNESS_INTEGRATION = object_name ]
+                    | SET FRESHNESS_INTEGRATION = object_name
+                    | UNSET ( FRESHNESS | FRESHNESS_INTEGRATION ) )
+show_freshness ::= SHOW FRESHNESS [ LIKE string_literal ]
+                   [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
+                   [ LIMIT integer_literal ]
+```
+
+An active role with `ALTER` sets an interval from one second to 365 days.
+The integration must allow that role. Removing the target removes its
+integration. A table with no data commit uses the time the target was set.
+Compaction does not count as a data commit. If older snapshots are unavailable,
+the gateway retries instead of treating a replacement as a data commit.
+
+`SHOW FRESHNESS` and `information_schema.table_freshness` show tables the
+role can read or alter. A target is `pending` until checked, then `on_time`
+or `late`. Each transition into `late` queues at most one notification.
+The gateway checks the integration grant again when it queues the message.
+
 ## 4. View `[v1]`
 
 ```ebnf

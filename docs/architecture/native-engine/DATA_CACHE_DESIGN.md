@@ -71,12 +71,13 @@ not a term in Snowflake's documentation.
   page indexes and delete files use it. Not opendal's FoyerLayer (owner rule:
   never for Parquet; it caches whole objects).
 - Fixed 256 KiB aligned blocks keyed `(store, path, file_size, block)`;
-  adjacent misses share a request of at most 8 MiB. One additional
-  requested run may be in flight. Cached blocks split the runs and the
-  last request ends at the manifest size. The decoded reader separately
-  pipelines up to three retained row groups and two ranges. Exact-range keys would
+  adjacent missing blocks are fetched in one request. Exact-range keys would
   rarely repeat once page pruning and coalescing vary by predicate. The block
   size is measured with TPC-H, cache on and off.
+- Each run of missing blocks is bounded at 8 MiB. One more requested run
+  may be in flight. Cached blocks split runs and the last request stops
+  at the manifest size. The decoded reader separately pipelines up to
+  three retained row groups and two ranges.
 - `store` is the endpoint and region (two stores can hold the same
   `s3://bucket/path`); `file_size` comes from the manifest, so a reused path
   with another size misses. No credential in the key.
@@ -198,11 +199,25 @@ RisingWave's documentation and foyer's RisingWave case study, read on
   week measured against LRU (SSB SF5, 512 MiB: 12.1 s against 27.8 s warm);
   foyer's S3-FIFO is not needed for scan resistance. The I/O engine stays
   psync: Docker's default seccomp profile refuses io_uring.
-- **Next.** Refill after OPTIMIZE and compaction, as RisingWave: write the
-  new files' blocks to the disk tier, never memory, only when the files they
-  replace were mostly cached. Then executor affinity by file path (section
-  5). Measured once all of it is in: SF1 A/B and SF5 TPC-H and SSB.
-
+- **Measured** (#875): see PERFORMANCE_HISTORY.md.
+- **Refill after compaction (built after #875).** When a binpack rewrite or
+  `compact` commits and at least half of the files it replaced have blocks
+  or decoded chunks in this process's caches (`io_cache::replaced_were_cached`,
+  RisingWave's 0.5 threshold, here by file), the files it added are read in
+  64-block (16 MiB) runs through the table's own storage, sealed off the
+  async threads and put on the disk tier only (`io_cache::refill`, counted
+  as `data_disk_cache_refilled`). The files are noted at their manifest
+  size first, so DROP TABLE, expiry and file deletes drop the refilled
+  blocks, and a block is inserted only while its file is still listed at
+  that size and generation. The reader is opened before the file is noted,
+  so the refill adds nothing to the memory tiers. It runs in the background
+  after the commit; a failed read only leaves the rest to be read from the
+  store. Only the process that ran the rewrite is refilled. Tested in unit
+  tests (threshold, disk only, sealed, served to a later scan without a
+  store read, dropped with the file, nothing without a covered location);
+  a catalog-stack test in #901 checks disk hits after compaction. TPC-H
+  and SSB do not compact, so their times do not measure this operation.
+- **Next.** Executor affinity by file path (section 5).
 
 ### Reusing physical plans
 

@@ -25,6 +25,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 
 pub mod dynamic;
+pub mod freshness;
 pub mod functions;
 mod graphs;
 pub mod loads;

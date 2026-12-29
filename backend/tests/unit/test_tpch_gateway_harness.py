@@ -23,6 +23,20 @@ from tests.benchmark.engine.tpch_gateway import CONTRACTS, Contract, compare
 Q4 = CONTRACTS[4]  # ORDER BY o_orderpriority
 
 
+def test_trino_groups_q15_on_the_input_column_and_preserves_the_output_alias() -> None:
+    query = (
+        "WITH revenue AS (SELECT l_suppkey AS supplier_no FROM lineitem "
+        "GROUP BY\n        supplier_no) SELECT supplier_no FROM revenue;"
+    )
+    assert tpch.trino_sql(query) == (
+        "WITH revenue AS (SELECT l_suppkey AS supplier_no FROM lineitem "
+        "GROUP BY l_suppkey) SELECT supplier_no FROM revenue"
+    )
+    other = "SELECT supplier_no FROM revenue GROUP BY supplier_no"
+    assert tpch.trino_sql(other) == other
+    assert tpch.starrocks_sql(query) == tpch.lakespace_sql(query) == query
+
+
 def test_q4_rows_with_different_keys_in_the_wrong_order_mismatch() -> None:
     oracle = [("1-URGENT", 10594), ("2-HIGH", 10476)]
     engine = [("2-HIGH", 10476), ("1-URGENT", 10594)]

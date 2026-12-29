@@ -71,8 +71,10 @@ const UP: &str = concat!(
     include_str!("../../migrations/0043_pipeline_aggregate_state.sql"),
     include_str!("../../migrations/0044_notifications.sql"),
     include_str!("../../migrations/0045_alerts.sql"),
+    include_str!("../../migrations/0046_table_freshness.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0046_table_freshness.sql"),
     include_str!("../../migrations/down/0045_alerts.sql"),
     include_str!("../../migrations/down/0044_notifications.sql"),
     include_str!("../../migrations/down/0043_pipeline_aggregate_state.sql"),
@@ -2607,6 +2609,236 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
             .await
             .unwrap();
         assert_eq!(runs[0].state, "skipped");
+    })
+    .await;
+}
+
+/// A table with a freshness target is late once its last commit, or before
+/// its first commit the moment the target was set, is older than the
+/// target. The record that turns it late queues one message, however many
+/// gateways record at once; a changed target starts again from on time; a
+/// role the integration refuses queues nothing.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn a_late_table_is_reported_once_per_time_it_turns_late() {
+    use lakespace_gateway::objects::notifications::SealedUrl;
+    use std::time::{Duration, SystemTime};
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        let sealed = SealedUrl {
+            host: "hooks.slack.com".into(),
+            sealed: vec![7u8; 60],
+            key_id: "0123456789abcdef".into(),
+        };
+        c.create_integration(
+            &uuid::Uuid::now_v7().to_string(),
+            "ops",
+            "WEBHOOK",
+            &sealed,
+            &["builder".into()],
+            Some("accountadmin"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let orders = c.create(&table("orders")).await.unwrap();
+        let empty = c.create(&table("empty")).await.unwrap();
+        let refused = c.create(&table("refused")).await.unwrap();
+        let messages = || {
+            let (stack, schema) = (&stack, &schema);
+            async move {
+                owner(stack)
+                    .await
+                    .query(
+                        &format!(
+                            "SELECT message FROM {schema}.engine_notifications \
+                             WHERE source = 'freshness' ORDER BY created_at"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.get::<_, String>(0))
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // An integration alone needs a target first.
+        let e = c
+            .set_freshness(
+                &orders.id,
+                "lake.sales.orders",
+                None,
+                Some(Some("ops".into())),
+                "builder",
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("has no FRESHNESS"), "{}", e.message);
+
+        c.set_freshness(
+            &orders.id,
+            "lake.sales.orders",
+            Some(Some(3600)),
+            Some(Some("ops".into())),
+            "builder",
+        )
+        .await
+        .unwrap();
+        let listed = c.freshness("lake").await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state(), "pending");
+        assert_eq!(listed[0].integration.as_deref(), Some("ops"));
+
+        // A claim holds the table: a second gateway claims nothing.
+        let claimed = c.claim_freshness("lake", 16).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].name.table(), "orders");
+        assert!(c.claim_freshness("lake", 16).await.unwrap().is_empty());
+
+        // On time: no message.
+        let now = SystemTime::now();
+        assert!(
+            !c.record_freshness(&orders.id, Some(now), "1 hour", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(c.freshness("lake").await.unwrap()[0].state(), "on_time");
+
+        // Two hours without a commit: late, reported once, also when two
+        // gateways record at once.
+        let old = now - Duration::from_secs(7200);
+        let (a, b) = tokio::join!(
+            c.record_freshness(&orders.id, Some(old), "1 hour", None),
+            c.record_freshness(&orders.id, Some(old), "1 hour", None)
+        );
+        assert!(a.unwrap() ^ b.unwrap());
+        assert!(
+            !c.record_freshness(&orders.id, Some(old), "1 hour", None)
+                .await
+                .unwrap()
+        );
+        let late = c.freshness("lake").await.unwrap()[0].clone();
+        assert_eq!(late.state(), "late");
+        assert!(late.late_since.is_some());
+        assert_eq!(messages().await.len(), 1);
+        assert!(messages().await[0].contains("lake.sales.orders is late: last commit at"));
+        assert!(messages().await[0].ends_with("UTC, target 1 hour."));
+
+        // A commit puts it on time again.
+        assert!(
+            !c.record_freshness(&orders.id, Some(now), "1 hour", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(c.freshness("lake").await.unwrap()[0].late_since, None);
+
+        // A changed target starts from on time; still late under it, the
+        // table is reported again, once.
+        c.record_freshness(&orders.id, Some(old), "1 hour", None)
+            .await
+            .unwrap();
+        assert_eq!(messages().await.len(), 2);
+        // Reapplying the same target does not open another late episode.
+        c.set_freshness(
+            &orders.id,
+            "lake.sales.orders",
+            Some(Some(3600)),
+            None,
+            "builder",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !c.record_freshness(&orders.id, Some(old), "1 hour", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(messages().await.len(), 2);
+        c.set_freshness(
+            &orders.id,
+            "lake.sales.orders",
+            Some(Some(1800)),
+            None,
+            "builder",
+        )
+        .await
+        .unwrap();
+        assert_eq!(c.freshness("lake").await.unwrap()[0].state(), "pending");
+        assert!(!c.finish_freshness(&claimed[0], Some(old)).await.unwrap());
+        assert_eq!(c.freshness("lake").await.unwrap()[0].state(), "pending");
+        let current = c.claim_freshness("lake", 16).await.unwrap();
+        assert_eq!(current.len(), 1);
+        assert!(c.finish_freshness(&current[0], Some(old)).await.unwrap());
+        assert!(
+            !c.record_freshness(&orders.id, Some(old), "30 minutes", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(messages().await.len(), 3);
+
+        // Never committed: late once the target has passed since it was set.
+        c.set_freshness(
+            &empty.id,
+            "lake.sales.empty",
+            Some(Some(1)),
+            Some(Some("ops".into())),
+            "builder",
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            c.record_freshness(&empty.id, None, "1 second", None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            messages().await[3].contains(
+                "lake.sales.empty is late: no commit since its freshness target was set at"
+            ),
+            "{:?}",
+            messages().await
+        );
+
+        // A role the integration refuses: late, but nothing is queued.
+        c.set_freshness(
+            &refused.id,
+            "lake.sales.refused",
+            Some(Some(60)),
+            Some(Some("ops".into())),
+            "intern",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !c.record_freshness(&refused.id, Some(old), "1 minute", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(messages().await.len(), 4);
+
+        // UNSET FRESHNESS drops the target.
+        c.set_freshness(
+            &refused.id,
+            "lake.sales.refused",
+            Some(None),
+            Some(None),
+            "builder",
+        )
+        .await
+        .unwrap();
+        let names: Vec<_> = c
+            .freshness("lake")
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| f.name.table().to_owned())
+            .collect();
+        assert_eq!(names, ["empty", "orders"]);
     })
     .await;
 }

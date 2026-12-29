@@ -10,8 +10,8 @@ Cara membaca:
 
 - `- [ ]` belum dikerjakan, `- [x]` sudah selesai (dicantumkan hanya kalau
   membantu konteks).
-- **[Review Wave]** menandai butir yang menunggu review, persetujuan atau
-  keputusan Wave sebelum dikerjakan atau di-merge.
+- REV-1 sampai REV-13 mencatat keputusan. Implementasi dan hasil tes
+  punya status terpisah.
 - Tiap butir punya ID (misalnya `PERF-3`) supaya bisa dirujuk di PR dan chat.
 - Angka benchmark selalu menyebut run atau PR asalnya. Angka tanpa run adalah
   perkiraan dan ditulis sebagai perkiraan.
@@ -24,19 +24,18 @@ lebih rinci tetap pemiliknya:
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
 dan [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv).
 
-## Ditahan sejak 29 Desember 2026 19.49 WIB (permintaan Wave)
+## Pekerjaan dilanjutkan 30 Desember 2026
 
-Wave meminta semua pekerjaan ditahan ("Tahan semua dulu", 29 Desember 19.49
-WIB). Tidak ada sesi yang melanjutkan sampai Wave memintanya lagi. Posisi
-terakhir tiap pekerjaan, dibaca dari GitHub dan thread masing-masing sekitar
-19.50 WIB:
+Pekerjaan dilanjutkan setelah jeda 29 Desember pukul 19.49 WIB.
+Tabel ini mencatat posisi ketika pekerjaan dihentikan. Lihat PR masing-masing
+untuk hasil terbaru.
 
 | Pekerjaan | Berhenti di | Langkah berikutnya saat dilanjutkan |
 |---|---|---|
 | [#882](https://github.com/dwickyfp/lakespace/pull/882) stabilitas inti lanjutan | Draft, head fb77f04. Tes `vended::executors_load_their_own_vended_credentials` sempat gagal (2 pemuatan kredensial untuk 4 file); sebabnya tabel tertinggal di cache proses, tes dan jalur iceberg-rust sudah diperbaiki dan main (termasuk #875) sudah digabung. CI di head ini belum selesai saat ditahan (stack gates dan TPC-H SF1 masih berjalan) | Cek hasil CI di fb77f04; merge kalau semua hijau. Perubahan io_cache (drop_blocks, forget, EXPIRE tidak mengosongkan cache) siap di lokal sesi stabilitas, belum di-push; PR baru setelah #882 merge |
 | [#893](https://github.com/dwickyfp/lakespace/pull/893) read path fase 1 | Draft, head b8fff1d, CI hijau untuk planning lebih murah, filter di bentuk ringkas dan cache plan. Belum digabung dengan main sejak #875 merge | Merge main; kerjakan request cold digabung sampai 8 MiB plus prefetch; dokumen; satu benchmark fase (SF1 A/B, SF5 TPC-H dan SSB, warm dan cold) |
 | [#901](https://github.com/dwickyfp/lakespace/pull/901) isi ulang cache setelah compaction | Draft, head 82e99ee. Cek lokal lolos (fmt, clippy, tes lib). CI: 9 lolos, TPC-H SF1 masih berjalan saat ditahan. Belum diukur: TPC-H dan SSB tidak menjalankan compaction, dan belum ada tes stack dengan disk tier aktif | Cek hasil CI; merge kalau hijau; tambahkan tes stack compaction dengan disk tier |
-| I9 SLA kesegaran data | Belum ada PR. Sudah ditulis di sesi riset fitur: `ALTER TABLE SET FRESHNESS`, `SHOW FRESHNESS`, `information_schema.table_freshness`, migrasi gateway 0046, cek commit terakhir dan satu pesan saat terlambat (terkompilasi). Sedang menulis tes saat ditahan; kode belum di-push | Selesaikan tes (hak akses, tabel tanpa commit, target berubah, tanpa duplikat antar gateway), dokumentasi, PR |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) SLA kesegaran data | Target per tabel, pemeriksaan terjadwal, notifikasi dan migrasi 0046 | Periksa hasil CI dan tes regresi FEAT-1 |
 | Benchmark akhir | Selesai dan dirangkum: SF1 run 52476868434, SF5 run 52501400143 (lihat PERF-1) | Benchmark berikutnya di atas main dengan #875, lalu setelah #893 |
 
 Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
@@ -44,7 +43,7 @@ Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
 
 ## Isi
 
-1. [Perlu review atau keputusan Wave](#1-perlu-review-atau-keputusan-wave)
+1. [Keputusan teknis 30 Desember 2026](#1-keputusan-teknis-30-desember-2026)
 2. [Pull request yang masih terbuka](#2-pull-request-yang-masih-terbuka)
 3. [Performa](#3-performa)
 4. [Fitur, menurut tahap riset](#4-fitur-menurut-tahap-riset)
@@ -56,39 +55,40 @@ Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
 
 ---
 
-## 1. Perlu review atau keputusan Wave
+## 1. Keputusan teknis 30 Desember 2026
 
-Ringkasan semua butir bertanda **[Review Wave]**. Detailnya ada di bagian
-yang ditautkan.
+Pemilik mendelegasikan keputusan berikut pada 30 Desember 2026 WIB.
+Tujuannya menjaga kebenaran hasil dan batas akses saat mempercepat kueri.
 
-| ID | Yang perlu diputuskan atau direview | Detail |
+| ID | Keputusan dan batas penerapan | Detail |
 |---|---|---|
-| REV-1 | Cache plan di #893: kunci cache dan aturan governance-nya, sebelum di-merge | [PR-2](#pr-2-893-read-path-fase-1) |
-| REV-2 | #875 (disk tier foyer 16 GiB default) sudah di main; konfirmasi ukuran disk per host | [PR-4](#pr-4-875-disk-tier-foyer-aktif-secara-default), [OPS-6](#ops-6-ukuran-disk-cache-data-per-host) |
-| REV-3 | Kapan email lewat SMTP dikerjakan (ditunda atas keputusan Wave) | [FEAT-2](#feat-2-notifikasi-email-lewat-smtp) |
-| REV-4 | Rancangan rewrite query ke MV harus disetujui sebelum implementasi | [FEAT-27](#feat-27-rewrite-query-ke-materialized-view) |
-| REV-5 | Dependensi baru untuk vektor ANN, geospasial dan Python UDF (lisensi atau biaya) | [FEAT-24](#feat-24-tipe-vector-dan-indeks-ann) s.d. [FEAT-26](#feat-26-python-udf) |
-| REV-6 | Kapan tes multi-host terdistribusi dijalankan (ditunda: "nanti saja") | [STAB-5](#stab-5-tes-terdistribusi-multi-host) |
-| REV-7 | Kolom tersembunyi `lakespace$` di target stream pipeline terlihat oleh engine luar | [LIM-1](#lim-1-stream-pipeline) |
-| REV-8 | `CLEAN_SOURCE` di Auto Loader berlaku untuk semua pembaca folder itu | [LIM-2](#lim-2-auto-loader) |
-| REV-9 | Retensi default EXPIRE SNAPSHOTS otomatis 1 hari; hapus orphan tetap manual | [LIM-3](#lim-3-perawatan-tabel-otomatis) |
-| REV-10 | Java hanya ada di oracle tes CI (fixture Iceberg Java), bukan di engine | [STAB-9](#stab-9-oracle-iceberg-java-di-ci) |
-| REV-11 | Batas bundle frontend dinaikkan ke 4,2 MB di #886 | [OPS-8](#ops-8-batas-ukuran-bundle-frontend) |
-| REV-12 | Benchmark bertanda tangan W5 R14 menunggu delegasi pemilik | [STAB-8](#stab-8-gerbang-m6-dan-benchmark-bertanda-tangan-w5-r14) |
-| REV-13 | Target "jauh lebih cepat": geomean di atas 1,5× StarRocks native di SF5 warm, cold minimal setara, dua run | [PERF-1](#perf-1-benchmark-akhir-sf1-dan-sf5) |
+| REV-1 | Setujui cache #893 setelah otorisasi dan pemeriksaan snapshot untuk setiap statement. Buang plan saat gagal atau dibatalkan. | [PR-2](#pr-2-893-read-path-fase-1) |
+| REV-2 | Pertahankan 16 GiB per proses cache. Satu gateway dan dua executor di satu host perlu hingga 48 GiB untuk blok data. Turunkan batas per proses bila disk terbatas. | [PR-4](#pr-4-875-disk-tier-foyer-aktif-secara-default), [OPS-6](#ops-6-ukuran-disk-cache-data-per-host) |
+| REV-3 | Mulai setelah I9 lulus. Uji dulu dengan server SMTP lokal penampung pesan. Produksi tetap nonaktif sampai operator mengatur relay TLS dan daftar penerima. | [FEAT-2](#feat-2-notifikasi-email-lewat-smtp) |
+| REV-4 | Izinkan rewrite hanya untuk plan yang setara persis dengan sumber, snapshot dan kebijakan yang sama. Periksa akses ke sumber dan MV. Gunakan plan awal bila MV terlambat atau bukti tidak lengkap. | [FEAT-27](#feat-27-rewrite-query-ke-materialized-view) |
+| REV-5 | Prototipe berurutan dengan USearch untuk ANN, GeoArrow untuk geometri dan OpenSandbox untuk Python UDF dalam batch Arrow. Periksa lisensi, kompatibilitas, isolasi dan biaya sebelum menambah dependensi produksi. | [FEAT-24](#feat-24-tipe-vector-dan-indeks-ann) s.d. [FEAT-26](#feat-26-python-udf) |
+| REV-6 | Jalankan setelah hasil satu host benar dan stabil, saat tersedia dua host uji terisolasi atau lebih. Uji kegagalan executor dan pemulihan sebelum klaim HA. | [STAB-5](#stab-5-tes-terdistribusi-multi-host) |
+| REV-7 | Pertahankan kolom internal `lakespace$` pada target fisik. Publikasikan hanya proyeksi kolom bisnis melalui akses yang tunduk pada kebijakan. Pembaca Iceberg langsung masih bisa melihat kolom internal. | [LIM-1](#lim-1-stream-pipeline) |
+| REV-8 | Gunakan `CLEAN_SOURCE` hanya dengan persetujuan eksplisit untuk folder eksklusif. Biarkan nonaktif pada sumber bersama karena semua pembaca terkena dampaknya. | [LIM-2](#lim-2-auto-loader) |
+| REV-9 | Pertahankan retensi otomatis dari tabel, lalu schema, lalu satu hari. Lindungi pin dan konsumen. Pembersihan orphan tetap manual. | [LIM-3](#lim-3-perawatan-tabel-otomatis) |
+| REV-10 | Pertahankan Java di CI sebagai pembaca pembanding Iceberg. Engine produksi tetap Rust. | [STAB-9](#stab-9-oracle-iceberg-java-di-ci) |
+| REV-11 | Terima batas 4,2 MB untuk versi dependensi #886. Pertahankan pemeriksaan CI dan ukur setiap kenaikan. | [OPS-8](#ops-8-batas-ukuran-bundle-frontend) |
+| REV-12 | Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Gerbang produksi M6 tetap terbuka. | [STAB-8](#stab-8-gerbang-m6-dan-benchmark-bertanda-tangan-w5-r14) |
+| REV-13 | Syarat klaim SF5 pada dua run terpisah dengan 22/22 jawaban benar di setiap run. Rasio native dibagi LakeSpace harus memiliki geomean warm di atas 1,5×. Geomean cold dan rasio total cold minimal 1×. | [PERF-1](#perf-1-benchmark-akhir-sf1-dan-sf5) |
 
 ---
 
 ## 2. Pull request yang masih terbuka
 
-Status CI dibaca 29 Desember 2026 sekitar 10.30 UTC.
+Status awal dari 29 Desember 2026. Periksa run pada commit terakhir sebelum merge.
 
 | PR | Judul | Status |
 |---|---|---|
 | [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS (riset I10) | Di-merge ke main 29 Desember |
-| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Draft; CI hijau untuk tiga bagian; bagian cold belum dikerjakan (#875 sudah di main) |
+| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Perubahan cold dan laporan rasio SF5 di 110dd399. Run 52583138196 dan 52583138238 |
 | [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; sinkron dengan main, CI di fb77f04 belum selesai saat ditahan |
 | [#901](https://github.com/dwickyfp/lakespace/pull/901) | Isi ulang cache setelah compaction | Draft; CI belum selesai saat ditahan |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) | SLA kesegaran data | Tes lokal SQL dan katalog PostgreSQL 18 lulus. Cek CI sebelum merge |
 | [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Di-merge ke main 29 Desember (51edcddd3) |
 
 ### PR-1: #897 SHOW PIPELINE EVENTS
@@ -109,11 +109,11 @@ warm: planning 501 → 431 ms, total 1758 → 1625 ms; filter split 1515 → 147
 cache plan 333 → 227 ms planning per pass, jawaban 22/22 sama.
 
 - [x] Planning lebih murah, filter split, cache plan; CI hijau
-- [ ] **[Review Wave]** Review cache plan: kuncinya plan logis yang sudah diatur kebijakan, snapshot tiap tabel, user, role, versi kebijakan, database, schema, parameter dan semua setelan sesi. Governance tetap dijalankan tiap statement; yang dipakai ulang hanya optimasi, planning fisik dan pemangkasan scan. Fungsi waktu, random dan fungsi buatan user tidak di-cache
-- [ ] Setelah #875 merge: gabungkan request cold yang berdekatan sampai 8 MiB, plus prefetch row group berikutnya (`io_cache.rs`)
+- [x] REV-1 — Review kunci dan aturan akses selesai untuk #893. Otorisasi tetap berjalan pada setiap statement.
+- [x] #893 menggabungkan blok cold sampai 8 MiB dan membaca satu rentang berikutnya secara paralel. Prefetch row group tetap aktif.
 - [ ] Ukur ulang throughput RustFS per ukuran request (sudah RustFS 1.1.0) sebelum memilih ukuran gabungan
 - [ ] Satu benchmark di akhir fase: SF1 A/B di run yang sama, SF5 TPC-H dan SSB, warm dan cold, tabel per query dan ringkasan
-- [ ] Entri PERFORMANCE_HISTORY dan pembaruan DATA_CACHE_DESIGN
+- [x] Entri desain fase 1 di PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN pada #893. Catat hasil setelah benchmark.
 - [ ] Merge saat CI hijau
 
 ### PR-3: #882 stabilitas inti lanjutan
@@ -139,7 +139,7 @@ flusher sampai 4 dan baca disk paralel. Hasil benchmark PR ini (run
 Parquet 7,83 dtk.
 
 - [x] CI hijau setelah merge main terakhir
-- [ ] **[Review Wave]** Setujui 16 GiB sebagai default (lihat [OPS-6](#ops-6-ukuran-disk-cache-data-per-host))
+- [x] REV-2 — Anggarkan 16 GiB untuk setiap proses cache di host.
 - [x] Sinkron dengan main, tandai ready dan merge (51edcddd3)
 - [x] Sesudah merge, beri tahu thread read path (#893) dan stabilitas (#882) karena keduanya menunggu
 
@@ -176,7 +176,7 @@ run 52501400143.
 - [x] Rangkum SF5 (run 52501400143, main b9868ff, sebelum #875): cache on 6,11/5,93/5,77 dtk vs native 5,07/6,21/5,36 dtk, geomean 0,862/0,989/0,951; cold 11,8–12,4 vs 7,3–8,6 dtk; SSB SF5 cache 9,63 dtk vs DuckDB Parquet 2,65 dtk
 - [ ] Benchmark SF1 dan SF5 berikutnya di atas main dengan #875 (disk tier) dan #893
 - [ ] Entri PERFORMANCE_HISTORY untuk benchmark akhir upgrade
-- [ ] **[Review Wave]** Konfirmasi definisi "jauh lebih cepat": geomean di atas 1,5× StarRocks native di SF5 warm, cold minimal setara, di dua run, kebenaran 22/22 lawan DuckDB (usulan di dokumen riset read path)
+- [x] REV-13 — Syarat klaim SF5 pada dua run terpisah dengan 22/22 jawaban benar di setiap run. Rasio native dibagi LakeSpace harus memiliki geomean warm di atas 1,5×. Geomean cold dan rasio total cold minimal 1×.
 
 ### PERF-2: read path fase 2
 
@@ -265,23 +265,25 @@ selesai: G4, G18, G2, EXPLAIN ANALYZE, G17 dan EXPIRE SNAPSHOTS otomatis di
 
 #### FEAT-1: I9 SLA kesegaran data
 
-Apa: `ALTER TABLE t SET FRESHNESS = '1 hour'` plus `SHOW FRESHNESS`, memicu
-pesan saat data terlambat. Status: sebagian ditulis di sesi riset fitur, belum di-push (lihat bagian Ditahan di atas).
+PR [#904](https://github.com/dwickyfp/lakespace/pull/904) menambahkan
+`ALTER TABLE t SET FRESHNESS = 1 HOUR` dan `SHOW FRESHNESS`.
+Di run 52530574219, notifikasi kedua hilang ketika tabel pulih lalu
+terlambat lagi dengan tenggat yang sama. Tes itu gagal juga di PostgreSQL
+18.7 lokal sebelum perbaikan dan lulus setelahnya.
 
-- [x] Rancangan SQL dan penyimpanan (target per objek tabel di katalog engine, migrasi gateway 0046)
-- [x] Pemeriksaan terjadwal di gateway dan pesan lewat integrasi notifikasi (terkompilasi, belum dites)
-- [ ] Hak akses (siapa boleh mengatur dan melihat)
-- [ ] Event masuk ke `SHOW PIPELINE EVENTS`
-- [ ] Tes engine, tes stack, halaman /docs
-- [ ] PR, CI, merge
+- [x] Target per tabel dan migrasi 0046
+- [x] Pemeriksaan terjadwal dan satu pesan per kejadian terlambat
+- [x] Pengaturan dengan ALTER, visibilitas dengan SELECT atau ALTER
+- [x] Keterlambatan aktif terlihat di `SHOW PIPELINE EVENTS` dan information_schema
+- [x] Tes lokal SQL dan katalog PostgreSQL, dokumentasi SQL dan halaman /docs
+- [ ] Konfirmasi CI stack lengkap dan merge
 
 #### FEAT-2: notifikasi email lewat SMTP
 
-Apa: integrasi notifikasi tipe email selain webhook. Status: **ditunda atas
-keputusan Wave**; target notifikasi lama di backend (`config_task_notifications`)
-disimpan tapi tidak pernah dikirim.
+Apa: integrasi notifikasi tipe email selain webhook. Pengujian dimulai setelah I9 lulus. Target lama di backend
+(`config_task_notifications`) tetap tersimpan tanpa pengiriman otomatis.
 
-- [ ] **[Review Wave]** Putuskan kapan mulai dan server SMTP yang dipakai
+- [x] REV-3 — Mulai setelah I9 lulus. Uji dulu dengan server SMTP lokal penampung pesan. Produksi tetap nonaktif sampai operator mengatur relay TLS dan daftar penerima.
 - [ ] Rancangan: `TYPE = EMAIL`, kredensial SMTP terenkripsi, daftar alamat yang diizinkan
 - [ ] Putuskan nasib target notifikasi lama di backend (pindahkan atau pensiunkan)
 
@@ -354,26 +356,26 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 #### FEAT-24: tipe VECTOR dan indeks ANN
 
 - [ ] Rancangan (tipe `VECTOR`, indeks ANN, hybrid search; kandidat Lance atau usearch)
-- [ ] **[Review Wave]** Setujui dependensi kalau ada lisensi atau biaya
+- [x] REV-5 — Setujui prototipe sesuai urutan di bagian 1.
 - [ ] Implementasi, tes, benchmark recall dan latensi, docs
 
 #### FEAT-25: geospasial
 
 - [ ] Rancangan (kandidat SedonaDB dan geoarrow di atas DataFusion)
-- [ ] **[Review Wave]** Setujui dependensi
+- [x] REV-5 — Setujui prototipe sesuai urutan di bagian 1.
 - [ ] Implementasi, tes, docs
 
 #### FEAT-26: Python UDF
 
 - [ ] Rancangan (OpenSandbox dengan batch Arrow, atau WASM lewat wasmtime)
-- [ ] **[Review Wave]** Setujui pendekatan dan dependensi
+- [x] REV-5 — Setujui prototipe sesuai urutan di bagian 1.
 - [ ] Isolasi: tanpa kredensial infrastruktur, tanpa mount host
 - [ ] Implementasi, tes, docs
 
 #### FEAT-27: rewrite query ke materialized view
 
 - [ ] Rancangan: kesetaraan persis, aturan freshness, governance, A/B
-- [ ] **[Review Wave]** Setujui rancangan sebelum implementasi
+- [x] REV-4 — Izinkan rewrite hanya untuk plan yang setara persis dengan sumber, snapshot dan kebijakan yang sama. Periksa akses ke sumber dan MV. Gunakan plan awal bila MV terlambat atau bukti tidak lengkap.
 - [ ] Implementasi di optimizer DataFusion berdasarkan dynamic table yang cocok, tes, benchmark A/B, docs
 
 ### Celah lain yang belum dijadwalkan
@@ -401,17 +403,17 @@ Dari #871 dan #888.
 - [ ] Outer join, window, subquery, `UNION`, `LIMIT` dan agregat tanpa `GROUP BY` dihitung ulang penuh
 - [ ] Pipeline membuat target sendiri; belum bisa `INTO` tabel yang sudah ada
 - [ ] Sumber harus tabel LakeSpace di database yang sama; sumber dynamic table atau pipeline lain dihitung ulang penuh
-- [ ] **[Review Wave]** Kolom tersembunyi `lakespace$rows` dan kawan-kawan disembunyikan oleh LakeSpace, tapi terlihat oleh engine yang membaca tabel Iceberg langsung (sudah ditulis di docs)
+- [x] REV-7 — Pertahankan kolom internal `lakespace$` pada target fisik. Publikasikan hanya proyeksi kolom bisnis melalui akses yang tunduk pada kebijakan. Pembaca Iceberg langsung masih bisa melihat kolom internal.
 
 ### LIM-2: Auto Loader
 
 - [ ] Stage eksternal yang ditulis tool lain tetap di-poll sesuai jadwal pipe (tanpa notifikasi file dari storage)
-- [ ] **[Review Wave]** `CLEAN_SOURCE` berlaku untuk semua pembaca folder itu
+- [x] REV-8 — Gunakan `CLEAN_SOURCE` hanya dengan persetujuan eksplisit untuk folder eksklusif. Biarkan nonaktif pada sumber bersama karena semua pembaca terkena dampaknya.
 - [ ] Baca Avro dan ORC (lihat FEAT-29)
 
 ### LIM-3: perawatan tabel otomatis
 
-- [ ] **[Review Wave]** EXPIRE SNAPSHOTS otomatis memakai RETENTION tabel, lalu schema, lalu default 1 hari; konfirmasi default ini
+- [x] REV-9 — Pertahankan retensi otomatis dari tabel, lalu schema, lalu satu hari. Lindungi pin dan konsumen. Pembersihan orphan tetap manual.
 - [ ] Hapus orphan file dan TTL baris tetap manual (keputusan Wave); catat kalau berubah
 
 ### LIM-4: governance
@@ -453,7 +455,7 @@ Belum diperbaiki:
 
 ### STAB-5: tes terdistribusi multi-host
 
-- [ ] **[Review Wave]** Ditunda atas keputusan Wave ("nanti saja"); sesi cloud tidak bisa membuat jaringan antar host
+- [x] REV-6 — Jalankan setelah hasil satu host benar dan stabil, saat tersedia dua host uji terisolasi atau lebih. Uji kegagalan executor dan pemulihan sebelum klaim HA.
 - [ ] Siapkan job Benchmarks multi-host (juga syarat R23 dan R25–R27)
 - [ ] Single-host tidak membuktikan HA lintas host; jangan diklaim
 
@@ -477,7 +479,7 @@ authorization 129, dependency_failure 752 (DELIVERY_STATUS).
 
 ### STAB-8: gerbang M6 dan benchmark bertanda tangan W5 R14
 
-- [ ] **[Review Wave]** W5 R14 (benchmark bertanda tangan) menunggu delegasi pemilik; semua syarat W5 lain selesai atau dibatalkan
+- [x] REV-12 — Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Gerbang produksi M6 tetap terbuka.
 - [ ] M6 tetap terbuka: gerbang keamanan, laporan kapasitas bertanda tangan, runbook pemulihan yang didemonstrasikan
 
 ### STAB-9: oracle Iceberg Java di CI
@@ -485,7 +487,7 @@ authorization 129, dependency_failure 752 (DELIVERY_STATUS).
 Job CI "Engine stack gates (Iceberg Java oracle, ...)" memasang JDK 17 untuk
 fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
-- [ ] **[Review Wave]** Konfirmasi bahwa Java sebagai oracle tes CI saja sesuai aturan "engine harus Rust, jangan ada Java", atau minta oracle diganti
+- [x] REV-10 — Pertahankan Java di CI sebagai pembaca pembanding Iceberg. Engine produksi tetap Rust.
 
 ---
 
@@ -522,8 +524,8 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### OPS-6: ukuran disk cache data per host
 
-- [ ] **[Review Wave]** #875 memakai 16 GiB untuk gateway dan tiap executor (volume bernama untuk gateway, volume anonim per replika executor); sesuaikan dengan disk host produksi
-- [ ] Dokumentasikan cara mematikannya (`..._DATA_DISK_CACHE_BYTES = 0`) dan kebutuhan memori tambahan (48–120 MiB)
+- [x] REV-2 — Anggarkan 16 GiB untuk setiap proses cache di host.
+- [x] Pada konfigurasi proses, set `LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES` atau `LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES` ke `0` untuk menonaktifkannya. Saat aktif, sisihkan juga memori antrean dan flusher sesuai `data_disk_memory` di `io_cache.rs`.
 
 ### OPS-7: pemulihan bencana
 
@@ -533,7 +535,7 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### OPS-8: batas ukuran bundle frontend
 
-- [ ] **[Review Wave]** Budget dinaikkan dari 4,0 ke 4,2 MB di #886 (Monaco 0.58, Recharts 3.11, React Flow 13); cari cara memangkas atau terima
+- [x] REV-11 — Terima batas 4,2 MB untuk versi dependensi #886. Pertahankan pemeriksaan CI dan ukur setiap kenaikan.
 
 ---
 
@@ -569,8 +571,11 @@ Thread docs menunda ini karena #875 menyentuh file yang sama.
 
 Di `.github/rebrand-guard/phases.toml` semua fase sudah `done = true` kecuali
 R8. Guard di `main` (29 Desember) menghitung baris nama lama di luar
-allowlist: docs 441, semua area lain 0.
+allowlist: docs 441, semua area lain 0. Pada 30 Desember, 406 baris
+rujukan historis diberi pengecualian per token dan file. Inventaris sumber
+dan bukti QA tetap utuh. Guard tetap memeriksa nama lain di baris yang sama,
+serta token yang sama di file lain.
 
-- [ ] Turunkan 441 baris nama lama di area docs: ganti nama, atau masukkan ke allowlist dengan alasan kalau memang riwayat (migrasi, laporan, ID tiket)
+- [ ] Tinjau 35 baris tersisa di area docs: ganti nama, atau masukkan ke allowlist dengan alasan kalau memang riwayat (migrasi, laporan, ID tiket)
 - [ ] Tandai R8 selesai dan jalankan guard dengan `--update`
 - [ ] Perbarui bagian rebrand di DELIVERY_STATUS_AND_QA_BACKLOG, yang masih menyebut R8b terbuka padahal `phases.toml` sudah menandainya selesai

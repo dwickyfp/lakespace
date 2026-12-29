@@ -120,6 +120,15 @@ pub(crate) const OPTIMIZE_OPTIONS: Table = &[
     ("TARGET_FILE_SIZE", ValueKind::Int),
 ];
 
+/// `ALTER TABLE ... SET | UNSET`: a table's object properties and its
+/// freshness target.
+pub(crate) const ALTER_TABLE_PROPERTIES: Table = &[
+    COMMENT,
+    RETENTION,
+    ("FRESHNESS", ValueKind::Duration),
+    ("FRESHNESS_INTEGRATION", ValueKind::Name),
+];
+
 pub(crate) const CREATE_TABLE_PROPERTIES: Table = &[
     COMMENT,
     RETENTION,

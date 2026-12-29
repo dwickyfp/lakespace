@@ -41,6 +41,7 @@ pub mod events;
 mod explain;
 pub mod feature_view;
 mod flatten;
+pub mod freshness;
 pub mod function_calls;
 mod functions;
 mod grants;
@@ -902,6 +903,7 @@ impl LakeSpaceSession {
                         ObjectView::PipelineEvents => {
                             self.list_pipeline_events(&show, self.show_limit).await?
                         }
+                        ObjectView::Freshness => self.list_freshness(&show).await?,
                         ObjectView::DynamicTables => self.dynamic_rows(Some(&show), None).await?,
                     })
                 }
@@ -1698,6 +1700,13 @@ impl LakeSpaceSession {
             Statement::Show(show) if show.kind == ["LOADS"] => {
                 let batch = self
                     .show_loads(show)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::Show(show) if show.kind == ["FRESHNESS"] => {
+                let batch = self
+                    .show_freshness(show)
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
@@ -2698,6 +2707,14 @@ impl LakeSpaceSession {
             _ => None,
         };
         let mut planned = ddl::plan_alter(a, current.as_ref())?;
+        if let ddl::Planned::Alter {
+            change: ddl::TableChange::SetProperties(changes),
+            ..
+        } = &mut planned
+            && changes.touches_freshness()
+        {
+            self.freshness_change(changes).await?;
+        }
         if let (
             crate::ast::AlterAction::Table(crate::ast::TableAction::AddColumn { column, .. }),
             ddl::Planned::Alter {
