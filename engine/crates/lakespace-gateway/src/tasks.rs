@@ -195,16 +195,9 @@ impl Runner {
                     moved
                 }
             };
-            // A compaction that is due goes first; the change it waits
-            // behind is the next tick's.
-            if due.options.auto_compact && due.commits_since_compaction >= due.options.compact_every
-            {
+            if let Some(reason) = due.next_reason(moved) {
                 store
-                    .request_pipeline_run(&due.object_id, due.revision, "compact")
-                    .await?;
-            } else if moved {
-                store
-                    .request_pipeline_run(&due.object_id, due.revision, "change")
+                    .request_pipeline_run(&due.object_id, due.revision, reason)
                     .await?;
             }
         }

@@ -1446,6 +1446,92 @@ async fn task_occurrences_are_fenced_and_never_replay_an_expired_run() {
 
 #[tokio::test]
 #[ignore = "needs the disposable PostgreSQL catalog stack"]
+async fn a_failed_compaction_yields_to_a_waiting_change() {
+    with_schema(check_compaction_fairness).await;
+}
+
+async fn check_compaction_fairness(stack: CatalogStack, schema: String) {
+    use lakespace_gateway::objects::dynamic::Definition;
+    use lakespace_sql::plan::dynamic::PipelineOptions;
+
+    let app = app(&stack, &schema).await;
+    let admin = owner(&stack).await;
+    let source = app.create(&table("events")).await.unwrap();
+    let mut dynamic = table("daily");
+    let source_name = source.name.to_string();
+    dynamic.kind = NewKind::DynamicTable(Box::new(Definition {
+        creator: "alice".into(),
+        role: "builder".into(),
+        service_purpose: None,
+        query: "SELECT id FROM lake.sales.events".into(),
+        columns: serde_json::json!([{"name":"id","type":"BIGINT"}]),
+        target_template: serde_json::json!({}),
+        sources: [(source_name, source.id.clone())].into(),
+        lag_seconds: Some(60),
+        requested_mode: "auto".into(),
+        chosen_mode: "keyed".into(),
+        initialize: "on_schedule".into(),
+        pipeline: Some(PipelineOptions {
+            schema_evolution: false,
+            auto_compact: true,
+            compact_every: 2,
+            check_interval: 60,
+            primary_key: vec!["id".into()],
+        }),
+    }));
+    let dt = app.create(&dynamic).await.unwrap();
+    app.provision_target(&dt, |_| async { Ok(uuid::Uuid::new_v4().to_string()) })
+        .await
+        .unwrap();
+    // Model an active target after two publications. Provisioning the
+    // table alone does not make a pipeline eligible for maintenance.
+    let seed = format!(
+        "UPDATE {schema}.engine_dynamic_tables SET lifecycle='active',visible_snapshot=2,
+         published_at=clock_timestamp(),commits_since_compaction=2 WHERE object_id=$1::text::uuid"
+    );
+    admin.execute(&seed, &[&dt.id]).await.unwrap();
+    let wake = format!(
+        "UPDATE {schema}.engine_dynamic_tables SET next_check_at=clock_timestamp() WHERE object_id=$1::text::uuid"
+    );
+    admin.execute(&wake, &[&dt.id]).await.unwrap();
+    let due = app.due_pipelines("lake", 1).await.unwrap().pop().unwrap();
+    assert_eq!(due.next_reason(true), Some("compact"));
+    assert!(
+        app.request_pipeline_run(&dt.id, dt.revision, "compact")
+            .await
+            .unwrap()
+    );
+    let claim = app.claim_refresh("lake", 30).await.unwrap().unwrap();
+    assert!(
+        app.fail_refresh(&claim, ErrorCode::StorageUnavailable)
+            .await
+            .unwrap()
+    );
+
+    // A failure still enforces the existing retry delay. Move the failed
+    // run into the past rather than sleeping through the delay.
+    admin.execute(&wake, &[&dt.id]).await.unwrap();
+    assert!(app.due_pipelines("lake", 1).await.unwrap().is_empty());
+    let age = format!("UPDATE {schema}.engine_dynamic_refreshes SET finished_at=clock_timestamp()-interval '1 minute'
+        WHERE run_id=$1::text::uuid");
+    admin.execute(&age, &[&claim.id]).await.unwrap();
+    let due = app.due_pipelines("lake", 1).await.unwrap().pop().unwrap();
+    assert_eq!(due.next_reason(false), Some("compact"));
+    let reason = due.next_reason(true).unwrap();
+    assert_eq!(reason, "change");
+    assert!(
+        app.request_pipeline_run(&dt.id, dt.revision, reason)
+            .await
+            .unwrap()
+    );
+    let change = app.claim_refresh("lake", 30).await.unwrap().unwrap();
+    assert_eq!(change.reason, "change");
+    admin.execute(&wake, &[&dt.id]).await.unwrap();
+    assert!(app.due_pipelines("lake", 1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable PostgreSQL catalog stack"]
 async fn refresh_publication_is_fenced_and_retries_observe_the_same_snapshot() {
     with_schema(check_refresh_publication).await;
 }

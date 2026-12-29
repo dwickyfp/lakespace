@@ -118,11 +118,28 @@ pub struct DuePipeline {
     pub revision: i64,
     pub options: lakespace_sql::plan::dynamic::PipelineOptions,
     pub commits_since_compaction: i64,
+    last_compaction_failed: bool,
     /// The source snapshots the visible publication read.
     pub previous:
         Option<std::collections::BTreeMap<String, crate::dynamic_refresh::SourceSnapshot>>,
     /// Each source's object ID and current name.
     pub sources: Vec<(String, ObjectName)>,
+}
+
+impl DuePipeline {
+    /// Give a waiting publication a turn after a failed compaction. When
+    /// sources are idle, keep retrying the outstanding maintenance work.
+    pub fn next_reason(&self, moved: bool) -> Option<&'static str> {
+        let compact = self.options.auto_compact
+            && self.commits_since_compaction >= self.options.compact_every;
+        if compact && !(moved && self.last_compaction_failed) {
+            Some("compact")
+        } else if moved {
+            Some("change")
+        } else {
+            None
+        }
+    }
 }
 
 pub struct UncertainRefresh {
@@ -637,7 +654,9 @@ impl ObjectCatalog {
               FROM due WHERE d.object_id=due.object_id)
             SELECT due.object_id::text,due.revision,due.pipeline,due.commits_since_compaction,prior.source_snapshots,
               COALESCE((SELECT jsonb_agg(jsonb_build_array(dep.source_id::text,so.schema_name,so.object_name))
-                FROM {sources} dep JOIN {objects} so ON so.object_id=dep.source_id WHERE dep.object_id=due.object_id AND so.dropped_at IS NULL),'[]'::jsonb)
+                FROM {sources} dep JOIN {objects} so ON so.object_id=dep.source_id WHERE dep.object_id=due.object_id AND so.dropped_at IS NULL),'[]'::jsonb),
+              COALESCE((SELECT r.reason='compact' AND r.state='failed' FROM {runs} r
+                WHERE r.object_id=due.object_id ORDER BY r.created_at DESC,r.run_id DESC LIMIT 1),false)
             FROM due LEFT JOIN LATERAL (SELECT r.source_snapshots FROM {runs} r WHERE r.object_id=due.object_id AND r.state='succeeded'
               AND r.published_snapshot=due.visible_snapshot AND r.target_uuid=due.target_uuid ORDER BY r.finished_at DESC LIMIT 1) prior ON true");
         let client = self.client().await?;
@@ -657,6 +676,7 @@ impl ObjectCatalog {
                 revision: r.get(1),
                 options,
                 commits_since_compaction: r.get(3),
+                last_compaction_failed: r.get(6),
                 previous,
                 sources: listed
                     .into_iter()
