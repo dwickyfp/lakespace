@@ -388,7 +388,7 @@ impl OwnerLookup for StoreOwners {
 }
 
 async fn publish_owner(catalog: &ObjectCatalog, record: &Object, role: &str) -> Result<()> {
-    if matches!(record.kind, Kind::Task | Kind::Pipe) {
+    if matches!(record.kind, Kind::Task | Kind::Pipe | Kind::Alert) {
         catalog
             .alter_task(record, &TaskChange::Owner(role.to_owned()))
             .await

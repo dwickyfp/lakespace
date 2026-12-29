@@ -1102,7 +1102,7 @@ impl IcebergDdl {
             .objects
             .get(&object_name(task))
             .await?
-            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe) && o.id == id)
+            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe | Kind::Alert) && o.id == id)
             .ok_or_else(|| {
                 LakeSpaceError::new(ErrorCode::ObjectNotFound, format!("{task} does not exist"))
             })

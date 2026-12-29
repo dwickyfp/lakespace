@@ -2457,7 +2457,7 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
     use lakespace_gateway::objects::notifications::SealedUrl;
     use lakespace_gateway::objects::tasks::RunOutcome;
     use lakespace_sql::plan::schedule::Schedule;
-    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskKind};
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskChange, TaskKind, TaskState};
     use std::time::Duration;
 
     with_schema(|stack, schema| async move {
@@ -2493,8 +2493,16 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
         assert_eq!(status[0].condition.as_deref(), Some("EXISTS (SELECT 1)"));
         assert_eq!(status[0].definition, "SELECT 2");
 
-        // A check with no row ends skipped and is listed with the alert's runs.
+        // An alert is resumed and suspended as a task is.
         let alert = c.get(&new.name).await.unwrap().unwrap();
+        c.alter_task(&alert, &TaskChange::Resume).await.unwrap();
+        let status = c.task_status("lake", None, TaskKind::Alert).await.unwrap();
+        assert_eq!(status[0].state, TaskState::Started);
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+        c.alter_task(&alert, &TaskChange::Suspend).await.unwrap();
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+
+        // A check with no row ends skipped and is listed with the alert's runs.
         c.execute_task(&alert, &queued_by("operator"))
             .await
             .unwrap();

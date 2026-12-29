@@ -623,7 +623,7 @@ impl ObjectCatalog {
 
 async fn check_object(tx: &Transaction<'_>, objects: &str, old: &Object) -> Result<()> {
     let current = locked_live(tx, objects, &old.id).await?;
-    if !matches!(current.kind, Kind::Task | Kind::Pipe)
+    if !matches!(current.kind, Kind::Task | Kind::Pipe | Kind::Alert)
         || current.kind != old.kind
         || current.revision != old.revision
     {
@@ -877,13 +877,13 @@ impl ObjectCatalog {
              finished_at=CASE WHEN $3='pending' THEN NULL ELSE clock_timestamp() END
              FROM held WHERE r.run_id=held.run_id AND r.lease_until>clock_timestamp()
              RETURNING r.run_id, r.task_id, r.state, r.failed_statement, r.error_code, r.finished_at),
-             named AS (SELECT done.*, t.error_integration, t.run_role,
+             named AS (SELECT done.*, t.error_integration, t.run_role, o.kind,
                  o.database_name || '.' || o.schema_name || '.' || o.object_name AS task_name
                FROM done JOIN {tasks} t ON t.task_id=done.task_id JOIN {objects} o ON o.object_id=t.task_id
                WHERE done.state IN ('failed','timed_out') AND t.error_integration IS NOT NULL),
              queued AS (INSERT INTO {notifications} (notification_id, integration_id, source, source_id, message, details)
-               SELECT gen_random_uuid(), i.integration_id, 'task', n.task_name,
-                 'LakeSpace task ' || n.task_name || ' ' || replace(n.state, '_', ' ')
+               SELECT gen_random_uuid(), i.integration_id, CASE WHEN n.kind = 'alert' THEN 'alert' ELSE 'task' END, n.task_name,
+                 'LakeSpace ' || CASE WHEN n.kind = 'alert' THEN 'alert ' ELSE 'task ' END || n.task_name || ' ' || replace(n.state, '_', ' ')
                    || COALESCE(' at statement ' || (n.failed_statement + 1), '')
                    || COALESCE(' (' || n.error_code || ')', '')
                    || ' at ' || to_char(n.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC.',
