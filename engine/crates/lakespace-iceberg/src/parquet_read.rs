@@ -338,11 +338,24 @@ impl PartitionIo {
     async fn current(&self) -> std::result::Result<FileIO, ParquetError> {
         match &self.vended {
             None => Ok(self.io.clone()),
-            Some(v) => v
-                .profiles
-                .table_file_io(&v.profile, &v.ident, &v.location)
-                .await
-                .map_err(|e| ParquetError::External(Box::new(e))),
+            Some(v) => {
+                // A speculative file open may stop being polled while an
+                // earlier file is consumed. A pending refresh must keep
+                // making progress to release its per-table cache slot.
+                // Cached lookups still finish inline.
+                let v = v.clone();
+                let mut load = async move {
+                    v.profiles
+                        .table_file_io(&v.profile, &v.ident, &v.location)
+                        .await
+                }
+                .boxed();
+                let result = match load.as_mut().now_or_never() {
+                    Some(result) => result,
+                    None => tokio::spawn(load).await.map_err(external)?,
+                };
+                result.map_err(external)
+            }
         }
     }
 }

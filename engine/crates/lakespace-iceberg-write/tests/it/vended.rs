@@ -385,7 +385,9 @@ async fn executors_load_their_own_vended_credentials() {
         .plan_files()
         .await
         .unwrap();
-    let files = futures::StreamExt::count(files).await;
+    let files = tokio::time::timeout(Duration::from_secs(90), futures::StreamExt::count(files))
+        .await
+        .expect("timed out counting source files");
     let local = SessionContext::new_with_config(
         datafusion::prelude::SessionConfig::new()
             .with_target_partitions(1)
@@ -406,7 +408,9 @@ async fn executors_load_their_own_vended_credentials() {
     lakespace_iceberg::io_cache::evict_location(src_meta.split("/metadata/").next().unwrap());
     let before = eager.vended_loads(LAKE).unwrap();
     assert_eq!(
-        totals(&local, "src").await,
+        tokio::time::timeout(Duration::from_secs(90), totals(&local, "src"))
+            .await
+            .expect("timed out scanning with per-file credential refresh"),
         expected,
         "scan with fresh credentials"
     );
