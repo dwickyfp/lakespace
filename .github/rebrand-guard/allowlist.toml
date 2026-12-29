@@ -184,3 +184,41 @@ removed_in = "never"
 pattern = '"name": "nova_execution_id"|AUDIT_LOG,nova_execution_id,'
 reason = "The StarRocks NOVA_SYSTEM.AUDIT_LOG column the reviewed metadata import reads; the PostgreSQL column is lakespace_execution_id (migration 0132)."
 removed_in = "W5"
+
+# Keep the names that locate historical source rows. Only the named
+# inventory accepts each token. New names on the same line still count.
+[[tokens]]
+file = "docs/architecture/production-refactor/METADATA_OWNERSHIP.csv"
+pattern = 'docker/init-nova\.sql:\d+\b'
+reason = "The source column points to numbered lines of the retired bootstrap at inventory time."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/inventory.json"
+pattern = 'docker/init-nova\.sql:\d+\b|backend/(?:scripts/nova_security|tests/integration/test_neva_sql_(?:copilot_l3|planning_ranger))\.py\b'
+reason = "The reviewed source snapshot records filenames at the application tree hash in the inventory."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/inventory.json"
+pattern = '\b_NOVA_(?:FEATURES|AI_SEARCH)\b'
+reason = "These are source table identifiers observed when the control plane was inventoried."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/SYSTEM_CALLS.csv"
+pattern = '\b_NOVA_(?:FEATURES|AI_SEARCH)\b'
+reason = "Historical call sites identify the physical projections by their original names."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/RUN_STORAGE_QA.json"
+pattern = '\bnova-refactor-(?:coverage-14|eval-3)\.xml\b'
+reason = "The two XML filenames identify original QA artifacts."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/arch-08-agent-harness.md"
+pattern = '\bnova-agent-worker\b'
+reason = "This archived harness describes the worker process removed on 2026-11-07."
+removed_in = "never"

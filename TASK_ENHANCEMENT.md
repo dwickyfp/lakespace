@@ -568,8 +568,11 @@ Thread docs menunda ini karena #875 menyentuh file yang sama.
 
 Di `.github/rebrand-guard/phases.toml` semua fase sudah `done = true` kecuali
 R8. Guard di `main` (29 Desember) menghitung baris nama lama di luar
-allowlist: docs 441, semua area lain 0.
+allowlist: docs 441, semua area lain 0. Pada 30 Desember, 406 baris
+rujukan historis diberi pengecualian per token dan file. Inventaris sumber
+dan bukti QA tetap utuh. Guard tetap memeriksa nama lain di baris yang sama,
+serta token yang sama di file lain.
 
-- [ ] Turunkan 441 baris nama lama di area docs: ganti nama, atau masukkan ke allowlist dengan alasan kalau memang riwayat (migrasi, laporan, ID tiket)
+- [ ] Tinjau 35 baris tersisa di area docs: ganti nama, atau masukkan ke allowlist dengan alasan kalau memang riwayat (migrasi, laporan, ID tiket)
 - [ ] Tandai R8 selesai dan jalankan guard dengan `--update`
 - [ ] Perbarui bagian rebrand di DELIVERY_STATUS_AND_QA_BACKLOG, yang masih menyebut R8b terbuka padahal `phases.toml` sudah menandainya selesai
