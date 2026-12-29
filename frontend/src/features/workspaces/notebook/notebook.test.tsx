@@ -360,7 +360,9 @@ describe("cell", () => {
       await screen.unmount();
       const editorScreen = await renderCell({ cell: cell({ source }), active: true, editing: true });
       await expect.element(editorScreen.screen.getByRole("textbox", { name: "SQL cell editor" })).toBeVisible();
-      await expect.poll(() => editorScreen.screen.container.querySelectorAll(".view-line span span").length).toBeGreaterThanOrEqual(4);
+      // Monaco tokenizes SQL after it renders, so a busy runner can take
+      // longer than the default one second to colour the four tokens.
+      await expect.poll(() => editorScreen.screen.container.querySelectorAll(".view-line span span").length, { timeout: 5000 }).toBeGreaterThanOrEqual(4);
       for (const token of editorScreen.screen.container.querySelectorAll<HTMLElement>(".view-line span span")) {
         if (token.textContent?.trim()) {
           expect(contrast(getComputedStyle(token).color, background), token.textContent).toBeGreaterThanOrEqual(4.5);

@@ -145,12 +145,15 @@ Posisi terakhir yang terukur, dari run final #870 di host cloud 4 vCPU
 Apa: benchmark akhir setelah semua upgrade, dengan pembanding main sebelum
 upgrade (d173b5c), 3 trial berpasangan.
 
-Status: run SF1 52476868434 selesai **success** (29 Desember 09.15 UTC) tapi
-hasilnya belum dirangkum ke Wave. Run SF5 52476878516 berstatus
-**cancelled** (08.17 UTC) tanpa job yang tercatat; penyebabnya belum dicek.
+Status: run SF1 52476868434 selesai **success** (29 Desember 09.15 UTC). Run
+SF5 52476878516 dibatalkan sebelum mulai: dua dispatch di `main` berbagi grup
+concurrency `Benchmarks-refs/heads/main`, dan run terjadwal yang tertunda
+(08.17 UTC) menggantikan run SF5 yang masih antre. SF5 dijalankan ulang di
+run 52501400143.
 
 - [ ] Rangkum hasil run SF1: tabel per query dan tabel ringkasan (LakeSpace cache on/off, StarRocks native, StarRocks Iceberg, DuckDB Iceberg, Trino), geomean dan rasio A/B
-- [ ] Cari tahu kenapa run SF5 dibatalkan, lalu jalankan ulang
+- [x] Cari tahu kenapa run SF5 dibatalkan, lalu jalankan ulang (run 52501400143)
+- [ ] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
 - [ ] Rangkum SF5 dengan format yang sama, termasuk SSB SF5
 - [ ] Entri PERFORMANCE_HISTORY untuk benchmark akhir upgrade
 - [ ] **[Review Wave]** Konfirmasi definisi "jauh lebih cepat": geomean di atas 1,5× StarRocks native di SF5 warm, cold minimal setara, di dua run, kebenaran 22/22 lawan DuckDB (usulan di dokumen riset read path)
@@ -362,7 +365,8 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 - [ ] FEAT-32: I12 asisten migrasi dari dialek lain memakai hint per ejaan
 - [ ] FEAT-33: I13 Autopilot untuk desain tabel (CLUSTER BY, partisi, TARGET_LAG)
 - [ ] FEAT-34: I15 database contoh bawaan (TPC-H, SSB, data docs)
-- [ ] FEAT-35: `AI_EMBED` disebut di /docs (halaman AI providers) tapi tidak ada di engine; implementasikan atau perbaiki docs
+- [x] FEAT-35: `AI_EMBED` disebut di /docs (halaman AI providers) tapi tidak ada di engine: docs diperbaiki (tujuh fungsi yang bisa dipanggil, baris `AI_EMBED` hanya menyimpan model embedding)
+- [ ] FEAT-35b: fungsi SQL `AI_EMBED` sungguhan, dikerjakan bersama tipe VECTOR (FEAT-24)
 - [ ] Ditunda tanpa rencana: data sharing (G16), baca Delta dan Hudi
 
 ---
@@ -447,7 +451,7 @@ authorization 129, dependency_failure 752 (DELIVERY_STATUS).
 
 ### STAB-7: tes yang tidak stabil
 
-- [ ] Tes editor notebook frontend timeout di CI #897 (PR tanpa perubahan frontend)
+- [x] Tes editor notebook frontend timeout di CI #897: tokenisasi Monaco lebih lama dari batas default `expect.poll` (1 detik) di runner sibuk; batasnya jadi 5 detik, asersi tidak diubah
 - [ ] Tes CTAS menghitung semua tabel di namespace bersama (flake lama, dicatat thread stream pipeline)
 - [ ] Gate proxy BR0 pernah mendapat 502 sekali di #878
 
@@ -530,7 +534,7 @@ Thread docs menunda ini karena #875 menyentuh file yang sama.
 - [ ] #893: entri PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN setelah benchmark fase
 - [ ] #897: halaman Tasks dan referensi SQL ikut PR-nya; cek setelah merge
 - [ ] Pengetahuan Astro untuk alert, notifikasi dan pipeline events
-- [ ] Perbaiki atau hapus `AI_EMBED` di halaman AI providers (FEAT-35)
+- [x] Perbaiki `AI_EMBED` di halaman AI providers (FEAT-35)
 - [ ] Dokumen riset fitur: baris I10 dan I9 diperbarui setelah merge
 
 ### DOC-3: kesehatan kode
