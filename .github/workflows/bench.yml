@@ -33,8 +33,12 @@ on:
       - backend/tests/benchmark/engine/ssb_gateway.py
       - backend/tests/benchmark/engine/tpch_gateway.py
 
+# Pull requests share one group per PR, and a newer push cancels the older
+# run. Other events also carry the event name and the dispatch inputs: a
+# delayed scheduled run would otherwise replace a waiting dispatch on main,
+# because a group keeps only one pending run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}-{3}', github.event_name, github.ref, inputs.scale, inputs.base_sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
