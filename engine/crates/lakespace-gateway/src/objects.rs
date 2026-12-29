@@ -28,6 +28,7 @@ pub mod dynamic;
 pub mod functions;
 mod graphs;
 pub mod loads;
+pub mod notifications;
 pub mod stages;
 pub mod tasks;
 

@@ -673,6 +673,24 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         )),
         None => None,
     };
+    // Notification integrations live in the coordinator's engine database,
+    // their URLs sealed under the gateway's notification key; this process
+    // delivers queued messages.
+    let notifications = match (
+        &config.coordinator,
+        crate::notifications::Sealer::from_env()?,
+    ) {
+        (Some(c), Some(sealer)) => {
+            let n = Arc::new(
+                crate::notifications::Notifications::connect(&c.db, sealer)
+                    .await
+                    .map_err(|_| "the notification catalog cannot be reached".to_owned())?,
+            );
+            n.clone().run();
+            Some(n)
+        }
+        _ => None,
+    };
     let stage_get_max_bytes = config.stage_get_max_bytes;
     // Stage files are served with credentials issued per authorized stage.
     let stage_storage: Option<Arc<dyn lakespace_sql::plan::stages::StageStorage>> =
@@ -750,6 +768,9 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         if let Some(c) = &connections {
             session.set_connections(c.clone());
             session.set_linked_catalog(c.clone());
+        }
+        if let Some(n) = &notifications {
+            session.set_notifications(n.clone());
         }
         if let Some(ddl) = &ddl {
             session.set_stages(ddl.clone());

@@ -14,6 +14,7 @@ CREATE [ OR REPLACE ] TASK [ IF NOT EXISTS ] <name>
   [ FINALIZER_OF = <root task> ]
   [ RETRIES = <0 to 10> ]
   [ TIMEOUT = <number> <unit> ]
+  [ ERROR_INTEGRATION = <notification integration> ]
   [ COMMENT = '<text>' ]
 AS { <statement> | BEGIN <statement>; [ <statement>; ... ] END }
 ```
@@ -26,6 +27,9 @@ AS { <statement> | BEGIN <statement>; [ <statement>; ... ] END }
   `AFTER` nor `SCHEDULE`.
 - `OR REPLACE` and `IF NOT EXISTS` cannot be combined.
 - A new or replaced task is suspended.
+- `ERROR_INTEGRATION` posts a message to that notification integration when
+  a run fails or times out; see
+  [Get told when a task fails](/docs/tasks/manage-and-monitor-tasks#get-told-when-a-task-fails).
 
 Example:
 

@@ -343,6 +343,7 @@ in the deployment's off-host backup: a lost key cannot be recovered.
 | `lake_root_password` | 10001 | The object store's root login |
 | `stage_vendor_secret_key` | 10010 | The gateway's stage vendor (W5 R17): a storage user limited to the lake's `_stages/` folder |
 | `gateway_cache_key` | 10010 | Seals every entry of the gateway's metadata disk cache (AES-256-GCM). Replacing it makes the cached entries unreadable; they are then read again from the store |
+| `gateway_notification_key` | 10010 | Seals the webhook URL of every notification integration (AES-256-GCM). Back it up with the database: a new key leaves each stored URL unreadable until an administrator sets it again with `ALTER NOTIFICATION INTEGRATION ... SET URL` |
 | `edge_tls_cert`, `edge_tls_key` | 101 | **Owner supplies.** The public HTTPS certificate chain and key for `PROXY_PUBLIC_HOST` |
 
 `init-secrets.sh` writes `__REQUIRED__` into the three files the owner

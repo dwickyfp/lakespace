@@ -118,7 +118,7 @@ To run it by hand, start the catalog stack (see its README; check
 cd backend
 LAKESPACE_GATEWAY_BIN=../engine/target/release/lakespace-gateway \
 LAKESPACE_INSPECT_TEST_CATALOG=../engine/catalog-stack LAKESPACE_BENCH_PROFILE=release \
-uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.tpch_gateway \
+uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.tpch_gateway \
     --scale 1 --warm 5 --out <output directory>
 ```
 
@@ -146,7 +146,7 @@ workflow on trial 1. To reproduce the subset, use the gateway and disposable
 catalog setup above and run from `backend/`.
 
 ```sh
-uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.ssb_gateway \
+uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.ssb_gateway \
   --workload store_sales --scale 1 --warm 3 --out /tmp/tpcds
 ```
 
@@ -176,7 +176,7 @@ over the join (`grouped`) and one row per order with `PRIMARY KEY`
 `REFRESH_MODE = FULL`, the baseline that recomputes the whole query.
 
 ```sh
-uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.pipeline_gateway \
+uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.pipeline_gateway \
   --out /tmp/pipeline
 ```
 

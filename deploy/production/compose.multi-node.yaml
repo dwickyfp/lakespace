@@ -965,10 +965,13 @@ services:
     entrypoint: ["sh", "/lakespace/secret-env.sh", "/usr/local/bin/lakespace-gateway"]
     command: ["--config", "/lakespace-engine/gateway.json"]
     environment:
-      LAKESPACE_SECRET_FILES: stage_vendor_secret_key gateway_internal_token metadata_tls_ca gateway_cache_key
+      LAKESPACE_SECRET_FILES: stage_vendor_secret_key gateway_internal_token metadata_tls_ca gateway_cache_key gateway_notification_key
       # Seals the metadata disk cache (AES-256-GCM), so it outlives a restart.
       LAKESPACE_CACHE_KEY_FILE: /run/secrets/gateway_cache_key
-    secrets: [stage_vendor_secret_key, gateway_internal_token, metadata_tls_ca, gateway_cache_key]
+      # Seals notification integrations' webhook URLs (AES-256-GCM). Keep it
+      # across upgrades: a new key leaves every stored URL unreadable.
+      LAKESPACE_NOTIFICATION_KEY_FILE: /run/secrets/gateway_notification_key
+    secrets: [stage_vendor_secret_key, gateway_internal_token, metadata_tls_ca, gateway_cache_key, gateway_notification_key]
     volumes:
       - *config
       - engine_state:/lakespace-engine:ro
@@ -1182,6 +1185,7 @@ secrets:
   gateway_internal_token: { file: ./secrets/gateway_internal_token }
   stage_vendor_secret_key: { file: ./secrets/stage_vendor_secret_key }
   gateway_cache_key: { file: ./secrets/gateway_cache_key }
+  gateway_notification_key: { file: ./secrets/gateway_notification_key }
   edge_tls_cert: { file: ./secrets/edge_tls_cert }
   edge_tls_key: { file: ./secrets/edge_tls_key }
 

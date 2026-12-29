@@ -36,7 +36,7 @@ reported, never gated.
 Run from ``backend/`` with the catalog stack started::
 
     LAKESPACE_GATEWAY_BIN=... LAKESPACE_INSPECT_TEST_CATALOG=engine/catalog-stack \\
-    uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.pipeline_gateway \\
+    uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.pipeline_gateway \\
         --out /tmp/pipeline
 """
 
