@@ -184,7 +184,7 @@ impl ResultCache {
             return None;
         }
         self.captures
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < MAX_CAPTURES).then_some(n + 1)
             })
             .ok()?;

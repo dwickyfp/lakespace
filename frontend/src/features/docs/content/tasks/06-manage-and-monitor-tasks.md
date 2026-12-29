@@ -146,6 +146,25 @@ Each run has its `run_id`, `name`, `trigger` (`execute` for a manual run,
 `failed_statement`, `error_code` and `reason`. The same rows are in
 `information_schema.task_runs`.
 
+### All pipeline events in one list
+
+`SHOW PIPELINE EVENTS` lists, newest first, what your pipelines did: task,
+pipe and alert runs, file loads, refreshes of dynamic tables and stream
+pipelines, and notification messages.
+
+```sql
+SHOW PIPELINE EVENTS IN SCHEMA lake.task_demo LIMIT 20;
+```
+
+Each row has `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
+`dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+`schema_name`, `name`, `event` (what started it, such as `schedule`,
+`execute` or a refresh's reason), `state`, `error_code`, `role` and `id`.
+`LIKE` matches the object's name. You see the events of the objects your role
+may monitor or operate, your own loads, and messages of the integrations your
+role may use. A message sent outside a task or alert run is listed only with
+`IN ACCOUNT`. The same rows are in `information_schema.pipeline_events`.
+
 Remove a task:
 
 ```sql
@@ -182,6 +201,71 @@ Common errors:
 | `drop dependent tasks first` | Drop the tasks that run after this one first. |
 | `role ... does not hold OPERATE on task ...` | Your active role may not run, resume or suspend the task. Switch to its owner role, or ask its owner to grant `OPERATE`. |
 | `task ... does not exist` | Check the name, and that your active role can see the task. |
+
+## Get told when a task fails
+
+A task can post a message to Slack, Microsoft Teams, Discord or any other
+service that takes an incoming webhook each time one of its runs fails or
+runs out of time. The message names the task, the run, the statement that
+failed and the error code. It never holds the statement text or any data
+the run read.
+
+### Before you start
+
+An account administrator (the `ACCOUNTADMIN` role) creates the destination,
+a **notification integration**, from the webhook URL the service gives
+(for example a Slack **Incoming Webhook** URL), and names the roles that may
+use it:
+
+```sql no-run
+CREATE NOTIFICATION INTEGRATION slack_ops
+  TYPE = WEBHOOK
+  URL = 'https://hooks.slack.com/services/T000/B000/XXXXXXXX'
+  ALLOWED_ROLES = (data_engineer)
+  COMMENT = 'Data team alerts';
+```
+
+LakeSpace keeps the URL encrypted and never shows it again: `SHOW
+NOTIFICATION INTEGRATIONS` and `DESCRIBE NOTIFICATION INTEGRATION` show only
+its host. Only a role in `ALLOWED_ROLES` (or `ACCOUNTADMIN`) can see and use
+the integration.
+
+### Steps
+
+1. Use a role the integration allows.
+2. Set `ERROR_INTEGRATION` on the task:
+
+```sql no-run
+ALTER TASK nightly_load SET ERROR_INTEGRATION = slack_ops;
+```
+
+3. Check it with `DESCRIBE TASK nightly_load`: the `error_integration` row
+   names the integration.
+
+A failed run then posts a message such as `LakeSpace task
+lake.task_demo.nightly_load failed at statement 2 (LAKESPACE_CONSTRAINT_VIOLATION)
+at 2026-12-29 01:00:04 UTC.` A run that is tried again under `RETRIES` posts
+only when its last attempt fails. To stop the messages, run `ALTER TASK
+nightly_load UNSET ERROR_INTEGRATION`.
+
+### Delivery
+
+LakeSpace records each message first and then sends it, so a message is not
+lost when the service is briefly down: it is tried again after 30 seconds,
+then at growing intervals up to an hour, eight times in all. A service that
+refuses the message (for example because the webhook was deleted) is not
+tried again. `SHOW NOTIFICATION INTEGRATIONS` shows how many messages are
+`pending` and `failed`, `last_sent_at`, and the reason of the latest failure,
+such as `HTTP 404`. Each message carries an ID in the
+`X-LakeSpace-Notification-Id` header, which stays the same when it is sent
+again.
+
+| Error | What to do |
+| --- | --- |
+| `notification integration ... does not exist` | Check the name, and that your active role is in its `ALLOWED_ROLES`. |
+| `only the ACCOUNTADMIN role manages notification integrations` | Ask an account administrator to create or change the integration. |
+| `URL must start with https://` and other `URL ...` errors | Use the HTTPS webhook URL the service gave. Addresses inside your own network are refused. |
+| `NOTIFICATION INTEGRATION is not served on this gateway` | Ask your administrator to set up notifications for LakeSpace. |
 
 ## Who can see and run a task
 

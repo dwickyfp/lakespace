@@ -24,8 +24,8 @@ publish = false
 
 [workspace.dependencies]
 # One DataFusion major (56) and one Arrow major (60) across every binary.
-datafusion = { version = "=56.0.0", default-features = false, features = ["parquet", "nested_expressions", "unicode_expressions", "string_expressions", "datetime_expressions", "crypto_expressions", "regex_expressions"] }
-datafusion-proto = { version = "=56.0.0" }
+datafusion = { version = "=56.1.0", default-features = false, features = ["parquet", "nested_expressions", "unicode_expressions", "string_expressions", "datetime_expressions", "crypto_expressions", "regex_expressions"] }
+datafusion-proto = { version = "=56.1.0" }
 ballista = { version = "=56.0.0", default-features = false }
 ballista-core = { version = "=56.0.0" }
 ballista-scheduler = { version = "=56.0.0", default-features = false }
@@ -50,14 +50,16 @@ tonic-prost-build = "0.14"
 tonic-types = "0.14"
 protox = "0.10"
 # Flight SQL server and client for the gateway; already in the tree through Ballista.
-arrow-flight = { version = "=60.2.0", features = ["flight-sql"] }
-base64 = "0.22"
+arrow-flight = { version = "=60.3.0", features = ["flight-sql"] }
+base64 = "0.23"
 # Ed25519 for identity assertions, on the aws-lc stack rustls already uses.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
+# Lowercase hex of SHA-256 digests (sha2 0.11 digests no longer format with {:x}).
+hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
 futures = "0.3"
 form_urlencoded = "1"
@@ -75,12 +77,12 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 # Pinned to the version DataFusion 56 uses (ADR-002 §6.1). An upgrade reruns
 # the parser corpus and the validator inventory (NSQL-PARSE-004).
 sqlparser = { version = "=0.63.0", default-features = false, features = ["std"] }
-# The Arrow 60.2 that DataFusion 56 uses; lakespace-sql adds DataFusion's `sql`
+# The Arrow 60.3 that DataFusion 56.1 uses; lakespace-sql adds DataFusion's `sql`
 # feature on its own dependency.
-arrow = { version = "=60.2.0", default-features = false }
-arrow-schema = { version = "=60.2.0", default-features = false, features = ["canonical_extension_types"] }
-parquet-variant = "=60.2.0"
-parquet-variant-compute = "=60.2.0"
+arrow = { version = "=60.3.0", default-features = false }
+arrow-schema = { version = "=60.3.0", default-features = false, features = ["canonical_extension_types"] }
+parquet-variant = "=60.3.0"
+parquet-variant-compute = "=60.3.0"
 regex = "=1.13.2"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 chrono-tz = { version = "0.10.4", default-features = false, features = ["std"] }

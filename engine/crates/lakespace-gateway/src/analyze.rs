@@ -779,7 +779,9 @@ pub fn detail_json(stmt: &Statement) -> Option<Value> {
         }})),
         // The app answers system procedures as the caller (ddl.md §12): a
         // create asks `AuthorizeCreateSemanticView` before it stores a view.
-        Statement::Call(c) => Some(json!({"procedure": {
+        // The engine runs the ones it serves, so they carry no detail and
+        // the app sends them to the gateway as any statement.
+        Statement::Call(c) if !c.procedure.served_by_engine() => Some(json!({"procedure": {
             "name": c.procedure.sql_name(),
             "arguments": c.arguments.iter().map(|a| match a {
                 lakespace_sql::ast::CallArgument::String(s) => json!(s),

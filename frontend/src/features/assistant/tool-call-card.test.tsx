@@ -195,6 +195,6 @@ describe("ToolCallCard", () => {
     );
     await expect
       .element(getByRole("alert"))
-      .toHaveTextContent("Permission denied by engine");
+      .toMatchTextContent("Permission denied by engine");
   });
 });

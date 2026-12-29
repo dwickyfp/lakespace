@@ -135,7 +135,7 @@ describe('catalog detail view', () => {
   it('counts each schema from the store and shows the last sync', async () => {
     await renderCatalog('iceberg_managed')
     const row = page.getByRole('table', { name: 'Schemas' }).getByRole('row', { name: /lake/ })
-    await expect.element(row).toHaveTextContent(/lake\s*1\s*1\s*0\s*2 KB/)
+    await expect.element(row).toMatchTextContent(/lake\s*1\s*1\s*0\s*2 KB/)
     await expect.element(page.getByText('9 s')).toBeVisible()
     await expect.element(page.getByText('+2')).toBeVisible()
   })

@@ -62,7 +62,7 @@ it("switches News on with the coverage a manager reviews", async () => {
   await screen.getByRole("option", { name: "courier" }).click();
   await expect
     .element(screen.getByRole("combobox", { name: "Mark business events from" }))
-    .toHaveTextContent("courier");
+    .toMatchTextContent("courier");
   await screen.getByRole("combobox", { name: "Press a new edition" }).click();
   await screen.getByRole("option", { name: "Every 6 hours" }).click();
   await screen.getByRole("button", { name: "Save and switch on" }).click();
@@ -95,10 +95,10 @@ it("clears the count metric and the event marks through their placeholder choice
 
   await screen.getByRole("switch", { name: "Publish News from this view" }).click();
   const countMetric = screen.getByRole("combobox", { name: "Record count metric" });
-  await expect.element(countMetric).toHaveTextContent("order count");
+  await expect.element(countMetric).toMatchTextContent("order count");
   await countMetric.click();
   await screen.getByRole("option", { name: "Choose a metric" }).click();
-  await expect.element(countMetric).toHaveTextContent("Choose a metric");
+  await expect.element(countMetric).toMatchTextContent("Choose a metric");
   await expect
     .element(screen.getByRole("button", { name: "Save and switch on" }))
     .toBeDisabled();
@@ -136,7 +136,7 @@ it("shows the server's reason when the role has no scheduled account", async () 
 
   await expect
     .element(screen.getByRole("alert"))
-    .toHaveTextContent("Role 'news_editor' has no scheduled execution account.");
+    .toMatchTextContent("Role 'news_editor' has no scheduled execution account.");
 });
 
 it("switches News off at once and keeps the coverage summary until then", async () => {

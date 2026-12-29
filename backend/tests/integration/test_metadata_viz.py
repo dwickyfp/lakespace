@@ -1,4 +1,4 @@
-"""Native document isolation, immutable publications and atomic revision races on PG17."""
+"""Native document isolation, immutable publications and atomic revision races on PG18."""
 
 from __future__ import annotations
 

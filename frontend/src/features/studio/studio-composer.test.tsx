@@ -205,7 +205,7 @@ describe("the / skills menu", () => {
     for (const group of ["Your skills", "Shared by your team", "Built-in"])
       await expect.element(page.getByRole("group", { name: group })).toBeVisible();
     expect(page.getByRole("option", { name: /draft-store-email/ }).query()).toBeNull();
-    await expect.element(page.getByTestId("skill-preview")).toHaveTextContent("retail-refunds description");
+    await expect.element(page.getByTestId("skill-preview")).toMatchTextContent("retail-refunds description");
     await expect.element(page.getByRole("button", { name: "Manage skills in Capabilities" })).toBeVisible();
 
     await userEvent.fill(box(), "/deep");
@@ -284,7 +284,7 @@ describe("the @ mention menu", () => {
 
     await userEvent.type(box(), "fin");
     // L2: the view, then its metrics by name.
-    await expect.element(page.getByRole("option").first()).toHaveTextContent("finance_semanticSemantic view");
+    await expect.element(page.getByRole("option").first()).toMatchTextContent("finance_semanticSemantic view");
     await expect.element(page.getByRole("option", { name: /finance_semantic\.margin_by_category.*Metric/ })).toBeVisible();
     await userEvent.keyboard("{Enter}");
     await expect.element(box()).toHaveValue("Break this down using @finance_semantic ");
@@ -310,7 +310,7 @@ describe("on a phone", () => {
     await expect.element(sheet).toBeVisible();
     const search = sheet.getByRole("searchbox", { name: "Search mentions" });
     await expect.element(search).toHaveValue("fin");
-    await expect.element(sheet.getByRole("button", { name: /^finance_semantic\.margin_by_category/ })).toHaveTextContent("Metric");
+    await expect.element(sheet.getByRole("button", { name: /^finance_semantic\.margin_by_category/ })).toMatchTextContent("Metric");
     await userEvent.fill(search, "fina");
     // The message sits behind the modal sheet, so it is read directly.
     const message = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Astro"]')?.value;
@@ -340,7 +340,7 @@ describe("on a phone", () => {
     await page.getByRole("button", { name: "Attach" }).click();
     const sheet = page.getByRole("dialog", { name: "Add to this chat" });
     const row = sheet.getByRole("button", { name: /^From a stage/ });
-    await expect.element(row).toHaveTextContent("@sales_stage, @finance_stage");
+    await expect.element(row).toMatchTextContent("@sales_stage, @finance_stage");
     await row.click();
     await expect.element(page.getByRole("dialog", { name: "Attach from a stage" })).toBeVisible();
   });
@@ -382,7 +382,7 @@ describe("From a stage (F4)", () => {
   it("says when the role cannot read a stage's files and lists none", async () => {
     const dialog = await openPicker();
     await pickStage(dialog, "@finance_stage");
-    await expect.element(dialog.getByRole("alert")).toHaveTextContent(
+    await expect.element(dialog.getByRole("alert")).toMatchTextContent(
       "Your role cannot read the files in @finance_stage. role ANALYST lacks READ on stage finance.public.finance_stage",
     );
     expect(dialog.getByRole("checkbox").query()).toBeNull();
@@ -407,7 +407,7 @@ describe("From a stage (F4)", () => {
     await page.getByRole("button", { name: "Attach" }).click();
     const row = page.getByRole("menuitem", { name: /From a stage/ });
     await expect.element(row).toHaveAttribute("data-disabled");
-    await expect.element(row).toHaveTextContent("Not available");
+    await expect.element(row).toMatchTextContent("Not available");
     await expect.element(row).toHaveAttribute("title", reason);
     await userEvent.keyboard("{Escape}");
 
@@ -416,7 +416,7 @@ describe("From a stage (F4)", () => {
     await page.getByRole("button", { name: "Attach" }).click();
     const sheetRow = page.getByRole("dialog", { name: "Add to this chat" }).getByRole("button", { name: /^From a stage/ });
     await expect.element(sheetRow).toBeDisabled();
-    await expect.element(sheetRow).toHaveTextContent(reason);
+    await expect.element(sheetRow).toMatchTextContent(reason);
     expect(stageAttachApi.stages).not.toHaveBeenCalled();
   });
 
@@ -440,7 +440,7 @@ describe("the toolbar", () => {
     await page.viewport(1280, 900);
     await mount({ onOpenMemory, onAttachMyFiles });
     const memory = page.getByRole("button", { name: "Astro remembers 12 things about you" });
-    await expect.element(memory).toHaveTextContent("12");
+    await expect.element(memory).toMatchTextContent("12");
     await memory.click();
     expect(onOpenMemory).toHaveBeenCalledOnce();
 

@@ -1,4 +1,4 @@
-"""Provisioning acceptance on the existing, explicitly disposable PG17 fixture."""
+"""Provisioning acceptance on the existing, explicitly disposable PG18 fixture."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ async def disposable_environment():
     dsn = os.environ.get("LAKESPACE_TEST_METADATA_ADMIN_DSN")
     if not dsn:
         pytest.skip(
-            "Existing dedicated PG17 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN"
+            "Existing dedicated PG18 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN"
         )
     if os.environ.get("LAKESPACE_TEST_METADATA_DISPOSABLE") != "acknowledged":
         pytest.fail("Disposable database acknowledgement is required")
@@ -142,7 +142,7 @@ async def disposable_environment():
     async with await psycopg.AsyncConnection.connect(
         dsn, autocommit=True, row_factory=dict_row,
     ) as admin:
-        assert admin.info.server_version // 10000 == 17
+        assert admin.info.server_version // 10000 == 18
         cursor = await admin.execute(
             "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=ANY(%s)) "
             "OR EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='lakespace_meta') AS occupied",

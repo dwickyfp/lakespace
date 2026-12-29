@@ -262,7 +262,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
       chartWidget(KPI_WIDGET, KPI_CHART, { x: 6, y: 0, w: 3, h: 2 }),
     ])
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     // Marks select values while viewing; the selection is viewer state and survives Edit.
     await clickBar(BAR_WIDGET, 0, 10)
     await expect.element(screen.getByRole('button', { name: 'Clear selection East' })).toBeVisible()
@@ -296,7 +296,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
       chartWidget(KPI_WIDGET, KPI_CHART, { x: 6, y: 0, w: 3, h: 2 }),
     ])
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const { chart } = await echartsIn(BAR_WIDGET)
     const group = screen.getByRole('group', { name: /Revenue by region: bar chart\. Use the arrow keys/ })
     ;(group.element() as HTMLElement).focus()
@@ -310,7 +310,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     await userEvent.keyboard('{Enter}')
     // The same result as clicking the East bar: one selection, the KPI re-queried with it, the source dimmed.
     await expect.element(screen.getByRole('button', { name: 'Clear selection East' })).toBeVisible()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('4,000')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('4,000')
     await expect.poll(() => barOpacity(chart)).toEqual([1, 0.25])
     // Escape leaves the mark; a chart that cannot filter is not a keyboard stop.
     ;(group.element() as HTMLElement).focus()
@@ -328,7 +328,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     ])
     const published = clone(server.definition)
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     // NDV-ACL-020: interact without edit offers no way into the draft.
     await expect.element(screen.getByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
     const { chart } = await echartsIn(BAR_WIDGET)
@@ -340,7 +340,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     await expect.element(screen.getByText('Selected', { exact: false })).toBeVisible()
     await expect.element(screen.getByRole('button', { name: 'Clear selection East' })).toBeVisible()
     // The other widget re-queries with the selection; it never widens beyond the role.
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('4,000')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('4,000')
     const filtered = queries().filter(call => measureOf(call.body) === 'units' && JSON.stringify(call.body?.filters ?? null).includes('East'))
     expect(filtered).toHaveLength(1)
     expect(filtered[0].body).toMatchObject({ filters: { expression: { type: 'predicate', op: 'eq', field: { field_id: 'region' }, values: [{ type: 'string', value: 'East' }] } } })
@@ -354,7 +354,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     const sentBeforeReset = queries().length
     await screen.getByRole('button', { name: 'Reset' }).click()
     await expect.element(screen.getByRole('button', { name: 'Clear selection East' })).not.toBeInTheDocument()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     await expect.poll(() => barOpacity(chart)).toEqual([1, 1])
     await wait(400)
     // Anything sent after the reset carries no selection predicate.
@@ -440,17 +440,17 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     // Each viewer's own part of the page.
     const inA = page.elementLocator(viewerA.container)
     const inB = page.elementLocator(viewerB.container)
-    await expect.element(inA.getByTestId('kpi-value')).toHaveTextContent('15,257')
-    await expect.element(inB.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(inA.getByTestId('kpi-value')).toMatchTextContent('15,257')
+    await expect.element(inB.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const before = calls.length
 
     await clickBar(BAR_WIDGET, 0, 10) // the first bar chart in the page is viewer A's
     await expect.element(inA.getByRole('button', { name: 'Clear selection East' })).toBeVisible()
-    await expect.element(inA.getByTestId('kpi-value')).toHaveTextContent('4,000')
+    await expect.element(inA.getByTestId('kpi-value')).toMatchTextContent('4,000')
     await wait(600)
     // Viewer B keeps the full dashboard: no selection chip, the unfiltered total.
     await expect.element(inB.getByRole('button', { name: 'Clear selection East' })).not.toBeInTheDocument()
-    await expect.element(inB.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(inB.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const sent = calls.slice(before)
     // The selection travels only in viewer A's own read queries, never in a write.
     expect(sent.filter(call => call.method !== 'GET' && !call.url.endsWith('/query') && !call.url.includes('/presence'))).toEqual([])
@@ -476,7 +476,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     window.addEventListener(NATIVE_DASHBOARD_OPEN, listener)
     try {
       const screen = await mount()
-      await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+      await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
       await clickBar(BAR_WIDGET, 0, 10)
       await page.getByRole('menuitem', { name: 'Open regional detail' }).click()
       expect(opened).toEqual([{ dashboardId: OTHER, workspaceId: 'personal',
@@ -489,7 +489,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
     // The target applies the carried value to its own charts, as a selection the viewer can clear.
     server.definition.actions = []
     const target_view = await mount(1200, 720, { initialSelections: opened[0].selections })
-    await expect.element(target_view.getByTestId('kpi-value')).toHaveTextContent('4,000')
+    await expect.element(target_view.getByTestId('kpi-value')).toMatchTextContent('4,000')
     await expect.element(target_view.getByRole('button', { name: 'Clear selection East' })).toBeVisible()
     expect(operations).toHaveLength(0)
     await cleanup()
@@ -514,7 +514,7 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
       chartWidget(KPI_WIDGET, KPI_CHART, { x: 6, y: 0, w: 3, h: 2 }),
     ])
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     await echartsIn(BAR_WIDGET)
     changed = true
     await clickBar(BAR_WIDGET, 0, 10)
@@ -545,25 +545,25 @@ describe('QA filters and interactions', { timeout: 30_000 }, () => {
       return kpiResult('15257')
     }
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const input = screen.getByRole('textbox', { name: 'Region contains' })
     const withValue = (value: string) => queries().filter(call => JSON.stringify(call.body?.filters ?? null).includes(value))
 
     // Two values typed in quick succession: only the newer one is queried and shown.
     await input.fill('Medan')
     await input.fill('Bali')
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('222')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('222')
     expect(withValue('Medan')).toHaveLength(0)
 
     // An older query that answers after a newer one never replaces it.
     await input.fill('Jakarta')
     await expect.poll(() => withValue('Jakarta').length).toBe(1)
     await input.fill('Bali')
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('222')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('222')
     releaseOlder()
     await expect.poll(() => olderAnswered).toBe(true)
     await wait(500)
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('222')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('222')
     expect(screen.container.textContent).not.toContain('111')
   })
 })
@@ -593,7 +593,7 @@ describe('QA query cache', () => {
     ])
     server.charts[BAR_CHART] = barChart(BAR_CHART, 'Units by region', 'units')
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const timedOut = item(REVENUE_WIDGET)
     await expect.poll(() => timedOut.querySelector('[role="alert"]')?.textContent ?? '').toContain('The query timed out. Add a filter or reduce the row limit.')
     expect(timedOut.querySelector('[data-testid="kpi-value"]')).toBeNull()
@@ -616,12 +616,12 @@ describe('QA dependency failure', () => {
     let down = false
     server.answer = body => down ? json({ detail: 'Analytical engine unavailable' }, 503) : defaultAnswer(body)
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
 
     // The same request refreshed while the engine is down.
     down = true
     await screen.client.invalidateQueries({ queryKey: ['native-dataviz', 'chart-data'] })
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('The data engine is not responding. Retry in a moment.')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('The data engine is not responding. Retry in a moment.')
     expect(screen.container.querySelector('[data-testid="kpi-value"]')).toBeNull()
     expect(screen.container.textContent).not.toContain('15,257')
 
@@ -629,15 +629,15 @@ describe('QA dependency failure', () => {
     const sent = queries().length
     await screen.getByRole('button', { name: 'Retry' }).click()
     await expect.poll(() => queries().length).toBe(sent + 1)
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('The data engine is not responding. Retry in a moment.')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('The data engine is not responding. Retry in a moment.')
     down = false
     await screen.getByRole('button', { name: 'Retry' }).click()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
 
     // A new filter value whose query fails does not keep showing the unfiltered value.
     down = true
     await screen.getByRole('textbox', { name: 'Region contains' }).fill('East')
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('The data engine is not responding. Retry in a moment.')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('The data engine is not responding. Retry in a moment.')
     expect(screen.container.querySelector('[data-testid="kpi-value"]')).toBeNull()
   })
 })

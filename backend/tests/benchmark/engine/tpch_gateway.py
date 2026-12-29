@@ -28,7 +28,7 @@ Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
 
     LAKESPACE_GATEWAY_BIN=... LAKESPACE_INSPECT_TEST_CATALOG=engine/catalog-stack \
-    uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.tpch_gateway \
+    uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.tpch_gateway \
         --scale 1 --warm 5 --out /tmp/tpch
 
 LAKESPACE_TPCH_RESOURCES=1 opts into Linux samples. Use only this run's
@@ -630,6 +630,10 @@ DATA_CACHE_BYTES = 512 * 1024 * 1024
 #: The cache track's data cache: the gateway's own default (``None``), sized
 #: from the memory the gateway's default pool gets on this host.
 DEFAULT_DATA_CACHE = None
+#: The cache track's data block disk tier: what the engine image's bootstrap
+#: gives a gateway (docker/lakespace-engine/bootstrap.py), so the track runs
+#: as a deployment does. Its files are sparse: only evicted blocks take space.
+PRODUCT_DATA_DISK_BYTES = 16 * 1024 * 1024 * 1024
 #: The disk tier on and off with the same small memory tier, smaller than a
 #: pass reads, so warm passes find evicted blocks on disk or nowhere.
 SMALL_CACHE_TRACK = "iceberg_small_cache"
@@ -638,7 +642,7 @@ SMALL_CACHE_BYTES = 64 * 1024 * 1024
 DATA_DISK_BYTES = 2 * 1024 * 1024 * 1024
 #: (track, memory tier bytes, disk tier bytes, result cache hits key).
 CACHE_TRACKS = (
-    (DATA_CACHE_TRACK, DEFAULT_DATA_CACHE, 0, "data_cache"),
+    (DATA_CACHE_TRACK, DEFAULT_DATA_CACHE, PRODUCT_DATA_DISK_BYTES, "data_cache"),
     (SMALL_CACHE_TRACK, SMALL_CACHE_BYTES, 0, "small_cache"),
     (DATA_DISK_TRACK, SMALL_CACHE_BYTES, DATA_DISK_BYTES, "data_disk"),
 )

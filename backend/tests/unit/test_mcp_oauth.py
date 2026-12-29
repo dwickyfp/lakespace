@@ -3,7 +3,7 @@
 The flow runs for real over HTTP: discovery, dynamic registration, PKCE, the
 callback, the token exchange, a tool call with the person's own token, refresh
 and sign-out. The store is an in-memory stand-in with the same per-person
-isolation as the PG policies (proved separately on PG17). Every token the mock
+isolation as the PG policies (proved separately on PG18). Every token the mock
 issues carries a marker, and the last test searches logs, errors, audit rows,
 tool results and API responses for it.
 """

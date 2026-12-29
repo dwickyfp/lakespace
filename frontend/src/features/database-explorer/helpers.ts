@@ -12,6 +12,7 @@ import {
   Split,
   Table,
   Table2,
+  Waves,
   Workflow,
 } from 'lucide-react'
 import type {
@@ -21,6 +22,7 @@ import type {
   ExplorerNode,
   ExplorerNodeType,
   FunctionDetailResponse,
+  StreamPipelineSummary,
 } from './types'
 
 export function formatBytes(bytes: number | null): string {
@@ -48,6 +50,7 @@ export function getNodeIcon(type: ExplorerNodeType) {
     case 'function': return Sigma
     case 'pipe': return Split
     case 'stream': return History
+    case 'stream_pipeline': return Waves
     case 'stage': return HardDrive
     case 'task': return Workflow
     case 'entity': return Fingerprint
@@ -61,8 +64,17 @@ export function getNodeTypeLabel(type: ExplorerNodeType) {
     case 'materialized_view': return 'Materialized view'
     case 'semantic_view': return 'Semantic view'
     case 'feature_view': return 'Feature view'
+    case 'stream_pipeline': return 'Stream pipeline'
     default: return type.charAt(0).toUpperCase() + type.slice(1)
   }
+}
+
+/** A stream pipeline's state as the tree shows it: Running, Suspended or Failed. */
+export function pipelineState(pipeline: Pick<StreamPipelineSummary, 'state' | 'suspended' | 'last_state'>): string {
+  if (pipeline.suspended) return 'Suspended'
+  if (pipeline.last_state && pipeline.last_state.toUpperCase() === 'FAILED') return 'Failed'
+  const state = (pipeline.state ?? 'ACTIVE').toLowerCase().replace(/_/g, ' ')
+  return state === 'active' ? 'Running' : state.charAt(0).toUpperCase() + state.slice(1)
 }
 
 // ── Tree utilities ────────────────────────────────────────────
@@ -292,6 +304,17 @@ export const OBJECT_GROUP_DEFS: Record<string, GroupDef> = {
       ],
     })),
   },
+  stream_pipelines: {
+    idSuffix: 'stream_pipelines', itemIdPart: 'stream_pipeline', label: 'Stream pipelines',
+    type: 'stream_pipeline',
+    items: (data) => (data.stream_pipelines ?? []).map((p) => ({
+      id: p.name, name: p.name,
+      metadata: [
+        { label: 'State', value: pipelineState(p) },
+        ...(p.refresh_mode ? [{ label: 'Refresh mode', value: p.refresh_mode }] : []),
+      ],
+    })),
+  },
   stages: {
     idSuffix: 'stages', itemIdPart: 'stage', label: 'Stages', type: 'stage',
     items: (data) => data.stages.map((s) => ({
@@ -318,11 +341,11 @@ export const OBJECT_GROUP_DEFS: Record<string, GroupDef> = {
 
 /**
  * Groups of LakeSpace's own catalog in tree order (RULES 10a): Tables, Views,
- * Streams, Pipes, Stages, Tasks, Functions, Semantic views,
+ * Streams, Stream pipelines, Pipes, Stages, Tasks, Functions, Semantic views,
  * Entities and Feature views.
  */
 export const NATIVE_OBJECT_GROUPS = [
-  'tables', 'views', 'streams', 'pipes', 'stages', 'tasks', 'functions',
+  'tables', 'views', 'streams', 'stream_pipelines', 'pipes', 'stages', 'tasks', 'functions',
   'semantic_views', 'entities', 'feature_views',
 ]
 

@@ -248,6 +248,59 @@ async def test_a_lakespace_schema_is_described_by_the_callers_show_statements(mo
 
 
 @pytest.mark.asyncio
+async def test_a_stream_pipeline_is_listed_as_itself_and_not_as_a_table(monkeypatch):
+    answers = {
+        **SHOWN,
+        'SHOW STREAM PIPELINES IN SCHEMA "lake"."analytics"': [
+            {
+                "name": "city_revenue", "database_name": "lake", "schema_name": "analytics",
+                "state": "active", "suspended": False, "requested_mode": "auto",
+                "refresh_mode": "aggregate", "primary_key": None, "schema_evolution": "OFF",
+                "auto_compact": "ON", "compact_every": "32", "check_interval_seconds": 1,
+                "visible_snapshot": 7, "lag_seconds": 2, "last_state": "succeeded",
+                "refresh_reason": "change", "last_refresh_mode": "aggregate",
+            },
+        ],
+    }
+    # The pipeline's target is a table of its name: the listing shows both.
+    session = FakeSession([*SALES, listed("lake", "analytics", "city_revenue")], answers)
+    install_session(monkeypatch, session)
+    install_store(monkeypatch)
+
+    result = await module.ExplorerService().get_database_objects(
+        "analytics", catalog="lake", user=USER
+    )
+
+    assert [t.name for t in result.tables] == ["sales"]
+    [pipeline] = result.stream_pipelines
+    assert (
+        pipeline.name, pipeline.state, pipeline.suspended, pipeline.refresh_mode,
+        pipeline.compact_every, pipeline.check_interval_seconds, pipeline.lag_seconds,
+        pipeline.last_state,
+    ) == ("city_revenue", "active", False, "aggregate", 32, 1, 2, "succeeded")
+    assert (result.summary["tables"], result.summary["stream_pipelines"]) == (1, 1)
+    assert 'SHOW STREAM PIPELINES IN SCHEMA "lake"."analytics"' in session.executed
+
+
+@pytest.mark.asyncio
+async def test_without_stream_pipelines_their_target_stays_a_table(monkeypatch):
+    # A gateway that refuses SHOW STREAM PIPELINES hides only the group.
+    answers = {
+        **SHOWN,
+        'SHOW STREAM PIPELINES IN SCHEMA "lake"."analytics"': RuntimeError("not served"),
+    }
+    install_session(monkeypatch, FakeSession(SALES, answers))
+    install_store(monkeypatch)
+
+    result = await module.ExplorerService().get_database_objects(
+        "analytics", catalog="lake", user=USER
+    )
+
+    assert result.stream_pipelines == []
+    assert [t.name for t in result.tables] == ["sales"]
+
+
+@pytest.mark.asyncio
 async def test_a_show_the_gateway_refuses_hides_only_its_objects(monkeypatch):
     answers = {
         **SHOWN,

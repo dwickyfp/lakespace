@@ -78,7 +78,7 @@ async metadata pool/UoW boundary.
 
 ## Validation
 
-Use the backend gates and CI's real PG17 suite, including the pinned transaction
+Use the backend gates and CI's real PG18 suite, including the pinned transaction
 pooler where applicable. Read fixture setup/teardown first and follow the
 [Docker reuse rules](../../docker/AGENTS.md). A fixture's disposable label and
 ownership guard do not authorize dropping a shared schema or rotating live roles.

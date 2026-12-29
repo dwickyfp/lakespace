@@ -82,6 +82,7 @@ fn store_kind(kind: ObjectKind) -> Option<&'static str> {
         ObjectKind::Stage => "stage",
         ObjectKind::Task => "task",
         ObjectKind::Pipe => "pipe",
+        ObjectKind::Alert => "alert",
         _ => return None,
     })
 }
@@ -130,6 +131,7 @@ impl LakeSpaceSession {
                 let object = match kind {
                     ObjectKind::Task => Securable::Task(reference),
                     ObjectKind::Pipe => Securable::Pipe(reference),
+                    ObjectKind::Alert => Securable::Alert(reference),
                     ObjectKind::Stage => Securable::Stage(reference),
                     ObjectKind::DynamicTable | ObjectKind::StreamPipeline => {
                         Securable::DynamicTable(reference)

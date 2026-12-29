@@ -113,7 +113,7 @@ describe("workspace panel split", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Minimize database explorer" }));
     const bar = screen.getByRole("button", { name: "Expand database explorer" });
-    await expect.element(bar).toHaveTextContent("Database explorer");
+    await expect.element(bar).toMatchTextContent("Database explorer");
     await expect.element(bar).toHaveAttribute("aria-expanded", "false");
     await expect.element(screen.getByRole("region", { name: "Database explorer" })).not.toBeInTheDocument();
     await expect.element(screen.getByRole("separator")).not.toBeInTheDocument();

@@ -1,4 +1,4 @@
-"""0086: task failure targets and the failure events kept for them, on the real PG17 fixture.
+"""0086: task failure targets and the failure events kept for them, on the real PG18 fixture.
 
 Stored and shown only: LakeSpace sends nothing to Slack or email.
 """

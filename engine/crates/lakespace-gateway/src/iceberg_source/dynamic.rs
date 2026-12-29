@@ -194,14 +194,13 @@ impl IcebergSource {
         if clock != catalog.change_counter().await? {
             return Err(unverifiable());
         }
+        let published =
+            PublishedTable::new(Arc::new(pinned.with_catalog_object_id(target.id)), sources);
         self.readable.see(
             &format!("{}.{namespace}.{name}", self.database),
-            &pinned.schema(),
+            &published.schema(),
         );
-        Ok(Arc::new(PublishedTable::new(
-            Arc::new(pinned.with_catalog_object_id(target.id)),
-            sources,
-        )))
+        Ok(Arc::new(published))
     }
 }
 
@@ -253,7 +252,7 @@ impl IcebergDdl {
         &self,
         target: &TableReference,
         session: &lakespace_sql::plan::LakeSpaceSession,
-        new: lakespace_sql::plan::dynamic::DynamicDefinition,
+        mut new: lakespace_sql::plan::dynamic::DynamicDefinition,
         if_absent: bool,
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(target)?;
@@ -291,6 +290,7 @@ impl IcebergDdl {
         } else {
             "full"
         };
+        let mut hidden = vec![];
         if let Some(options) = &new.pipeline {
             let names: Vec<&str> = new.table.columns.iter().map(|c| c.name.as_str()).collect();
             let key: Vec<usize> = options
@@ -310,6 +310,34 @@ impl IcebergDdl {
             }
             if new.mode != "full" {
                 chosen = strategy.mode();
+            }
+            // A GROUP BY of sums and counts keeps running totals in hidden
+            // target columns; with SCHEMA_EVOLUTION a new column would land
+            // after them, so it stays grouped.
+            if new.mode != "full"
+                && !options.schema_evolution
+                && matches!(strategy, super::pipeline::Strategy::Grouped { .. })
+                && let Some((depth, kinds)) = super::pipeline::state::stateful(&prepared.plan)
+            {
+                let augmented = super::pipeline::state::augment(&prepared.plan, depth, &kinds)?;
+                let fields = session.dynamic_output_fields(&augmented)?;
+                let names = super::pipeline::state::hidden_columns(&kinds);
+                let visible = new.table.columns.len();
+                if fields.len() != visible + names.len() {
+                    return Err(unverifiable());
+                }
+                for (field, name) in fields[visible..].iter().zip(names) {
+                    let data_type = lakespace_sql::plan::types::lakespace_type(field)
+                        .ok_or_else(unverifiable)?;
+                    hidden.push(lakespace_sql::plan::ddl::NewColumn {
+                        name,
+                        data_type,
+                        nullable: true,
+                        comment: None,
+                        default: None,
+                    });
+                }
+                chosen = "aggregate";
             }
             // From now on every LakeSpace commit to a source publishes its
             // changes; the property is set under the table's commit gate.
@@ -341,6 +369,7 @@ impl IcebergDdl {
                 }
             }
         }
+        new.table.columns.extend(hidden);
         let physical = creation(&writer.lake_root, &ident, ident.name(), &new.table)?;
         let columns = new
             .table
@@ -511,6 +540,19 @@ impl IcebergDdl {
                 return self
                     .compact_pipeline(session, claim, writer, &ident, &prepared)
                     .await;
+            }
+            // A target that keeps aggregate state is written with its
+            // hidden columns, by every kind of run.
+            let declared = definition.columns.as_array().ok_or_else(unverifiable)?;
+            if super::pipeline::state::keeps_state(declared) {
+                let (depth, kinds) =
+                    super::pipeline::state::stateful(&prepared.plan).ok_or_else(|| {
+                        LakeSpaceError::new(
+                            ErrorCode::TypeMismatch,
+                            "the stream pipeline query no longer keeps its aggregate state",
+                        )
+                    })?;
+                prepared.plan = super::pipeline::state::augment(&prepared.plan, depth, &kinds)?;
             }
             force_full = self
                 .evolve_pipeline(

@@ -164,12 +164,17 @@ copy_property ::= PATTERN '=' string_literal          -- regular expression on f
                 | FORCE '=' boolean_literal           -- reload already loaded files
                 | MAX_FILE_SIZE '=' integer_literal   -- unload only, bytes
                 | MAX_FILES_PER_RUN '=' integer_literal
-                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS | RESCUE
-                                            | FAIL_ON_NEW_COLUMNS | NONE )
+                | SCHEMA_EVOLUTION_MODE '=' ( ADD_NEW_COLUMNS
+                                            | ADD_NEW_COLUMNS_WITH_TYPE_WIDENING
+                                            | RESCUE | FAIL_ON_NEW_COLUMNS | NONE )
                 | SCHEMA_HINTS '=' string_literal     -- 'name type, ...'
                 | INFER_COLUMN_TYPES '=' boolean_literal
                 | RESCUED_DATA_COLUMN '=' column_name
                 | INCLUDE_METADATA '=' boolean_literal
+                | PARTITION_COLUMNS '=' '(' list(string_literal) ')'
+                | CLEAN_SOURCE '=' ( OFF | DELETE | MOVE )
+                | CLEAN_SOURCE_MOVE_TO '=' string_literal   -- a folder of the stage
+                | CLEAN_SOURCE_RETENTION '=' duration
 ```
 
 - Loading records the files it loaded; the same file is not loaded twice
@@ -308,11 +313,55 @@ it) an Auto Loader load (`lakespace-sql` `plan/autoload.rs`):
 - **File metadata.** `INCLUDE_METADATA = TRUE` fills `_file_path`
   (`VARCHAR`, the path below the stage) and `_file_modified`
   (`TIMESTAMPTZ`).
+- **Type widening.** `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING` is
+  `ADD_NEW_COLUMNS`, and when the files give their types (Parquet, or
+  JSON with `INFER_COLUMN_TYPES = TRUE`) a column whose file type is wider
+  and promotable in place (`ALTER COLUMN ... SET DATA TYPE`: `SMALLINT` to
+  `INT` or `BIGINT`, `INT` to `BIGINT`, `REAL` to `DOUBLE`, `DECIMAL` to a
+  larger precision of the same scale) takes the wider type before the rows
+  load. Several files widen a column to the widest of their types. Any
+  other change of type is rescued as a value that does not cast.
+- **Partition columns.** Hive-style folders (`name=value`) of a file's path
+  below the folder the load reads become columns: every key of the sampled
+  files for a table that inference creates (`BIGINT` for whole numbers and
+  `DATE` for `YYYY-MM-DD` with `INFER_COLUMN_TYPES = TRUE`, else
+  `VARCHAR`), and later the keys the table has a column of.
+  `PARTITION_COLUMNS = ('k', ...)` names the keys instead, and with
+  `ADD_NEW_COLUMNS` adds those the table lacks. Names and values are
+  percent-decoded; an empty value and `__HIVE_DEFAULT_PARTITION__` are
+  `NULL`; a column of the file itself keeps the file's value. The table is
+  not partitioned by them.
 - **Columns the load fills.** A rescued data or metadata column the table
   lacks is added before the rows load, like a new column. Adding any
   column needs `ALTER` on the table (or its ownership), checked only when
-  there is one to add; the statement's notice names the columns added. The
-  load then commits on the table version that has them.
+  there is one to add; the statement's notice names the columns added and
+  widened. The load then commits on the table version that has them.
+
+### Cleaning loaded files
+
+`CLEAN_SOURCE` (with or without `SCHEMA_EVOLUTION_MODE`) removes or moves the
+files the table has loaded, once they are `CLEAN_SOURCE_RETENTION` old (30
+days unless given):
+
+- `OFF` (the default) keeps them. `DELETE` removes them; `MOVE` writes each
+  to `CLEAN_SOURCE_MOVE_TO`, keeping its path below the folder the load
+  reads, then removes it. `MOVE` needs the load to read a folder, and the
+  destination outside it (`LAKESPACE_INVALID_PROPERTY` otherwise), so a
+  moved file is never loaded again. An external stage is read-only
+  (`LAKESPACE_FEATURE_UNSUPPORTED`). It needs `WRITE` on the stage, checked
+  before any file is read.
+- Only files of the load's folder and `PATTERN` whose `file_key` an earlier
+  commit of this table's kept history records go, and only once that
+  commit is the retention old. A file whose load is no longer known after
+  snapshot expiry, and a file the statement loads (again), stay. Files go
+  after the statement's own commit (or when it has nothing to load), with
+  the stage checked unchanged first.
+- A cleaned file's result row says so in its note (`already loaded;
+  deleted`, `already loaded; moved to <path>`). A file that cannot be moved
+  or removed stays for the next load, and the statement's notice counts it;
+  the load itself is not undone.
+- Another table loading the same files does not keep them: it finds them
+  gone.
 
 ## 3. Pipe `[v1.x]`
 
@@ -340,7 +389,14 @@ A pipe runs its `COPY INTO` as files arrive. It runs as its owner role.
   needs the pipe's ownership. `COPY INTO` loads each file once, so a look
   that finds nothing new commits nothing. Without `MAX_FILES_PER_RUN`, a
   pipe's load takes `MAX_FILES_PER_RUN = 1000`, so a backlog loads over
-  several runs. A pipe with Auto Loader options (§2) whose table does not
+  several runs.
+- File notification: a statement that writes a file to a stage, `PUT` (the
+  app's **Upload**) and `COPY INTO @stage` with at least one file, brings
+  the next run of each started pipe of the stage's database whose load is
+  bound to that stage forward to now (`wake_pipes`), so it loads within the
+  scheduler's next tick; its schedule then goes on. A suspended pipe stays
+  suspended. A failed wake does not fail the write. Files written to an
+  external stage's storage outside LakeSpace are found on the schedule. A pipe with Auto Loader options (§2) whose table does not
   exist creates it at `CREATE PIPE` from the stage's files and binds to
   it. `AUTO_INGEST = TRUE` starts the pipe when it is created;
   otherwise it waits for `RESUME`. `REFRESH` queues one load now, even while
@@ -472,6 +528,7 @@ task_property ::= SCHEDULE '=' schedule
                 | PACKAGES '=' '(' list(string_literal) ')'   -- PYTHON only
                 | RETRIES '=' integer_literal
                 | TIMEOUT '=' duration
+                | ERROR_INTEGRATION '=' object_name           -- a notification integration
                 | COMMENT '=' string_literal
 schedule  ::= EVERY duration
             | CRON string_literal [ TIMEZONE string_literal ]  -- five-field cron, IANA zone
@@ -553,6 +610,70 @@ execute_task_stmt ::= EXECUTE TASK object_name
   owner. A false condition records a skipped run and preserves the cursor.
   Only a consuming write advances it. A lost run lease records an interruption.
   A known retryable failure before a write starts can use `RETRIES`.
+- `ERROR_INTEGRATION = n` names a notification integration
+  ([ddl.md](ddl.md) §5a) that the role setting it may use; any other is
+  `LAKESPACE_OBJECT_NOT_FOUND`. `UNSET ERROR_INTEGRATION` removes it, and
+  `SHOW TASKS` and `DESCRIBE TASK` show it (`error_integration`). When a
+  run ends `failed` (after its retries) or `timed_out`, the same statement
+  that records the outcome queues one message to the integration, when it
+  still exists and the task's run role may use it: the task's full name,
+  its run ID, its state, the failing statement's position and its error
+  code. The message holds no statement text, error text or value the run
+  read.
+
+## 5b. Alert `[v1]`
+
+```ebnf
+create_alert ::= CREATE [ OR REPLACE ] ALERT [ IF NOT EXISTS ] object_name
+                 alert_property*
+                 IF '(' EXISTS '(' query ')' ')' THEN statement
+alert_property ::= SCHEDULE '=' schedule                   -- required
+                 | TIMEOUT '=' duration
+                 | ERROR_INTEGRATION '=' object_name       -- a notification integration
+                 | COMMENT '=' string_literal
+alert_action ::= RESUME | SUSPEND
+               | SET alert_property+ | UNSET list(property_key)
+execute_alert_stmt ::= EXECUTE ALERT object_name
+send_notification_stmt ::= CALL SYSTEM$SEND_NOTIFICATION '(' string_literal ',' string_literal ')'
+```
+
+- An alert is a task of kind `alert` in the engine object catalog
+  (gateway migration `0045_alerts.sql`): its body is its condition query
+  and then its action, bound to their objects by ID at `CREATE`. It shares
+  the name space of its schema and is created suspended; `ALTER ALERT a
+  RESUME` starts it.
+- On each scheduled check the task runner runs the query as the alert's
+  run-as user (its creator) under the role persisted at `CREATE`, both
+  revalidated before every check, and stops reading at the first row. No
+  row records a `skipped` run and the action does not run; a row runs the
+  action in the same session. The condition and the action read and write
+  with that role's privileges, row access policies and masks, so an alert
+  never sees a row its role may not.
+- An alert never overlaps itself (`OVERLAP = SKIP`) and a failed check is
+  not retried: the next scheduled check looks again. `TIMEOUT` bounds one
+  check and its action. `UNSET` takes `TIMEOUT`, `COMMENT` and
+  `ERROR_INTEGRATION`; `SCHEDULE` cannot be unset.
+- `EXECUTE ALERT a` queues one check now, even while suspended, as the
+  alert's run-as user, and returns its run ID. It needs `OPERATE`.
+- `SHOW ALERTS [LIKE '...'] [IN ACCOUNT | DATABASE d | SCHEMA s]` and
+  `DESCRIBE ALERT` have the `SHOW TASKS` columns: `condition` is
+  `EXISTS (<query>)` and `definition` is the action. `SHOW TASK RUNS`
+  lists each check with `kind` `alert`. `ERROR_INTEGRATION` reports a
+  failed or timed-out check as a task's does.
+- Privileges: `CREATE ALERT` on the schema; `OPERATE` resumes, suspends
+  and executes; `MONITOR` or `OPERATE` lists it; ownership alters, replaces
+  and drops it. `GRANT OPERATE | MONITOR ON ALERT a` and `GRANT CREATE
+  ALERT ON SCHEMA s` grant them; `GRANT OWNERSHIP ON ALERT` and `ALL` or
+  `FUTURE` alerts are not served yet (`LAKESPACE_FEATURE_UNSUPPORTED`).
+- `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')` queues one
+  message, trimmed and at most 4000 characters, to a notification
+  integration ([ddl.md](ddl.md) §5a) the active role may use; any other is
+  `LAKESPACE_OBJECT_NOT_FOUND`. It returns the integration and the
+  message's ID, and the gateway's outbox delivers it as it delivers a
+  task's failure message. In a task or alert run, the run and the call's
+  place in it make the message's key, so an attempt that runs the
+  statements again queues the message once. The engine serves this
+  procedure on every connection; the LakeSpace app answers the others.
 
 ## 6. Dynamic table `[v1.x]`
 
@@ -646,6 +767,19 @@ merge-on-read commit:
   output columns. The same runs below the aggregate give the touched groups;
   the query then runs over the new snapshots semi-joined (null-safe) to them,
   so every deterministic aggregate is exact.
+- `aggregate`: `grouped` where every aggregate is `SUM` or `AVG` of whole
+  numbers or decimals or `COUNT`, without `HAVING`, every output column a
+  grouping expression or an aggregate (each `SUM` and `COUNT` among them),
+  and `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
+  the query's own (`lakespace$rows`, and a non-NULL count per `SUM` and a
+  sum and count per `AVG`), which every read leaves out. An occurrence
+  aggregates the netted changes signed (removed rows negative), each scan's
+  changed rows joining the scans before it at their new snapshots and those
+  after it at their old ones, adds the totals to the touched groups' stored
+  ones and writes those groups; a group whose row count reaches zero is
+  removed. An `AVG` is the stored sum, scaled to the result's scale, divided
+  by the count and truncated, as the engine's `AVG` of decimals. A full
+  recomputation writes the state columns too. Migration 0043 adds the mode.
 - Otherwise §6 applies: one row-local source with appends only appends
   (`incremental`), anything else recomputes (`full`). Outer joins, window
   functions, subqueries, `UNION`, `LIMIT`, an aggregate without `GROUP BY`,
@@ -666,3 +800,32 @@ With `AUTO_COMPACT = ON`, after `COMPACT_EVERY` publications the next
 occurrence is a `compact` one: a binpack rewrite of the target's small and
 delete-heavy files, published with the source snapshots of the visible
 publication, under the occurrence's idempotency key.
+
+## 8. Pipeline events `[v1]`
+
+```ebnf
+show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
+                         [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
+                         [ LIMIT integer_literal ]
+```
+
+- One newest-first list of what the pipelines did: task, pipe and alert
+  runs (as `SHOW TASK RUNS`), loads (as `SHOW LOADS`), refreshes of dynamic
+  tables and stream pipelines, and notification deliveries.
+  `information_schema.pipeline_events` holds the same rows.
+- Columns: `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
+  `dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+  `schema_name`, `name`, `event` (a run's trigger, a refresh's reason,
+  `pipe` or `copy` for a load, a message's source), `state`, `error_code`
+  (a message's last failure reason), `role` and `id`. Never a value a run
+  read, a statement's text or a message.
+- Each source keeps its own visibility rule: runs of the tasks, pipes and
+  alerts the role may monitor or operate; loads of the signed-in user or of
+  pipes the role may monitor (`accountadmin` sees all); refreshes of the
+  dynamic tables and pipelines the role may monitor or operate; messages of
+  the integrations the role may use. Each source is filtered before the
+  newest are kept, so a hidden event never takes a visible one's place.
+- `IN DATABASE` and `IN SCHEMA` keep events of objects there. A message
+  keeps its task's or alert's place; a message sent outside a run is listed
+  only `IN ACCOUNT`. `LIKE` matches the object's name (the integration's for
+  a message).

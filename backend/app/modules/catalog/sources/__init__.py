@@ -78,7 +78,7 @@ def parse_endpoint(connector_type: str, value: str) -> Endpoint:
 #: A LakeSpace catalog's groups: the engine serves no materialized views.
 NATIVE_GROUPS: tuple[str, ...] = (
     "tables", "views", "entities", "semantic_views", "feature_views",
-    "functions", "pipes", "streams", "stages", "tasks",
+    "functions", "pipes", "streams", "stream_pipelines", "stages", "tasks",
 )
 
 #: Names of catalog types no source creates: made before sources, or in raw SQL.

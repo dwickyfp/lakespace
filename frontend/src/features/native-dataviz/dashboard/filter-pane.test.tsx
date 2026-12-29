@@ -87,7 +87,7 @@ describe('Filters pane in view (D15)', () => {
     expect(totals).toMatchObject({ dimensions: [{ field_id: 'city' }], measures: [{ field_id: 'net_revenue', aggregation: 'sum' }], limit: 200,
       filters: { expression: { type: 'predicate', field: { field_id: 'region' }, op: 'eq', values: [{ type: 'string', value: 'Java' }] } } })
     // The single-choice parent is a full-width pill with its value.
-    await expect.element(screen.getByRole('button', { name: 'Region filter' })).toHaveTextContent('Java')
+    await expect.element(screen.getByRole('button', { name: 'Region filter' })).toMatchTextContent('Java')
     await screen.getByRole('checkbox', { name: /Jakarta/ }).click()
     expect(onValue).toHaveBeenLastCalledWith(CITY, { kind: 'members', values: [...(surabaya as { values: unknown[] }).values, { type: 'string', value: 'Jakarta' }] })
     // Nothing to edit from here: the pencil is gone.

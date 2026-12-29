@@ -70,6 +70,9 @@ pub const FILE_MODIFIED: &str = "_file_modified";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Evolution {
     AddNewColumns,
+    /// `ADD_NEW_COLUMNS`, and a column whose files give a wider type it
+    /// can be promoted to in place takes that type.
+    AddNewColumnsWithTypeWidening,
     Rescue,
     FailOnNewColumns,
     None,
@@ -79,10 +82,19 @@ impl Evolution {
     pub fn as_str(self) -> &'static str {
         match self {
             Evolution::AddNewColumns => "ADD_NEW_COLUMNS",
+            Evolution::AddNewColumnsWithTypeWidening => "ADD_NEW_COLUMNS_WITH_TYPE_WIDENING",
             Evolution::Rescue => "RESCUE",
             Evolution::FailOnNewColumns => "FAIL_ON_NEW_COLUMNS",
             Evolution::None => "NONE",
         }
+    }
+
+    /// Whether the mode adds the file columns a table lacks.
+    pub fn adds_columns(self) -> bool {
+        matches!(
+            self,
+            Evolution::AddNewColumns | Evolution::AddNewColumnsWithTypeWidening
+        )
     }
 }
 
@@ -96,6 +108,9 @@ pub struct AutoLoad {
     /// The rescued data column, when the load keeps one.
     pub rescued: Option<String>,
     pub include_metadata: bool,
+    /// `PARTITION_COLUMNS`: the Hive-style folder names (`name=value`) the
+    /// load fills from each file's path, besides those the table has.
+    pub partition_columns: Vec<String>,
 }
 
 /// The Auto Loader options as the properties give them.
@@ -106,6 +121,7 @@ pub(super) struct AutoOptions {
     infer_types: Option<bool>,
     rescued: Option<String>,
     include_metadata: Option<bool>,
+    partition_columns: Option<Vec<String>>,
 }
 
 fn invalid(message: impl Into<String>) -> LakeSpaceError {
@@ -119,12 +135,16 @@ impl AutoOptions {
             ("SCHEMA_EVOLUTION_MODE", PropertyValue::Name(n)) => {
                 self.mode = Some(match n.to_string().to_ascii_uppercase().as_str() {
                     "ADD_NEW_COLUMNS" => Evolution::AddNewColumns,
+                    "ADD_NEW_COLUMNS_WITH_TYPE_WIDENING" => {
+                        Evolution::AddNewColumnsWithTypeWidening
+                    }
                     "RESCUE" => Evolution::Rescue,
                     "FAIL_ON_NEW_COLUMNS" => Evolution::FailOnNewColumns,
                     "NONE" => Evolution::None,
                     other => {
                         return Err(invalid(format!(
-                            "SCHEMA_EVOLUTION_MODE is ADD_NEW_COLUMNS, RESCUE, \
+                            "SCHEMA_EVOLUTION_MODE is ADD_NEW_COLUMNS, \
+                             ADD_NEW_COLUMNS_WITH_TYPE_WIDENING, RESCUE, \
                              FAIL_ON_NEW_COLUMNS or NONE, not {other}"
                         )));
                     }
@@ -142,6 +162,28 @@ impl AutoOptions {
                 self.rescued = Some(ident.value.clone());
             }
             ("INCLUDE_METADATA", PropertyValue::Boolean(b)) => self.include_metadata = Some(*b),
+            ("PARTITION_COLUMNS", PropertyValue::List(items)) => {
+                let mut names: Vec<String> = vec![];
+                for item in items {
+                    let PropertyValue::String(name) = item else {
+                        return Err(invalid("PARTITION_COLUMNS is a list of column names"));
+                    };
+                    let name = name.trim();
+                    if name.is_empty() || name.contains(['=', '/']) {
+                        return Err(invalid(format!(
+                            "PARTITION_COLUMNS names a folder key, not '{name}'"
+                        )));
+                    }
+                    if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::PropertyConflict,
+                            format!("PARTITION_COLUMNS names {name} twice"),
+                        ));
+                    }
+                    names.push(name.to_owned());
+                }
+                self.partition_columns = Some(names);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -156,6 +198,7 @@ impl AutoOptions {
                 (self.infer_types.is_some(), "INFER_COLUMN_TYPES"),
                 (self.rescued.is_some(), "RESCUED_DATA_COLUMN"),
                 (self.include_metadata.is_some(), "INCLUDE_METADATA"),
+                (self.partition_columns.is_some(), "PARTITION_COLUMNS"),
             ] {
                 if given {
                     return Err(invalid(format!("{key} needs SCHEMA_EVOLUTION_MODE"))
@@ -167,7 +210,12 @@ impl AutoOptions {
         let include_metadata = self.include_metadata.unwrap_or(false);
         let rescued = match (self.rescued, mode) {
             (Some(name), _) => Some(name),
-            (None, Evolution::AddNewColumns | Evolution::Rescue) => Some(RESCUED.to_owned()),
+            (
+                None,
+                Evolution::AddNewColumns
+                | Evolution::AddNewColumnsWithTypeWidening
+                | Evolution::Rescue,
+            ) => Some(RESCUED.to_owned()),
             (None, Evolution::FailOnNewColumns | Evolution::None) => None,
         };
         if let Some(r) = &rescued
@@ -181,6 +229,20 @@ impl AutoOptions {
             )));
         }
         let hints = self.hints.unwrap_or_default();
+        let partition_columns = self.partition_columns.unwrap_or_default();
+        if let Some(p) = partition_columns.iter().find(|p| {
+            rescued
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case(p))
+                || (include_metadata
+                    && [FILE_PATH, FILE_MODIFIED]
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(p)))
+        }) {
+            return Err(invalid(format!(
+                "PARTITION_COLUMNS cannot name {p}: the load fills it"
+            )));
+        }
         if let Some(r) = &rescued
             && hints.iter().any(|(h, _)| h.eq_ignore_ascii_case(r))
         {
@@ -194,6 +256,7 @@ impl AutoOptions {
             infer_types: self.infer_types.unwrap_or(false),
             rescued,
             include_metadata,
+            partition_columns,
         }))
     }
 }
@@ -448,6 +511,121 @@ impl AutoLoad {
         let df = df.select(exprs).map_err(engine_error)?;
         Ok((df.into_unoptimized_plan(), slots))
     }
+}
+
+impl AutoLoad {
+    /// Whether the files give their columns' types (Parquet, or JSON with
+    /// `INFER_COLUMN_TYPES`), so a wider one can widen a column.
+    pub fn types_given(&self, format: FormatType) -> bool {
+        format == FormatType::Parquet || (format == FormatType::Json && self.infer_types)
+    }
+
+    /// Whether the load fills the folder key `key` from the files' paths:
+    /// a key `PARTITION_COLUMNS` names, or one the table has a column of
+    /// (`creating`: every key, for a table made from the files).
+    pub fn fills_partition(&self, key: &str, target: &[InsertColumn], creating: bool) -> bool {
+        !self.reserved(key)
+            && (creating && self.partition_columns.is_empty()
+                || self
+                    .partition_columns
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(key))
+                || (!creating && target.iter().any(|t| t.name.eq_ignore_ascii_case(key))))
+    }
+
+    /// `df` with the Hive-style folder values of `file`'s path below `base`
+    /// (`name=value`) the load fills as columns, after the file's own
+    /// columns; a column the file has keeps the file's value. With `typed`,
+    /// a value that reads as a whole number is a `BIGINT` and one that
+    /// reads as a date a `DATE`, for inference; otherwise values are text.
+    pub(super) fn with_partitions(
+        &self,
+        df: DataFrame,
+        file: &StagedFile,
+        base: Option<&str>,
+        typed: bool,
+        fills: impl Fn(&str) -> bool,
+    ) -> Result<DataFrame> {
+        let mut df = df;
+        for (key, value) in partition_values(&file.path, base) {
+            if !fills(&key)
+                || df
+                    .schema()
+                    .fields()
+                    .iter()
+                    .any(|f| f.name().eq_ignore_ascii_case(&key))
+            {
+                continue;
+            }
+            let value = match value {
+                None => lit(ScalarValue::Utf8(None)),
+                Some(v) if typed => typed_value(&v),
+                Some(v) => lit(v),
+            };
+            df = df.with_column(&key, value).map_err(engine_error)?;
+        }
+        Ok(df)
+    }
+}
+
+/// The Hive-style folders (`name=value`) of `path` below `base`, outermost
+/// first; a value that is empty or `__HIVE_DEFAULT_PARTITION__` is `NULL`.
+/// Names and values are percent-decoded.
+pub fn partition_values(path: &str, base: Option<&str>) -> Vec<(String, Option<String>)> {
+    let below = base
+        .and_then(|b| path.strip_prefix(b.trim_end_matches('/')))
+        .map(|rest| rest.trim_start_matches('/'))
+        .unwrap_or(path);
+    let mut folders: Vec<&str> = below.split('/').collect();
+    folders.pop(); // the file's own name
+    let mut out: Vec<(String, Option<String>)> = vec![];
+    for folder in folders {
+        let Some((key, value)) = folder.split_once('=') else {
+            continue;
+        };
+        let key = percent_decoded(key);
+        if key.is_empty() || out.iter().any(|(k, _)| k.eq_ignore_ascii_case(&key)) {
+            continue;
+        }
+        let value = percent_decoded(value);
+        let value = (!value.is_empty() && value != "__HIVE_DEFAULT_PARTITION__").then_some(value);
+        out.push((key, value));
+    }
+    out
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+/// A folder value as inference types it.
+fn typed_value(value: &str) -> Expr {
+    if let Ok(n) = value.parse::<i64>() {
+        return lit(n);
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default();
+        if let Ok(days) = i32::try_from((d - epoch).num_days()) {
+            return lit(ScalarValue::Date32(Some(days)));
+        }
+    }
+    lit(value.to_owned())
 }
 
 /// A nullable column without a default.

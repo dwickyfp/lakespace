@@ -1,7 +1,7 @@
 """Chart artifacts in a Studio answer: edits before saving, the save suggestion, saving.
 
 The draft's record and the native services are faked at their boundaries; the
-real-PG17 revision race lives in
+real-PG18 revision race lives in
 ``tests/integration/test_metadata_assistant_policy_bi.py``.
 """
 

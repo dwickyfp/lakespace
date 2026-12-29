@@ -34,6 +34,7 @@ from .schemas import (
     PipeSummary,
     SemanticViewSummary,
     StageSummary,
+    StreamPipelineSummary,
     StreamSummary,
     TableAccessResponse,
     TableDetailResponse,
@@ -65,6 +66,33 @@ def _pipe_target(definition: Any) -> str | None:
     """The table a pipe's ``COPY INTO`` loads, as written."""
     match = _COPY_TARGET.match(str(definition or ""))
     return match.group(1) if match else None
+
+
+def _number(value: Any) -> int | None:
+    try:
+        return None if value is None or value == "" else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pipeline_summary(row: dict[str, Any]) -> StreamPipelineSummary:
+    """One row of ``SHOW STREAM PIPELINES`` as the tree lists it."""
+    return StreamPipelineSummary(
+        name=str(row["name"]),
+        state=_text(row.get("state")),
+        suspended=bool(row.get("suspended")),
+        refresh_mode=_text(row.get("refresh_mode")),
+        requested_mode=_text(row.get("requested_mode")),
+        primary_key=_text(row.get("primary_key")),
+        schema_evolution=_text(row.get("schema_evolution")),
+        auto_compact=_text(row.get("auto_compact")),
+        compact_every=_number(row.get("compact_every")),
+        check_interval_seconds=_number(row.get("check_interval_seconds")),
+        lag_seconds=_number(row.get("lag_seconds")),
+        last_state=_text(row.get("last_state")),
+        last_refresh_mode=_text(row.get("last_refresh_mode")),
+        refresh_reason=_text(row.get("refresh_reason")),
+    )
 
 
 def _function_language(row: dict[str, Any]) -> str:
@@ -146,6 +174,7 @@ class ExplorerService:
         stages_raw: list[dict] = []
         tasks_raw: list[dict] = []
         streams_raw: list[dict] = []
+        pipelines_raw: list[dict] = []
         if internal:
             # Everything here is what the caller's own gateway session lists
             # under their active role; a SHOW it refuses lists nothing.
@@ -157,6 +186,10 @@ class ExplorerService:
                 pipes_raw = await caller.show(f"SHOW PIPES {scope}")
                 stages_raw = await caller.show(f"SHOW STAGES {scope}")
                 tasks_raw = await caller.tasks(scoped_catalog, database)
+                pipelines_raw = await caller.show(f"SHOW STREAM PIPELINES {scope}")
+            # A stream pipeline's target is a table of the pipeline's name:
+            # it is listed once, as the pipeline.
+            maintained = {str(p["name"]) for p in pipelines_raw if p.get("name")}
             tables_raw = [
                 {
                     "name": name,
@@ -164,6 +197,7 @@ class ExplorerService:
                     "create_time": _when(tables_shown.get(name, {}).get("created_at")),
                 }
                 for name in base_tables
+                if name not in maintained
             ]
             views_raw = [
                 {"name": name, "definer": _text(views_shown.get(name, {}).get("owner_role"))}
@@ -254,6 +288,7 @@ class ExplorerService:
                 for t in tasks_raw
             ],
             streams=[StreamSummary(**row) for row in streams_raw],
+            stream_pipelines=[_pipeline_summary(row) for row in pipelines_raw if row.get("name")],
             entities=[
                 EntitySummary(
                     id=entity.id, name=entity.name, schema_name=entity.schema_name,
@@ -283,6 +318,7 @@ class ExplorerService:
                 "stages": len(stages_raw),
                 "tasks": len(tasks_raw),
                 "streams": len(streams_raw),
+                "stream_pipelines": len(pipelines_raw),
                 "entities": len(entities),
                 "semantic_views": len(semantic_views),
                 "feature_views": len(feature_views),

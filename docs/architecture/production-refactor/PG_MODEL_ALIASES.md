@@ -55,7 +55,7 @@ deployment-lock and epoch procedure.
 
 The storage tests cover concurrent defaults, concurrent CAS, default moves,
 rollback, retained identities, provider-deletion races, reference type checks,
-and workload permissions on the existing PG17 TLS fixture. The embedding case
+and workload permissions on the existing PG18 TLS fixture. The embedding case
 checks only a synthetic model reference. It makes no provider call and does not
 replace the owner's waived live embedding tests.
 

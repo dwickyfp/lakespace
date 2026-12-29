@@ -157,7 +157,7 @@ its object and keeps it. One that never committed leaves an unreferenced
 object, which is removed after the retention.
 
 Evidence: `tests/unit/test_workspace_object_reconciler.py` and
-`tests/integration/test_metadata_workspace_objects.py` (PG17). The development
+`tests/integration/test_metadata_workspace_objects.py` (PG18). The development
 database was upgraded to schema 60 by the guarded procedure recorded in
 `docs/reports/native-dataviz/development-schema-60.json`.
 

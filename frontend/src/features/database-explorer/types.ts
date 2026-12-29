@@ -8,6 +8,7 @@ export type ExplorerNodeType =
   | 'function'
   | 'pipe'
   | 'stream'
+  | 'stream_pipeline'
   | 'stage'
   | 'task'
   | 'entity'
@@ -231,6 +232,8 @@ export type DatabaseObjectsResponse = {
   pipes: PipeSummary[]
   /** Change streams of LakeSpace's catalog the caller may read. */
   streams?: StreamSummary[]
+  /** Stream pipelines of the schema; their targets are not listed as tables. */
+  stream_pipelines?: StreamPipelineSummary[]
   stages: StageSummary[]
   tasks: TaskSummary[]
   entities: EntitySummary[]
@@ -321,6 +324,24 @@ export type TableAccessResponse = {
   scope: 'all' | 'own'
   grants: { role: string; privileges: string[]; how: string; members: number | null; granted_by: string | null }[]
   rules: { name: string; kind: string; target: string; roles: string[]; except_roles: string[]; edited: string | null }[]
+}
+
+/** One row of `SHOW STREAM PIPELINES`, as the explorer lists it. */
+export type StreamPipelineSummary = {
+  name: string
+  state: string | null
+  suspended: boolean
+  refresh_mode: string | null
+  requested_mode: string | null
+  primary_key: string | null
+  schema_evolution: string | null
+  auto_compact: string | null
+  compact_every: number | null
+  check_interval_seconds: number | null
+  lag_seconds: number | null
+  last_state: string | null
+  last_refresh_mode: string | null
+  refresh_reason: string | null
 }
 
 export type StreamSummary = {

@@ -2,7 +2,7 @@
 //! `0013_object_catalog.sql`, `0014_object_clock.sql`,
 //! `0015_object_schemas.sql`, `0016_streams.sql` and
 //! `0017_stream_batches.sql`) on the catalog stack's
-//! PostgreSQL 17.
+//! PostgreSQL 18.
 //!
 //! Each test builds a scratch schema as the schema owner, applies the
 //! migration there, grants the engine's application login as
@@ -64,14 +64,22 @@ const UP: &str = concat!(
     include_str!("../../migrations/0020_task_graphs.sql"),
     include_str!("../../migrations/0021_dynamic_refresh.sql"),
     include_str!("../../migrations/0022_dynamic_refresh_mode.sql"),
+    include_str!("../../migrations/0029_pipes.sql"),
     include_str!("../../migrations/0031_manual_task_runs.sql"),
     include_str!("../../migrations/0035_load_history.sql"),
     include_str!("../../migrations/0042_stream_pipelines.sql"),
+    include_str!("../../migrations/0043_pipeline_aggregate_state.sql"),
+    include_str!("../../migrations/0044_notifications.sql"),
+    include_str!("../../migrations/0045_alerts.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0045_alerts.sql"),
+    include_str!("../../migrations/down/0044_notifications.sql"),
+    include_str!("../../migrations/down/0043_pipeline_aggregate_state.sql"),
     include_str!("../../migrations/down/0042_stream_pipelines.sql"),
     include_str!("../../migrations/down/0035_load_history.sql"),
     include_str!("../../migrations/down/0031_manual_task_runs.sql"),
+    include_str!("../../migrations/down/0029_pipes.sql"),
     include_str!("../../migrations/down/0022_dynamic_refresh_mode.sql"),
     include_str!("../../migrations/down/0021_dynamic_refresh.sql"),
     include_str!("../../migrations/down/0020_task_graphs.sql"),
@@ -1274,6 +1282,7 @@ async fn task_occurrences_are_fenced_and_never_replay_an_expired_run() {
             retries: 1,
             timeout: None,
             comment: None,
+            error_integration: None,
         }));
         let object = first.create(&new).await.unwrap();
         assert!(
@@ -1763,6 +1772,7 @@ async fn a_pipes_owner_and_run_as_user_change_its_run_identity() {
             retries: 0,
             timeout: None,
             comment: None,
+            error_integration: None,
         }));
         let object = c.create(&new).await.unwrap();
         let queued = c
@@ -1856,6 +1866,7 @@ async fn manual_runs_are_the_requesters_and_resume_after_coalesces() {
                 retries: 0,
                 timeout: None,
                 comment: None,
+                error_integration: None,
             }));
             new
         };
@@ -2162,6 +2173,440 @@ async fn the_catalog_reconnects_after_the_database_ends_its_connection() {
         // Writes work again too, in a transaction on the new connection.
         let more = c.create(&table("returns")).await.unwrap();
         assert_eq!(c.by_id(&more.id).await.unwrap(), Some(more));
+    })
+    .await;
+}
+
+/// File notification (grammar/pipelines.md §3): waking the pipes of a
+/// stage brings the next run of each started pipe that loads from it
+/// forward to now, so the scheduler queues its load at its next tick; a
+/// suspended pipe and a pipe of another stage keep their time.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn waking_a_stage_queues_the_loads_of_its_started_pipes() {
+    use lakespace_sql::plan::schedule::Schedule;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskChange, TaskKind};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        // A task's bindings name live objects: a table and two stand-ins
+        // for the stages (the wake matches the bound object ID alone).
+        let target = c.create(&table("t")).await.unwrap().id;
+        let stage_a = c.create(&table("inbox_a")).await.unwrap().id;
+        let stage_b = c.create(&table("inbox_b")).await.unwrap().id;
+        let pipe = |n: &str, stage: &str| {
+            let mut new = table(n);
+            new.kind = NewKind::Task(Box::new(NewTask {
+                kind: TaskKind::Pipe,
+                owner_principal: "alice".into(),
+                service_purpose: None,
+                after: vec![],
+                finalizer_of: None,
+                run_role: "builder".into(),
+                body: vec!["COPY INTO lake.s.t FROM @lake.s.inbox".into()],
+                bindings: [
+                    ("lake.s.t".to_owned(), target.clone()),
+                    ("lake.s.inbox".to_owned(), stage.to_owned()),
+                ]
+                .into(),
+                schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
+                when_streams: vec![],
+                when_connectives: vec![],
+                overlap: Overlap::Skip,
+                retries: 0,
+                timeout: None,
+                comment: None,
+                error_integration: None,
+            }));
+            new
+        };
+        let feed = c.create(&pipe("feed", &stage_a)).await.unwrap();
+        c.alter_task(&feed, &TaskChange::Resume).await.unwrap();
+        let other = c.create(&pipe("other", &stage_b)).await.unwrap();
+        c.alter_task(&other, &TaskChange::Resume).await.unwrap();
+        c.create(&pipe("paused", &stage_a)).await.unwrap();
+        // Nothing is due within the hour.
+        assert_eq!(c.schedule_tasks("lake").await.unwrap(), 0);
+        assert_eq!(c.wake_pipes("lake", &stage_a).await.unwrap(), 1);
+        assert_eq!(c.wake_pipes("other_db", &stage_a).await.unwrap(), 0);
+        assert_eq!(c.schedule_tasks("lake").await.unwrap(), 1);
+        let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+        assert_eq!(run.task_id, feed.id);
+        // The schedule goes on: the next look is an hour on again.
+        let status = c
+            .task_status("lake", None, TaskKind::Pipe)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == feed.id)
+            .unwrap();
+        assert!(
+            status.next_run_at.unwrap() > std::time::SystemTime::now() + Duration::from_secs(3000)
+        );
+    })
+    .await;
+}
+
+/// A run that fails queues one message to its task's ERROR_INTEGRATION,
+/// in the statement that records the failure, only when the task's run
+/// role may use the integration; the outbox claims under a lease, fences a
+/// lapsed claim, retries and fails for good; a dropped integration takes
+/// its messages with it.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn failed_task_runs_queue_one_message_to_their_integration() {
+    use lakespace_gateway::objects::notifications::{Delivery, SealedUrl};
+    use lakespace_gateway::objects::tasks::RunOutcome;
+    use lakespace_sql::plan::schedule::Schedule;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskKind};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        let sealed = SealedUrl {
+            host: "hooks.slack.com".into(),
+            sealed: vec![7u8; 60],
+            key_id: "0123456789abcdef".into(),
+        };
+        c.create_integration(
+            &uuid::Uuid::now_v7().to_string(),
+            "ops",
+            "WEBHOOK",
+            &sealed,
+            &[],
+            Some("accountadmin"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let e = c
+            .create_integration(
+                &uuid::Uuid::now_v7().to_string(),
+                "ops",
+                "WEBHOOK",
+                &sealed,
+                &[],
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::ObjectExists);
+
+        let mut new = table("nightly");
+        new.kind = NewKind::Task(Box::new(NewTask {
+            kind: TaskKind::Task,
+            owner_principal: "alice".into(),
+            service_purpose: None,
+            after: vec![],
+            finalizer_of: None,
+            run_role: "builder".into(),
+            body: vec!["SELECT 1".into()],
+            bindings: Default::default(),
+            schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
+            when_streams: vec![],
+            when_connectives: vec![],
+            overlap: Overlap::Queue,
+            retries: 0,
+            timeout: None,
+            comment: None,
+            error_integration: Some("ops".into()),
+        }));
+        c.create(&new).await.unwrap();
+        let status = c.task_status("lake", None, TaskKind::Task).await.unwrap();
+        assert_eq!(status[0].error_integration.as_deref(), Some("ops"));
+        let task = c.get(&new.name).await.unwrap().unwrap();
+        let failed = RunOutcome::Failed {
+            code: ErrorCode::ConstraintViolation,
+            statement: Some(0),
+            safe_to_retry: false,
+        };
+        let run_and_fail = |outcome: RunOutcome| {
+            let (c, task) = (&c, &task);
+            async move {
+                c.execute_task(task, &queued_by("operator")).await.unwrap();
+                let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+                assert!(c.finish_task(&run, outcome).await.unwrap());
+                run
+            }
+        };
+        let queued = || {
+            let schema = schema.clone();
+            let stack = &stack;
+            async move {
+                owner(stack)
+                    .await
+                    .query(
+                        &format!(
+                            "SELECT message, details::text, state FROM {schema}.engine_notifications ORDER BY created_at"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2)))
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // The run role may not use the integration yet: nothing is queued.
+        run_and_fail(failed.clone()).await;
+        assert!(queued().await.is_empty());
+
+        // Once it may, a failure queues one message naming the run.
+        c.alter_integration("ops", None, Some(&["builder".into()]), None)
+            .await
+            .unwrap();
+        let run = run_and_fail(failed.clone()).await;
+        let messages = queued().await;
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let (message, details, state) = &messages[0];
+        assert!(
+            message.starts_with("LakeSpace task lake.sales.nightly failed at statement 1 (")
+                && message.ends_with(" UTC."),
+            "{message}"
+        );
+        assert!(details.contains(&run.id), "{details}");
+        assert_eq!(state, "pending");
+        // A success queues nothing.
+        run_and_fail(RunOutcome::Succeeded).await;
+        assert_eq!(queued().await.len(), 1);
+
+        // The outbox: claimed once under a lease; a lapsed claim is fenced.
+        let claimed = c
+            .claim_notifications(10, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].source, "task");
+        assert_eq!(claimed[0].source_id, "lake.sales.nightly");
+        assert!(
+            c.claim_notifications(10, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let id = claimed[0].id.clone();
+        assert!(
+            !c.finish_notification(&id, claimed[0].attempt + 1, &Delivery::Sent)
+                .await
+                .unwrap(),
+            "another attempt's claim"
+        );
+        // Tried again later: not due at once, then due once its time comes.
+        assert!(
+            c.finish_notification(
+                &id,
+                claimed[0].attempt,
+                &Delivery::Retry(Duration::from_secs(3600), "HTTP 503".into())
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            c.claim_notifications(10, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        owner(&stack)
+            .await
+            .execute(
+                &format!("UPDATE {schema}.engine_notifications SET next_attempt_at = now()"),
+                &[],
+            )
+            .await
+            .unwrap();
+        let again = c
+            .claim_notifications(10, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(again[0].attempt, claimed[0].attempt + 1);
+        assert!(
+            c.finish_notification(&id, again[0].attempt, &Delivery::Failed("HTTP 404".into()))
+                .await
+                .unwrap()
+        );
+        let ops = c.integrations(Some("ops")).await.unwrap().pop().unwrap();
+        assert_eq!((ops.pending, ops.failed), (0, 1));
+        assert_eq!(ops.last_error.as_deref(), Some("HTTP 404"));
+        assert_eq!(ops.host, "hooks.slack.com");
+
+        // A dropped integration takes its messages; the task reports nothing.
+        c.drop_integration("ops").await.unwrap();
+        assert!(queued().await.is_empty());
+        run_and_fail(failed).await;
+        assert!(queued().await.is_empty());
+        assert_eq!(
+            c.drop_integration("ops").await.unwrap_err().code,
+            ErrorCode::ObjectNotFound
+        );
+    })
+    .await;
+}
+
+/// An alert is a task of kind alert: listed and run apart from tasks, its
+/// body read back as its condition and its action, a check with no row
+/// recorded as skipped. A message sent within a run is queued once per key,
+/// and only to an integration the role may use.
+#[tokio::test]
+#[ignore = "needs catalog-stack PostgreSQL"]
+async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once() {
+    use lakespace_gateway::objects::notifications::SealedUrl;
+    use lakespace_gateway::objects::tasks::RunOutcome;
+    use lakespace_sql::plan::schedule::Schedule;
+    use lakespace_sql::plan::tasks::{NewTask, Overlap, TaskChange, TaskKind, TaskState};
+    use std::time::Duration;
+
+    with_schema(|stack, schema| async move {
+        let c = app(&stack, &schema).await;
+        let mut new = table("late_orders");
+        new.kind = NewKind::Task(Box::new(NewTask {
+            kind: TaskKind::Alert,
+            owner_principal: "alice".into(),
+            service_purpose: None,
+            after: vec![],
+            finalizer_of: None,
+            run_role: "builder".into(),
+            body: vec!["SELECT 1".into(), "SELECT 2".into()],
+            bindings: Default::default(),
+            schedule: Some(Schedule::every(Duration::from_secs(3600)).unwrap()),
+            when_streams: vec![],
+            when_connectives: vec![],
+            overlap: Overlap::Skip,
+            retries: 0,
+            timeout: None,
+            comment: None,
+            error_integration: None,
+        }));
+        c.create(&new).await.unwrap();
+        assert!(
+            c.task_status("lake", None, TaskKind::Task)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let status = c.task_status("lake", None, TaskKind::Alert).await.unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].condition.as_deref(), Some("EXISTS (SELECT 1)"));
+        assert_eq!(status[0].definition, "SELECT 2");
+
+        // An alert is resumed and suspended as a task is.
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+        c.alter_task(&alert, &TaskChange::Resume).await.unwrap();
+        let status = c.task_status("lake", None, TaskKind::Alert).await.unwrap();
+        assert_eq!(status[0].state, TaskState::Started);
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+        c.alter_task(&alert, &TaskChange::Suspend).await.unwrap();
+        let alert = c.get(&new.name).await.unwrap().unwrap();
+
+        // A check with no row ends skipped and is listed with the alert's runs.
+        c.execute_task(&alert, &queued_by("operator"))
+            .await
+            .unwrap();
+        let run = c.claim_task("lake", "w", 30).await.unwrap().unwrap();
+        assert!(c.finish_task(&run, RunOutcome::Skipped).await.unwrap());
+        let runs = c
+            .task_runs("lake", &[status[0].id.clone()], TaskKind::Alert, 10)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "skipped");
+        assert_eq!(runs[0].kind, TaskKind::Alert);
+        assert!(
+            c.task_runs("lake", &[status[0].id.clone()], TaskKind::Task, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Messages: one per key; none for a role the integration refuses.
+        let sealed = SealedUrl {
+            host: "hooks.slack.com".into(),
+            sealed: vec![7u8; 60],
+            key_id: "0123456789abcdef".into(),
+        };
+        c.create_integration(
+            &uuid::Uuid::now_v7().to_string(),
+            "ops",
+            "WEBHOOK",
+            &sealed,
+            &["builder".into()],
+            Some("accountadmin"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let details = serde_json::json!({ "run_id": run.id });
+        let send = |role: &'static str, key: Option<&'static str>| {
+            let (c, details) = (&c, &details);
+            async move {
+                c.queue_notification(
+                    "ops",
+                    role,
+                    "task",
+                    "lake.sales.late_orders",
+                    "late",
+                    details,
+                    key,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = send("builder", Some("r1:0")).await.unwrap();
+        assert_eq!(send("builder", Some("r1:0")).await.unwrap(), first);
+        let second = send("builder", Some("r1:1")).await.unwrap();
+        assert_ne!(second, first);
+        assert!(send("intern", Some("r1:2")).await.is_none());
+        let a = send("builder", None).await.unwrap();
+        let b = send("accountadmin", None).await.unwrap();
+        assert_ne!(a, b);
+        let count: i64 = owner(&stack)
+            .await
+            .query_one(
+                &format!("SELECT count(*) FROM {schema}.engine_notifications"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 4);
+        // Two runs sending at once with the same key queue it once.
+        let (x, y) = tokio::join!(send("builder", Some("r2:0")), send("builder", Some("r2:0")));
+        assert_eq!(x.unwrap(), y.unwrap());
+
+        // SHOW PIPELINE EVENTS reads deliveries newest first, without
+        // their text, and refreshes of the dynamic tables it names.
+        let deliveries = c.deliveries(10).await.unwrap();
+        assert_eq!(deliveries.len(), 5);
+        assert!(
+            deliveries
+                .iter()
+                .all(|d| d.integration == "ops" && d.state == "pending")
+        );
+        assert!(
+            deliveries
+                .windows(2)
+                .all(|w| w[0].created_at >= w[1].created_at)
+        );
+        assert_eq!(c.deliveries(2).await.unwrap().len(), 2);
+        assert!(
+            c.dynamic_refreshes("lake", &[status[0].id.clone()], 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let runs = c
+            .task_runs("lake", &[status[0].id.clone()], TaskKind::Alert, 10)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].state, "skipped");
     })
     .await;
 }

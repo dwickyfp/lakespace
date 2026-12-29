@@ -101,6 +101,7 @@ overlap, so neither is a fraction of client elapsed time.
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2026-12-28 | 52310782359 (#875, disk tier on by default) | 6a11cc73a | 8.91 s | 1.47 s | 12.00 s | 2.44 s | 20.11 s | 0.268 / 1.626 |
 | 2026-12-28 | local SF1, cloud host (#870 final) | 870d4e1 | 8.30 s | 1.82 s | 11.74 s | 2.90 s | not run (Trino 23.62 s, 21 queries) | 0.337 / 1.554 |
 | 2026-12-28 | local SF1, cloud host (#870) | 3aa823e | 8.03 s | 1.33 s | 9.89 s | 2.38 s | not run (Trino 18.65 s, 21 queries) | 0.279 / 1.659 |
 | 2026-12-15 | 49434242198 (#801, B1) | cf832a9c6 | 5.32 s | 2.12 s | 8.94 s | 2.13 s | 11.95 s | 0.373 / 0.981 |
@@ -128,6 +129,69 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### Front door gate on the proxy's own cost (2026-12-29, #886)
+
+Not a TPC-H change: the BR0 gate (`backend/scripts/benchmark_front_door.py`,
+CI job "Backend performance (BR0 proxy gate)") measures `lakespace-server` in
+front of one Uvicorn worker.
+
+- The dependency upgrade (FastAPI 0.169, Starlette 1.11, Uvicorn 0.58) made
+  the application about four times faster on the gate's fixture: 712 reads/s
+  direct on #878's run, 4,668 reads/s on #886's.
+- The ratio of proxied to direct throughput fell from 0.998 to 0.385. Accepted
+  connections kept Nagle on, so a proxied body waited for the client's delayed
+  ACK of its head. `lakespace-server` now sets TCP_NODELAY on each accepted
+  connection, and edits forwarded headers in place: the ratio rose to 0.938,
+  0.941 and 0.969 over three CI runs. Locally the proxy spends 37-39 us of
+  CPU per proxied read (strace: two writes and two reads per request).
+- Owner decision: the gate now fails on the proxy's own cost, added p99 over
+  1 ms, an SSE frame delayed by over 20 ms or proxy CPU over 25% of the
+  application's CPU for the same reads, and reports the throughput ratio
+  without failing on it, since that ratio divides by the application's rate.
+- A first limit of 60 us of proxy CPU per read failed in CI: the proxy spent
+  95-97 us per read there, on a runner where the app itself answered 2,193
+  reads/s against 4,668 in an earlier run. Microseconds follow the runner's
+  speed, so the limit is a share: about 0.15-0.18 locally and 0.21 in CI.
+
+### The data block disk tier as RisingWave runs foyer, on by default (2026-12-28, #875)
+
+Commits 4ad50b8, c66f606 and 6a11cc7. Research and design:
+[DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md) section 6.
+
+- **What changed.** Evicted blocks wait in a queue bounded in bytes (8 MiB
+  per flusher, was 8 blocks), are sealed by one to four threads (was one)
+  and written by up to four foyer flushers and two reclaimers (was one
+  each); a read looks for all its missing blocks on disk at once (was one
+  after another). The bootstrap turns the tier on at 16 GiB for the gateway
+  and each executor; the TPC-H and SSB cache tracks run with it, as a
+  deployment does.
+- **Measured, SF1** (CI run 52310782359, one run): cache on 1.47 s warm
+  against StarRocks native 2.44 s, geomean 1.626 (21 of 22 faster); cold
+  3.21 s against 3.27 s. Disk tier on vs off at 64 MiB of memory: geomean
+  1.586 (20 of 22), with 0 blocks skipped (run 49246496640, before: 1.48
+  with 7,655 of 7,969 evicted blocks skipped). Same-run A/B against the
+  base, memory cache only (the A/B gateways have no disk tier): 1.009.
+- **Measured, SF5** (Benchmarks run 52310782374, three trials on three
+  runners):
+  - Cache on (default memory and 16 GiB disk) against StarRocks native,
+    warm totals 7.33 / 8.20 / 8.34 s against 7.37 / 8.88 / 9.29 s, geomean
+    0.999 / 1.101 / 1.047, 11 to 12 of 22 faster. Cold totals 19.4 to
+    27.4 s against 11.9 to 13.5 s. At SF5 the default memory cache holds
+    most of the working set on these runners, so the disk tier served
+    blocks in one trial only (7,461 warm hits).
+  - Disk tier on vs off at 64 MiB of memory: geomean 2.062 / 2.719 /
+    2.872, warm totals 21.2 to 25.4 s against 57.3 to 82.9 s, warm passes
+    reading 0 to 1.8 MB from the store against about 9.9 GB, 0 blocks
+    skipped.
+  - SSB SF5 cache track (512 MiB memory, 16 GiB disk): warm total 7.43 s,
+    geomean 376 ms, against DuckDB on local Parquet 7.83 s and 588 ms; the
+    same track with memory only took 12.1 s in #870's run.
+  - Paired A/B against the base (memory cache only): median 1.021 (1.140,
+    0.913, 1.021), within the runners' noise; Q1 and Q9 slower in all three.
+- **Still open.** Cold passes stay about twice StarRocks native at SF5.
+  Refill after OPTIMIZE and compaction (RisingWave's refill) is the next
+  step; a restart test with a key finding blocks on disk is not covered.
 
 ### String dictionaries in the decoded cache, faster executor loss and the final run (2026-12-28, #870)
 

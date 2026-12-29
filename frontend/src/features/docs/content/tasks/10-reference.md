@@ -14,6 +14,7 @@ CREATE [ OR REPLACE ] TASK [ IF NOT EXISTS ] <name>
   [ FINALIZER_OF = <root task> ]
   [ RETRIES = <0 to 10> ]
   [ TIMEOUT = <number> <unit> ]
+  [ ERROR_INTEGRATION = <notification integration> ]
   [ COMMENT = '<text>' ]
 AS { <statement> | BEGIN <statement>; [ <statement>; ... ] END }
 ```
@@ -26,6 +27,9 @@ AS { <statement> | BEGIN <statement>; [ <statement>; ... ] END }
   `AFTER` nor `SCHEDULE`.
 - `OR REPLACE` and `IF NOT EXISTS` cannot be combined.
 - A new or replaced task is suspended.
+- `ERROR_INTEGRATION` posts a message to that notification integration when
+  a run fails or times out; see
+  [Get told when a task fails](/docs/tasks/manage-and-monitor-tasks#get-told-when-a-task-fails).
 
 Example:
 
@@ -71,6 +75,34 @@ EXECUTE TASK reference_log;
 Queues one run of a graph's root now, even when the task is suspended, and
 returns its `run_id`. The run runs as you, under your active role.
 
+## CREATE ALERT
+
+```sql no-run
+CREATE [ OR REPLACE ] ALERT [ IF NOT EXISTS ] <name>
+  SCHEDULE = { EVERY <number> <unit> | CRON '<five fields>' [ TIMEZONE '<zone>' ] }
+  [ TIMEOUT = <number> <unit> ]
+  [ ERROR_INTEGRATION = <notification integration> ]
+  [ COMMENT = '<text>' ]
+IF ( EXISTS ( <query> ) )
+THEN <statement>
+```
+
+```sql no-run
+ALTER ALERT [ IF EXISTS ] <name> { RESUME | SUSPEND }
+ALTER ALERT [ IF EXISTS ] <name> SET <setting> = <value> [ ... ]
+ALTER ALERT [ IF EXISTS ] <name> UNSET { TIMEOUT | ERROR_INTEGRATION | COMMENT } [, ...]
+EXECUTE ALERT <name>
+SHOW ALERTS [ LIKE '<pattern>' ] [ IN { ACCOUNT | DATABASE <db> | SCHEMA <schema> } ]
+DESCRIBE ALERT <name>
+DROP ALERT [ IF EXISTS ] <name>
+CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')
+```
+
+- A new or replaced alert is suspended.
+- Each check runs the query; with no row it is `skipped`, with a row it runs
+  the statement. Checks never overlap and are not retried.
+- See [Alerts](/docs/tasks/alerts) for privileges and examples.
+
 ## SHOW and DESCRIBE
 
 ```sql
@@ -81,8 +113,11 @@ SHOW TASK RUNS IN SCHEMA lake.task_demo LIMIT 20;
 
 - `SHOW TASKS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>]`
 - `SHOW TASK RUNS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>] [LIMIT <n>]`
-- `information_schema.tasks` and `information_schema.task_runs` hold the same
-  rows.
+- `SHOW PIPELINE EVENTS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>] [LIMIT <n>]`
+  lists runs, loads, refreshes and notification messages together; see
+  [All pipeline events in one list](/docs/tasks/manage-and-monitor-tasks#all-pipeline-events-in-one-list).
+- `information_schema.tasks`, `information_schema.task_runs` and
+  `information_schema.pipeline_events` hold the same rows.
 
 ## DROP TASK
 

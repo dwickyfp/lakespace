@@ -91,7 +91,7 @@ describe('preview parameter controls', () => {
     const screen = await mount([parameter({ parameter_id: 'min_amount', type: 'integer' })])
     await screen.getByRole('textbox', { name: 'min_amount value' }).fill('4.5')
     await screen.getByRole('button', { name: 'Run preview' }).click()
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('Enter a valid integer value for min_amount.')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('Enter a valid integer value for min_amount.')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

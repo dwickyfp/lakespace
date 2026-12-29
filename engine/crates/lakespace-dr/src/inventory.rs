@@ -200,7 +200,7 @@ pub(crate) async fn check(
                 offset = end;
             }
         }
-        Some((size, Some(format!("{:x}", hash.finalize()))))
+        Some((size, Some(hex::encode(hash.finalize()))))
     });
     let mut reads = reads.buffered(CHECKS_AT_ONCE);
     let mut out = Checked::default();

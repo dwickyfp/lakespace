@@ -79,7 +79,7 @@ describe("question", () => {
     expect(onAnswer).toHaveBeenLastCalledWith(expect.anything(), { action: "answer", answer: { text: "Net revenue" } });
     // Sent: the card waits for the run to confirm, and takes no second answer.
     expect(chips.getByRole("button", { name: "Gross revenue" }).element()).toBeDisabled();
-    expect(chips.getByRole("status").element()).toHaveTextContent("Sending your answer");
+    expect(chips.getByRole("status").element()).toMatchTextContent("Sending your answer");
     await chips.unmount();
     const screen = await render(<HitlRequest part={part(question)} live onAnswer={onAnswer} />);
     await screen.getByLabelText("Your answer").fill("Net of tax");
@@ -182,7 +182,7 @@ describe("form", () => {
     (net.element() as HTMLElement).focus();
     await userEvent.keyboard("{ArrowDown}");
     expect(screen.getByRole("radio", { name: /Gross merchandise value/ }).element()).toHaveAttribute("aria-checked", "true");
-    await expect.element(screen.getByRole("button", { name: "Data up to" })).toHaveTextContent("Dec 31, 2026");
+    await expect.element(screen.getByRole("button", { name: "Data up to" })).toMatchTextContent("Dec 31, 2026");
     await screen.getByRole("button", { name: "Continue" }).click();
     expect(onAnswer).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
       action: "answer",

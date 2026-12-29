@@ -150,7 +150,7 @@ it("puts its actions inside the map as labelled icons, with no row above it", as
     .element(screen.getByRole("button", { name: "3D view" }))
     .toHaveAttribute("aria-pressed", "false");
   await userEvent.hover(fit);
-  await expect.element(screen.getByRole("tooltip")).toHaveTextContent("Show all locations");
+  await expect.element(screen.getByRole("tooltip")).toMatchTextContent("Show all locations");
   for (const name of ["Zoom in", "Find my location", "Toggle fullscreen"])
     expect(screen.container.querySelector(`[aria-label="${name}"]`)).toBeNull();
 });
@@ -275,7 +275,7 @@ it("tilts into 3D and back, keeps it across a re-render, and starts flat for a n
   // A pressed trigger keeps its tooltip closed until the pointer comes back.
   await userEvent.unhover(threeD);
   await userEvent.hover(threeD);
-  await expect.element(screen.getByRole("tooltip")).toHaveTextContent("2D view");
+  await expect.element(screen.getByRole("tooltip")).toMatchTextContent("2D view");
   await screen.rerender(surface("first"));
   await expect.element(threeD).toHaveAttribute("aria-pressed", "true");
   await threeD.click();
@@ -316,7 +316,7 @@ it("returns to the street map when the 3D basemap cannot load, and says why", as
   await expect.element(threeD).toHaveAttribute("aria-pressed", "false");
   await userEvent.unhover(threeD);
   await userEvent.hover(threeD);
-  await expect.element(screen.getByRole("tooltip")).toHaveTextContent("3D view could not load");
+  await expect.element(screen.getByRole("tooltip")).toMatchTextContent("3D view could not load");
   expect(onError).not.toHaveBeenCalled();
 });
 

@@ -1934,7 +1934,7 @@ pub(crate) fn listing_schema(
         metadata.insert("lakespace.view_id", view.id.clone());
         metadata.insert(
             "lakespace.view_revision",
-            format!("{:x}", Sha256::digest(view.definition.as_bytes())),
+            hex::encode(Sha256::digest(view.definition.as_bytes())),
         );
     }
     if let Some(id) = provider

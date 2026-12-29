@@ -385,7 +385,7 @@ function ResizableExplorerSidebar({
 
 // ── Main Page ─────────────────────────────────────────────────
 
-const RELATION_NODE_TYPES = new Set(['table', 'view', 'materialized_view'])
+const RELATION_NODE_TYPES = new Set(['table', 'view', 'materialized_view', 'stream_pipeline'])
 
 export function DatabaseExplorerPage() {
   const queryClient = useQueryClient()
@@ -616,6 +616,7 @@ export function DatabaseExplorerPage() {
   const selectedInLakeSpace = selectedNode?.native ?? false
   const isRelation =
     selectedNode?.type === 'table' ||
+    selectedNode?.type === 'stream_pipeline' ||
     (!selectedInLakeSpace &&
       (selectedNode?.type === 'view' || selectedNode?.type === 'materialized_view'))
   const tableQueryName = isRelation ? selectedNode!.label : null

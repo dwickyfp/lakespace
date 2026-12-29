@@ -1,4 +1,4 @@
-"""GRANT ROLE, REVOKE ROLE and DROP CURRENT GRANTS from the gateway on PG17 (0136).
+"""GRANT ROLE, REVOKE ROLE and DROP CURRENT GRANTS from the gateway on PG18 (0136).
 
 The gateway runs ``GRANT ROLE r TO ROLE p | USER u``, ``REVOKE ROLE`` and
 ``GRANT OWNERSHIP ... DROP CURRENT GRANTS`` on its own login

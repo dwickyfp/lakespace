@@ -17,6 +17,16 @@ records describe the state on the date they give.
 - [Distributed workers](DISTRIBUTED_WORKERS.md): opt-in `lakespace-worker`
   scheduler and executors for the gateway's eligible reads, what stays on the
   gateway, and single-host measurements.
+- [Policy store](POLICY_STORE.md) and [user store](USER_STORE.md): active.
+  Roles, the role hierarchy, privileges, row access and masking policies,
+  and LakeSpace users in PostgreSQL, read by the gateway for every
+  statement.
+- [Statement analysis](STATEMENT_ANALYSIS.md): active. The
+  `AnalyzeStatements` Flight action, through which the app classifies SQL
+  with the gateway's own parser, without running it.
+- [Data cache design](DATA_CACHE_DESIGN.md): the metadata, footer, data
+  block and decoded column caches, their memory and disk tiers, sealing and
+  eviction.
 - [Identity assertion](IDENTITY_ASSERTION.md): the contract by which
   the app and the MySQL proxy open gateway sessions as a user or service
   principal without a password (ADR-003 D3.4).
@@ -25,6 +35,9 @@ records describe the state on the date they give.
   [prioritized dialect backlog](../production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-sql-dialect-delivery-order).
 - [Benchmark harness](BASELINE.md): TPC-H SF1 on the gateway.
 - [Performance history](PERFORMANCE_HISTORY.md): every performance change, newest first, with its measured TPC-H result. A performance pull request adds an entry.
+- [Adaptive engine review](ADAPTIVE_ENGINE_REVIEW.md): an external
+  performance specification checked against main, item by item, with the
+  delivery plan.
 - [M1 exit record](M1_EXIT.md): distributed Iceberg reads, work items and
   ICE acceptance cases mapped to their tests.
 - [M3 exit record](M3_EXIT.md): row-level DML and DDL, work items mapped
@@ -39,7 +52,11 @@ records describe the state on the date they give.
   the Rust front door, Python service boundary and route-by-route migration
   alongside the engine v2.1 waves.
 
-## Engine M0 status
+## Engine M0 status (historical, 2026-11-30)
+
+This section records milestone M0 as it stood when it started. The engine
+has since become the product path; see the
+[W5 cutover plan](W5_CUTOVER_PLAN.md) for the current state.
 
 On 2026-11-30 the owner started milestone M0 of the LakeSpace engine: the Rust
 workspace lives on `main` under [`engine/`](../../../engine/README.md),

@@ -67,13 +67,13 @@ describe("process rail", () => {
     const view = await render(<ProcessRail steps={[plan, query]} running />);
     const toggle = page.getByTestId("process-rail-toggle");
     await expect.element(toggle).toHaveAttribute("data-state", "open");
-    await expect.element(toggle).toHaveTextContent(/Working/);
+    await expect.element(toggle).toMatchTextContent(/Working/);
     await expect.element(page.getByText("Running a SQL query")).toBeVisible();
     expect(document.querySelectorAll(".animate-spin")).toHaveLength(1);
 
     await view.rerender(<ProcessRail steps={[plan, { ...query, status: "done" }]} running={false} />);
     await expect.element(toggle).toHaveAttribute("data-state", "closed");
-    await expect.element(toggle).toHaveTextContent(/Planned the run, Ran a SQL query/);
+    await expect.element(toggle).toMatchTextContent(/Planned the run, Ran a SQL query/);
     expect(document.querySelectorAll(".animate-spin")).toHaveLength(0);
   });
 
@@ -83,7 +83,7 @@ describe("process rail", () => {
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("data-state", "closed");
     // Closed while live, the header carries the current step instead.
-    await expect.element(toggle).toHaveTextContent("Running a SQL query");
+    await expect.element(toggle).toMatchTextContent("Running a SQL query");
     await view.rerender(<ProcessRail steps={[plan, query, { ...plan, id: "p2", text: "Reading the result" }]} running />);
     await expect.element(toggle).toHaveAttribute("data-state", "closed");
   });
@@ -101,13 +101,13 @@ describe("process rail", () => {
       { ...query, id: "last", status: "done", at: "2026-09-25T00:00:05" },
     ];
     await render(<ProcessRail steps={steps} running={false} />);
-    await expect.element(page.getByTestId("process-rail-toggle")).toHaveTextContent("4 s");
+    await expect.element(page.getByTestId("process-rail-toggle")).toMatchTextContent("4 s");
   });
 
   it("shows a stopped turn as Stopped, not as a success", async () => {
     await render(<ProcessRail steps={[plan, { ...query, status: "done" }]} running={false} stopped />);
     const toggle = page.getByTestId("process-rail-toggle");
-    await expect.element(toggle).toHaveTextContent(/^Stopped/);
+    await expect.element(toggle).toMatchTextContent(/^Stopped/);
     const mark = toggle.element().querySelector("[data-mark]");
     expect(mark?.getAttribute("data-mark")).toBe("stopped");
     expect(mark?.getAttribute("class")).not.toMatch(/text-success|text-destructive/);
@@ -116,7 +116,7 @@ describe("process rail", () => {
   it("marks a step the user stopped as stopped, not failed", async () => {
     await render(<ProcessRail steps={[plan, { ...query, status: "cancelled" }]} running={false} />);
     const toggle = page.getByTestId("process-rail-toggle");
-    await expect.element(toggle).toHaveTextContent(/^Stopped/);
+    await expect.element(toggle).toMatchTextContent(/^Stopped/);
     expect(toggle.element().querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("stopped");
     await toggle.click();
     const row = page.getByText("Running a SQL query");
@@ -128,7 +128,7 @@ describe("process rail", () => {
     await render(<ProcessRail steps={[plan, { ...query, status: "done" }]} running={false} />);
     const toggle = page.getByTestId("process-rail-toggle");
     expect(toggle.element().querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("done");
-    await expect.element(toggle).not.toHaveTextContent(/Stopped/);
+    await expect.element(toggle).not.toMatchTextContent(/Stopped/);
   });
 });
 

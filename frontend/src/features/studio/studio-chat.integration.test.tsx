@@ -557,17 +557,17 @@ it("welcomes by first name, notes a role switch and mixes artifacts into Continu
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/studio"] }) });
   const screen = await render(<RouterProvider router={router} />);
 
-  await expect.element(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/, Dwicky$/);
+  await expect.element(screen.getByRole("heading", { level: 1 })).toMatchTextContent(/, Dwicky$/);
   const notice = screen.getByRole("status").filter({ hasText: "You switched to ANALYST" });
-  await expect.element(notice).toHaveTextContent("Answers and suggestions now use the data ANALYST can see.");
+  await expect.element(notice).toMatchTextContent("Answers and suggestions now use the data ANALYST can see.");
   // The notice stays until it is dismissed or a question is asked in the new role.
   expect(window.localStorage.getItem("lakespace.studio.last-role")).toBe("PUBLIC");
 
-  await expect.element(screen.getByRole("button", { name: /Compare same-store sales/ })).toHaveTextContent("sales_semantic · stores");
+  await expect.element(screen.getByRole("button", { name: /Compare same-store sales/ })).toMatchTextContent("sales_semantic · stores");
   const cards = screen.getByRole("region", { name: "Continue where you left off" }).getByRole("button");
-  await expect.element(cards.first()).toHaveTextContent("Q4 revenue deck");
-  await expect.element(cards.first()).toHaveTextContent("Slides · edited 1 h ago");
-  await expect.element(cards.nth(1)).toHaveTextContent("Churn drivers for Gold members");
+  await expect.element(cards.first()).toMatchTextContent("Q4 revenue deck");
+  await expect.element(cards.first()).toMatchTextContent("Slides · edited 1 h ago");
+  await expect.element(cards.nth(1)).toMatchTextContent("Churn drivers for Gold members");
   await cards.nth(1).click();
   expect(opened).toEqual(["t-old"]);
 
@@ -992,8 +992,8 @@ describe("studio transcript click-through", () => {
     await expect.element(textbox).toHaveValue("");
     // L4: a live run shows its Thinking block at once, before the
     // conversation exists.
-    await expect.element(page.getByTestId("run-thought")).toHaveTextContent(/Thinking/);
-    await expect.element(page.getByTestId("agent-run-meta")).toHaveTextContent(/Working/);
+    await expect.element(page.getByTestId("run-thought")).toMatchTextContent(/Thinking/);
+    await expect.element(page.getByTestId("agent-run-meta")).toMatchTextContent(/Working/);
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/messages"))).toBe(false);
 
     releaseCreate();
@@ -1020,7 +1020,7 @@ describe("studio transcript click-through", () => {
 
     rejectCreate(new Error("Conversation unavailable"));
     await expect.element(textbox).toHaveValue("Top SKUs");
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Conversation unavailable");
+    await expect.element(page.getByRole("alert")).toMatchTextContent("Conversation unavailable");
   });
 
   it("keeps a long question list compact and makes every question available", async () => {
@@ -1080,7 +1080,7 @@ describe("studio transcript click-through", () => {
     await expect.element(rail).toHaveAttribute("data-state", "closed");
     // L5: the settled run folds its calls into one line that names them, and
     // its reasoning (here, the skill it loaded) into "Thought".
-    await expect.element(rail).toHaveTextContent(/Ran 1 query/);
+    await expect.element(rail).toMatchTextContent(/Ran 1 query/);
     await page.getByTestId("run-thought").getByRole("button").click();
     await expect
       .element(page.getByText("Loaded skill: revenue-playbook"))

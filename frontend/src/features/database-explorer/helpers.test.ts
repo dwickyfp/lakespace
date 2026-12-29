@@ -9,6 +9,8 @@ import {
   catalogSourceLabel,
   collectMatchingAncestorIds,
   compactCount,
+  getNodeTypeLabel,
+  pipelineState,
 } from './helpers'
 import type { CatalogInfo, DatabaseObjectsResponse, ExplorerNode } from './types'
 
@@ -169,12 +171,40 @@ describe('buildDatabaseChildren', () => {
   it('keeps every LakeSpace group, in tree order, for the internal catalog', () => {
     const children = buildDatabaseChildren(objects(), 'lake', NATIVE_OBJECT_GROUPS)
     expect(children.map((g) => g.label)).toEqual([
-      'Tables', 'Views', 'Streams', 'Pipes', 'Stages', 'Tasks',
+      'Tables', 'Views', 'Streams', 'Stream pipelines', 'Pipes', 'Stages', 'Tasks',
       'Functions', 'Semantic views', 'Entities', 'Feature views',
     ])
     // An older backend sends no streams: the group shows empty.
     expect(children.find((g) => g.label === 'Streams')?.children?.[0].label).toBe(EMPTY_LABEL)
     expect(children.find((g) => g.label === 'Pipes')?.children?.[0].label).toBe(EMPTY_LABEL)
+  })
+
+  it('lists a schema\'s stream pipelines in their own group, with their state', () => {
+    const pipeline = {
+      name: 'city_revenue', state: 'active', suspended: false, refresh_mode: 'aggregate',
+      requested_mode: 'auto', primary_key: null, schema_evolution: 'OFF', auto_compact: 'ON',
+      compact_every: 32, check_interval_seconds: 1, lag_seconds: 2, last_state: 'succeeded',
+      last_refresh_mode: 'aggregate', refresh_reason: 'change',
+    }
+    const children = buildDatabaseChildren(
+      objects({ stream_pipelines: [pipeline, { ...pipeline, name: 'paused', suspended: true }] }),
+      'lake',
+      NATIVE_OBJECT_GROUPS,
+    )
+    const group = children.find((g) => g.label === 'Stream pipelines')
+    expect(group?.kind).toBe('stream_pipeline')
+    expect(group?.children?.map((n) => [n.type, n.label, n.id])).toEqual([
+      ['stream_pipeline', 'city_revenue', 'lake-public-stream_pipeline-city_revenue'],
+      ['stream_pipeline', 'paused', 'lake-public-stream_pipeline-paused'],
+    ])
+    expect(group?.children?.[0].metadata).toEqual([
+      { label: 'State', value: 'Running' },
+      { label: 'Refresh mode', value: 'aggregate' },
+    ])
+    expect(group?.children?.[1].metadata[0]).toEqual({ label: 'State', value: 'Suspended' })
+    expect(pipelineState({ state: 'active', suspended: false, last_state: 'failed' })).toBe('Failed')
+    expect(pipelineState({ state: 'provisioning', suspended: false, last_state: null })).toBe('Provisioning')
+    expect(getNodeTypeLabel('stream_pipeline')).toBe('Stream pipeline')
   })
 
   it('falls back by catalog when the backend sends no groups', () => {

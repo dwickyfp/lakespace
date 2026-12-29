@@ -82,7 +82,7 @@ it('says so when the feed cannot load', async () => {
   vi.spyOn(notificationsApi, 'feed').mockRejectedValue(new Error('down'))
   const screen = await mount()
   await screen.getByRole('button', { name: 'Notifications' }).click()
-  await expect.element(screen.getByRole('alert')).toHaveTextContent('Notifications could not be loaded.')
+  await expect.element(screen.getByRole('alert')).toMatchTextContent('Notifications could not be loaded.')
 })
 
 it('opens the list in a sheet from a 44 px phone control', async () => {

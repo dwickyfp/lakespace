@@ -24,8 +24,9 @@ _COLUMNS = (
 
 def _proposal_row(row: list[Any]) -> dict[str, Any]:
     result = dict(zip(_COLUMNS, [*row, *(["metric", None] if len(row) == 16 else [])], strict=True))
-    if isinstance(result.get("details"), str):
-        result["details"] = json.loads(result["details"])
+    details = result.get("details")
+    if isinstance(details, str):
+        result["details"] = json.loads(details)
     return result
 
 

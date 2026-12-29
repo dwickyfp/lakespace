@@ -17,6 +17,7 @@
 
 mod aggregates;
 pub mod ai_functions;
+pub mod alerts;
 mod arrays;
 mod asof;
 pub mod autoload;
@@ -36,6 +37,7 @@ pub mod distributed;
 pub mod dml;
 pub mod dynamic;
 mod effective_access;
+pub mod events;
 mod explain;
 pub mod feature_view;
 mod flatten;
@@ -54,6 +56,7 @@ pub mod maintenance;
 pub mod materialized;
 pub mod merge;
 pub mod ml_functions;
+pub mod notifications;
 mod numeric;
 mod object;
 mod params;
@@ -173,6 +176,9 @@ pub struct LakeSpaceSession {
     /// The pipe or task run the session's statements run in, for the loads
     /// they record ([`loads::LoadRun`]).
     task_run: std::sync::Mutex<Option<loads::LoadRun>>,
+    /// How many notifications this session's statements sent in its task
+    /// run: each one's place makes its key.
+    notifications_sent: std::sync::atomic::AtomicU32,
     /// The open transaction, if any: whether a statement in it failed,
     /// which aborts it (dml.md §5). Its rows streams set it too.
     transaction: Option<transactions::Transaction>,
@@ -200,6 +206,8 @@ pub struct LakeSpaceSession {
     table_maintenance: Option<Arc<dyn maintenance::TableMaintenance>>,
     /// Keeps the account's connections.
     connections: Option<Arc<dyn connections::ConnectionCatalog>>,
+    /// Keeps the account's notification integrations.
+    notifications: Option<Arc<dyn notifications::NotificationCatalog>>,
     linked_catalog: Option<Arc<dyn linked::LinkedCatalog>>,
     /// Makes and serves the deployment catalog's databases.
     internal_databases: Option<Arc<dyn internal::InternalDatabases>>,
@@ -317,6 +325,7 @@ impl LakeSpaceSession {
             query_id: std::sync::Mutex::new(None),
             next_query_id: std::sync::Mutex::new(None),
             task_run: std::sync::Mutex::new(None),
+            notifications_sent: std::sync::atomic::AtomicU32::new(0),
             transaction: None,
             query_history: None,
             cluster: None,
@@ -330,6 +339,7 @@ impl LakeSpaceSession {
             table_write: None,
             table_maintenance: None,
             connections: None,
+            notifications: None,
             linked_catalog: None,
             internal_databases: None,
             reader_session: None,
@@ -523,6 +533,13 @@ impl LakeSpaceSession {
     /// Without it, they are `LAKESPACE_FEATURE_UNSUPPORTED`.
     pub fn set_connections(&mut self, catalog: Arc<dyn connections::ConnectionCatalog>) {
         self.connections = Some(catalog);
+    }
+
+    /// Serves `CREATE`, `ALTER`, `DROP`, `SHOW` and `DESCRIBE NOTIFICATION
+    /// INTEGRATION`, and a task's `ERROR_INTEGRATION`. Without it, they are
+    /// `LAKESPACE_FEATURE_UNSUPPORTED`.
+    pub fn set_notifications(&mut self, catalog: Arc<dyn notifications::NotificationCatalog>) {
+        self.notifications = Some(catalog);
     }
 
     /// Serves `CREATE`, `ALTER`, `DROP`, `SHOW` and `DESCRIBE STAGE`, and
@@ -882,6 +899,9 @@ impl LakeSpaceSession {
                         ObjectView::Tasks => self.list_tasks(&show, tasks::TaskKind::Task).await?,
                         ObjectView::TaskRuns => self.list_task_runs(&show, self.show_limit).await?,
                         ObjectView::Loads => self.list_loads(&show, self.show_limit).await?,
+                        ObjectView::PipelineEvents => {
+                            self.list_pipeline_events(&show, self.show_limit).await?
+                        }
                         ObjectView::DynamicTables => self.dynamic_rows(Some(&show), None).await?,
                     })
                 }
@@ -1682,6 +1702,13 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
+            Statement::Show(show) if show.kind == ["PIPELINE", "EVENTS"] => {
+                let batch = self
+                    .show_pipeline_events(show)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
             Statement::Show(show) if show.kind == ["TASK", "RUNS"] => {
                 let batch = self
                     .show_task_runs(show)
@@ -1689,9 +1716,13 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
-            Statement::Show(show) if show.kind == ["TASKS"] || show.kind == ["PIPES"] => {
+            Statement::Show(show)
+                if show.kind == ["TASKS"] || show.kind == ["PIPES"] || show.kind == ["ALERTS"] =>
+            {
                 let kind = if show.kind == ["PIPES"] {
                     tasks::TaskKind::Pipe
+                } else if show.kind == ["ALERTS"] {
+                    tasks::TaskKind::Alert
                 } else {
                     tasks::TaskKind::Task
                 };
@@ -1852,6 +1883,12 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(Output::Done)
             }
+            Statement::Create(c) if matches!(c.body, crate::ast::CreateBody::Alert(_)) => {
+                self.create_alert(c)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(Output::Done)
+            }
             Statement::Drop(d) if tasks::TaskKind::of(d.kind).is_some() => {
                 self.drop_task(d)
                     .await
@@ -1944,7 +1981,21 @@ impl LakeSpaceSession {
             }
             Statement::ExecuteTask(name) => {
                 let batch = self
-                    .execute_task(name)
+                    .execute_task(name, tasks::TaskKind::Task)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::ExecuteAlert(name) => {
+                let batch = self
+                    .execute_task(name, tasks::TaskKind::Alert)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::Call(c) if c.procedure.served_by_engine() => {
+                let batch = self
+                    .send_notification(c)
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
@@ -3474,23 +3525,36 @@ fn account_or_stage(statement: &Statement) -> bool {
     match statement {
         Statement::Show(show) => {
             show.kind == ["CONNECTIONS"]
+                || show.kind == ["NOTIFICATION", "INTEGRATIONS"]
                 || show.kind == ["STAGES"]
                 || show.kind == ["USER", "FUNCTIONS"]
         }
         Statement::Describe(Describe::Object(kind, _)) => {
-            matches!(kind, ObjectKind::Connection | ObjectKind::Stage)
+            matches!(
+                kind,
+                ObjectKind::Connection | ObjectKind::NotificationIntegration | ObjectKind::Stage
+            )
         }
         Statement::Create(c) => {
             matches!(
                 c.body,
-                CreateBody::Connection { .. } | CreateBody::Stage { .. } | CreateBody::Function(_)
+                CreateBody::Connection { .. }
+                    | CreateBody::NotificationIntegration { .. }
+                    | CreateBody::Stage { .. }
+                    | CreateBody::Function(_)
             )
         }
         Statement::Drop(d) => matches!(
             d.kind,
-            ObjectKind::Connection | ObjectKind::Stage | ObjectKind::Function
+            ObjectKind::Connection
+                | ObjectKind::NotificationIntegration
+                | ObjectKind::Stage
+                | ObjectKind::Function
         ),
-        Statement::Alter(a) => matches!(a.kind, ObjectKind::Connection | ObjectKind::Stage),
+        Statement::Alter(a) => matches!(
+            a.kind,
+            ObjectKind::Connection | ObjectKind::NotificationIntegration | ObjectKind::Stage
+        ),
         Statement::List(_) | Statement::Remove(_) | Statement::Get(_) | Statement::Put(_) => true,
         _ => false,
     }
@@ -3503,6 +3567,26 @@ impl LakeSpaceSession {
         Ok(match statement {
             Statement::Show(show) if show.kind == ["CONNECTIONS"] => {
                 rows_of(self.show_connections(show).await?)
+            }
+            Statement::Show(show) if show.kind == ["NOTIFICATION", "INTEGRATIONS"] => {
+                rows_of(self.show_notification_integrations(show).await?)
+            }
+            Statement::Describe(Describe::Object(ObjectKind::NotificationIntegration, name)) => {
+                rows_of(self.describe_notification_integration(name).await?)
+            }
+            Statement::Create(c)
+                if matches!(c.body, CreateBody::NotificationIntegration { .. }) =>
+            {
+                self.create_notification_integration(c).await?;
+                Output::Done
+            }
+            Statement::Drop(d) if d.kind == ObjectKind::NotificationIntegration => {
+                self.drop_notification_integration(d).await?;
+                Output::Done
+            }
+            Statement::Alter(a) if a.kind == ObjectKind::NotificationIntegration => {
+                self.alter_notification_integration(a).await?;
+                Output::Done
             }
             Statement::Show(show) if show.kind == ["USER", "FUNCTIONS"] => {
                 rows_of(self.show_user_functions(show).await?)
@@ -3745,10 +3829,8 @@ fn remote_error(m: &str) -> Option<LakeSpaceError> {
         ArrowError::ParseError(String::new())
     } else if let Some(c) = quoted("ComputeError(\"") {
         ArrowError::ComputeError(c)
-    } else if let Some(c) = quoted("InvalidArgumentError(\"") {
-        ArrowError::InvalidArgumentError(c)
     } else {
-        return None;
+        ArrowError::InvalidArgumentError(quoted("InvalidArgumentError(\"")?)
     };
     Some(arrow_error(&arrow))
 }

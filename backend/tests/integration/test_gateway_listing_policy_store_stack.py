@@ -1,7 +1,7 @@
 """Listings on a gateway whose grants come from the policy store.
 
 The gateway runs on the CI catalog stack with the policy store on the
-disposable PG17 metadata fixture. A table created through SQL is listed by
+disposable PG18 metadata fixture. A table created through SQL is listed by
 ``SHOW SCHEMAS``, ``SHOW TABLES`` and Flight SQL ``GetTables`` for a role
 that may read it, and by none of them for a role that may not. A role with
 no ``USAGE`` on the database sees neither the database (``SHOW DATABASES``,

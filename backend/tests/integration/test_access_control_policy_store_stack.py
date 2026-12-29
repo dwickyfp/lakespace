@@ -1,7 +1,7 @@
 """Access Control's grants, row conditions and masks against a real gateway.
 
 Ported from the earlier rule-publication test (W5, Option A). The gateway
-runs on the CI catalog stack with the policy store on the disposable PG17
+runs on the CI catalog stack with the policy store on the disposable PG18
 metadata fixture. A security administrator works through
 ``AccessControlService`` as the Access Control page does: permissions become
 ``GRANT``/``REVOKE`` in its own gateway session, a row condition becomes the

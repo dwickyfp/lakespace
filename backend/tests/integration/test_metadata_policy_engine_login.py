@@ -1,4 +1,4 @@
-"""The engine's own policy-store login (migration 0080) on PG17.
+"""The engine's own policy-store login (migration 0080) on PG18.
 
 The gateway reads and changes the policy store as ``lakespace_meta_engine``, not
 as the app's ``lakespace_meta_maintenance`` login. 0080 gives the engine login

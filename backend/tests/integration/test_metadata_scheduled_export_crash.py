@@ -1,4 +1,4 @@
-"""NDV-OPS-004 on the real PG17 fixture: a scheduled export killed between writing
+"""NDV-OPS-004 on the real PG18 fixture: a scheduled export killed between writing
 its workbook and committing the file saves exactly one verified file on retry, a
 retry after the commit saves nothing new, and the reconciler removes the dead
 attempt's object while keeping the saved one.
