@@ -250,6 +250,26 @@ no change. Keep `lake_data` until the stack has run on RustFS; then remove it
 with `docker volume rm lakespace_lake_data`. `scripts/prod-local-up.sh upgrade`
 does all of this for the local stack.
 
+### Redis 8
+
+`lakespace-redis` runs Redis 8. On its first start it loads the append-only
+file that Redis 7.4 wrote in `redis_data`, with no step of your own. Redis 7.4
+cannot read a file that Redis 8 has rewritten, so going back to the previous
+release needs a copy of the volume taken before the upgrade. With the stack
+stopped:
+
+```sh
+docker run --rm -v lakespace_redis_data:/data:ro -v "$PWD":/backup alpine \
+  tar -C /data -czf /backup/redis_data-before-redis8.tar.gz .
+```
+
+The archive holds sessions and caches in the clear; keep it on encrypted
+storage and delete it once the stack runs on Redis 8.
+
+Redis 8 is offered under AGPLv3, RSALv2 or SSPLv1 (Redis 7.4 under RSALv2 or
+SSPLv1). LakeSpace runs the unmodified official image as its own service and
+links none of its code.
+
 ## Settings the owner fills in
 
 Replace every `__REQUIRED__` in the deployment copy. A container whose

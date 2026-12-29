@@ -148,7 +148,7 @@ services:
   # holds no secret and reaches no network.
   lakespace-config:
     logging: *logging
-    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: "no"
     entrypoint:
       - sh
@@ -609,7 +609,7 @@ services:
 
   lakespace-redis:
     logging: *logging
-    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     read_only: true
     security_opt: ["no-new-privileges:true"]
@@ -652,7 +652,7 @@ services:
   # user (uid 10001 in the RustFS image).
   lakespace-volume-init:
     logging: *logging
-    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: "no"
     entrypoint: ["chown", "10001:10001", "/lake"]
     read_only: true
