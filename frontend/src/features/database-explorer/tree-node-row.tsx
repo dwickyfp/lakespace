@@ -19,7 +19,7 @@ import type { ExplorerNode } from './types'
 /** What the right-click menu of a table, view or materialized view does (04f). */
 export type ObjectAction = 'query' | 'preview' | 'ask' | 'copy-name' | 'copy-ddl' | 'rename' | 'truncate' | 'drop'
 
-const RELATION_TYPES = new Set(['table', 'view', 'materialized_view'])
+const RELATION_TYPES = new Set(['table', 'view', 'materialized_view', 'stream_pipeline'])
 
 export type TreeNodeRowProps = {
   node: ExplorerNode

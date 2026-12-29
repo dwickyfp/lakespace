@@ -56,6 +56,7 @@ const GROUP_LOOK: Record<string, { icon: LucideIcon; tone: Tone }> = {
   views: { icon: Eye, tone: 'teal' },
   mvs: { icon: Table2, tone: 'green' },
   [STREAMS_AND_PIPES]: { icon: GitBranch, tone: 'amber' },
+  stream_pipelines: { icon: getNodeIcon('stream_pipeline'), tone: 'teal' },
   tasks: { icon: Clock, tone: 'slate' },
   stages: { icon: HardDrive, tone: 'slate' },
   functions: { icon: Sigma, tone: 'slate' },
@@ -66,12 +67,13 @@ const LEAF_TONE: Partial<Record<ExplorerNode['type'], Tone>> = {
   view: 'teal',
   materialized_view: 'green',
   stream: 'amber',
+  stream_pipeline: 'teal',
   pipe: 'amber',
   catalog: 'lake',
   database: 'lake',
 }
 
-const RELATIONS = new Set(['table', 'view', 'materialized_view'])
+const RELATIONS = new Set(['table', 'view', 'materialized_view', 'stream_pipeline'])
 
 /** A real child: not the tree's loading or empty placeholder. */
 const realChildren = (node: ExplorerNode | null | undefined) =>
