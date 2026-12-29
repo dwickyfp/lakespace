@@ -153,7 +153,7 @@ run 52501400143.
 
 - [ ] Rangkum hasil run SF1: tabel per query dan tabel ringkasan (LakeSpace cache on/off, StarRocks native, StarRocks Iceberg, DuckDB Iceberg, Trino), geomean dan rasio A/B
 - [x] Cari tahu kenapa run SF5 dibatalkan, lalu jalankan ulang (run 52501400143)
-- [ ] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
+- [x] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
 - [ ] Rangkum SF5 dengan format yang sama, termasuk SSB SF5
 - [ ] Entri PERFORMANCE_HISTORY untuk benchmark akhir upgrade
 - [ ] **[Review Wave]** Konfirmasi definisi "jauh lebih cepat": geomean di atas 1,5× StarRocks native di SF5 warm, cold minimal setara, di dua run, kebenaran 22/22 lawan DuckDB (usulan di dokumen riset read path)
