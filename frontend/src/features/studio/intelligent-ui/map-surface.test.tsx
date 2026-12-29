@@ -1,13 +1,18 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
 import type * as MapLibreGL from "maplibre-gl";
 import { useMap } from "@/components/ui/map";
 import { ThemeProvider } from "@/context/theme-provider";
 import { MapSurface } from "./map-surface";
-import { PUBLIC_3D_STYLE, type Bounds } from "./map-style";
+import type { Bounds } from "./map-style";
+import { stubMapStyles } from "@/test-utils/map-styles";
 import "@/styles/index.css";
 
+let threeDStyle: ReturnType<typeof stubMapStyles>;
+beforeEach(() => {
+  threeDStyle = stubMapStyles();
+});
 afterEach(() => vi.restoreAllMocks());
 // Each test loads real maps and animates the camera; a busy runner needs more than the default.
 vi.setConfig({ testTimeout: 45_000 });
@@ -236,17 +241,9 @@ it("follows the data again after Show all, so a resize keeps every location in v
   }, { timeout: 5000 });
 });
 
-function stubThreeDStyle(response: () => Promise<Response>) {
-  const real = window.fetch.bind(window);
-  return vi.spyOn(window, "fetch").mockImplementation((input, init) => {
-    const url = input instanceof Request ? input.url : String(input);
-    return url.startsWith(PUBLIC_3D_STYLE) ? response() : real(input, init);
-  });
-}
-
 it("tilts into 3D and back, keeps it across a re-render, and starts flat for a new answer", async () => {
   // A local stand-in for the online 3D basemap.
-  stubThreeDStyle(async () =>
+  threeDStyle.mockImplementation(async () =>
     Response.json({
       version: 8,
       sources: {},
@@ -290,7 +287,7 @@ it("tilts into 3D and back, keeps it across a re-render, and starts flat for a n
 });
 
 it("returns to the street map when the 3D basemap cannot load, and says why", async () => {
-  stubThreeDStyle(() => Promise.reject(new TypeError("Failed to fetch")));
+  threeDStyle.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
   let map: MapLibreGL.Map | null = null;
   const onError = vi.fn();
   const screen = await render(
