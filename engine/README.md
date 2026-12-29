@@ -189,7 +189,7 @@ Warnings from the engine go to standard error, one line each;
   `parquet_bytes`, `puffin_reads`, `metadata_cache_hits` and
   `footer_cache_hits` for reads the scan cache answered,
   `metadata_disk_cache_hits` for metadata read from the disk tier,
-  `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
+  `data_cache_hits` and `data_cache_misses` for 256 KiB Parquet data blocks,
   `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
   `dynamic_rows_pruned` for rows of decoded chunks a join's keys dropped in
   the scan, `dynamic_filter_rows` and `dynamic_filter_micros` for the rows

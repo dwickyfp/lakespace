@@ -1258,21 +1258,19 @@ across windows and a required key failure after the first window.
   disk. The size difference is not measured yet.
 - Dynamic filter pushdown depends on DataFusion's filter pushdown, which
   has an open upstream bug (apache/datafusion#25244).
-- With its cache at the default size, LakeSpace is faster than StarRocks
-  native at SF1 (geomean 1.659) and SF5 (1.221) in single runs on one
-  cloud host (#870); nine SF5 queries are still slower.
+- On one cloud host, the final #870 measurement (`870d4e1`) gave warm
+  native-to-LakeSpace geometric mean ratios of 1.554 at SF1 and 1.216
+  at SF5. Six SF5 queries were still slower. Newer CI results above use
+  different hosts and must be compared within each run.
 - The decoded cache raises the gateway's resident memory by the decoded
   chunks it holds, up to its limit (about 320 MiB more in A5's run).
 
 ## Planned
 
-From the round 7 plan
-([LakeSpace performance roadmap](https://claude.ai/artifact/54bhghAKXkgHWBtbUxvjAa)):
-
-- **Phase B**, from the queries furthest behind StarRocks native: decoded
-  chunks that fit (B1, above); then join filters applied to decoded chunks
-  before the join (Q17, Q19, Q20), and planning time per statement (about
-  23 ms, 18% of the cache-on warm total).
+Use the [performance backlog](../../../TASK_ENHANCEMENT.md#3-performa)
+to track read-path work. The next comparisons cover encoded columns through
+execution, join filters at scan time and reuse of repeated scans. Check all
+22 answers before comparing warm and cold timings.
 
 ## How to add an entry
 

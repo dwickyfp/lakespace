@@ -1,9 +1,10 @@
 # Data cache design: following Snowflake's cache layers
 
-Status: plan, approved by the owner on 14 December 2026 for implementation on
-`feat/lakespace-next`. Research done the same day; what is built is recorded
-in [BASELINE.md](BASELINE.md). Four risks in section 4 wait for an owner
-decision. Points marked "inferred" were not read in a source.
+The gateway and workers cache aligned 256 KiB data blocks. Production
+Compose enables the encrypted disk tier by default. Section 6 describes
+the deployment settings. [Performance history](PERFORMANCE_HISTORY.md)
+records the measurements. The comparison with other engines below reflects
+the design research of 14 December 2026.
 
 ## 0. Snowflake caches data, not only metadata
 
@@ -70,7 +71,7 @@ not a term in Snowflake's documentation.
 - In `CountedStorage`'s Parquet `FileRead`, so both readers, footer probes,
   page indexes and delete files use it. Not opendal's FoyerLayer (owner rule:
   never for Parquet; it caches whole objects).
-- Fixed 1 MiB aligned blocks keyed `(store, path, file_size, block)`;
+- Fixed 256 KiB aligned blocks keyed `(store, path, file_size, block)`;
   adjacent missing blocks are fetched in one request. Exact-range keys would
   rarely repeat once page pruning and coalescing vary by predicate. The block
   size is measured with TPC-H, cache on and off.
@@ -80,8 +81,9 @@ not a term in Snowflake's documentation.
 - Every hit is authorized: the storage carries what its credential covers
   (a vended table's location, or a keyed profile's root) and is served an
   entry only under it.
-- Tiers: memory first; a disk tier off unless configured (`WriteOnEviction`,
-  quiet recovery, throttle, a maximum entry age, no compression).
+- Reads check memory, then the encrypted local disk tier when enabled,
+  then object storage. Compose provisions 16 GiB per cache process. A
+  standalone process without a disk budget uses memory only.
 - Fill only from SELECT scans; `NotFill` for OPTIMIZE, compaction, COPY,
   CTAS sources and DML rewrites; lower priority for scans larger than a share
   of the cache.
@@ -115,8 +117,13 @@ BASELINE.
   statistics are table data) and to any later disk tier. Directory 0700,
   non-root. Built.
 - **Deleted data: bounded.** A maximum age per entry (default 24 h), and
-  DROP TABLE, snapshot expiry and orphan removal drop every entry under the
-  table's location, memory and disk, through an index by location. Built.
+  DROP TABLE evicts the location. Deletes evict their paths. Empty, pinned-only
+  and dry-run expiries leave the cache intact. After a committed expiry, the
+  process checks its indexed paths against the retained metadata and manifests
+  outside the commit gate. This costs a retained-file walk when paths are
+  indexed. If the walk fails, eviction covers the whole location. It never
+  deletes objects. The index has 64 independently locked shards by path,
+  each capped at 3,125 files. Same-path changes stay serialized.
 - **Same path, same size: guarded without a request per read.** Iceberg data
   files are write-once with unique names (an assumption). The chosen guard
   was the ETag of the GET that fills a file's blocks, used only if that GET
@@ -152,10 +159,11 @@ BASELINE.
    disk tier (built).
 2. Memory block cache with metrics and a switch; TPC-H on and off (built, see
    BASELINE; the TPC-H result and the decoded-footer budget are open).
-3. Disk tier for blocks, off by default, with age limit and `remove` hooks
-   (built: written when the memory tier evicts, see BASELINE).
+3. Production Compose enables the data disk tier. It limits entry age,
+   removes invalidated files and receives blocks evicted from memory.
 4. Exact metadata aggregates with differential tests (built, see BASELINE).
-5. Later: executor affinity by file path; refill of OPTIMIZE output.
+5. Compaction refill is covered in section 6. Executor affinity by file
+   path remains open.
 
 ## 6. The disk tier as RisingWave runs it (28 December 2026)
 
@@ -211,6 +219,6 @@ RisingWave's documentation and foyer's RisingWave case study, read on
   store. Only the process that ran the rewrite is refilled. Tested in unit
   tests (threshold, disk only, sealed, served to a later scan without a
   store read, dropped with the file, nothing without a covered location);
-  no stack test runs a compaction with the tier on, and TPC-H and SSB do
-  not compact, so it is not measured.
+  a catalog-stack test in #901 checks disk hits after compaction. TPC-H
+  and SSB do not compact, so their times do not measure this operation.
 - **Next.** Executor affinity by file path (section 5).

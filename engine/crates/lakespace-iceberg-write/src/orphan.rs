@@ -146,7 +146,7 @@ fn now_ms() -> i64 {
 }
 
 /// `s3a://` and `s3n://` are spellings of `s3://`.
-fn normalize(location: &str) -> String {
+pub(crate) fn normalize(location: &str) -> String {
     for alias in ["s3a://", "s3n://"] {
         if let Some(rest) = location.strip_prefix(alias) {
             return format!("s3://{rest}");
@@ -166,43 +166,59 @@ fn path_key(location: &str) -> &str {
 
 /// Every location `table` (and the given pinned metadata files) still needs.
 async fn closure(table: &Table, pinned_metadata: &[String]) -> Result<BTreeSet<String>> {
-    let md = table.metadata();
     let mut refs = BTreeSet::new();
+    visit_references(table, pinned_metadata, |path| {
+        refs.insert(normalize(path));
+    })
+    .await?;
+    Ok(refs)
+}
+
+/// Share the retained-file walk with cache eviction. The latter only
+/// needs membership for paths already registered on this process.
+pub(crate) async fn visit_references(
+    table: &Table,
+    pinned_metadata: &[String],
+    mut visit: impl FnMut(&str),
+) -> Result<()> {
+    let md = table.metadata();
     if let Some(m) = table.metadata_location() {
-        refs.insert(normalize(m));
+        visit(m);
     }
     for log in md.metadata_log() {
-        refs.insert(normalize(&log.metadata_file));
+        visit(&log.metadata_file);
     }
-    refs.extend(pinned_metadata.iter().map(|m| normalize(m)));
+    for path in pinned_metadata {
+        visit(path);
+    }
     for s in md.statistics_iter() {
-        refs.insert(normalize(&s.statistics_path));
+        visit(&s.statistics_path);
     }
     for s in md.partition_statistics_iter() {
-        refs.insert(normalize(&s.statistics_path));
+        visit(&s.statistics_path);
     }
     let mut manifests = BTreeSet::new();
     for snapshot in md.snapshots() {
-        refs.insert(normalize(snapshot.manifest_list()));
+        visit(snapshot.manifest_list());
         let list = table.manifest_list_reader(snapshot).load().await?;
         for mf in list.entries() {
             if !manifests.insert(mf.manifest_path.clone()) {
                 continue;
             }
-            refs.insert(normalize(&mf.manifest_path));
+            visit(&mf.manifest_path);
             let manifest = table.manifest_reader().read(mf).await?;
             for entry in manifest.entries() {
                 if entry.is_alive() {
-                    refs.insert(normalize(entry.data_file().file_path()));
+                    visit(entry.data_file().file_path());
                 }
             }
         }
     }
     // Change records of retained snapshots (change-tracked tables).
     for path in crate::changes::referenced_artifacts(table).await? {
-        refs.insert(normalize(&path));
+        visit(&path);
     }
-    Ok(refs)
+    Ok(())
 }
 
 /// Write prefixes of `table`'s unfinished transactions.

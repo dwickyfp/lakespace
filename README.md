@@ -156,7 +156,9 @@ work is there:
   - Metadata and Parquet footers, in memory and in an encrypted disk tier.
   - Data blocks in aligned 256 KiB pieces, charged to the query memory
     pool. The cache grows with the pool: half of the pool's memory beyond
-    2 GiB. An encrypted disk tier for blocks is available.
+    2 GiB when no override is set. Production Compose also enables
+    16 GiB of encrypted local disk per gateway and executor for evicted
+    blocks. Budget each replica separately when they share a host.
   - Decoded column chunks, three quarters of the data cache by default,
     kept in the narrowest integer type that holds their values and widened
     one batch at a time. A string chunk with at most 256 distinct values is

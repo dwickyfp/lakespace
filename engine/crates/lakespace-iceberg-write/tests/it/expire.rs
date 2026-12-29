@@ -232,11 +232,23 @@ async fn expiry_keeps_refs_pins_and_consumers() {
     .await;
     let reader = pin(&pins, &table, &t, s[2]).await.unwrap();
 
+    use lakespace_iceberg::io_cache::{indexed_paths, note_data_file};
+    let md = t.metadata();
+    let removed = md.snapshot_by_id(s[0]).unwrap().manifest_list().to_owned();
+    let retained = md.snapshot_by_id(s[2]).unwrap().manifest_list().to_owned();
+    for path in [&removed, &retained] {
+        note_data_file(path, 1);
+    }
+    let listed = || indexed_paths(md.location());
+    assert!(listed().contains(&removed) && listed().contains(&retained));
+
     // Default retention (5 days): every snapshot is young; nothing expires.
     let r = expire_snapshots(&m, &pins, &table, &ExpireOptions::default())
         .await
         .unwrap();
     assert!(r.candidates.is_empty() && r.expired.is_empty(), "{r:?}");
+
+    assert!(listed().contains(&removed) && listed().contains(&retained));
 
     // Dry run: reports, changes nothing, blocks no pins.
     let dry = expire_snapshots(
@@ -261,11 +273,15 @@ async fn expiry_keeps_refs_pins_and_consumers() {
     let p = pin(&pins, &table, &t, s[0]).await.unwrap();
     pins.release(&p).await.unwrap();
 
+    assert!(listed().contains(&removed) && listed().contains(&retained));
+
     // The expiry: s1 goes; refs, the pinned snapshot and the table read.
     let r = expire_snapshots(&m, &pins, &table, &all_old())
         .await
         .unwrap();
     assert_eq!(r.expired, vec![s[0]], "{r:?}");
+    assert!(!listed().contains(&removed));
+    assert!(listed().contains(&retained));
     assert_eq!(r.kept_by_pins, vec![s[2]]);
     let t = c.load(&ident).await.unwrap();
     assert_eq!(snapshots(&t), s[1..].iter().copied().collect());
