@@ -2580,6 +2580,33 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
         // Two runs sending at once with the same key queue it once.
         let (x, y) = tokio::join!(send("builder", Some("r2:0")), send("builder", Some("r2:0")));
         assert_eq!(x.unwrap(), y.unwrap());
+
+        // SHOW PIPELINE EVENTS reads deliveries newest first, without
+        // their text, and refreshes of the dynamic tables it names.
+        let deliveries = c.deliveries(10).await.unwrap();
+        assert_eq!(deliveries.len(), 5);
+        assert!(
+            deliveries
+                .iter()
+                .all(|d| d.integration == "ops" && d.state == "pending")
+        );
+        assert!(
+            deliveries
+                .windows(2)
+                .all(|w| w[0].created_at >= w[1].created_at)
+        );
+        assert_eq!(c.deliveries(2).await.unwrap().len(), 2);
+        assert!(
+            c.dynamic_refreshes("lake", &[status[0].id.clone()], 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let runs = c
+            .task_runs("lake", &[status[0].id.clone()], TaskKind::Alert, 10)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].state, "skipped");
     })
     .await;
 }

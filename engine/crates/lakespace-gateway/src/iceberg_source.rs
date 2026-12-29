@@ -2508,6 +2508,18 @@ impl TableDdl for IcebergDdl {
         }
     }
 
+    async fn dynamic_refreshes(
+        &self,
+        database: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> LakeSpaceResult<Vec<lakespace_sql::plan::dynamic::RefreshEvent>> {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
+            Some(w) => w.objects.dynamic_refreshes(database, ids, limit).await,
+            None => Ok(vec![]),
+        }
+    }
+
     async fn change_dynamic(
         &self,
         name: &TableReference,

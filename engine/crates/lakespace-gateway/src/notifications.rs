@@ -437,6 +437,13 @@ impl NotificationCatalog for Notifications {
             .collect())
     }
 
+    async fn deliveries(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<lakespace_sql::plan::notifications::DeliveryEvent>> {
+        self.objects.deliveries(limit).await
+    }
+
     async fn send(&self, message: &OutgoingMessage) -> Result<String> {
         let details = match &message.run_id {
             Some(run) => serde_json::json!({ "run_id": run }),

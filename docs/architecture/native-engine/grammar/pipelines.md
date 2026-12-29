@@ -800,3 +800,32 @@ With `AUTO_COMPACT = ON`, after `COMPACT_EVERY` publications the next
 occurrence is a `compact` one: a binpack rewrite of the target's small and
 delete-heavy files, published with the source snapshots of the visible
 publication, under the occurrence's idempotency key.
+
+## 8. Pipeline events `[v1]`
+
+```ebnf
+show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
+                         [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
+                         [ LIMIT integer_literal ]
+```
+
+- One newest-first list of what the pipelines did: task, pipe and alert
+  runs (as `SHOW TASK RUNS`), loads (as `SHOW LOADS`), refreshes of dynamic
+  tables and stream pipelines, and notification deliveries.
+  `information_schema.pipeline_events` holds the same rows.
+- Columns: `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
+  `dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+  `schema_name`, `name`, `event` (a run's trigger, a refresh's reason,
+  `pipe` or `copy` for a load, a message's source), `state`, `error_code`
+  (a message's last failure reason), `role` and `id`. Never a value a run
+  read, a statement's text or a message.
+- Each source keeps its own visibility rule: runs of the tasks, pipes and
+  alerts the role may monitor or operate; loads of the signed-in user or of
+  pipes the role may monitor (`accountadmin` sees all); refreshes of the
+  dynamic tables and pipelines the role may monitor or operate; messages of
+  the integrations the role may use. Each source is filtered before the
+  newest are kept, so a hidden event never takes a visible one's place.
+- `IN DATABASE` and `IN SCHEMA` keep events of objects there. A message
+  keeps its task's or alert's place; a message sent outside a run is listed
+  only `IN ACCOUNT`. `LIKE` matches the object's name (the integration's for
+  a message).

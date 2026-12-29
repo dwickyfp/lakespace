@@ -146,6 +146,25 @@ Each run has its `run_id`, `name`, `trigger` (`execute` for a manual run,
 `failed_statement`, `error_code` and `reason`. The same rows are in
 `information_schema.task_runs`.
 
+### All pipeline events in one list
+
+`SHOW PIPELINE EVENTS` lists, newest first, what your pipelines did: task,
+pipe and alert runs, file loads, refreshes of dynamic tables and stream
+pipelines, and notification messages.
+
+```sql
+SHOW PIPELINE EVENTS IN SCHEMA lake.task_demo LIMIT 20;
+```
+
+Each row has `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
+`dynamic_table`, `stream_pipeline` or `notification`), `database_name`,
+`schema_name`, `name`, `event` (what started it, such as `schedule`,
+`execute` or a refresh's reason), `state`, `error_code`, `role` and `id`.
+`LIKE` matches the object's name. You see the events of the objects your role
+may monitor or operate, your own loads, and messages of the integrations your
+role may use. A message sent outside a task or alert run is listed only with
+`IN ACCOUNT`. The same rows are in `information_schema.pipeline_events`.
+
 Remove a task:
 
 ```sql

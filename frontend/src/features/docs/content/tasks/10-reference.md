@@ -113,8 +113,11 @@ SHOW TASK RUNS IN SCHEMA lake.task_demo LIMIT 20;
 
 - `SHOW TASKS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>]`
 - `SHOW TASK RUNS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>] [LIMIT <n>]`
-- `information_schema.tasks` and `information_schema.task_runs` hold the same
-  rows.
+- `SHOW PIPELINE EVENTS [LIKE '<pattern>'] [IN ACCOUNT | DATABASE <db> | SCHEMA <schema>] [LIMIT <n>]`
+  lists runs, loads, refreshes and notification messages together; see
+  [All pipeline events in one list](/docs/tasks/manage-and-monitor-tasks#all-pipeline-events-in-one-list).
+- `information_schema.tasks`, `information_schema.task_runs` and
+  `information_schema.pipeline_events` hold the same rows.
 
 ## DROP TASK
 
