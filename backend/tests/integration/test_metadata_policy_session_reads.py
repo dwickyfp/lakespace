@@ -1,4 +1,4 @@
-"""What a caller who is not an administrator reads from the policy store on PG17 (0122).
+"""What a caller who is not an administrator reads from the policy store on PG18 (0122).
 
 policy_store_session_roles() returns the roles a signed-in person holds and
 their active role, with everything those inherit, in policy_store_roles()'s

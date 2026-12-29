@@ -459,6 +459,38 @@ migrate_object_store() {
   say "object store moved; $old is kept until you remove it (docker volume rm $old)"
 }
 
+# ── PostgreSQL 17 to 18 ───────────────────────────────────────────────
+
+# Until PostgreSQL 18, the metadata and catalog databases kept PostgreSQL 17
+# clusters in <project>_metadata_db and <project>_catalog_db. The first
+# upgrade after that change stops the stack and copies each into its _pg18
+# volume with pg_upgrade (scripts/postgres-upgrade.sh). The 17 volumes are
+# kept, mounted read-only only for the start guard, until the owner removes
+# them.
+upgrade_postgres() {
+  [[ $(state POSTGRES) == 18 ]] && return
+  local pair old superuser secret stopped=false
+  for pair in metadata_db:lakespace_control_admin:metadata_admin_password \
+              catalog_db:catalog_admin:catalog_db_admin_password; do
+    IFS=: read -r old superuser secret <<<"$pair"
+    docker volume inspect "${project}_$old" >/dev/null 2>&1 || continue
+    if ! $stopped; then
+      say "upgrading the databases from PostgreSQL 17 to 18; the stack stops while pg_upgrade copies them"
+      compose stop >/dev/null
+      stopped=true
+    fi
+    POSTGRES_UPGRADE_OLD_VOLUME=${project}_$old \
+    POSTGRES_UPGRADE_NEW_VOLUME=${project}_${old}_pg18 \
+    POSTGRES_UPGRADE_SUPERUSER=$superuser \
+    POSTGRES_UPGRADE_PASSWORD_FILE=$dir/secrets/$secret \
+      "$repo/scripts/postgres-upgrade.sh" ||
+      die "the PostgreSQL upgrade of ${project}_$old failed; the PostgreSQL 17 volume is unchanged"
+  done
+  set_state POSTGRES 18
+  $stopped && say "databases upgraded; ${project}_metadata_db and ${project}_catalog_db are kept until you remove them"
+  return 0
+}
+
 # ── image commit ──────────────────────────────────────────────────────
 
 # The images' build inputs: the push paths of the Release images workflow,
@@ -645,6 +677,7 @@ up() {
   init_secrets
   compose up lakespace-config --exit-code-from lakespace-config >/dev/null
   migrate_object_store
+  upgrade_postgres
   compose up -d --wait lakespace-metadata-db
   migrate_schema
   # The bootstrap and the migration have renamed the roles the files name.

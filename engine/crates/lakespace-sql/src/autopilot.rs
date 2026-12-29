@@ -367,12 +367,9 @@ pub fn structure(
         && joins
         && matches!(&select.group_by, GroupByExpr::Expressions(keys,modifiers) if !keys.is_empty() && modifiers.is_empty());
     Ok(Structure {
-        family: format!(
-            "{:x}",
-            Sha256::digest(format!(
-                "lakespace-autopilot/1:{database}:{schema}:{positions}:{canonical}"
-            ))
-        ),
+        family: hex::encode(Sha256::digest(format!(
+            "lakespace-autopilot/1:{database}:{schema}:{positions}:{canonical}"
+        ))),
         canonical,
         tables: visit.tables,
         enrolled: visit.enrolled,

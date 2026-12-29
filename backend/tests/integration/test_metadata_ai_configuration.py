@@ -1,4 +1,4 @@
-"""AI configuration commits on its own on PG17 (LakeSpace serves the AI functions).
+"""AI configuration commits on its own on PG18 (LakeSpace serves the AI functions).
 
 The gateway reads the selected model alias for every batch, so an alias,
 provider or model change records no function definition, head or

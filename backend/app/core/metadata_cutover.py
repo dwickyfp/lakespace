@@ -276,7 +276,7 @@ async def _connect(config: MetadataPoolConfig) -> psycopg.AsyncConnection[dict[s
 
 async def _admit(conn: psycopg.AsyncConnection[dict[str, Any]]) -> None:
     """Act only as the migrator, through the owner role, on the packaged schema."""
-    if conn.info.server_version // 10000 != 17:
+    if conn.info.server_version // 10000 != 18:
         raise MetadataSchemaMismatch()
     cursor = await conn.execute(
         "SELECT session_user = 'lakespace_meta_migrator' AND "

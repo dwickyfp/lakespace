@@ -54,7 +54,7 @@ Current Studio continues to run one selected agent through the shared bounded
 engine and its current journals.
 
 The [verification packet](../../reports/production-refactor/WP-03/retired-agent-commands.json)
-records 76 focused passes, followed by 409 PG17/PgBouncer passes without skips.
+records 76 focused passes, followed by 409 PG18/PgBouncer passes without skips.
 The final suite includes 31 historical-store cases and all 45 preceding retained
 store cases, as well as the existing metadata boundary suites.
 

@@ -1,4 +1,4 @@
-"""CREATE OR REPLACE of a row access or masking policy on PG17 (0120).
+"""CREATE OR REPLACE of a row access or masking policy on PG18 (0120).
 
 An administrator replaces a stored policy's body in one store transaction
 while its attachments stay, so no table is left unfiltered and no column

@@ -1,4 +1,4 @@
-"""Routine load and Kafka connection roles are retired on PG17 (0127).
+"""Routine load and Kafka connection roles are retired on PG18 (0127).
 
 The migration drops the routine load job table and its functions, and deletes
 the Kafka rows of catalog_connection_roles while keeping every other row and

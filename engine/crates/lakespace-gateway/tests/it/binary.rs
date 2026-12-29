@@ -77,7 +77,7 @@ fn password_hash(salt: &str, password: &str) -> String {
             .collect::<Vec<_>>(),
     );
     h.update(password.as_bytes());
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// alice may use analyst (eng rows, salary hidden) and auditor (names

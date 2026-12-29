@@ -1,4 +1,4 @@
-//! The policy store's ownership client against PostgreSQL 17 with the
+//! The policy store's ownership client against PostgreSQL 18 with the
 //! LakeSpace metadata schema through migration 0080, activated for one epoch.
 //!
 //! Needs a prepared metadata database:
@@ -72,7 +72,7 @@ async fn owner(admin: &tokio_postgres::Client, object: &str) -> Option<(String, 
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn grants_once_pages_owners_and_retires() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -159,7 +159,7 @@ async fn grants_once_pages_owners_and_retires() {
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn maintenance_holds_changes_and_a_foreign_epoch_is_refused() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -234,7 +234,7 @@ impl RepairSink for Quiet {
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn the_reconciler_repairs_the_store_from_the_catalog() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -313,7 +313,7 @@ async fn the_reconciler_repairs_the_store_from_the_catalog() {
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn a_server_that_does_not_prove_the_host_name_is_refused() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -411,7 +411,7 @@ async fn transfer(db: &tokio_postgres::Client, object: &str, role: &str) {
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn the_owner_follows_transfers_and_never_passes_to_a_new_object() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -475,7 +475,7 @@ async fn the_owner_follows_transfers_and_never_passes_to_a_new_object() {
 }
 
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn an_unreachable_policy_store_answers_no_owner_question() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -507,7 +507,7 @@ async fn an_unreachable_policy_store_answers_no_owner_question() {
 /// signed-in user and active role, which 0066's `transfer_ownership`
 /// checks again, audited and bumping the store revision.
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn a_pipe_is_transferred_as_the_signed_in_user() {
     let _serial = SERIAL.lock().await;
     let p = prepared();
@@ -653,7 +653,7 @@ async fn store_revision(db: &tokio_postgres::Client) -> i64 {
 /// with `CREATE DATABASE`, and only on a database nothing is granted on
 /// yet. `accountadmin` holds `CREATE DATABASE` on the account.
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn the_creator_of_a_database_is_granted_its_use() {
     use lakespace_gateway::policy_store::{PgPrivileges, StoreTarget};
 
@@ -796,7 +796,7 @@ async fn the_creator_of_a_database_is_granted_its_use() {
 /// its creator (CREATE SCHEMA on it) may, a bystander may not, a database
 /// without grants is a no-op for anyone.
 #[tokio::test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 async fn roles_and_database_grants_are_defined_in_sql() {
     use lakespace_gateway::policy_store::{PgPrivileges, StoreTarget};
     use lakespace_sql::plan::policy::{RoleDefined, RoleDefinition};
@@ -1162,7 +1162,7 @@ fn sha256_hex(text: &str) -> String {
 /// - NSQL-POL-010: a policy naming a role the store does not have is
 ///   `LAKESPACE_OBJECT_NOT_FOUND` at `CREATE`, and nothing is stored.
 #[test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 fn grants_and_policies_in_the_store_govern_reads() {
     // Policies compile by planning a query: a gateway-sized stack.
     std::thread::Builder::new()
@@ -1556,7 +1556,7 @@ impl OwnerLookup for CatalogOwners {
 ///   on the next statement while the new owner reads. A refused transfer
 ///   keeps the owner and the grants.
 #[test]
-#[ignore = "needs a prepared PostgreSQL 17 metadata database (module docs)"]
+#[ignore = "needs a prepared PostgreSQL 18 metadata database (module docs)"]
 fn role_grants_and_ownership_transfers_in_sql_change_the_store() {
     std::thread::Builder::new()
         .stack_size(16 << 20)

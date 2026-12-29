@@ -1,4 +1,4 @@
-"""User administration on the LakeSpace engine (``LakeSpaceUserAdmin``) on PG17.
+"""User administration on the LakeSpace engine (``LakeSpaceUserAdmin``) on PG18.
 
 The users router sends its user endpoints here on LakeSpace. These tests drive
 it as an administrator through the web login against the real user and policy

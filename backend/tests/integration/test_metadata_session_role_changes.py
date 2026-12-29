@@ -1,4 +1,4 @@
-"""Open sessions follow role changes on PG17 (USER_STORE.md, "Sessions and role changes").
+"""Open sessions follow role changes on PG18 (USER_STORE.md, "Sessions and role changes").
 
 An administrator revokes a role from a user (on the Users page or as a role
 member), revokes a role from a role above one the user holds, or drops a role

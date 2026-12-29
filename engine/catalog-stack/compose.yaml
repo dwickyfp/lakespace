@@ -1,6 +1,6 @@
 # Engine catalog stack: production-shaped Polaris for the LakeSpace engine.
 #
-#   Polaris 1.10.0 (Iceberg REST catalog) with PostgreSQL 17 persistence,
+#   Polaris 1.10.0 (Iceberg REST catalog) with PostgreSQL 18 persistence,
 #   an S3 object store (RustFS) with STS for credential vending, one Polaris principal per engine
 #   function. Lane C wires this into the product Compose file (docker/); this
 #   file is its tested template and the engine's M1 acceptance stack.
@@ -30,7 +30,7 @@ x-logging: &logging
 
 services:
   catalog-db:
-    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
     environment:
       POSTGRES_DB: polaris
       POSTGRES_USER: catalog_admin
@@ -38,7 +38,9 @@ services:
       POLARIS_OWNER_PASSWORD: ${POLARIS_OWNER_PASSWORD:?run ./init-env.sh}
       POLARIS_APP_PASSWORD: ${POLARIS_APP_PASSWORD:?run ./init-env.sh}
     volumes:
-      - catalog-db:/var/lib/postgresql/data
+      # PostgreSQL 18 keeps its cluster under 18/docker; a new volume, since
+      # the 17-era catalog-db volume holds test data only.
+      - catalog-db-pg18:/var/lib/postgresql
       - ./db-init.sh:/docker-entrypoint-initdb.d/10-polaris.sh:ro
     ports:
       - "127.0.0.1:28203:5432"
@@ -152,8 +154,8 @@ services:
     networks: [catalog]
 
 volumes:
-  catalog-db:
-    name: "${COMPOSE_PROJECT_NAME}_catalog-db"
+  catalog-db-pg18:
+    name: "${COMPOSE_PROJECT_NAME}_catalog-db-pg18"
   # Named apart from the MinIO-era `lake` volume, whose layout RustFS does
   # not read. A stack from before the switch starts again with
   # `docker compose down -v` (test data only).

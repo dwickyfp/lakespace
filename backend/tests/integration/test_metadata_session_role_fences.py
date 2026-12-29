@@ -1,4 +1,4 @@
-"""A REVOKE ROLE run in SQL fences open web sessions, on PG17 (0137).
+"""A REVOKE ROLE run in SQL fences open web sessions, on PG18 (0137).
 
 ``change_role_grant`` records, in the revoke's own transaction, the users a
 revoke took a role from: the user for ``REVOKE ROLE r FROM USER u``; every

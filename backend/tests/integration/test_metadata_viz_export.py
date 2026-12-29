@@ -1,4 +1,4 @@
-"""Scheduled dashboard exports on PG17: the task login reads what the role may view
+"""Scheduled dashboard exports on PG18: the task login reads what the role may view
 and adds new files to a workspace the role may edit, and nothing else (0053/0054)."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""OpenSandbox (release-1.2.0) behind :class:`SandboxProvider`.
+"""OpenSandbox (release-1.3.1) behind :class:`SandboxProvider`.
 
 The only module that imports the OpenSandbox SDK. Two places read execd's raw
 event stream instead of the SDK's ``Execution`` model, because the pinned SDK

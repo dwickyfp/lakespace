@@ -1,4 +1,4 @@
-"""PG17 foundation checks on an explicitly disposable, TLS-enabled database.
+"""PG18 foundation checks on an explicitly disposable, TLS-enabled database.
 
 No container fixture or schema reset is invoked. Refuse a database that already
 has a lakespace_meta schema; clean up only the schema/role this fixture created.
@@ -54,7 +54,7 @@ class MetadataFixture(NamedTuple):
 async def metadata():
     dsn = os.environ.get("LAKESPACE_TEST_METADATA_ADMIN_DSN")
     if not dsn:
-        pytest.skip("Dedicated PG17 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN")
+        pytest.skip("Dedicated PG18 TLS fixture requires LAKESPACE_TEST_METADATA_ADMIN_DSN")
     if os.environ.get("LAKESPACE_TEST_METADATA_DISPOSABLE") != "acknowledged":
         pytest.fail("PG fixture requires an explicit disposable database acknowledgement")
     if conninfo_to_dict(dsn).get("dbname") != "lakespace_control":
@@ -66,8 +66,8 @@ async def metadata():
     created = False
     app = None
     try:
-        if admin.info.server_version // 10000 != 17:
-            pytest.fail("Metadata acceptance requires PostgreSQL 17")
+        if admin.info.server_version // 10000 != 18:
+            pytest.fail("Metadata acceptance requires PostgreSQL 18")
         cursor = await admin.execute(
             "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'lakespace_meta'"
         )

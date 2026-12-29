@@ -1,4 +1,4 @@
-"""The app's service roles in the policy store on PG17 (0118, W5 R2):
+"""The app's service roles in the policy store on PG18 (0118, W5 R2):
 syntax_analysis and ai_search exist and are built in on a fresh install and
 after an upgrade, where a role of either name an administrator made first
 keeps its inheritance; nobody drops or comments on them; the migration bumps

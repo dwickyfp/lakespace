@@ -1,4 +1,4 @@
-"""A fresh install's first metadata epoch on PG17 (owner decision 2026-12-07).
+"""A fresh install's first metadata epoch on PG18 (owner decision 2026-12-07).
 
 `initialize-epoch` publishes the deployment's configured epoch and opens
 writes in one journalled step, only on a store that was never frozen,

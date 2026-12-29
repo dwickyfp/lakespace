@@ -2,7 +2,7 @@
 //! `0013_object_catalog.sql`, `0014_object_clock.sql`,
 //! `0015_object_schemas.sql`, `0016_streams.sql` and
 //! `0017_stream_batches.sql`) on the catalog stack's
-//! PostgreSQL 17.
+//! PostgreSQL 18.
 //!
 //! Each test builds a scratch schema as the schema owner, applies the
 //! migration there, grants the engine's application login as

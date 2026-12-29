@@ -1,4 +1,4 @@
-"""Query history's table filter (Explorer "View all"), evaluated by real PG17."""
+"""Query history's table filter (Explorer "View all"), evaluated by real PG18."""
 
 from __future__ import annotations
 

@@ -608,7 +608,7 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         })
         .collect();
     // The revision changes with any change to the file.
-    let revision = format!("{:x}", Sha256::digest(text.as_bytes()))[..16].to_owned();
+    let revision = hex::encode(Sha256::digest(text.as_bytes()))[..16].to_owned();
     let policy = Arc::new(StaticPolicy {
         grants,
         compiled: Mutex::new(HashMap::new()),

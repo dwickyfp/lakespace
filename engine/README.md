@@ -618,7 +618,7 @@ remain available.
 
 The CI step **Recover native metadata after PostgreSQL service loss** stops
 the source PostgreSQL and Polaris containers after a verified checkpoint.
-It initializes a PG17 cluster on tmpfs and checks that the cluster identifier
+It initializes a PG18 cluster on tmpfs and checks that the cluster identifier
 changed and the application tables are absent. After provisioning the existing
 logins, it restores both dumps. PostgreSQL must reject an incorrect app
 password over TCP, then authenticate the engine app with SCRAM and return
@@ -697,7 +697,7 @@ test-only: Polaris keeps metadata in memory and runs as its bootstrap
 principal.
 
 `engine/catalog-stack/` is the production-shaped catalog (M1): Polaris with
-PostgreSQL 17 persistence, one Polaris principal per engine function and
+PostgreSQL 18 persistence, one Polaris principal per engine function and
 credential vending through the object store's STS (RustFS), with its own acceptance script. See
 its [README](catalog-stack/README.md). Engine processes use it through
 vended storage profiles and hold no storage key; its gate is
@@ -788,8 +788,8 @@ here:
   are checked on the plan; the `CHANGES` half waits for streams.
 - The grant and policy cases (NSQL-GOV-001..005, NSQL-POL-001..003,
   -007..010) pass in lakespace-gateway's `tests/it/policy_store.rs`, which
-  needs PostgreSQL 17 (`engine/scripts/policy-store-pg17.py`, CI's "Engine
-  policy store (PostgreSQL 17)" job).
+  needs PostgreSQL 18 (`engine/scripts/policy-store-pg18.py`, CI's "Engine
+  policy store (PostgreSQL 18)" job).
 
 ### Distributed build compatibility
 
