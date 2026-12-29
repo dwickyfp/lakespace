@@ -5,7 +5,7 @@ Keywords: where, menu, find, open, navigate, sidebar, which page, where can I se
 Use these exact menu names when telling someone where to go. The sidebar starts with **Home** and **Studio**, then these groups and pages:
 
 - **Home**: the start page.
-- **Studio**: LakeStudio, where people chat with agents, build artifacts and open **Dataviz** dashboards. It opens in a new tab.
+- **Studio**: LakeStudio, where people chat with agents, build artifacts and open **Dataviz** dashboards. The **Home** and **Studio** switch at the top of the sidebar goes back and forth.
 - **Develop → Workspaces**: the SQL editor, where people write and run queries in worksheets and notebooks.
 - **Develop → Database Explorer**: browse databases, tables, views and stages; upload files to a stage. **Stages** and **Functions** open from here and belong to the same group.
 - **Develop → Tasks**: scheduled SQL work, task graphs and their run history.
