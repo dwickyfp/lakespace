@@ -1282,6 +1282,9 @@ fn nsql_ddl_005_comment_and_retention_are_set_and_unset() {
     let (out, _, calls) = run("builder", "alter table t set freshness_integration = ops");
     assert!(out.is_err());
     assert!(calls.is_empty());
+    let (out, _, calls) = run("reader", "alter table t set freshness = 1 hour");
+    assert_eq!(code(&out), Some(ErrorCode::PermissionDenied));
+    assert!(calls.is_empty());
     // A retention that is not whole days is refused before the hook.
     for sql in [
         "create table x (n INT) retention = 90 minutes",

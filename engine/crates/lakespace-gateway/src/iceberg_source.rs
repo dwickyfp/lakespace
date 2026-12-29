@@ -1101,12 +1101,15 @@ impl IcebergDdl {
         let mut seen = 0usize;
         while let Some(s) = snapshot.clone() {
             seen += 1;
-            if s.summary().operation != iceberg::spec::Operation::Replace || seen > 10_000 {
+            if s.summary().operation != iceberg::spec::Operation::Replace {
                 break;
+            }
+            if seen > 10_000 {
+                return Err(unavailable("resolve the last data commit"));
             }
             match s.parent_snapshot_id().and_then(|p| md.snapshot_by_id(p)) {
                 Some(parent) => snapshot = Some(parent.clone()),
-                None => break,
+                None => return Err(unavailable("resolve the last data commit")),
             }
         }
         Ok(snapshot.map(|s| {

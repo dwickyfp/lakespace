@@ -24,6 +24,23 @@ lebih rinci tetap pemiliknya:
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
 dan [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv).
 
+## Pekerjaan dilanjutkan 30 Desember 2026
+
+Pekerjaan dilanjutkan setelah jeda 29 Desember pukul 19.49 WIB.
+Tabel ini mencatat posisi ketika pekerjaan dihentikan. Lihat PR masing-masing
+untuk hasil terbaru.
+
+| Pekerjaan | Berhenti di | Langkah berikutnya saat dilanjutkan |
+|---|---|---|
+| [#882](https://github.com/dwickyfp/lakespace/pull/882) stabilitas inti lanjutan | Draft, head fb77f04. Tes `vended::executors_load_their_own_vended_credentials` sempat gagal (2 pemuatan kredensial untuk 4 file); sebabnya tabel tertinggal di cache proses, tes dan jalur iceberg-rust sudah diperbaiki dan main (termasuk #875) sudah digabung. CI di head ini belum selesai saat ditahan (stack gates dan TPC-H SF1 masih berjalan) | Cek hasil CI di fb77f04; merge kalau semua hijau. Perubahan io_cache (drop_blocks, forget, EXPIRE tidak mengosongkan cache) siap di lokal sesi stabilitas, belum di-push; PR baru setelah #882 merge |
+| [#893](https://github.com/dwickyfp/lakespace/pull/893) read path fase 1 | Draft, head b8fff1d, CI hijau untuk planning lebih murah, filter di bentuk ringkas dan cache plan. Belum digabung dengan main sejak #875 merge | Merge main; kerjakan request cold digabung sampai 8 MiB plus prefetch; dokumen; satu benchmark fase (SF1 A/B, SF5 TPC-H dan SSB, warm dan cold) |
+| [#901](https://github.com/dwickyfp/lakespace/pull/901) isi ulang cache setelah compaction | Draft, head 82e99ee. Cek lokal lolos (fmt, clippy, tes lib). CI: 9 lolos, TPC-H SF1 masih berjalan saat ditahan. Belum diukur: TPC-H dan SSB tidak menjalankan compaction, dan belum ada tes stack dengan disk tier aktif | Cek hasil CI; merge kalau hijau; tambahkan tes stack compaction dengan disk tier |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) SLA kesegaran data | Target per tabel, pemeriksaan terjadwal, notifikasi dan migrasi 0046 | Periksa hasil CI dan tes regresi FEAT-1 |
+| Benchmark akhir | Selesai dan dirangkum: SF1 run 52476868434, SF5 run 52501400143 (lihat PERF-1) | Benchmark berikutnya di atas main dengan #875, lalu setelah #893 |
+
+Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
+#899 (tes Monaco dan docs AI_EMBED), #900 (antrean benchmark), #902.
+
 ## Isi
 
 1. [Perlu review atau keputusan Wave](#1-perlu-review-atau-keputusan-wave)
@@ -67,9 +84,11 @@ Status CI dibaca 29 Desember 2026 sekitar 10.30 UTC.
 
 | PR | Judul | Status |
 |---|---|---|
-| [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS (riset I10) | Ready; CI berjalan, job frontend gagal (timeout tes editor notebook, PR tidak mengubah frontend) |
-| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Draft; CI hijau untuk tiga bagian; bagian cold menunggu #875 |
-| [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; satu job CI dibatalkan (stack gates), perlu dijalankan ulang |
+| [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS (riset I10) | Di-merge ke main 29 Desember |
+| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Draft; CI hijau untuk tiga bagian; bagian cold belum dikerjakan (#875 sudah di main) |
+| [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; sinkron dengan main, CI di fb77f04 belum selesai saat ditahan |
+| [#901](https://github.com/dwickyfp/lakespace/pull/901) | Isi ulang cache setelah compaction | Draft; CI belum selesai saat ditahan |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) | SLA kesegaran data | Tes lokal SQL dan katalog PostgreSQL 18 lulus. Cek CI sebelum merge |
 | [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Di-merge ke main 29 Desember (51edcddd3) |
 
 ### PR-1: #897 SHOW PIPELINE EVENTS
@@ -78,9 +97,8 @@ Apa: satu daftar event pipeline (run task, pipe, alert, load, refresh dynamic
 table dan stream pipeline, pengiriman notifikasi) lewat
 `SHOW PIPELINE EVENTS` dan `information_schema.pipeline_events`.
 
-- [ ] Jalankan ulang job "Frontend (lint, build, vitest)" sekali setelah run selesai; kalau gagal lagi, selidiki tes editor notebook yang timeout (lihat [STAB-7](#stab-7-tes-yang-tidak-stabil))
-- [ ] Tunggu job stack gates, PG18 dan TPC-H SF1 selesai hijau
-- [ ] Tandai ready dan merge (aturan tetap Wave: merge kalau semua pemeriksaan lolos)
+- [x] Job Frontend: penyebab timeout diperbaiki di #899, main digabung ke branch
+- [x] Semua pemeriksaan hijau, di-merge ke main
 - [ ] Perbarui baris I10 di dokumen riset fitur
 
 ### PR-2: #893 read path fase 1
@@ -105,7 +123,8 @@ job Ballista dibatalkan saat statement dibatalkan, sapuan file shuffle
 executor (TTL 24 jam, tiap 1 jam), CHANGES tidak disimpan dua kali di memori,
 dan pembacaan by-name menolak file yang field id-nya berbeda.
 
-- [ ] Jalankan ulang job stack gates yang dibatalkan
+- [x] Sinkron dengan main dan perbaiki tes kredensial per file (fb77f04)
+- [ ] Tunggu CI di fb77f04
 - [ ] Tambah tes yang membatalkan statement terdistribusi pada cluster Ballista hidup (sekarang hanya dicek lewat kompilasi dan review)
 - [ ] Merge saat semua hijau
 - [ ] Setelah #875 merge: invalidasi cache di bawah mutex indeks global dan EXPIRE yang mengusir seluruh tabel (lihat [STAB-1](#stab-1-sisa-temuan-audit-stabilitas))
@@ -203,7 +222,7 @@ Dari run final #870, SF5 cache on, satu pass warm:
 
 ### PERF-6: lanjutan cache foyer
 
-- [ ] Isi ulang cache setelah OPTIMIZE dan compaction (langkah 5 di DATA_CACHE_DESIGN; butuh baca ulang setelah commit di crate tulis)
+- [ ] Isi ulang cache setelah OPTIMIZE dan compaction: PR [#901](https://github.com/dwickyfp/lakespace/pull/901) (draft, CI belum selesai)
 - [ ] Pertimbangkan rate limit tulis disk seperti RisingWave (sekarang tanpa batas, sama dengan default RisingWave)
 
 ### PERF-7: sisa review mesin adaptif
@@ -246,15 +265,18 @@ selesai: G4, G18, G2, EXPLAIN ANALYZE, G17 dan EXPIRE SNAPSHOTS otomatis di
 
 #### FEAT-1: I9 SLA kesegaran data
 
-Apa: `ALTER TABLE t SET FRESHNESS = '1 hour'` plus `SHOW FRESHNESS`, memicu
-pesan saat data terlambat. Status: belum mulai, berikutnya setelah #897.
+PR [#904](https://github.com/dwickyfp/lakespace/pull/904) menambahkan
+`ALTER TABLE t SET FRESHNESS = 1 HOUR` dan `SHOW FRESHNESS`.
+Di run 52530574219, notifikasi kedua hilang ketika tabel pulih lalu
+terlambat lagi dengan tenggat yang sama. Tes itu gagal juga di PostgreSQL
+18.7 lokal sebelum perbaikan dan lulus setelahnya.
 
-- [ ] Rancangan SQL dan penyimpanan (properti tabel, kolom di katalog)
-- [ ] Pemeriksaan terjadwal di gateway dan pesan lewat integrasi notifikasi
-- [ ] Hak akses (siapa boleh mengatur dan melihat)
-- [ ] Event masuk ke `SHOW PIPELINE EVENTS`
-- [ ] Tes engine, tes stack, halaman /docs
-- [ ] PR, CI, merge
+- [x] Target per tabel dan migrasi 0046
+- [x] Pemeriksaan terjadwal dan satu pesan per kejadian terlambat
+- [x] Pengaturan dengan ALTER, visibilitas dengan SELECT atau ALTER
+- [x] Keterlambatan aktif terlihat di `SHOW PIPELINE EVENTS` dan information_schema
+- [x] Tes lokal SQL dan katalog PostgreSQL, dokumentasi SQL dan halaman /docs
+- [ ] Konfirmasi CI stack lengkap dan merge
 
 #### FEAT-2: notifikasi email lewat SMTP
 

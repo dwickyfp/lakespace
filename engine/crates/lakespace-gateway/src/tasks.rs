@@ -575,8 +575,7 @@ async fn freshness_tick(
                 continue;
             }
         };
-        let target = lakespace_sql::plan::freshness::target_text(check.target_seconds);
-        store.record_freshness(&check.id, last, &target).await?;
+        store.finish_freshness(&check, last).await?;
     }
     Ok(())
 }

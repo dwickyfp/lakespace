@@ -11,6 +11,7 @@ pub struct FreshnessCheck {
     pub id: String,
     pub name: TableReference,
     pub target_seconds: i64,
+    lease_until: SystemTime,
 }
 
 /// How long a claimed check holds its table before another gateway may
@@ -64,14 +65,20 @@ impl ObjectCatalog {
                  VALUES ($1::text::uuid, $2, CASE WHEN $3::bool THEN $4::text END, $5) \
                  ON CONFLICT (object_id) DO UPDATE SET target_seconds = EXCLUDED.target_seconds, \
                    integration_name = CASE WHEN $3 THEN $4 ELSE f.integration_name END, \
-                   set_role = EXCLUDED.set_role, late_since = NULL, \
-                   next_check_at = clock_timestamp()",
+                   set_role = EXCLUDED.set_role, late_since = NULL, checked_at = NULL, \
+                   set_at = CASE WHEN f.target_seconds <> EXCLUDED.target_seconds \
+                                 THEN clock_timestamp() ELSE f.set_at END, \
+                   next_check_at = clock_timestamp() \
+                 WHERE f.target_seconds <> EXCLUDED.target_seconds OR f.set_role <> EXCLUDED.set_role \
+                    OR ($3 AND f.integration_name IS DISTINCT FROM $4)",
                 f = self.freshness_table()
             ),
             None => format!(
                 "UPDATE {f} SET target_seconds = COALESCE($2, target_seconds), \
                    integration_name = CASE WHEN $3 THEN $4 ELSE integration_name END, \
-                   set_role = $5, late_since = NULL, next_check_at = clock_timestamp() \
+                   set_role = $5, \
+                   late_since = CASE WHEN integration_name IS NOT DISTINCT FROM $4 AND set_role = $5 THEN late_since END, \
+                   next_check_at = clock_timestamp() \
                  WHERE object_id = $1::text::uuid",
                 f = self.freshness_table()
             ),
@@ -83,7 +90,7 @@ impl ObjectCatalog {
             .execute(&sql, &[&id, &target, &given, &integration, &role])
             .await
             .map_err(pg)?;
-        if changed == 0 {
+        if changed == 0 && target.is_none() {
             return Err(not_set(table));
         }
         Ok(())
@@ -147,8 +154,8 @@ impl ObjectCatalog {
                      held AS ( \
                        UPDATE {f} f SET next_check_at = clock_timestamp() + $3::float8 * interval '1 second' \
                        FROM due WHERE f.object_id = due.object_id \
-                       RETURNING f.object_id, f.target_seconds) \
-                     SELECT held.object_id::text, o.schema_name, o.object_name, held.target_seconds \
+                       RETURNING f.object_id, f.target_seconds, f.next_check_at) \
+                     SELECT held.object_id::text, o.schema_name, o.object_name, held.target_seconds, held.next_check_at \
                      FROM held JOIN {o} o ON o.object_id = held.object_id",
                     f = self.freshness_table(),
                     o = self.objects()
@@ -164,22 +171,35 @@ impl ObjectCatalog {
                     id: get(0)?,
                     name: TableReference::full(database.to_owned(), get(1)?, get(2)?),
                     target_seconds: r.try_get(3).map_err(|_| unreadable())?,
+                    lease_until: r.try_get(4).map_err(|_| unreadable())?,
                 })
             })
             .collect()
+    }
+
+    /// A changed target or a new claim supersedes an in-flight catalog read.
+    pub async fn finish_freshness(
+        &self,
+        check: &FreshnessCheck,
+        last_commit: Option<SystemTime>,
+    ) -> Result<bool> {
+        let target = lakespace_sql::plan::freshness::target_text(check.target_seconds);
+        self.record_freshness(&check.id, last_commit, &target, Some(check.lease_until))
+            .await
     }
 
     /// Records that the table `id` was last committed at `last_commit`
     /// (`None`: never). A table whose last commit, or before its first
     /// commit the moment its target was set, is older than its target is
     /// late; the statement that turns it late queues one message to its
-    /// integration, as the role that set the target, keyed by the table and
-    /// the moment it turned late. Returns whether a message was queued.
+    /// integration as the role that set it. The row lock serializes transitions.
+    /// A deadline can recur after recovery, so it cannot identify an episode.
     pub async fn record_freshness(
         &self,
         id: &str,
         last_commit: Option<SystemTime>,
         target: &str,
+        lease_until: Option<SystemTime>,
     ) -> Result<bool> {
         let sql = format!(
             "WITH cur AS ( \
@@ -187,7 +207,8 @@ impl ObjectCatalog {
                       COALESCE($2::timestamptz, f.set_at) + f.target_seconds * interval '1 second' AS deadline, \
                       o.database_name || '.' || o.schema_name || '.' || o.object_name AS table_name \
                FROM {f} f JOIN {o} o ON o.object_id = f.object_id \
-               WHERE f.object_id = $1::text::uuid FOR UPDATE OF f), \
+               WHERE f.object_id = $1::text::uuid AND o.dropped_at IS NULL AND o.kind = 'table' \
+                 AND ($6::timestamptz IS NULL OR f.next_check_at = $6) FOR UPDATE OF f), \
              up AS ( \
                UPDATE {f} f SET last_commit_at = $2, checked_at = clock_timestamp(), \
                  late_since = CASE WHEN cur.deadline <= clock_timestamp() \
@@ -199,7 +220,7 @@ impl ObjectCatalog {
                RETURNING f.object_id, f.late_since, cur.was_late, f.integration_name, f.set_role, \
                  f.set_at, f.last_commit_at, cur.table_name), \
              queued AS ( \
-               INSERT INTO {n} (notification_id, integration_id, source, source_id, message, details, dedup_key) \
+               INSERT INTO {n} (notification_id, integration_id, source, source_id, message, details) \
                SELECT gen_random_uuid(), i.integration_id, 'freshness', up.table_name, \
                  'LakeSpace table ' || up.table_name || ' is late: ' || \
                    CASE WHEN up.last_commit_at IS NULL \
@@ -209,14 +230,11 @@ impl ObjectCatalog {
                           || to_char(up.last_commit_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') END \
                    || ' UTC, target ' || $3::text || '.', \
                  jsonb_build_object('table', up.table_name, 'target', $3::text, \
-                   'last_commit_at', up.last_commit_at, 'late_since', up.late_since), \
-                 'freshness:' || up.object_id::text || ':' || \
-                   floor(extract(epoch FROM up.late_since) * 1000)::bigint::text \
+                   'last_commit_at', up.last_commit_at, 'late_since', up.late_since) \
                FROM up JOIN {i} i ON i.integration_name = up.integration_name \
                WHERE up.late_since IS NOT NULL \
-                 AND up.was_late IS DISTINCT FROM up.late_since \
+                 AND up.was_late IS NULL \
                  AND (lower(up.set_role) = 'accountadmin' OR lower(up.set_role) = ANY (i.allowed_roles)) \
-               ON CONFLICT (dedup_key) DO NOTHING \
                RETURNING 1) \
              SELECT count(*) FROM queued",
             f = self.freshness_table(),
@@ -235,6 +253,7 @@ impl ObjectCatalog {
                     &target,
                     &LATE_RECHECK_SECONDS,
                     &ON_TIME_RECHECK_SECONDS,
+                    &lease_until,
                 ],
             )
             .await

@@ -1,4 +1,4 @@
-//! Freshness targets of tables (grammar/ddl.md §4, `ALTER TABLE ... SET
+//! Freshness targets of tables (grammar/ddl.md §3, `ALTER TABLE ... SET
 //! FRESHNESS`) and `SHOW FRESHNESS [LIKE '...'] [IN ACCOUNT | DATABASE d |
 //! SCHEMA s] [LIMIT n]`, also `information_schema.table_freshness`.
 //!
@@ -108,8 +108,12 @@ impl LakeSpaceSession {
     /// The rows of `SHOW FRESHNESS` without its `LIMIT`; also
     /// `information_schema.table_freshness`.
     pub(crate) async fn list_freshness(&self, show: &Show) -> Result<RecordBatch> {
+        batch(&self.visible_freshness(show).await?)
+    }
+
+    pub(super) async fn visible_freshness(&self, show: &Show) -> Result<Vec<FreshnessStatus>> {
         let Some(hook) = self.table_ddl.clone() else {
-            return batch(&[]);
+            return Ok(vec![]);
         };
         let (database, schema) = self.current();
         let within = super::discovery::object_scope(show, (&database, &schema))?;
@@ -150,7 +154,7 @@ impl LakeSpaceSession {
             rows.retain(|_| keep.next().unwrap_or(false));
         }
         rows.sort_by_key(|r| r.name.to_string());
-        batch(&rows)
+        Ok(rows)
     }
 
     /// The role may read or alter the table.

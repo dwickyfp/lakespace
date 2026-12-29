@@ -2702,7 +2702,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
         // On time: no message.
         let now = SystemTime::now();
         assert!(
-            !c.record_freshness(&orders.id, Some(now), "1 hour")
+            !c.record_freshness(&orders.id, Some(now), "1 hour", None)
                 .await
                 .unwrap()
         );
@@ -2712,12 +2712,12 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
         // gateways record at once.
         let old = now - Duration::from_secs(7200);
         let (a, b) = tokio::join!(
-            c.record_freshness(&orders.id, Some(old), "1 hour"),
-            c.record_freshness(&orders.id, Some(old), "1 hour")
+            c.record_freshness(&orders.id, Some(old), "1 hour", None),
+            c.record_freshness(&orders.id, Some(old), "1 hour", None)
         );
         assert!(a.unwrap() ^ b.unwrap());
         assert!(
-            !c.record_freshness(&orders.id, Some(old), "1 hour")
+            !c.record_freshness(&orders.id, Some(old), "1 hour", None)
                 .await
                 .unwrap()
         );
@@ -2730,7 +2730,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
 
         // A commit puts it on time again.
         assert!(
-            !c.record_freshness(&orders.id, Some(now), "1 hour")
+            !c.record_freshness(&orders.id, Some(now), "1 hour", None)
                 .await
                 .unwrap()
         );
@@ -2738,9 +2738,25 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
 
         // A changed target starts from on time; still late under it, the
         // table is reported again, once.
-        c.record_freshness(&orders.id, Some(old), "1 hour")
+        c.record_freshness(&orders.id, Some(old), "1 hour", None)
             .await
             .unwrap();
+        assert_eq!(messages().await.len(), 2);
+        // Reapplying the same target does not open another late episode.
+        c.set_freshness(
+            &orders.id,
+            "lake.sales.orders",
+            Some(Some(3600)),
+            None,
+            "builder",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !c.record_freshness(&orders.id, Some(old), "1 hour", None)
+                .await
+                .unwrap()
+        );
         assert_eq!(messages().await.len(), 2);
         c.set_freshness(
             &orders.id,
@@ -2751,14 +2767,14 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
         )
         .await
         .unwrap();
-        assert_eq!(c.freshness("lake").await.unwrap()[0].late_since, None);
+        assert_eq!(c.freshness("lake").await.unwrap()[0].state(), "pending");
+        assert!(!c.finish_freshness(&claimed[0], Some(old)).await.unwrap());
+        assert_eq!(c.freshness("lake").await.unwrap()[0].state(), "pending");
+        let current = c.claim_freshness("lake", 16).await.unwrap();
+        assert_eq!(current.len(), 1);
+        assert!(c.finish_freshness(&current[0], Some(old)).await.unwrap());
         assert!(
-            c.record_freshness(&orders.id, Some(old), "30 minutes")
-                .await
-                .unwrap()
-        );
-        assert!(
-            !c.record_freshness(&orders.id, Some(old), "30 minutes")
+            !c.record_freshness(&orders.id, Some(old), "30 minutes", None)
                 .await
                 .unwrap()
         );
@@ -2776,7 +2792,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
         .unwrap();
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(
-            c.record_freshness(&empty.id, None, "1 second")
+            c.record_freshness(&empty.id, None, "1 second", None)
                 .await
                 .unwrap()
         );
@@ -2799,7 +2815,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
         .await
         .unwrap();
         assert!(
-            !c.record_freshness(&refused.id, Some(old), "1 minute")
+            !c.record_freshness(&refused.id, Some(old), "1 minute", None)
                 .await
                 .unwrap()
         );
