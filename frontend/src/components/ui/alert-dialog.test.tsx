@@ -1,13 +1,38 @@
+import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render } from 'vitest-browser-react'
 import { page } from 'vitest/browser'
 import '@/styles/index.css'
 import {
   AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
 } from './alert-dialog'
+import { Button } from './button'
+
+function Confirm() {
+  const [open, setOpen] = useState(false)
+  const [confirmed, setConfirmed] = useState(0)
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Review</Button>
+      <p>{confirmed} confirmed</p>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Apply changes?</AlertDialogTitle>
+          <AlertDialogDescription>Review before applying.</AlertDialogDescription>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={() => setConfirmed(count => count + 1)}>
+            Apply
+          </AlertDialogAction>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
 
 function Confirmation({ placement }: { placement?: 'anchored' | 'center' }) {
   return (
@@ -42,5 +67,15 @@ describe('AlertDialogContent', () => {
         return Math.round(rect.top + rect.height / 2)
       })
       .toBe(450)
+  })
+
+  it('accepts an action immediately after cancelling and reopening', async () => {
+    const screen = await render(<Confirm />)
+    const review = screen.getByRole('button', { name: 'Review' })
+    await review.click()
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await review.click()
+    await page.getByRole('button', { name: 'Apply' }).click()
+    await expect.element(screen.getByText('1 confirmed')).toBeVisible()
   })
 })
