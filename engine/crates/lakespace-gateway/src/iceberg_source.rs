@@ -1082,6 +1082,39 @@ pub struct IcebergDdl {
 }
 
 impl IcebergDdl {
+    /// When `table` was last committed with a change to its rows: a
+    /// compaction or another rewrite that keeps the rows does not count.
+    /// `None` before its first commit. When every snapshot still kept is a
+    /// rewrite, the oldest of them stands in for the commit before it.
+    pub async fn last_data_commit(
+        &self,
+        table: &TableReference,
+    ) -> LakeSpaceResult<Option<std::time::SystemTime>> {
+        let (writer, ident) = self.writer(table)?;
+        let loaded = writer
+            .coordinator
+            .load(&ident)
+            .await
+            .map_err(|_| unavailable("load the table"))?;
+        let md = loaded.metadata();
+        let mut snapshot = md.current_snapshot().cloned();
+        let mut seen = 0usize;
+        while let Some(s) = snapshot.clone() {
+            seen += 1;
+            if s.summary().operation != iceberg::spec::Operation::Replace || seen > 10_000 {
+                break;
+            }
+            match s.parent_snapshot_id().and_then(|p| md.snapshot_by_id(p)) {
+                Some(parent) => snapshot = Some(parent.clone()),
+                None => break,
+            }
+        }
+        Ok(snapshot.map(|s| {
+            std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_millis(u64::try_from(s.timestamp_ms()).unwrap_or(0))
+        }))
+    }
+
     pub fn new(sources: BTreeMap<String, Arc<IcebergSource>>) -> Self {
         Self::serving(Sources::new(sources))
     }
@@ -2509,6 +2542,16 @@ impl TableDdl for IcebergDdl {
         }
     }
 
+    async fn freshness(
+        &self,
+        database: &str,
+    ) -> LakeSpaceResult<Vec<lakespace_sql::plan::freshness::FreshnessStatus>> {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
+            Some(w) => w.objects.freshness(database).await,
+            None => Ok(vec![]),
+        }
+    }
+
     async fn dynamic_refreshes(
         &self,
         database: &str,
@@ -2835,21 +2878,47 @@ impl TableDdl for IcebergDdl {
     ) -> LakeSpaceResult<()> {
         let (writer, ident) = self.writer(table)?;
         let writer = &*writer;
-        if let TableChange::SetProperties(PropertyChanges {
-            comment,
-            retention_days,
-        }) = change
+        if let TableChange::SetProperties(
+            changes @ PropertyChanges {
+                comment,
+                retention_days,
+                freshness,
+                freshness_integration,
+                freshness_role,
+            },
+        ) = change
         {
             let current = record(writer, table, &ident).await?;
-            let change = Change {
-                comment: comment.clone(),
-                retention_days: retention_days.map(retention),
-                ..Change::default()
-            };
-            writer
-                .objects
-                .update(&current.id, current.revision, &change)
-                .await?;
+            if comment.is_some() || retention_days.is_some() {
+                let change = Change {
+                    comment: comment.clone(),
+                    retention_days: retention_days.map(retention),
+                    ..Change::default()
+                };
+                writer
+                    .objects
+                    .update(&current.id, current.revision, &change)
+                    .await?;
+            }
+            if changes.touches_freshness() {
+                let Some(role) = freshness_role else {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::Internal,
+                        "a freshness change names no role",
+                    ));
+                };
+                let target = freshness.map(|t| t.and_then(|s| i64::try_from(s).ok()));
+                writer
+                    .objects
+                    .set_freshness(
+                        &current.id,
+                        &table.to_string(),
+                        target,
+                        freshness_integration.clone(),
+                        role,
+                    )
+                    .await?;
+            }
             return Ok(());
         }
         match writer.catalog.table_exists(&ident).await {

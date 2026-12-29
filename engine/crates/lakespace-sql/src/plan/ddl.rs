@@ -129,6 +129,23 @@ pub struct NewClone {
 pub struct PropertyChanges {
     pub comment: Option<Option<String>>,
     pub retention_days: Option<Option<u32>>,
+    /// `FRESHNESS`, in seconds; `UNSET FRESHNESS` also unsets its
+    /// integration.
+    pub freshness: Option<Option<u64>>,
+    /// `FRESHNESS_INTEGRATION`, the integration a late table is reported
+    /// to.
+    pub freshness_integration: Option<Option<String>>,
+    /// The role a freshness change is made as (set by the session): the
+    /// role a late table's message is sent as.
+    pub freshness_role: Option<String>,
+}
+
+impl PropertyChanges {
+    /// Whether the change sets or unsets a freshness target or its
+    /// integration.
+    pub fn touches_freshness(&self) -> bool {
+        self.freshness.is_some() || self.freshness_integration.is_some()
+    }
 }
 
 /// What the object catalog records about a table, view or schema, for
@@ -454,6 +471,10 @@ pub trait TableDdl: Debug + Send + Sync {
     ) -> Result<Vec<super::dynamic::RefreshEvent>> {
         Ok(vec![])
     }
+    /// The freshness targets of the live tables of `database`.
+    async fn freshness(&self, _database: &str) -> Result<Vec<super::freshness::FreshnessStatus>> {
+        Ok(vec![])
+    }
     async fn change_dynamic(
         &self,
         _name: &TableReference,
@@ -652,6 +673,20 @@ fn table_properties<'a>(
                     .with_hint("write it in days, like RETENTION = 7 DAYS"));
                 };
                 out.retention_days = Some(Some(days));
+            }
+            ("FRESHNESS", PropertyValue::Duration(d)) => {
+                let seconds = super::maintenance::seconds(d, "FRESHNESS")?.as_secs();
+                if seconds == 0 || seconds > super::freshness::MAX_TARGET_SECONDS {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::InvalidProperty,
+                        format!("FRESHNESS = {d} is not between 1 second and 365 days"),
+                    )
+                    .with_hint("write it like FRESHNESS = 1 HOUR"));
+                }
+                out.freshness = Some(Some(seconds));
+            }
+            ("FRESHNESS_INTEGRATION", PropertyValue::Name(n)) => {
+                out.freshness_integration = Some(Some(super::notifications::integration_name(n)?));
             }
             (key, _) => return Err(unsupported(&format!("the table property {key}"))),
         }
@@ -1077,6 +1112,11 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
                 match key.to_uppercase().as_str() {
                     "COMMENT" => out.comment = Some(None),
                     "RETENTION" => out.retention_days = Some(None),
+                    "FRESHNESS" => {
+                        out.freshness = Some(None);
+                        out.freshness_integration = Some(None);
+                    }
+                    "FRESHNESS_INTEGRATION" => out.freshness_integration = Some(None),
                     other => return Err(unsupported(&format!("the table property {other}"))),
                 }
             }

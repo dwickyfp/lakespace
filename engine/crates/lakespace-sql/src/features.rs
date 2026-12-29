@@ -75,6 +75,7 @@ features! {
     "pipeline.pipe", V1, "PIPE", None;
     "pipeline.alert", V1, "ALERT", None;
     "pipeline.events", V1, "SHOW PIPELINE EVENTS", None;
+    "pipeline.freshness", V1, "FRESHNESS targets and SHOW FRESHNESS", None;
     "pipeline.stream", V1, "STREAM", None;
     "pipeline.task", V1, "TASK", None;
     "pipeline.dynamic_table", V1, "DYNAMIC TABLE", None;

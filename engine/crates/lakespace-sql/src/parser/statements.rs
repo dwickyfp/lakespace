@@ -1202,7 +1202,11 @@ fn parse_alter(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
     }
     let tok = p.peek_token();
     let w = word_upper(&tok).unwrap_or_default();
-    let table = table_for(kind);
+    let table = if kind == ObjectKind::Table {
+        super::properties::ALTER_TABLE_PROPERTIES
+    } else {
+        table_for(kind)
+    };
     let action = match w.as_str() {
         "SET" if peek_nth_is(p, 1, "TAGS") => {
             return Err(reserved("gov.tag", &p.peek_nth_token(1)));
@@ -1527,6 +1531,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["TASKS"], Some("pipeline.task")),
     (&["TASK", "RUNS"], Some("pipeline.task")),
     (&["PIPELINE", "EVENTS"], Some("pipeline.events")),
+    (&["FRESHNESS"], Some("pipeline.freshness")),
     (&["LOADS"], None),
     (&["STAGES"], None),
     (&["USER", "FUNCTIONS"], None),

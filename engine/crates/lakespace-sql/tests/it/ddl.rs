@@ -1205,6 +1205,7 @@ fn nsql_ddl_005_comment_and_retention_are_set_and_unset() {
     let set = PropertyChanges {
         comment: Some(Some("c".into())),
         retention_days: Some(Some(7)),
+        ..Default::default()
     };
     assert_eq!(
         calls,
@@ -1218,6 +1219,7 @@ fn nsql_ddl_005_comment_and_retention_are_set_and_unset() {
     let unset = PropertyChanges {
         comment: Some(None),
         retention_days: Some(None),
+        ..Default::default()
     };
     assert_eq!(
         calls,
@@ -1226,6 +1228,60 @@ fn nsql_ddl_005_comment_and_retention_are_set_and_unset() {
             TableChange::SetProperties(unset)
         )]
     );
+    // FRESHNESS is set and unset with ALTER TABLE, as the active role; the
+    // role is what a late table's message is sent as.
+    let (out, _, calls) = run("builder", "alter table t set freshness = 2 hours");
+    out.unwrap();
+    let fresh = PropertyChanges {
+        freshness: Some(Some(7200)),
+        freshness_role: Some("builder".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        calls,
+        [format!(
+            "alter lakespace.public.t {:?}",
+            TableChange::SetProperties(fresh)
+        )]
+    );
+    let (out, _, calls) = run("builder", "alter table t unset freshness");
+    out.unwrap();
+    let stale = PropertyChanges {
+        freshness: Some(None),
+        freshness_integration: Some(None),
+        freshness_role: Some("builder".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        calls,
+        [format!(
+            "alter lakespace.public.t {:?}",
+            TableChange::SetProperties(stale)
+        )]
+    );
+    // A target out of range, one on CREATE TABLE, or an integration the
+    // session cannot find is refused before the hook.
+    for (sql, want) in [
+        (
+            "alter table t set freshness = 0 seconds",
+            ErrorCode::InvalidProperty,
+        ),
+        (
+            "alter table t set freshness = 400 days",
+            ErrorCode::InvalidProperty,
+        ),
+        (
+            "create table x (n INT) freshness = 1 hour",
+            ErrorCode::InvalidProperty,
+        ),
+    ] {
+        let (out, _, calls) = run("builder", sql);
+        assert_eq!(code(&out), Some(want), "{sql}: {out:?}");
+        assert!(calls.is_empty(), "{sql}");
+    }
+    let (out, _, calls) = run("builder", "alter table t set freshness_integration = ops");
+    assert!(out.is_err());
+    assert!(calls.is_empty());
     // A retention that is not whole days is refused before the hook.
     for sql in [
         "create table x (n INT) retention = 90 minutes",
