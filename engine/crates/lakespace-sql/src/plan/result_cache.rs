@@ -101,8 +101,10 @@ pub struct ResultCache {
     too_large: AtomicU64,
     evictions: AtomicU64,
     expirations: AtomicU64,
-    codec: Arc<dyn LogicalExtensionCodec>,
-    pin: PinProvider,
+    pub(super) codec: Arc<dyn LogicalExtensionCodec>,
+    pub(super) pin: PinProvider,
+    /// Physical plans of reads, kept under the same access rules.
+    pub(super) plans: super::plan_cache::PlanCache,
 }
 
 fn count(n: &AtomicU64) {
@@ -123,7 +125,13 @@ impl ResultCache {
             expirations: Default::default(),
             codec,
             pin,
+            plans: Default::default(),
         }
+    }
+
+    /// The plan cache's counters.
+    pub fn plan_stats(&self) -> super::plan_cache::PlanStats {
+        self.plans.stats()
     }
 
     /// Number of completed results selected for reuse.
@@ -265,7 +273,7 @@ fn extended(now: Instant, created: Instant) -> Instant {
     (now + IDLE).min(created + LIFETIME)
 }
 
-fn eligible(expr: &Expr) -> bool {
+pub(super) fn eligible(expr: &Expr) -> bool {
     match expr {
         Expr::ScalarFunction(f) => {
             f.func.signature().volatility == Volatility::Immutable

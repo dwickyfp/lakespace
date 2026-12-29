@@ -23,6 +23,7 @@ mod listing;
 mod ml_functions;
 mod parameters;
 mod pipes;
+mod plan_cache;
 mod plan_shape;
 mod planner;
 mod policy;
