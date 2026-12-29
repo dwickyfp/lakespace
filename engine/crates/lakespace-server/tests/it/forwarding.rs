@@ -206,6 +206,70 @@ async fn a_slow_reader_holds_back_the_upstream() {
     assert_eq!(total + first, 64 << 20);
 }
 
+async fn proxy_to(address: std::net::SocketAddr) -> std::net::SocketAddr {
+    let config = lakespace_server::config::Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        health_listen: "127.0.0.1:0".parse().unwrap(),
+        frontend: target(address),
+        web: target(address),
+        query: target(address),
+        execution: target(address),
+        connect_timeout: Duration::from_secs(1),
+        response_timeout: Duration::from_secs(5),
+        resolve_interval: Duration::from_secs(10),
+        drain_timeout: Duration::from_secs(1),
+    };
+    Stack::front_door(config).await
+}
+
+#[tokio::test]
+async fn disconnect_before_headers_retries_only_bodyless_reads() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    for (method, succeed_on_second, expected, count) in [
+        ("GET", true, StatusCode::OK, 2),
+        ("GET", false, StatusCode::BAD_GATEWAY, 3),
+        ("POST", true, StatusCode::BAD_GATEWAY, 1),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = proxy_to(listener.local_addr().unwrap()).await;
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let upstream = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                // The server received this request. No response headers
+                // reach the proxy on the first connection.
+                if seen.fetch_add(1, Ordering::SeqCst) == 1 && succeed_on_second {
+                    reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let mut request = get("/api/v1/bench/items");
+        *request.method_mut() = method.parse().unwrap();
+        let response = send(server, request).await;
+        upstream.abort();
+        assert_eq!(response.status(), expected, "{method}");
+        assert_eq!(requests.load(Ordering::SeqCst), count, "{method}");
+    }
+}
+
 #[tokio::test]
 async fn an_upstream_that_is_down_is_a_502_and_reads_move_to_the_next_try() {
     let stack = Stack::start().await;
@@ -213,19 +277,7 @@ async fn an_upstream_that_is_down_is_a_502_and_reads_move_to_the_next_try() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap()
     };
-    let config = lakespace_server::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        health_listen: "127.0.0.1:0".parse().unwrap(),
-        frontend: target(closed),
-        web: target(closed),
-        query: target(closed),
-        execution: target(closed),
-        connect_timeout: Duration::from_secs(1),
-        response_timeout: Duration::from_secs(5),
-        resolve_interval: Duration::from_secs(10),
-        drain_timeout: Duration::from_secs(1),
-    };
-    let server = Stack::front_door(config).await;
+    let server = proxy_to(closed).await;
     let response = send(server, get("/api/v1/auth/me")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
