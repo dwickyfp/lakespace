@@ -78,8 +78,15 @@ dropped), set `ERROR_INTEGRATION = slack_ops` on the alert.
 
 ## Manage an alert
 
+Run one check now:
+
 ```sql
 EXECUTE ALERT big_open_orders;
+```
+
+Look at the alert, change it, or stop it:
+
+```sql
 SHOW ALERTS LIKE 'big_open%';
 DESCRIBE ALERT big_open_orders;
 ALTER ALERT big_open_orders SET SCHEDULE = EVERY 15 MINUTES;
@@ -92,6 +99,8 @@ ALTER ALERT big_open_orders SUSPEND;
   check (`condition`) and the statement it runs (`definition`).
 - `SHOW TASK RUNS LIKE 'big_open%'` lists each check, with `kind` `alert`
   and `state` `skipped`, `succeeded` or `failed`.
+- Changing an alert with `SET`, `UNSET` or `CREATE OR REPLACE` cancels a
+  check that is waiting to start; the next check uses the new definition.
 - `DROP ALERT big_open_orders` removes it.
 
 Who can do what:

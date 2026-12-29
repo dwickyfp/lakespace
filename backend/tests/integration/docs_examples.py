@@ -119,7 +119,9 @@ def section_examples(section: str) -> list[Example]:
 
 
 #: Statements after which a reader waits for the work they queued.
-_QUEUES_WORK = re.compile(r"\b(EXECUTE\s+TASK|ALTER\s+PIPE\s+\S+\s+REFRESH)\b", re.I)
+_QUEUES_WORK = re.compile(
+    r"\b(EXECUTE\s+TASK|EXECUTE\s+ALERT|ALTER\s+PIPE\s+\S+\s+REFRESH)\b", re.I
+)
 
 
 def queues_work(sql: str) -> bool:
