@@ -15,7 +15,7 @@ All of them are in `docker/docker-compose-engine.yml` under the
 
 | Service | Role |
 |---|---|
-| `lakespace-catalog-db` | PostgreSQL 17: the Polaris database and the engine database `lakespace_engine` |
+| `lakespace-catalog-db` | PostgreSQL 18: the Polaris database and the engine database `lakespace_engine` |
 | `lakespace-lake`, `lakespace-lake-init` | The object store (RustFS) with STS: the lake bucket and Polaris's storage user |
 | `lakespace-polaris-bootstrap`, `lakespace-polaris` | The Iceberg REST catalog (Polaris 1.10.0) |
 | `lakespace-engine-bootstrap` | One-shot, idempotent ([`bootstrap.py`](bootstrap.py)): engine database logins and migrations, the lake catalog and one Polaris principal per engine function, runtime TLS, the gateway configuration |

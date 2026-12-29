@@ -84,7 +84,7 @@ Exercise assigned-but-inactive roles, missing/multiple roles, revoked assignment
 session-version changes, unauthorized delegation, cache isolation, row filters,
 masking, `ACCOUNTADMIN`, policy failures, and native compatibility as affected.
 
-Real-engine acceptance runs in CI: the "Engine policy store (PostgreSQL 17)"
+Real-engine acceptance runs in CI: the "Engine policy store (PostgreSQL 18)"
 job and the "Engine stack gates" job, which runs
 `tests/integration/test_access_control_policy_store_stack.py` against the
 gateway. Do not claim policy acceptance from unit mocks. If required

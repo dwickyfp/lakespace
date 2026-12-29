@@ -1,6 +1,6 @@
 """Suite-wide test configuration: old test setting names refuse to run.
 
-Integration suites bring their own fixtures (the PostgreSQL 17 metadata store
+Integration suites bring their own fixtures (the PostgreSQL 18 metadata store
 and the gateway); there is no shared engine stack.
 """
 

@@ -1,4 +1,4 @@
-"""0093: per-person MCP sign-ins on the real PG17 fixture.
+"""0093: per-person MCP sign-ins on the real PG18 fixture.
 
 Each person's tokens are theirs alone; runs under that person read and refresh
 them; a user administrator removes a removed person's rows without reading

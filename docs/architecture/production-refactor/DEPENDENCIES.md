@@ -32,7 +32,7 @@ flowchart LR
     API --> OBJECTS[Managed storage]
     WORKER --> OBJECTS
     API --> RANGER[Ranger administration and its separate policy DB]
-    PG[PostgreSQL transaction foundation] -. fixture only .-> TESTS[PG17 boundary tests]
+    PG[PostgreSQL transaction foundation] -. fixture only .-> TESTS[PG18 boundary tests]
     MIGRATOR[One-shot schema installer] --> PG
 ```
 

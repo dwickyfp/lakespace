@@ -17,7 +17,7 @@ ballista-core = { workspace = true }
 iceberg = { workspace = true }
 iceberg-catalog-rest = { workspace = true }
 # `variant_experimental` writes a variant column with the Parquet VARIANT annotation.
-parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "async", "variant_experimental"] }
+parquet = { version = "=60.3.0", default-features = false, features = ["arrow", "async", "variant_experimental"] }
 bytes = "1"
 prost = { workspace = true }
 serde = { workspace = true }

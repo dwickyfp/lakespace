@@ -1,7 +1,7 @@
 # Engine catalog stack
 
 The production-shaped Iceberg catalog for the LakeSpace engine (roadmap M1):
-Polaris 1.10.0 with PostgreSQL 17 persistence, the RustFS object store as the lake, and
+Polaris 1.10.0 with PostgreSQL 18 persistence, the RustFS object store as the lake, and
 credential vending, so engine processes never hold a long-lived storage key.
 Lane C wires these services into the product Compose file in W2; until then
 this directory is their tested template. The engine's test stack
@@ -14,7 +14,7 @@ Its own Compose project (`nova-engine-catalog`). It never touches the LakeSpace
 
 | Service | Role |
 |---|---|
-| `catalog-db` | PostgreSQL 17. `db-init.sh` creates the `polaris_schema` schema, the `polaris_owner` login that owns it and the `polaris_app` login with data privileges only. `bootstrap.sh` adds the engine's database (below) |
+| `catalog-db` | PostgreSQL 18. `db-init.sh` creates the `polaris_schema` schema, the `polaris_owner` login that owns it and the `polaris_app` login with data privileges only. `bootstrap.sh` adds the engine's database (below) |
 | `polaris-bootstrap` | One-shot `polaris-admin-tool bootstrap` as `polaris_owner`: creates the Polaris tables and the realm (`LAKESPACE_POLARIS_REALM`) with its root principal. Idempotent |
 | `polaris` | The REST catalog, running as the image's non-root `polaris` user and logging in as `polaris_app`. Signs and verifies its own access tokens (one-hour lifetime) |
 | `object-store`, `object-store-init` | RustFS (S3 with STS), pinned by version and digest. The init uses the `rc` client of the same image to create the lake bucket, Polaris's storage user (the only long-lived key for tables) and the gateway's stage vendor `lakespace_stage_vendor`, whose policy covers only `warehouse/_stages/` |

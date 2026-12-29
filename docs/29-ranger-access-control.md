@@ -49,7 +49,7 @@ Start the local stack as described in [HOW_TO_RUN.md](../HOW_TO_RUN.md)
 (`docker/docker-compose-engine.yml`, profiles `lakespace-engine` and `app`).
 There is no separate policy service to run. The policy acceptance tests run
 in CI ("Engine policy
-store (PostgreSQL 17)" and "Engine stack gates", including
+store (PostgreSQL 18)" and "Engine stack gates", including
 `tests/integration/test_access_control_policy_store_stack.py`).
 
 The gateway reads the policy store when its configuration names one

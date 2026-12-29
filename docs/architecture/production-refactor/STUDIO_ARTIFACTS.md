@@ -48,7 +48,7 @@ chat-artifact table. Nothing writes it; it is not the store for
 
 ## Acceptance checks for the migration
 
-Real PG17 transaction, grant and RLS tests (owner, named principal, role
+Real PG18 transaction, grant and RLS tests (owner, named principal, role
 grantee under another active role must see nothing); revision CAS conflict on
 concurrent sharing changes; import of existing envelope grants; reconciliation
 after an unknown commit outcome.

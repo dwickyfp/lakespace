@@ -15,7 +15,7 @@ topology and load requirements.
 - Git contains a credential-free template. The actual deployment Compose stays
   outside Git, with restricted file permissions and stable, deployment-specific
   secrets. Never emit its expanded configuration to logs or CI artifacts.
-- PostgreSQL 17 owns LakeSpace control metadata after verified cutover, and
+- PostgreSQL 18 owns LakeSpace control metadata after verified cutover, and
   the PG user and policy stores in `lakespace_meta` own user authentication,
   roles, privileges and row access and masking policies. Governed business
   data and stream changes belong to the Rust LakeSpace engine (Iceberg tables

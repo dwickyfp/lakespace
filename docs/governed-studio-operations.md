@@ -211,9 +211,9 @@ uv run pytest tests/benchmark/test_assistant_loop.py \
 
 ### Metadata and integration suites
 
-Governed Studio metadata lives in PostgreSQL 17. Its suites are the
+Governed Studio metadata lives in PostgreSQL 18. Its suites are the
 `metadata_pg` and `gateway` integration suites CI runs, with a disposable
-PostgreSQL 17 fixture and the `lakespace-gateway` binary on loopback; follow
+PostgreSQL 18 fixture and the `lakespace-gateway` binary on loopback; follow
 the commands and environment in [CI](../.github/workflows/ci.yml).
 
 Inspect collection, failures, errors, and skips in each JUnit report. Zero
@@ -225,7 +225,7 @@ Governed data runs on the LakeSpace engine. Roles, privileges, row access and
 masking policies come from the policy store and the gateway enforces them; the
 earlier patched-FE Ranger gate, its `verify_ranger_e2e.py` check, the
 `test_governed_studio_ranger.py` module and the journey benchmark were removed
-with Ranger (W5, 2026-12-07). CI's "Engine policy store (PostgreSQL 17)" and
+with Ranger (W5, 2026-12-07). CI's "Engine policy store (PostgreSQL 18)" and
 "Engine stack gates" jobs carry the role, privilege, row-filter, mask, revocation
 and `ACCOUNTADMIN` checks against the gateway
 (`tests/integration/test_access_control_policy_store_stack.py` among them).

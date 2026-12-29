@@ -9,9 +9,9 @@ architecture: [arch-20](../../arch-20-nova-notebook.md) (written in phase 8).
 
 | Component | Version | Pin |
 |---|---|---|
-| OpenSandbox server | `release-1.2.0` | `opensandbox/server@sha256:25bebdcf…6f30` |
-| OpenSandbox execd (injected) | `release-1.2.0` | `opensandbox/execd@sha256:c75836c4…526c` |
-| OpenSandbox egress sidecar | `release-1.2.0` | `opensandbox/egress@sha256:a3d30246…f54d` |
+| OpenSandbox server | `release-1.3.1` | `opensandbox/server@sha256:25bebdcf…6f30` |
+| OpenSandbox execd (injected) | `release-1.3.1` | `opensandbox/execd@sha256:c75836c4…526c` |
+| OpenSandbox egress sidecar | `release-1.3.1` | `opensandbox/egress@sha256:a3d30246…f54d` |
 | Python SDK | `opensandbox==1.2.0`, `opensandbox-code-interpreter==1.2.0` | `backend/uv.lock` |
 | Runtime base | `python:3.12.16-slim-trixie` (3.12.16) | `sha256:df5f432e…6f3d76` |
 | DuckDB | 2.0.0, extensions `mysql_scanner f7fc0d4271`, `parquet`, `json` | `docker/notebook-runtime/requirements.lock` |

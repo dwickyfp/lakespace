@@ -171,7 +171,7 @@ impl Governance {
     /// that cannot refuses the script.
     pub fn load(script: &str) -> Result<Governance> {
         let mut g = Governance {
-            revision: format!("{:x}", Sha256::digest(script.as_bytes()))[..16].to_owned(),
+            revision: hex::encode(Sha256::digest(script.as_bytes()))[..16].to_owned(),
             ..Governance::default()
         };
         g.roles.insert(ACCOUNTADMIN.to_owned());

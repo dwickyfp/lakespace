@@ -1,4 +1,4 @@
-"""Password history in the user store on PG17 (0134).
+"""Password history in the user store on PG18 (0134).
 
 A new password may not be one of the user's last three: the current one and
 the two before it. The store keeps only those three verifiers, records each

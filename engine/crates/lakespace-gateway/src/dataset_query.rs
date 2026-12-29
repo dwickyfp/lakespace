@@ -309,7 +309,7 @@ pub(crate) async fn prepare(
         .collect();
     Ok(
         json!({"format":"lakespace-dataset-query/1","inner":&req.sql[source.bytes],"prepared":sql,
-        "digest":format!("{:x}",Sha256::digest(source.statement.to_sql().as_bytes())),
+        "digest":hex::encode(Sha256::digest(source.statement.to_sql().as_bytes())),
         "slots":slots,"columns":columns,"relations":analysis.objects.iter().map(|o|&o.name).collect::<Vec<_>>() }),
     )
 }

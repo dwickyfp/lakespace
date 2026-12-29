@@ -1,4 +1,4 @@
-"""0087: where a semantic question came from, on the real PG17 fixture."""
+"""0087: where a semantic question came from, on the real PG18 fixture."""
 
 from __future__ import annotations
 

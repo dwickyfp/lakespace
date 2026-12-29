@@ -1,4 +1,4 @@
-"""Dashboard images on PG17 (0064, widened by 0082): Edit registers a picture as
+"""Dashboard images on PG18 (0064, widened by 0082): Edit registers a picture as
 the uploader, View reads it, nobody else learns it exists, a row never changes,
 every registration is audited, and the object reconciler sees keys and nothing
 else. 0082 admits rebuilt SVG drawings and pictures up to 5 MB; its reversal

@@ -31,11 +31,11 @@ production refactor are not ready for release.**
 | Agent runtime | Conversations and fenced run/event journals are ported to PG; approvals bind principal, login, active role and security version, and approval requests are durable in PG (metadata 0133, 12 December 2026): recorded before the card shows, decided by compare-and-swap from pending, consumed once by the holding process, woken across web processes by Redis with a PG poll, expired when the stream or its holder lease ends; secure input and uploads stay in memory and are refused, with the reason recorded, at a process that does not hold the turn. Registry/version/release, research, rule proposals, candidates and sharing callers use PG and pass facade/concurrency fixtures; Quality Lab and owner-scoped usage/session observability use PG and pass facade tests. Artifact/tile readers and BI pointer updates use PG/CAS; shared dashboards use a bounded member projection. Shared conversations use a restricted projection under the viewer identity | Memory, Missions and automation facades now use PG. Durable occurrences, exact MCP delivery intent/receipt, scheduled Quality grants and tombstone/relearning are implemented and tested on PG; read grants, durable human-input questions (still process-local), cross-host or post-restart resumption of a paused turn, standalone interactive agent process and reconnect/restart acceptance remain |
 | Workload processes | API supports `all`, `web`, `query`; eight workload roles now have separate processes and supervised default startup; maintenance owns Search builds, Catalog/News refresh, ML retention, durable AI function registration and Workspace orphan-object reconciliation (schema 60); a starting role now waits up to 180 s for an unavailable engine, Redis or held metrics port instead of exiting and taking every sibling down with it, and supervised roles stop when their launcher exits | Remaining interactive agent separation; per-role admission, dependency readiness, fenced claims, isolation and validated limits across the full deployment |
 | Execution security | Delegated SQL runs on the gateway as the caller | Isolated ML execution/provenance, notebook/Python/MCP credential and network isolation, atomic role changes and revocation boundaries |
-| Native engine policy store | Object ownership is prepared in PG (schema 0066, [POLICY_STORE.md](../native-engine/POLICY_STORE.md)). It is granted to the `nova-object-ownership` service actor on `lakespace_meta_maintenance`, and real-PG tests cover refusals, compare-and-swap, concurrency, audit and revert. The engine side is built: the ownership reconciler (`nova-policy`), and in `lakespace-gateway` the PG client (metadata transaction protocol, verified TLS) and the reconciler started with an optional `policy_store` setting. Real-PG17 tests of the client (grant/page/retire/audit, maintenance, foreign epoch, host-name verification, a reconciler pass) run on a disposable migrated deployment through `engine/scripts/policy-store-pg17.py`, locally and in the CI job "Engine policy store (PostgreSQL 17)". Since #669 the gateway also reads roles, the hierarchy, privileges and users' roles from the store, runs `GRANT`, `REVOKE` and `SHOW GRANTS TO ROLE` on it, and grants the creating role on `CREATE`; the users and roles administration uses it on LakeSpace (W5 R2). The owner decided on 2026-12-07 that the store is active at W5 | On feat/w5-engine-all: the gateway's own `lakespace_meta_engine` login (0080) with the bootstrap's upgrade path and `init-secrets.sh` adding its password, and the store active in the production template (`check-compose.py`); its PG17 tests run in CI. W5 open: row access and masking policies in the store; the remaining `ALL`/`FUTURE` kinds; retiring the governance script's roles and privileges |
-| Native engine workload pools (M6-003) | `lakespace-gateway` admits each statement through its user's workload pool (`pools` setting, built-in `default` otherwise): bounded concurrency and queue with a queue timeout, a per-pool DataFusion memory pool and spill cap, and a statement timeout. Refusals and overruns are structured `LAKESPACE_RESOURCE_EXHAUSTED` / `LAKESPACE_QUERY_CANCELLED`; pool gauges and counters are on the metrics endpoint and the pool is in each audit record. Flight SQL tests cover queueing, queue timeout and full queue, statement timeout, a spilling sort, spill disabled and the spill cap; the gateway binary test covers configured pools, metrics and audit. Cancellation: Flight SQL `CancelFlightInfo` and `CancelQuery` from any session of the same principal, session close and a client going away stop a statement's rows, free its place and are audited `statement`/`cancelled` with a reason; Flight SQL tests cover each path and another principal's refusal. Query records and drain (M6-002): with `coordinator`, each statement is recorded in the engine PG (`gateway_queries`, migration 0018) under the query ID clients see; a start of an instance name fences earlier live instances (epoch), closing their open reads as `failed` and writes as `interrupted` (never replayed); a fenced instance is refused and exits; `GET /ready` reports listening, draining, fencing, record and policy-store reachability; SIGTERM drains up to `drain_secs`, then cancels (`shutdown`) and closes records (`gateway_stopped`). Tests on PG17 (per-branch database) cover restart fencing, concurrent starts, begin racing a fence, stop/purge, schema grants and migration reversal, gateway-recorded outcomes, and the binary's kill-and-restart and fencing of a running instance; binary tests cover drain readiness, refusal, a kept result read during drain and cancellation after `drain_secs`. Query inspector (M6-004): `SHOW QUERIES`, `DESCRIBE QUERY` and `CANCEL QUERY` show a user's own statements and stop them from any of their sessions; `accountadmin` sees and stops any (audited reason `accountadmin`); a statement not visible or not running is `LAKESPACE_OBJECT_NOT_FOUND`; the statements take per-pool control places so they run while the pool is full. nova-sql tests cover visibility, scopes and refusals; Flight SQL tests cover cancel by SQL beside a full pool, `CANCEL QUERY` of a statement still planning (rows and update paths) and a queued statement stopped by session close and drain; a PG test reads records through the gateway; a binary test checks the audit and metric. The native Flight gateway can reuse a fully consumed small result for the same session, identity, policy revision, bound parameters, settings and exact Iceberg snapshots. Each lookup binds and authorizes again. Mutable providers, open transactions and volatile expressions bypass reuse. The pre-W5 gateway runs separately from the product | `SHOW QUERIES` lists a statement only once its pool admits it, so a queued statement's ID is not discoverable there (session close, disconnect and drain still stop it); replicas and cross-host HA are out of scope; DataFusion's final sort merge does not spill, so memory sizing per host partition count is still an operator decision; no load or multi-host evidence |
+| Native engine policy store | Object ownership is prepared in PG (schema 0066, [POLICY_STORE.md](../native-engine/POLICY_STORE.md)). It is granted to the `nova-object-ownership` service actor on `lakespace_meta_maintenance`, and real-PG tests cover refusals, compare-and-swap, concurrency, audit and revert. The engine side is built: the ownership reconciler (`nova-policy`), and in `lakespace-gateway` the PG client (metadata transaction protocol, verified TLS) and the reconciler started with an optional `policy_store` setting. Real-PG18 tests of the client (grant/page/retire/audit, maintenance, foreign epoch, host-name verification, a reconciler pass) run on a disposable migrated deployment through `engine/scripts/policy-store-pg18.py`, locally and in the CI job "Engine policy store (PostgreSQL 18)". Since #669 the gateway also reads roles, the hierarchy, privileges and users' roles from the store, runs `GRANT`, `REVOKE` and `SHOW GRANTS TO ROLE` on it, and grants the creating role on `CREATE`; the users and roles administration uses it on LakeSpace (W5 R2). The owner decided on 2026-12-07 that the store is active at W5 | On feat/w5-engine-all: the gateway's own `lakespace_meta_engine` login (0080) with the bootstrap's upgrade path and `init-secrets.sh` adding its password, and the store active in the production template (`check-compose.py`); its PG18 tests run in CI. W5 open: row access and masking policies in the store; the remaining `ALL`/`FUTURE` kinds; retiring the governance script's roles and privileges |
+| Native engine workload pools (M6-003) | `lakespace-gateway` admits each statement through its user's workload pool (`pools` setting, built-in `default` otherwise): bounded concurrency and queue with a queue timeout, a per-pool DataFusion memory pool and spill cap, and a statement timeout. Refusals and overruns are structured `LAKESPACE_RESOURCE_EXHAUSTED` / `LAKESPACE_QUERY_CANCELLED`; pool gauges and counters are on the metrics endpoint and the pool is in each audit record. Flight SQL tests cover queueing, queue timeout and full queue, statement timeout, a spilling sort, spill disabled and the spill cap; the gateway binary test covers configured pools, metrics and audit. Cancellation: Flight SQL `CancelFlightInfo` and `CancelQuery` from any session of the same principal, session close and a client going away stop a statement's rows, free its place and are audited `statement`/`cancelled` with a reason; Flight SQL tests cover each path and another principal's refusal. Query records and drain (M6-002): with `coordinator`, each statement is recorded in the engine PG (`gateway_queries`, migration 0018) under the query ID clients see; a start of an instance name fences earlier live instances (epoch), closing their open reads as `failed` and writes as `interrupted` (never replayed); a fenced instance is refused and exits; `GET /ready` reports listening, draining, fencing, record and policy-store reachability; SIGTERM drains up to `drain_secs`, then cancels (`shutdown`) and closes records (`gateway_stopped`). Tests on PG18 (per-branch database) cover restart fencing, concurrent starts, begin racing a fence, stop/purge, schema grants and migration reversal, gateway-recorded outcomes, and the binary's kill-and-restart and fencing of a running instance; binary tests cover drain readiness, refusal, a kept result read during drain and cancellation after `drain_secs`. Query inspector (M6-004): `SHOW QUERIES`, `DESCRIBE QUERY` and `CANCEL QUERY` show a user's own statements and stop them from any of their sessions; `accountadmin` sees and stops any (audited reason `accountadmin`); a statement not visible or not running is `LAKESPACE_OBJECT_NOT_FOUND`; the statements take per-pool control places so they run while the pool is full. nova-sql tests cover visibility, scopes and refusals; Flight SQL tests cover cancel by SQL beside a full pool, `CANCEL QUERY` of a statement still planning (rows and update paths) and a queued statement stopped by session close and drain; a PG test reads records through the gateway; a binary test checks the audit and metric. The native Flight gateway can reuse a fully consumed small result for the same session, identity, policy revision, bound parameters, settings and exact Iceberg snapshots. Each lookup binds and authorizes again. Mutable providers, open transactions and volatile expressions bypass reuse. The pre-W5 gateway runs separately from the product | `SHOW QUERIES` lists a statement only once its pool admits it, so a queued statement's ID is not discoverable there (session close, disconnect and drain still stop it); replicas and cross-host HA are out of scope; DataFusion's final sort merge does not spill, so memory sizing per host partition count is still an operator decision; no load or multi-host evidence |
 | Native engine recovery drill (M6-005) | The operator tool checkpoints the engine and catalog databases under exported PG snapshots and checks reachable Iceberg objects in place. The gateway refuses unknown engine migrations before startup. Version 2 checkpoints add per-object SHA-256 digests, the recovery point, confirmed table snapshots and a credential-reference inventory. Restore validates both dumps in scratch databases and reports RTO and the verified recovery window. Incompatible migrations, open writes, unreadable objects, changed contents and retired reader credentials result in `SAFE_HOLD`. Version 1 checkpoints lack content hashes and also remain held. DR-004 also verifies live stream revisions and ranges against consuming receipts and sink commit markers. The catalog-stack drill pairs real backups from both sides of a consuming commit and checks for a hold in both directions. `lakespace-dr copy` and `fetch` keep a verified checkpoint and its objects on an S3-compatible store on another host, read every piece back, and bring it back for restore. See [the drill and rollback procedure](../../../engine/README.md#run-a-recovery-drill) | Full site-loss recovery still needs the decided 90-day off-host retention configured in production, a timed restore at production size, historical KMS key recovery where applicable, external writer fencing, production connector replay, and DR-006. The owner decided RPO/RTO on 2026-12-06 (W5 R13) |
 | Production deployment | Existing engine/development/split Compose files remain | One production Compose with all required services active, scoped inline environment anchors, stable private secrets, pinned images, TLS/private management ports and adjustable resources |
-| Recovery | Local PG base backup/WAL and file verification passed. A logical restore drill (`backend/scripts/verify_metadata_restore_drill.py`, 2026-11-18) recovered the development `lakespace_control` dump onto a disposable PG17 server. Roles came from the normal bootstrap; grants, RLS, row counts, FKs, Dataviz digests and Workspace object digests were verified, and the copy was migrated forward. No production recovery acceptance established | Off-host copy, coordinated external recovery manifest, restore/PITR and dependency recovery tests |
+| Recovery | Local PG base backup/WAL and file verification passed. A logical restore drill (`backend/scripts/verify_metadata_restore_drill.py`, 2026-11-18) recovered the development `lakespace_control` dump onto a disposable PG18 server. Roles came from the normal bootstrap; grants, RLS, row counts, FKs, Dataviz digests and Workspace object digests were verified, and the copy was migrated forward. No production recovery acceptance established | Off-host copy, coordinated external recovery manifest, restore/PITR and dependency recovery tests |
 
 Source evidence: [ownership](METADATA_OWNERSHIP.csv),
 [call inventory](SYSTEM_CALLS.csv), [entrypoints](ENTRYPOINTS.csv),
@@ -56,7 +56,7 @@ The app reaches no StarRocks server except through the external StarRocks catalo
 | M6-001 | Gateway identity assertions, planner filters and masks, and table-scoped vended credentials have native integration tests. | Final private deployment and UDF sandbox acceptance. |
 | M6-002 and M6-003 | Gateway restart fencing, interrupted write records, workload pool limits, result cancellation and session-scoped cache reuse run in CI. | Scheduler failover and external writer fencing. Cancellation while a statement waits in a pool queue or plans is built and tested (`flight_sql.rs`: `a_client_that_gives_up_in_the_queue_leaves_it`, `a_queued_statement_stops_when_its_session_closes_or_the_gateway_stops`, `cancel_query_stops_a_statement_while_it_plans`). |
 | M6-004 | Flight SQL query inspection, audit and Prometheus counters run through the native gateway. | End-to-end trace export and an operator dashboard against the deployed topology. |
-| M6-005 | Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG17 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty MinIO instance and reads both snapshots of each table with the source offline. The off-host copy drill copies a verified checkpoint to a separate MinIO server, loses the local checkpoint and objects, then fetches, reloads, restores to `VERIFIED` and reads natively. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
+| M6-005 | Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG18 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty MinIO instance and reads both snapshots of each table with the source offline. The off-host copy drill copies a verified checkpoint to a separate MinIO server, loses the local checkpoint and objects, then fetches, reloads, restores to `VERIFIED` and reads natively. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
 | M6-006 and M6-007 | The benchmark protocol and cutover ADR define the required evidence. M6-006: TPC-H SF1 runs on the gateway in CI (W5 R14, 22 of 22 queries checked against DuckDB, numbers in the native-engine BASELINE.md), waiting for the coordinator's sign-off. [Adaptive engine measurements](../native-engine/PERFORMANCE_HISTORY.md#entries) include SF5 pairs and a separate SF1 cluster track. Run 50222005067 reported Q7’s slowest partition at 45 times the pooled median across multiple scans on one host. Compare complete partition sets per snapshot before adjusting scheduling. Repeated and incomplete sets have no reliable skew estimate. | Signed capacity and benchmark results, an approved migration window, a canary and rehearsed production rollback. |
 | M6-008 | Engine CI runs dependency, license and SBOM checks. The native operator guide covers draining and scratch restore. | Operational and security signoff against the production topology. |
 
@@ -168,7 +168,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   as the new one. On an existing deployment the bootstrap renames the roles and
   the migrator, in maintenance, renames the schema and rewrites the stored SQL
   that names them ([PG_MIGRATIONS.md](PG_MIGRATIONS.md)). Unit tests cover the
-  install-time reading. A PG17 test turns a fresh install into one with the
+  install-time reading. A PG18 test turns a fresh install into one with the
   earlier names, upgrades it and compares the catalogs; it runs in CI. Open:
   an upgrade of a real earlier-release deployment (prod-local) has not been
   run, and a release rollback after the rename needs a restore.
@@ -242,7 +242,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   the engine login's audit insert policy (migration 0080) lists the audit
   object types, so the refusal check fired. The migration (first numbered
   0129, now 0130 after main's 0129) and its rollback rewrite row policy
-  expressions too; apply, revert and re-apply were run on a disposable PG17.
+  expressions too; apply, revert and re-apply were run on a disposable PG18.
   The second and third runs passed setup; eight tests that migrate to an
   earlier revision (0065, 0066, 0068, 0069, 0079, 0080, 0118, 0120) and
   revert it had been renamed to the new names, which exist only from 0130 on. They now name the objects as
@@ -261,7 +261,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   bootstrap marker written before are read through one compat module each
   (`legacy_connections.py`, `legacy_artifacts.py`, the bootstrap's
   `LEGACY_MARKER_PREFIX`); a managed stage registered before keeps its
-  prefix. Local: unit suite, changed-file Ruff and mypy. Open: the PG17
+  prefix. Local: unit suite, changed-file Ruff and mypy. Open: the PG18
   apply/revert/re-apply test and the bootstrap marker test run in CI only;
   the backend writes `lakespace://` to the engine, so it merges after the
   engine's reader (#760).
@@ -278,7 +278,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   Guard after this change: backend, docker and engine 0; docs, frontend and
   root files are left to the docs pull request (#762). Local: unit and eval
   suites (only the 5 known macOS scipy failures), changed-file Ruff, mypy,
-  `cargo fmt --check`. Integration, engine and PG17 suites run in CI.
+  `cargo fmt --check`. Integration, engine and PG18 suites run in CI.
 - R8 guard: once only R8 and R9 are pending, the rebrand guard counts every
   old name outside the allowlist (R9's repository name excepted) instead of
   the names of finished phases. The change that activates it records the
@@ -346,7 +346,7 @@ The table distinguishes completed caller ports from remaining runtime boundaries
 | Automations and scheduled Quality | Implemented with immutable occurrences, PG jobs, fencing, exact MCP delivery intent/receipt and scoped grants; complete live delivery and interruption acceptance | `backend/app/modules/agents/automations.py`, `backend/app/modules/task_orchestration/internal_handlers.py` |
 | Historical Agent helpers | Removed obsolete engine-side writers. Import preserves original IDs and bindings, including explicit empty bindings; historical delegation remains a bounded PG read | `backend/app/modules/agents/repository.py`, `resource_delegation.py` |
 | Durable runtime ownership | Standalone interactive agent using the existing loop; PG read grants (PG consent requests and decisions: done in metadata 0133, see the Agent runtime row); Notebook queue replacement; durable workspace cleanup and remaining consumers | `backend/app/worker/`, `backend/app/modules/assistant/consent.py`, Notebook/workspace owners |
-| Import/cutover | Contract/provenance package, resumable chunks, full row/key validation, payload receipts and import-bound epoch publication are implemented. Two final interrupted/resumed rehearsals passed. Final import, receipt-bound epoch activation and dev startup passed; follow-up runtime repair is tracked in the delivery report. Owner decision 2026-12-07: LakeSpace starts fresh, the metadata exporter is removed, and a fresh install publishes its first epoch with `metadata_cutover initialize-epoch` (metadata 0119; PG17 test in CI's metadata job) | `backend/app/core/metadata_import*.py`, `metadata_cutover.py`, `backend/metadata_import/` |
+| Import/cutover | Contract/provenance package, resumable chunks, full row/key validation, payload receipts and import-bound epoch publication are implemented. Two final interrupted/resumed rehearsals passed. Final import, receipt-bound epoch activation and dev startup passed; follow-up runtime repair is tracked in the delivery report. Owner decision 2026-12-07: LakeSpace starts fresh, the metadata exporter is removed, and a fresh install publishes its first epoch with `metadata_cutover initialize-epoch` (metadata 0119; PG18 test in CI's metadata job) | `backend/app/core/metadata_import*.py`, `metadata_cutover.py`, `backend/metadata_import/` |
 | Production operations | One complete production Compose, scoped stable secrets, separate Redis workloads, TLS/private ports, ML/sandbox isolation and provenance, coordinated off-host backup/restore | `docker/`, ML/Notebook/backup owners |
 | Integration harness | Replace pre-cutover metadata setup/cleanup and bind actual PG processes without reseeding development; validate final CI, live providers and governed engine | `.github/workflows/ci.yml`, `backend/tests/integration/` |
 
@@ -475,11 +475,11 @@ findings. In particular:
   Tested: unit (`test_assistant_durable_consent.py`, ledger double: CAS,
   idempotency, stamp refusal, cross-process wakeup and poll, concurrent
   approve/deny, at-most-once claim, secrets not stored, expiry/restart, record
-  failure fails closed) and real PG17 (`test_metadata_assistant_tool_consents.py`:
+  failure fails closed) and real PG18 (`test_metadata_assistant_tool_consents.py`:
   CAS, eight concurrent claims, ten concurrent decisions over two pools, RLS
   by principal/role/version/session, direct-SQL grant refusal for web and
   other logins, transition guards, lapsed lease, two brokers sharing PG,
-  audit without values, revert/reapply), run locally on a disposable PG17
+  audit without values, revert/reapply), run locally on a disposable PG18
   fixture. Still open: a paused turn does not survive a restart of its own
   process (it expires; the person asks again), human-input questions stay
   process-local, mid-turn remote revocation, retention of settled rows,
@@ -503,7 +503,7 @@ findings. In particular:
   continue; a session that missed the publication reports no active role
   and re-reads the store as the user at its next request. Notebook/task data
   tokens stop at their next command. Tested: unit (`test_password_history.py`,
-  `test_session_role_changes.py`, `test_lakespace_sign_in.py`) and real PG17
+  `test_session_role_changes.py`, `test_lakespace_sign_in.py`) and real PG18
   on a disposable fixture (`test_metadata_password_history.py`: retention,
   refusals, rehash, concurrent CAS, store-side refusal, function
   authorization, no table privilege for any login, no verifier in audit,
@@ -518,7 +518,7 @@ findings. In particular:
 - SQL role definition and internal database drop (12 December 2026,
   metadata 0139, engine 0039,
   [POLICY_STORE.md](../native-engine/POLICY_STORE.md#roles-created-in-sql-0139)):
-  implemented in the gateway, not yet run against PG17 or the catalog
+  implemented in the gateway, not yet run against PG18 or the catalog
   stack. `CREATE ROLE`, `DROP ROLE` and `SHOW ROLES` run on the policy
   store as the signed-in user (administrator roles only for changes; the
   app's visibility rule for `SHOW ROLES`); `DROP DATABASE [CASCADE |
@@ -528,7 +528,7 @@ findings. In particular:
   `detail.role` so the app can fence web sessions. Tested locally: lakespace-sql
   (lib 60, it 415 passed), lakespace-gateway (lib 112, it 55 passed, 74
   ignored), clippy and fmt clean, backend `test_gateway_analysis.py` 44
-  passed. Open: the PG17 suites (`test_metadata_policy_sql_roles.py`, the
+  passed. Open: the PG18 suites (`test_metadata_policy_sql_roles.py`, the
   gateway's ignored policy-store test) and the catalog-stack drop test run in
   CI only; live worksheet and docs evidence.
 - Worksheet role statements reach open sessions (12 December 2026, found by
@@ -555,7 +555,7 @@ findings. In particular:
   `session_user_roles` (a user's default role and role names, for the user or
   an administrator) and `users_reaching_role` (for an administrator).
   `refresh_session`, `RoleChange.publish` and `worksheet_roles` use them.
-  PG17 evidence on the disposable fixture: `test_metadata_session_role_reads.py`
+  PG18 evidence on the disposable fixture: `test_metadata_session_role_reads.py`
   (5), the new query-process case in `test_metadata_session_role_changes.py`
   (fails with 42501 on the previous code), the role, session, grant-audit and
   bootstrap suites; live proof is the next QA round.
@@ -585,7 +585,7 @@ findings. In particular:
   only (no proactive store read by the outbox login, so it gets no user-store
   grant), no per-request PG revision check in the web. Tested: unit
   (`test_session_role_fences.py` 13, with `test_outbox_publisher.py` and
-  `test_session_role_changes.py`: 34 passed) and real PG17 on a disposable
+  `test_session_role_changes.py`: 34 passed) and real PG18 on a disposable
   fixture (`test_metadata_session_role_fences.py` 8 passed; related
   `test_metadata_policy_sql_role_grants.py`, `test_metadata_session_role_changes.py`,
   `test_metadata_jobs.py`, `test_metadata_bootstrap.py`,
@@ -618,8 +618,8 @@ findings. In particular:
   `test_notifications_service.py`, all of `tests/unit/query_autopilot`),
   mypy, changed-file ruff, eval report, frontend tsc, eslint and the
   monitoring, layout and docs vitest suites with mocked data. Still open:
-  `test_metadata_autopilot_handoffs.py` (PG17, CI shard 1) has not run: no
-  disposable PostgreSQL 17 exists locally, so it is left to CI; no live UI check against the new
+  `test_metadata_autopilot_handoffs.py` (PG18, CI shard 1) has not run: no
+  disposable PostgreSQL 18 exists locally, so it is left to CI; no live UI check against the new
   backend; families recorded before the gateway returned `canonical`
   (the literal-free query text, gateway test
   `autopilot_structure_uses_the_session_and_confines_the_snapshot_mapping`)
@@ -663,7 +663,7 @@ findings. In particular:
   - Ossie validation names a missing schema.
 
   Local checks were unit tests, ruff, mypy and frontend tests. Engine
-  builds and the PG17 suite ran in CI only, because the disk was below the
+  builds and the PG18 suite ran in CI only, because the disk was below the
   floor. The live recheck after the merge is still open.
 
 - SQL syntax sweep on prod-local (13 December 2026,
@@ -693,7 +693,7 @@ findings. In particular:
 
   `DEFAULT`, `ALTER TABLE ... RENAME TO` and `SECURE VIEW` stay refused, as
   the docs say. Engine unit tests cover the dynamic-table and MERGE fixes.
-  The catalog-stack test covers `VARCHAR` widening, and the PG17 suite covers
+  The catalog-stack test covers `VARCHAR` widening, and the PG18 suite covers
   0141.
 
   Two rounds on v0.1.4 passed 203 of 205 checks each. The only failures were

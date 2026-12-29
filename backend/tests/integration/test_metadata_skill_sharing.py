@@ -1,4 +1,4 @@
-"""0090: sharing a skill with roles, on the real PG17 fixture."""
+"""0090: sharing a skill with roles, on the real PG18 fixture."""
 
 from __future__ import annotations
 

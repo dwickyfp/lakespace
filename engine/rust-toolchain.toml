@@ -1,6 +1,7 @@
-# The minimum Rust that DataFusion 56, Ballista 56 and the pinned iceberg-rust
-# revision declare (rust-version = 1.95). Upgrades are deliberate pull requests.
+# The current stable Rust. The minimum that DataFusion 56, Ballista 56 and the
+# pinned iceberg-rust revision declare stays rust-version = 1.95 in Cargo.toml.
+# Upgrades are deliberate pull requests.
 [toolchain]
-channel = "1.95.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]

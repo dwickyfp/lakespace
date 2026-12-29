@@ -1,4 +1,4 @@
-"""0084: the time a column's classification last changed, on the real PG17 fixture."""
+"""0084: the time a column's classification last changed, on the real PG18 fixture."""
 
 from __future__ import annotations
 

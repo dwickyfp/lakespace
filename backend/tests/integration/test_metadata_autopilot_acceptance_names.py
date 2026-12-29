@@ -1,4 +1,4 @@
-"""Query Autopilot's acceptance names follow the policy store on PG17 (0123).
+"""Query Autopilot's acceptance names follow the policy store on PG18 (0123).
 
 Rows written before 0123 under the Ranger names (the evidence kind and
 source, the enrollment's reference, the judge's metric and reason codes) are

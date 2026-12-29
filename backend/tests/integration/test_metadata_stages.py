@@ -1,4 +1,4 @@
-"""Stage registration RLS, CAS and import acceptance on the existing PG17 fixture."""
+"""Stage registration RLS, CAS and import acceptance on the existing PG18 fixture."""
 
 from __future__ import annotations
 
