@@ -139,6 +139,63 @@ impl ObjectCatalog {
         format!("{}.engine_dynamic_tables", self.schema)
     }
 
+    /// The newest `limit` refreshes of the live dynamic tables and stream
+    /// pipelines of `database` whose object IDs are `ids`, newest first.
+    pub async fn dynamic_refreshes(
+        &self,
+        database: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<lakespace_sql::plan::dynamic::RefreshEvent>> {
+        if ids.is_empty() || limit == 0 {
+            return Ok(vec![]);
+        }
+        let sql = format!(
+            "SELECT r.run_id::text, o.object_id::text, o.schema_name, o.object_name, r.reason, r.state,
+                    r.refresh_mode, r.owner_principal, r.run_role, r.requested_by, r.created_at,
+                    r.started_at, r.finished_at, r.error_code
+             FROM {runs} r JOIN {objects} o ON o.object_id = r.object_id
+             WHERE o.database_name = $1 AND o.dropped_at IS NULL
+               AND r.object_id = ANY($2::text[]::uuid[])
+             ORDER BY r.created_at DESC, r.run_id DESC
+             LIMIT $3",
+            runs = self.refreshes(),
+            objects = self.objects()
+        );
+        let ids = ids.to_vec();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = self
+            .reader()
+            .await?
+            .query(&sql, &[&database, &ids, &limit])
+            .await
+            .map_err(pg)?;
+        rows.iter()
+            .map(|r| {
+                let get = |i: usize| r.try_get::<_, String>(i).map_err(|_| unreadable());
+                Ok(lakespace_sql::plan::dynamic::RefreshEvent {
+                    run_id: get(0)?,
+                    id: get(1)?,
+                    name: datafusion::common::TableReference::full(
+                        database.to_owned(),
+                        get(2)?,
+                        get(3)?,
+                    ),
+                    reason: get(4)?,
+                    state: get(5)?,
+                    mode: r.try_get(6).map_err(|_| unreadable())?,
+                    run_as_user: get(7)?,
+                    run_as_role: get(8)?,
+                    requested_by: r.try_get(9).map_err(|_| unreadable())?,
+                    created_at: r.try_get(10).map_err(|_| unreadable())?,
+                    started_at: r.try_get(11).map_err(|_| unreadable())?,
+                    finished_at: r.try_get(12).map_err(|_| unreadable())?,
+                    error_code: r.try_get(13).map_err(|_| unreadable())?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn dynamic_status(
         &self,
         database: &str,

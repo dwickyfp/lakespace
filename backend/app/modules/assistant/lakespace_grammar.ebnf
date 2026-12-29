@@ -672,6 +672,11 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 -- source: pipelines.md#7-stream-pipeline-v1
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
 
+-- source: pipelines.md#8-pipeline-events-v1
+show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
+                         [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
+                         [ LIMIT integer_literal ]
+
 -- source: query.md#1-query-structure-v1
 query        ::= [ with_clause ] set_expr [ order_by ] [ limit_clause ]
 

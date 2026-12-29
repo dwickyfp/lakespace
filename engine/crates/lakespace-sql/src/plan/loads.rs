@@ -152,8 +152,13 @@ impl LakeSpaceSession {
     /// at most `cap` of them; also `information_schema.loads`. `LIKE`
     /// matches the target table's name.
     pub(crate) async fn list_loads(&self, show: &Show, cap: usize) -> Result<RecordBatch> {
+        load_batch(&self.load_records(show, cap).await?)
+    }
+
+    /// The loads `list_loads` lists, newest first, at most `cap`.
+    pub(crate) async fn load_records(&self, show: &Show, cap: usize) -> Result<Vec<LoadRecord>> {
         let Some(hook) = self.table_ddl.clone() else {
-            return load_batch(&[]);
+            return Ok(vec![]);
         };
         let (database, schema) = self.current();
         let within = super::discovery::object_scope(show, (&database, &schema))?;
@@ -224,7 +229,7 @@ impl LakeSpaceSession {
                 .then_with(|| b.load_id.cmp(&a.load_id))
         });
         loads.truncate(cap);
-        load_batch(&loads)
+        Ok(loads)
     }
 }
 

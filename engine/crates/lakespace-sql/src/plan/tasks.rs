@@ -1196,8 +1196,13 @@ impl LakeSpaceSession {
     /// `information_schema.task_runs`. The tasks are decided first, so a
     /// run the role may not see never takes a visible run's place.
     pub(crate) async fn list_task_runs(&self, show: &Show, cap: usize) -> Result<RecordBatch> {
+        run_batch(&self.task_run_records(show, cap).await?)
+    }
+
+    /// The runs `list_task_runs` lists, newest first, at most `cap`.
+    pub(crate) async fn task_run_records(&self, show: &Show, cap: usize) -> Result<Vec<TaskRun>> {
         let Some(hook) = self.table_ddl.clone() else {
-            return run_batch(&[]);
+            return Ok(vec![]);
         };
         let mut runs = vec![];
         for kind in [TaskKind::Task, TaskKind::Pipe, TaskKind::Alert] {
@@ -1220,7 +1225,7 @@ impl LakeSpaceSession {
                 .then_with(|| b.run_id.cmp(&a.run_id))
         });
         runs.truncate(cap);
-        run_batch(&runs)
+        Ok(runs)
     }
 }
 

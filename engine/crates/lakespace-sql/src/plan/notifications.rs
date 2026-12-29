@@ -134,6 +134,30 @@ pub trait NotificationCatalog: Send + Sync {
     /// `LAKESPACE_OBJECT_NOT_FOUND` when there is no such integration the
     /// role may use.
     async fn send(&self, message: &OutgoingMessage) -> Result<String>;
+    /// The newest `limit` messages of every integration, newest first.
+    async fn deliveries(&self, limit: usize) -> Result<Vec<DeliveryEvent>> {
+        let _ = limit;
+        Ok(vec![])
+    }
+}
+
+/// One queued message and where its delivery stands, for `SHOW PIPELINE
+/// EVENTS`. Never the message's text or the URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryEvent {
+    pub id: String,
+    pub integration: String,
+    /// `task`, `alert` or `call`.
+    pub source: String,
+    /// The task or alert by name, or the user who called.
+    pub source_id: String,
+    /// `pending`, `sending`, `sent` or `failed`.
+    pub state: String,
+    pub attempts: i64,
+    pub created_at: SystemTime,
+    pub sent_at: Option<SystemTime>,
+    /// The fixed reason of the last failure, such as `HTTP 404`.
+    pub last_error: Option<String>,
 }
 
 /// One message `SYSTEM$SEND_NOTIFICATION` queues.

@@ -84,7 +84,7 @@ help. Messages never contain the values from your data.
 ## Tasks and streams
 
 `CREATE TASK`, `EXECUTE TASK`, `ALTER TASK`, `DROP TASK`, `SHOW TASKS`,
-`SHOW TASK RUNS`, `DESCRIBE TASK`, `CREATE STREAM`, `DROP STREAM`,
+`SHOW TASK RUNS`, `SHOW PIPELINE EVENTS`, `DESCRIBE TASK`, `CREATE STREAM`, `DROP STREAM`,
 `SHOW STREAMS` and `DESCRIBE STREAM` are described in the
 [Tasks and streams reference](/docs/tasks/reference).
 
