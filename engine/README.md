@@ -164,7 +164,13 @@ Warnings from the engine go to standard error, one line each;
   worker takes the same two settings. The engine image's bootstrap turns it
   on at 16 GiB in `/var/cache/lakespace-data` for the gateway
   (`LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES`) and for executors
-  (`LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES`); 0 turns it off.
+  (`LAKESPACE_EXECUTOR_DATA_DISK_CACHE_BYTES`); 0 turns it off. After a
+  compaction (`OPTIMIZE`, the binpack rewrite) commits, when at least half
+  of the files it replaced had blocks in this process's caches, the files it
+  wrote are read from the store in 16 MiB runs in the background and put on
+  this disk tier only, never in memory, as RisingWave refills its file cache
+  after compaction (`data_disk_cache_refilled`, in blocks). Only the process
+  that ran the compaction is refilled; executors fill as they scan.
 - `metrics_listen` serves Prometheus metrics at `GET /metrics` (text format
   0.0.4): `lakespace_gateway_statements_total{role,outcome}`,
   `lakespace_gateway_statement_errors_total{role,code}`, the latency histogram
@@ -183,7 +189,7 @@ Warnings from the engine go to standard error, one line each;
   `parquet_bytes`, `puffin_reads`, `metadata_cache_hits` and
   `footer_cache_hits` for reads the scan cache answered,
   `metadata_disk_cache_hits` for metadata read from the disk tier,
-  `data_cache_hits` and `data_cache_misses` for 1 MiB Parquet data blocks,
+  `data_cache_hits` and `data_cache_misses` for 256 KiB Parquet data blocks,
   `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
   `dynamic_rows_pruned` for rows of decoded chunks a join's keys dropped in
   the scan, `dynamic_filter_rows` and `dynamic_filter_micros` for the rows

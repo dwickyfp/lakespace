@@ -1370,7 +1370,13 @@ pub async fn compact(c: &Coordinator, table: &str) -> Result<CommitReport> {
         .map(|e| e.file.file_path().to_string())
         .collect();
     change.removed_deletes = deletes.iter().map(|e| delete_key(&e.file)).collect();
-    c.commit(&mut txn, change).await
+    let refill = crate::compaction::refill_plan(
+        change.removed_data.iter().map(String::as_str),
+        change.added_data.iter().map(|f| &f.file),
+    );
+    let report = c.commit(&mut txn, change).await?;
+    crate::compaction::refill_after_rewrite(c, table, refill).await;
+    Ok(report)
 }
 
 /// Ids of a batch's `id` column, for tests.

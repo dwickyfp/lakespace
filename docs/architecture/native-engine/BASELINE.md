@@ -1,8 +1,7 @@
 # Engine benchmark harness
 
-Status: **TPC-H SF1 measured on the LakeSpace gateway in CI, waiting for the
-coordinator's sign-off under the owner's delegation; see
-[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway).**
+**The delegated review accepted the W5 R14 baseline on 2026-12-30.** See
+[TPC-H SF1 on the gateway](#tpc-h-sf1-on-the-gateway).
 
 The harness is in [`backend/tests/benchmark/engine/`](../../../backend/tests/benchmark/engine/README.md#run-the-harness-s3).
 It runs cases through LakeSpace's HTTP Query API (`HttpExecutor`) or directly
@@ -106,7 +105,19 @@ Limits to state with these numbers:
 - The Iceberg track's gap to Parquet is the cost of reading through the
   catalog and the object store (S3 API over loopback), not of the queries.
 
-Sign-off: waiting for the coordinator, under the owner's delegation.
+### W5 R14 sign-off
+
+On 2026-12-30 WIB, Codex accepted this historical SF1 report under the
+owner's delegation of the technical decisions in TASK_ENHANCEMENT.md.
+[CI job 146470713494](https://github.com/dwickyfp/lakespace/actions/runs/47771873869/job/146470713494)
+built the release gateway at `b00f9a3fc50724a935c69df6a09f613e0665995c`.
+The job recorded 6,001,215 lineitem rows. Both tracks contain Q1 through Q22
+exactly once, each marked as matching DuckDB. Summing the logged warm p50
+values gives 16.0635 s on Iceberg and 3.4412 s on Parquet. The corresponding
+geometric means round to 646.7 ms and 142.7 ms.
+
+This review covers only the M6-006 baseline. Production capacity, recovery
+and cutover still require separate evidence. Use new paired runs to judge SF5.
 
 ## Read-performance roadmap (2026-12-14)
 
@@ -564,7 +575,7 @@ read as runner noise, not as a cost of the scoped keys.
 
 | Date | Run group | Commit | Engine | Path and role | Result | Sign-off |
 |---|---|---|---|---|---|---|
-| 2026-12-07 | CI run 47771873869 | 409410457 | LakeSpace gateway (release) | TPC-H SF1, Flight SQL, one bench role | 22 of 22 match; Iceberg warm median 16.06 s total | Waiting (coordinator) |
+| 2026-12-07 | CI run 47771873869 | 409410457 | LakeSpace gateway (release) | TPC-H SF1, Flight SQL, one bench role | 22 of 22 match; Iceberg warm median 16.06 s total | Accepted by Codex under delegated review, 2026-12-30 WIB |
 
 A later run against the LakeSpace engine records p50/p95/p99 per class at 8, 32 and 64 clients, cold and warm,
 with the result cache off.

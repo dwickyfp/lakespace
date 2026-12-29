@@ -1,9 +1,10 @@
 # Data cache design: following Snowflake's cache layers
 
-Status: plan, approved by the owner on 14 December 2026 for implementation on
-`feat/lakespace-next`. Research done the same day; what is built is recorded
-in [BASELINE.md](BASELINE.md). Four risks in section 4 wait for an owner
-decision. Points marked "inferred" were not read in a source.
+The gateway and workers cache aligned 256 KiB data blocks. Production
+Compose enables the encrypted disk tier by default. Section 6 describes
+the deployment settings. [Performance history](PERFORMANCE_HISTORY.md)
+records the measurements. The comparison with other engines below reflects
+the design research of 14 December 2026.
 
 ## 0. Snowflake caches data, not only metadata
 
@@ -70,7 +71,7 @@ not a term in Snowflake's documentation.
 - In `CountedStorage`'s Parquet `FileRead`, so both readers, footer probes,
   page indexes and delete files use it. Not opendal's FoyerLayer (owner rule:
   never for Parquet; it caches whole objects).
-- Fixed 1 MiB aligned blocks keyed `(store, path, file_size, block)`;
+- Fixed 256 KiB aligned blocks keyed `(store, path, file_size, block)`;
   adjacent missing blocks are fetched in one request. Exact-range keys would
   rarely repeat once page pruning and coalescing vary by predicate. The block
   size is measured with TPC-H, cache on and off.
@@ -80,8 +81,9 @@ not a term in Snowflake's documentation.
 - Every hit is authorized: the storage carries what its credential covers
   (a vended table's location, or a keyed profile's root) and is served an
   entry only under it.
-- Tiers: memory first; a disk tier off unless configured (`WriteOnEviction`,
-  quiet recovery, throttle, a maximum entry age, no compression).
+- Reads check memory, then the encrypted local disk tier when enabled,
+  then object storage. Compose provisions 16 GiB per cache process. A
+  standalone process without a disk budget uses memory only.
 - Fill only from SELECT scans; `NotFill` for OPTIMIZE, compaction, COPY,
   CTAS sources and DML rewrites; lower priority for scans larger than a share
   of the cache.
@@ -157,10 +159,11 @@ BASELINE.
    disk tier (built).
 2. Memory block cache with metrics and a switch; TPC-H on and off (built, see
    BASELINE; the TPC-H result and the decoded-footer budget are open).
-3. Disk tier for blocks, off by default, with age limit and `remove` hooks
-   (built: written when the memory tier evicts, see BASELINE).
+3. Production Compose enables the data disk tier. It limits entry age,
+   removes invalidated files and receives blocks evicted from memory.
 4. Exact metadata aggregates with differential tests (built, see BASELINE).
-5. Later: executor affinity by file path; refill of OPTIMIZE output.
+5. Compaction refill is covered in section 6. Executor affinity by file
+   path remains open.
 
 ## 6. The disk tier as RisingWave runs it (28 December 2026)
 
@@ -200,7 +203,22 @@ RisingWave's documentation and foyer's RisingWave case study, read on
   week measured against LRU (SSB SF5, 512 MiB: 12.1 s against 27.8 s warm);
   foyer's S3-FIFO is not needed for scan resistance. The I/O engine stays
   psync: Docker's default seccomp profile refuses io_uring.
-- **Next.** Refill after OPTIMIZE and compaction, as RisingWave: write the
-  new files' blocks to the disk tier, never memory, only when the files they
-  replace were mostly cached. Then executor affinity by file path (section
-  5). Measured once all of it is in: SF1 A/B and SF5 TPC-H and SSB.
+- **Measured** (#875): see PERFORMANCE_HISTORY.md.
+- **Refill after compaction (built after #875).** When a binpack rewrite or
+  `compact` commits and at least half of the files it replaced have blocks
+  or decoded chunks in this process's caches (`io_cache::replaced_were_cached`,
+  RisingWave's 0.5 threshold, here by file), the files it added are read in
+  64-block (16 MiB) runs through the table's own storage, sealed off the
+  async threads and put on the disk tier only (`io_cache::refill`, counted
+  as `data_disk_cache_refilled`). The files are noted at their manifest
+  size first, so DROP TABLE, expiry and file deletes drop the refilled
+  blocks, and a block is inserted only while its file is still listed at
+  that size and generation. The reader is opened before the file is noted,
+  so the refill adds nothing to the memory tiers. It runs in the background
+  after the commit; a failed read only leaves the rest to be read from the
+  store. Only the process that ran the rewrite is refilled. Tested in unit
+  tests (threshold, disk only, sealed, served to a later scan without a
+  store read, dropped with the file, nothing without a covered location);
+  a catalog-stack test in #901 checks disk hits after compaction. TPC-H
+  and SSB do not compact, so their times do not measure this operation.
+- **Next.** Executor affinity by file path (section 5).
