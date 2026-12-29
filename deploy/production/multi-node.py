@@ -89,6 +89,10 @@ SERVICES = """\
     command: ["executor", "--config", "/lakespace-engine/executor.json"]
     volumes:
       - engine_state:/lakespace-engine:ro
+      # The executor's data block disk cache: a volume of its own per
+      # replica (one process per directory), emptied at each start because
+      # an executor seals with a key of its own process.
+      - /var/cache/lakespace-data
     # Shuffle files of running stages; a tmpfs counts against mem_limit.
     tmpfs:
       - /tmp:size=256m,mode=1777

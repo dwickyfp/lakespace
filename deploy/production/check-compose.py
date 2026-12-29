@@ -282,12 +282,26 @@ def seconds(text: str) -> float:
     return total
 
 
-def caches(memory: int, data_cache: int) -> int:
+def data_disk_memory(disk: int) -> int:
+    """The memory the data block disk tier takes, as the gateway computes it
+    (io_cache::data_disk_memory): foyer's 8 MiB, a 16 MiB submit queue and,
+    per flusher (one per 32 of its 16 MiB blocks, one to four), a 16 MiB
+    write buffer and 8 MiB of evicted blocks waiting to be sealed."""
+    if not disk:
+        return 0
+    mib = 1 << 20
+    flushers = min(max(disk // (16 * mib) // 32, 1), 4)
+    return 8 * mib + 16 * mib + flushers * 24 * mib
+
+
+def caches(memory: int, data_cache: int, disk: int = 0) -> int:
     """The memory the gateway's caches take from its pool, as the gateway
     computes it (io_cache::CacheBudget): the data cache plus each metadata
-    cache at the smaller of its size and an eighth of the pool."""
+    cache at the smaller of its size and an eighth of the pool, plus the data
+    block disk tier's queue and buffers."""
     mib = 1 << 20
-    return data_cache + sum(min(full, memory // 8) for full in (256 * mib, 128 * mib, 128 * mib))
+    return (data_cache + data_disk_memory(disk)
+            + sum(min(full, memory // 8) for full in (256 * mib, 128 * mib, 128 * mib)))
 
 
 def gateway_sizing(services: dict) -> list[str]:
@@ -316,6 +330,7 @@ def gateway_sizing(services: dict) -> list[str]:
     memory = setting("LAKESPACE_GATEWAY_POOL_MEMORY_BYTES")
     spill = setting("LAKESPACE_GATEWAY_POOL_SPILL_BYTES")
     data_cache = setting("LAKESPACE_GATEWAY_DATA_CACHE_BYTES")
+    disk = setting("LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES")
     drain = setting("LAKESPACE_GATEWAY_DRAIN_SECS")
     limit = size(gateway.get("mem_limit", "0"))
     tmp = next((entry for entry in gateway.get("tmpfs", []) if entry.startswith("/tmp:")), None)
@@ -326,7 +341,15 @@ def gateway_sizing(services: dict) -> list[str]:
                 "lakespace-gateway: pool memory plus spill plus 1 GiB is more than its mem_limit")
         if spill > tmp_size:
             errors.append("lakespace-gateway: pool spill is more than its /tmp tmpfs")
-    if memory is not None and data_cache is not None and caches(memory, data_cache) > memory // 2:
+    if disk is not None and 0 < disk < 64 << 20:
+        errors.append("lakespace-gateway: LAKESPACE_GATEWAY_DATA_DISK_CACHE_BYTES must be 0 "
+                      "or at least 64 MiB")
+    if disk and not any(v.get("type") == "volume" and v.get("target") == "/var/cache/lakespace-data"
+                        for v in gateway.get("volumes", []) or [] if isinstance(v, dict)):
+        errors.append("lakespace-gateway: the data block disk cache needs a volume at "
+                      "/var/cache/lakespace-data (its root file system is read-only)")
+    if (memory is not None and data_cache is not None and disk is not None
+            and caches(memory, data_cache, disk) > memory // 2):
         errors.append("lakespace-gateway: its caches would take more than half of the pool's "
                       "memory, which the gateway refuses at start")
     grace = seconds(gateway.get("stop_grace_period", "10s"))
