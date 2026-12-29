@@ -1,10 +1,13 @@
 import type * as MapLibreGL from 'maplibre-gl'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { ThemeProvider } from '@/context/theme-provider'
 import type { ChartDefinition, DatasetQueryResult } from '../contracts'
 import { NativeMap } from './native-map'
+import { stubMapStyles } from '@/test-utils/map-styles'
 import '@/styles/index.css'
+
+afterEach(() => vi.restoreAllMocks())
 
 const chart = {
   schema_version: 2, chart_id: 'c', title: 'Cities', dataset_id: 'd', dataset_revision: 1, visual: 'map',
@@ -20,6 +23,7 @@ const result: DatasetQueryResult = {
 }
 
 it('brings every point back into view from the in-map Show all locations button', async () => {
+  stubMapStyles()
   const lib = await import('maplibre-gl')
   let map: MapLibreGL.Map | null = null
   // Capture the map the chart creates: its first fit is on its own data.
