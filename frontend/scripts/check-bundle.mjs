@@ -6,7 +6,10 @@ import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 
 const BUDGETS = {
-  total: 4_000_000,        // every JavaScript file the app can load (3.68 MB on 2026-11-16)
+  // every JavaScript file the app can load (3.68 MB on 2026-11-16; 4.00 MB on
+  // 2026-12-29 after the December dependency upgrades and the /docs pages for
+  // notification integrations, task error integrations and table maintenance)
+  total: 4_050_000,
   largestChunk: 175_000,   // any single chunk (158.6 kB vendor chunk on 2026-11-16)
   firstLoad: 690_000,      // scripts index.html loads before any route (626.5 kB on 2026-11-16)
 }
