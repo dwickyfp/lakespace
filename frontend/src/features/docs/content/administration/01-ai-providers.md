@@ -105,11 +105,15 @@ type a new one; leave it empty to keep the stored key.
 
 ## The Functions tab
 
-The tab is labelled **SQL AI functions**. It lists the eight AI SQL functions:
-`AI_COMPLETE`, `AI_CLASSIFY`, `AI_EXTRACT`, `AI_SUMMARIZE`, `AI_SENTIMENT`,
-`AI_TRANSLATE`, `AI_EMBED` and `AI_FILTER`. The note at the top shows how to call one,
-for example `SELECT ai_classify(review, 'refund,delivery') FROM reviews`.
+The tab is labelled **SQL AI functions**. It lists the seven AI SQL functions
+you can call: `AI_COMPLETE`, `AI_CLASSIFY`, `AI_EXTRACT`, `AI_SUMMARIZE`,
+`AI_SENTIMENT`, `AI_TRANSLATE` and `AI_FILTER`. The note at the top shows how to
+call one, for example `SELECT ai_classify(review, 'refund,delivery') FROM reviews`.
 Functions run as the caller's role, and each call counts in AI Monitoring.
+
+The table also has an `AI_EMBED` row, where you can pick an embedding model.
+SQL has no `AI_EMBED` function yet, so a query that calls it fails; the row
+only keeps the model you chose.
 
 Each row shows:
 
