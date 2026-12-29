@@ -13,7 +13,7 @@
 //! gives the oldest snapshot still known, so a caller can refuse files whose
 //! load status it cannot tell.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iceberg::spec::{MAIN_BRANCH, TableMetadata};
 
@@ -26,6 +26,9 @@ pub const LOADED_FILES: &str = "lakespace.copy.loaded-files";
 pub struct LoadHistory {
     /// The keys of every file a retained snapshot loaded.
     pub loaded: BTreeSet<String>,
+    /// When each of [`Self::loaded`] was last loaded: the timestamp (ms) of
+    /// the newest retained snapshot that names it.
+    pub loaded_at: BTreeMap<String, i64>,
     /// Whether the main branch's ancestry is whole back to its first
     /// snapshot: no earlier snapshot has expired.
     pub complete: bool,
@@ -65,8 +68,13 @@ pub fn history_at(metadata: &TableMetadata, snapshot: Option<i64>) -> LoadHistor
             break;
         };
         if let Some(keys) = snapshot.summary().additional_properties.get(LOADED_FILES) {
-            h.loaded
-                .extend(keys.split(',').filter(|k| !k.is_empty()).map(str::to_owned));
+            for key in keys.split(',').filter(|k| !k.is_empty()) {
+                h.loaded.insert(key.to_owned());
+                // Newest first: the first snapshot seen is the latest load.
+                h.loaded_at
+                    .entry(key.to_owned())
+                    .or_insert(snapshot.timestamp_ms());
+            }
         }
         h.since = Some(snapshot.timestamp_ms());
         next = snapshot.parent_snapshot_id();
@@ -138,6 +146,7 @@ mod tests {
             history(&empty),
             LoadHistory {
                 loaded: BTreeSet::new(),
+                loaded_at: BTreeMap::new(),
                 complete: true,
                 since: None
             }
@@ -168,6 +177,8 @@ mod tests {
         assert!(at.complete);
         assert!(h.complete);
         assert_eq!(h.since, Some(1_000));
+        assert_eq!(h.loaded_at["a"], 1_000);
+        assert_eq!(h.loaded_at["c"], 3_000);
         let (key, value) = marker(&h.loaded);
         assert_eq!((key.as_str(), value.as_str()), (LOADED_FILES, "a,b,c"));
     }

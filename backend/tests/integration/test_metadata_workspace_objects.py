@@ -1,4 +1,4 @@
-"""NDV-STORE-009 on the real PG17 fixture (0060): the Workspace object reconciler,
+"""NDV-STORE-009 on the real PG18 fixture (0060): the Workspace object reconciler,
 as its SERVICE principal on the maintenance login, learns which object keys live
 metadata references, and nothing else; every other identity learns nothing."""
 

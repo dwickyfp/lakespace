@@ -254,7 +254,9 @@ export function taskFlowViewport(
       zoom: 1,
     };
   }
-  return getViewportForBounds(bounds, width, visible, 0.01, 1, 0.2);
+  // React Flow 13 reads a bare number as pixels; 8% a side keeps the margin the
+  // earlier 0.2 (a fifth of the bounds, split over both sides) gave.
+  return getViewportForBounds(bounds, width, visible, 0.01, 1, "8%");
 }
 
 /** What a node runs, when it is more than one SQL statement. */

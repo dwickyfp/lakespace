@@ -4,7 +4,7 @@
 # Built from the engine workspace with its pinned toolchain and lockfile;
 # the runtime image holds the binary only and runs as an unprivileged user.
 
-FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS build
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 # aws-lc-sys (TLS) builds with CMake.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends cmake \

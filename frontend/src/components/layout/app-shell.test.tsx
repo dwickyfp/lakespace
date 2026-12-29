@@ -158,7 +158,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const { router } = shell("/agents/tools");
     const screen = await render(<RouterProvider router={router} />);
     const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });
-    await expect.element(crumb).toHaveTextContent("AI & MLTools");
+    await expect.element(crumb).toMatchTextContent("AI & MLTools");
   });
 
   it("collapses to a 48 px rail with section flyouts, and expands again", async () => {
@@ -255,7 +255,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     const screen = await render(<RouterProvider router={router} />);
     expect(box(document.querySelector('[data-slot="bottom-tab-bar"]')!).height).toBe(0);
     await expect.poll(() => box(sidebarNav()).width).toBe(76);
-    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toHaveTextContent("Home");
+    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toMatchTextContent("Home");
     expect(screen.getByRole("button", { name: "Expand sidebar" }).query()).toBeNull();
   });
 
@@ -272,7 +272,7 @@ describe("LakeSpace app shell (SPEC shell, RULES §9)", () => {
     ]);
     await expect.element(screen.getByRole("link", { name: "Workspaces", exact: true })).toHaveAttribute("aria-current", "page");
     await screen.getByRole("button", { name: "AI & ML", exact: true }).click();
-    await expect.element(screen.getByRole("menuitem", { name: "Studio (opens in a new tab)" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("menuitem", { name: "Studio", exact: true })).toBeInTheDocument();
     await expect.element(screen.getByRole("menuitem", { name: "AI Search" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await screen.getByRole("button", { name: "Explorer", exact: true }).click();
@@ -307,7 +307,7 @@ describe("Sidebar groups", () => {
     expect(box(items[0]).left).toBe(box(label).left);
     expect(box(items[0]).width).toBe(box(label).width);
     const home = screen.getByRole("link", { name: "Home", exact: true }).element();
-    expect(box(items[0]).left).toBe(box(home).left);
+    expect(box(items[0]).left).toBe(box(home.closest('[data-slot="surface-switch"]')!).left);
     // The shadcn sizes: rows and labels 32, 4 px apart, 16 px icon 8 px in, 14 px text.
     expect(box(items[0]).height).toBe(32);
     expect(box(label).height).toBe(32);
@@ -356,8 +356,9 @@ describe("Sidebar groups", () => {
   it("keeps the icons in the same column when the sidebar collapses", async () => {
     const { router } = shell("/workspaces");
     const screen = await render(<RouterProvider router={router} />);
-    const iconLeft = () => box(screen.getByRole("link", { name: "Home", exact: true }).element().querySelector("svg")!).left;
-    await expect.element(screen.getByRole("link", { name: "Home", exact: true })).toBeVisible();
+    const docs = screen.getByRole("link", { name: /^Docs/ });
+    const iconLeft = () => box(docs.element().querySelector("svg")!).left;
+    await expect.element(docs).toBeVisible();
     const expanded = iconLeft();
     await screen.getByRole("button", { name: "Collapse sidebar" }).click();
     await expect.poll(() => box(sidebarNav()).width).toBe(48);

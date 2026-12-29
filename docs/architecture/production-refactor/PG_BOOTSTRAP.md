@@ -1,7 +1,7 @@
 # PostgreSQL identity provisioning
 
 `python -m app.core.metadata_bootstrap` provisions identities before the schema
-installer. It requires a dedicated PostgreSQL 17 `lakespace_control` database, verified
+installer. It requires a dedicated PostgreSQL 18 `lakespace_control` database, verified
 TLS and its password-authenticated superuser database owner. Use the direct PG
 endpoint. The command does not create a database, install domain tables, publish
 an epoch or rotate existing passwords.
@@ -100,7 +100,7 @@ completed import or authorizes reopening writes after a migration.
 
 ## Verification and remaining boundaries
 
-The combined local PG17 suite for revision 0008 passes 285 cases without skips,
+The combined local PG18 suite for revision 0008 passes 285 cases without skips,
 including 47 provisioning cases. Every workload login can read deployment state after the
 installer and is denied DDL, temporary tables, authority updates and owner/app
 role switching. Other cases cover stable reapplication, concurrent provisioning,

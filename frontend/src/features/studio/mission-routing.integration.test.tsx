@@ -129,7 +129,7 @@ describe("automatic chat routing", () => {
     await host();
     await page.getByRole("textbox", { name: "Message Astro" }).fill("Inspect regional revenue");
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Mission access unavailable");
+    await expect.element(page.getByRole("alert")).toMatchTextContent("Mission access unavailable");
     await expect.element(page.getByRole("textbox", { name: "Message Astro" })).toHaveValue("Inspect regional revenue");
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => fetch.mock.calls.length).toBe(2);

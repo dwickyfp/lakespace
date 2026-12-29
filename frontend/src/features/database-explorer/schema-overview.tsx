@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { formatRelativeTime } from '@/features/dashboard/home-data'
 import { StateBadge } from '@/components/ui/status-badge'
 import { statusTone } from '@/components/ui/status-tone'
-import { formatBytes, getNodeIcon, OBJECT_GROUP_DEFS } from './helpers'
+import { formatBytes, getNodeIcon, OBJECT_GROUP_DEFS, pipelineState } from './helpers'
 import { ObjectBody, ObjectHeader } from './object-header'
 import { AccessTab, InsightCard, Quiet, RankedBars, shortDate } from './table-insights'
 import type { DatabaseObjectsResponse, DatabaseUsageResponse, ExplorerNode, TableAccessResponse } from './types'
@@ -62,7 +62,7 @@ export function schemaTotals(objects: DatabaseObjectsResponse, groups: string[],
 
 type HealthItem = { key: string; icon: LucideIcon; name: string; state: string; note: string }
 
-/** Objects that run on their own, worst first: pipes and streams. */
+/** Objects that run on their own, worst first: pipes, streams and stream pipelines. */
 function healthItems(objects: DatabaseObjectsResponse): HealthItem[] {
   const items: HealthItem[] = [
     ...objects.pipes
@@ -80,6 +80,13 @@ function healthItems(objects: DatabaseObjectsResponse): HealthItem[] {
       name: stream.name,
       state: stream.status,
       note: `On ${stream.source}`,
+    })),
+    ...(objects.stream_pipelines ?? []).map((pipeline) => ({
+      key: `stream_pipeline:${pipeline.name}`,
+      icon: getNodeIcon('stream_pipeline'),
+      name: pipeline.name,
+      state: pipelineState(pipeline),
+      note: pipeline.refresh_mode ? `Refresh mode ${pipeline.refresh_mode}` : 'Stream pipeline',
     })),
   ]
   const rank: Record<string, number> = { danger: 0, warning: 1, info: 2, primary: 2, neutral: 3, success: 4 }
@@ -195,7 +202,7 @@ export function SchemaOverview({
                   </div>
                 ))
               ) : (
-                <Quiet>No pipes or streams in this schema.</Quiet>
+                <Quiet>No pipes, streams or stream pipelines in this schema.</Quiet>
               )}
             </InsightCard>
             <InsightCard title='Recent changes' link={{ label: 'View all', to: '/monitoring/audit' }}>

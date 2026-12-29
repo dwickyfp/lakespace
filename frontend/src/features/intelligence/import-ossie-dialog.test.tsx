@@ -52,8 +52,8 @@ describe('ImportOssieDialog (Semantic Views list)', () => {
     await userEvent.click(page.getByRole('button', { name: 'Validate' }))
     await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/semantic-views/ossie/validate',
       { schema_name: 'tpcds.public', yaml: YAML }))
-    await expect.element(page.getByRole('status')).toHaveTextContent('No object has been created yet')
-    await expect.element(page.getByRole('list', { name: 'Warnings' })).toHaveTextContent('semantic_model[0].custom_extensions[0]')
+    await expect.element(page.getByRole('status')).toMatchTextContent('No object has been created yet')
+    await expect.element(page.getByRole('list', { name: 'Warnings' })).toMatchTextContent('semantic_model[0].custom_extensions[0]')
     await userEvent.click(create)
     await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/semantic-views/ossie/import',
       { schema_name: 'tpcds.public', yaml: YAML }))
@@ -70,8 +70,8 @@ describe('ImportOssieDialog (Semantic Views list)', () => {
     await userEvent.fill(page.getByRole('textbox', { name: 'Ossie YAML' }), YAML)
     await userEvent.click(page.getByRole('button', { name: 'Validate' }))
     const errors = page.getByRole('list', { name: 'Errors' })
-    await expect.element(errors).toHaveTextContent('semantic_model[0].datasets[0].source')
-    await expect.element(errors).toHaveTextContent('A SQL query source is not supported')
+    await expect.element(errors).toMatchTextContent('semantic_model[0].datasets[0].source')
+    await expect.element(errors).toMatchTextContent('A SQL query source is not supported')
     await expect.element(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
   })
 
@@ -85,7 +85,7 @@ describe('ImportOssieDialog (Semantic Views list)', () => {
     await userEvent.fill(page.getByRole('textbox', { name: 'Ossie YAML' }), YAML)
     await userEvent.click(page.getByRole('button', { name: 'Validate' }))
     await userEvent.click(page.getByRole('button', { name: 'Create', exact: true }))
-    await expect.element(page.getByRole('list', { name: 'Errors' })).toHaveTextContent('semantic_model[0].name')
+    await expect.element(page.getByRole('list', { name: 'Errors' })).toMatchTextContent('semantic_model[0].name')
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(mocks.navigate).not.toHaveBeenCalled()
   })

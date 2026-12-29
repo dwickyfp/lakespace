@@ -3,7 +3,7 @@
 Revision `0002_user_preferences.sql` installs the first domain table,
 `lakespace_meta.config_user_preferences`. The PG repository is
 `backend/app/common/preferences.py`. Both are tested using the production
-bootstrap and migrator on the existing disposable PG17 fixture. Revision
+bootstrap and migrator on the existing disposable PG18 fixture. Revision
 `0003_password_flag_workloads.sql` corrects grants for both SQL consumers without
 rewriting revision 0002 or existing preference rows.
 

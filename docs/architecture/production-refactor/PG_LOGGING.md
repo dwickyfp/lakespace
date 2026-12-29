@@ -8,7 +8,7 @@ scan is retained in the AI configuration evidence.
 
 PostgreSQL's parameter-length settings control parameter detail, not values
 embedded in a primary error message. Its logging thresholds are described in
-the [PostgreSQL 17 logging reference](https://www.postgresql.org/docs/17/runtime-config-logging.html).
+the [PostgreSQL 18 logging reference](https://www.postgresql.org/docs/17/runtime-config-logging.html).
 
 The identity provisioner now assigns all 15 metadata logins a fixed policy:
 server messages start at FATAL, error verbosity is terse, and statement,

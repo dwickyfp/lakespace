@@ -39,11 +39,42 @@ pub struct SourceAccess {
 pub struct PublishedTable {
     inner: Arc<dyn TableProvider>,
     sources: Vec<SourceAccess>,
+    /// The columns readers see; `None` when they are all of `inner`'s.
+    visible: Option<Arc<Visible>>,
 }
+
+/// The column of a stream pipeline target that counts each group's rows: a
+/// target with it keeps aggregate state in columns named with
+/// [`HIDDEN_PREFIX`], which no reader sees.
+pub const STATE_ROWS: &str = "lakespace$rows";
+pub const HIDDEN_PREFIX: &str = "lakespace$";
 
 impl PublishedTable {
     pub fn new(inner: Arc<dyn TableProvider>, sources: Vec<SourceAccess>) -> Self {
-        Self { inner, sources }
+        let schema = inner.schema();
+        let visible = schema
+            .fields()
+            .iter()
+            .any(|f| f.name() == STATE_ROWS)
+            .then(|| {
+                let indices: Vec<usize> = schema
+                    .fields()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.name().starts_with(HIDDEN_PREFIX))
+                    .map(|(i, _)| i)
+                    .collect();
+                Arc::new(Visible {
+                    schema: Arc::new(schema.project(&indices).expect("indices of the schema")),
+                    indices,
+                    inner: inner.clone(),
+                })
+            });
+        Self {
+            inner,
+            sources,
+            visible,
+        }
     }
     /// The sources whose policies a reader is checked against.
     pub(crate) fn sources(&self) -> &[SourceAccess] {
@@ -60,7 +91,10 @@ impl PublishedTable {
         zone: &str,
     ) -> Result<Arc<dyn TableProvider>> {
         self.check_sources(provider, role, zone)?;
-        Ok(self.inner.clone())
+        Ok(match &self.visible {
+            Some(visible) => visible.clone(),
+            None => self.inner.clone(),
+        })
     }
 
     pub(super) fn check_sources(
@@ -89,7 +123,10 @@ impl PublishedTable {
 #[async_trait::async_trait]
 impl TableProvider for PublishedTable {
     fn schema(&self) -> SchemaRef {
-        self.inner.schema()
+        match &self.visible {
+            Some(visible) => visible.schema.clone(),
+            None => self.inner.schema(),
+        }
     }
     fn table_type(&self) -> TableType {
         TableType::Base
@@ -105,6 +142,44 @@ impl TableProvider for PublishedTable {
         Err(datafusion::common::DataFusionError::External(Box::new(
             denied(),
         )))
+    }
+}
+
+/// A published target without its hidden state columns.
+#[derive(Debug)]
+pub struct Visible {
+    schema: SchemaRef,
+    indices: Vec<usize>,
+    inner: Arc<dyn TableProvider>,
+}
+
+#[async_trait::async_trait]
+impl TableProvider for Visible {
+    fn schema(&self) -> SchemaRef {
+        self.schema.clone()
+    }
+    fn table_type(&self) -> TableType {
+        TableType::Base
+    }
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> datafusion::common::Result<Vec<datafusion::logical_expr::TableProviderFilterPushDown>>
+    {
+        self.inner.supports_filters_pushdown(filters)
+    }
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&[usize]>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> datafusion::common::Result<Arc<dyn ExecutionPlan>> {
+        let mapped: Vec<usize> = match projection {
+            Some(p) => p.iter().map(|i| self.indices[*i]).collect(),
+            None => self.indices.clone(),
+        };
+        self.inner.scan(state, Some(&mapped), filters, limit).await
     }
 }
 
@@ -320,5 +395,5 @@ fn effective_digest(
         part(name.as_bytes());
         part(&field_id(field).ok_or_else(denied)?.to_be_bytes());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }

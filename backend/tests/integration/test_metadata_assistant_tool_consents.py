@@ -1,4 +1,4 @@
-"""Durable tool-call consent on PG17 (revision 0133).
+"""Durable tool-call consent on PG18 (revision 0133).
 
 Compare-and-swap decisions, at-most-once claims under concurrency, row
 security by the whole login stamp, direct-SQL grant refusal, lease expiry

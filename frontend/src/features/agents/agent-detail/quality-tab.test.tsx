@@ -381,7 +381,7 @@ describe("Agent Quality", () => {
       await screen.getByLabelText("Maximum tool calls").fill(value);
       await expect
         .element(screen.getByRole("alert"))
-        .toHaveTextContent("Maximum tool calls must be a whole number");
+        .toMatchTextContent("Maximum tool calls must be a whole number");
       await expect
         .element(screen.getByRole("button", { name: "Run tests" }))
         .toBeDisabled();
@@ -393,7 +393,7 @@ describe("Agent Quality", () => {
       await screen.getByLabelText("Maximum metadata reads").fill("1.5");
       await expect
         .element(screen.getByRole("alert"))
-        .toHaveTextContent("Maximum metadata reads must be a whole number");
+        .toMatchTextContent("Maximum metadata reads must be a whole number");
       await expect
         .element(screen.getByRole("button", { name: "Run tests" }))
         .toBeDisabled();
@@ -407,7 +407,7 @@ describe("Agent Quality", () => {
       await screen.getByLabelText("Maximum latency (ms)").fill(value);
       await expect
         .element(screen.getByRole("alert"))
-        .toHaveTextContent("Maximum latency (ms) must be a finite number");
+        .toMatchTextContent("Maximum latency (ms) must be a finite number");
       await expect
         .element(screen.getByRole("button", { name: "Run tests" }))
         .toBeDisabled();
@@ -500,7 +500,7 @@ describe("Agent Quality", () => {
       .toBeVisible();
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Promotion gates have not passed.");
+      .toMatchTextContent("Promotion gates have not passed.");
     for (const theme of ["", "dark"]) {
       document.documentElement.classList.toggle("dark", theme === "dark");
       for (const width of [320, 768, 1280]) {
@@ -562,7 +562,7 @@ describe("Agent Quality", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Required promotion gates passed.");
+      .toMatchTextContent("Required promotion gates passed.");
     await expect
       .element(screen.getByText("Not configured", { exact: true }))
       .toBeVisible();
@@ -586,7 +586,7 @@ describe("Agent Quality", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Legacy run is promotion eligible");
+      .toMatchTextContent("Legacy run is promotion eligible");
     const gates = screen.getByRole("region", {
       name: "Promotion gate results",
     });
@@ -623,7 +623,7 @@ describe("Agent Quality", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Promotion gates have not passed.");
+      .toMatchTextContent("Promotion gates have not passed.");
     await expect
       .element(screen.getByText("Not recorded", { exact: true }))
       .toBeVisible();
@@ -652,7 +652,7 @@ describe("Agent Quality", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Promotion gates have not passed.");
+      .toMatchTextContent("Promotion gates have not passed.");
   });
   it("keeps pending modern assessments unavailable without treating the run as legacy", async () => {
     const pending: QualityRun = {
@@ -678,7 +678,7 @@ describe("Agent Quality", () => {
       .toBeVisible();
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Promotion gates have not passed.");
+      .toMatchTextContent("Promotion gates have not passed.");
     await screen.rerender(
       <QualityRunResults run={{ ...pending, status: "unavailable" }} />,
     );
@@ -689,7 +689,7 @@ describe("Agent Quality", () => {
       .toBeVisible();
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Promotion gates have not passed.");
+      .toMatchTextContent("Promotion gates have not passed.");
   });
   it("creates a reviewed configuration draft without updating or publishing the active agent", async () => {
     const base = {
@@ -833,12 +833,12 @@ describe("Agent Quality", () => {
     await screen.getByRole("button", { name: "Save test question" }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("valid JSON");
+      .toMatchTextContent("valid JSON");
     await screen.getByLabelText("Expected result (JSON)").fill("[]");
     await screen.getByRole("button", { name: "Save test question" }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("JSON object");
+      .toMatchTextContent("JSON object");
     expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
       false,
     );
@@ -961,11 +961,11 @@ describe("Agent Quality", () => {
     const row = screen.getByRole("row", { name: /Numbers come from the data/ });
     await expect
       .element(row.getByRole("cell").nth(0))
-      .toHaveTextContent("1 / 1 / 0");
+      .toMatchTextContent("1 / 1 / 0");
     await expect
       .element(row.getByRole("cell").nth(1))
-      .toHaveTextContent("1 / 0 / 1");
-    await expect.element(row.getByRole("cell").nth(2)).toHaveTextContent("1");
+      .toMatchTextContent("1 / 0 / 1");
+    await expect.element(row.getByRole("cell").nth(2)).toMatchTextContent("1");
     await screen.rerender(
       <QueryClientProvider client={new QueryClient()}>
         <QualityRunComparison
@@ -979,7 +979,7 @@ describe("Agent Quality", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("case sets or revisions differ");
+      .toMatchTextContent("case sets or revisions differ");
   });
   it("removes previous scoped results after a role change and handles narrow themes", async () => {
     await page.viewport(320, 800);
@@ -1009,6 +1009,6 @@ describe("Agent Quality", () => {
       .not.toBeInTheDocument();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Role changed");
+      .toMatchTextContent("Role changed");
   });
 });

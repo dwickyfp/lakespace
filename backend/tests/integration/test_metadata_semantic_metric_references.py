@@ -1,4 +1,4 @@
-"""0096: where each Semantic View metric is used, on the real PG17 fixture.
+"""0096: where each Semantic View metric is used, on the real PG18 fixture.
 
 A place uses a metric when its definition names it: an agent answering from the
 view, a dashboard whose charts reach a semantic dataset selecting the metric, a

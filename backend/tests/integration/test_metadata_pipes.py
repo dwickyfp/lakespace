@@ -1,4 +1,4 @@
-"""Pipe metadata on the real PG17 fixture (0056): role-scoped RLS, column grants,
+"""Pipe metadata on the real PG18 fixture (0056): role-scoped RLS, column grants,
 revision CAS, the worker's fenced lease and the file-ledger lifecycle."""
 
 from __future__ import annotations

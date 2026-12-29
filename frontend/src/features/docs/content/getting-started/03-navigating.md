@@ -47,8 +47,11 @@ of today's runs and failures. Click a task to open it in **Tasks**.
 
 The sidebar on the left lists every area of LakeSpace:
 
-- At the top, **Home** and **Studio**. **Studio** opens LakeStudio in a new
-  browser tab so the page you were on stays open.
+- At the top, a switch with **Home** and **Studio**. Click **Studio** to go to
+  LakeStudio, and **Home** in LakeStudio to come back to the Home page. The
+  switch is at the same place in both and marks the one you are in: **Home**
+  stays marked on every LakeSpace page. To open one in a new browser tab,
+  hold **Ctrl** (**Cmd** on a Mac) while you click it.
 - Below them, the sections **Develop**, **AI & ML**, **Monitor**, and
   **Admin**. Click a section name to show or hide its pages. **Develop** and
   **AI & ML** start open, and the section that holds the page you are on opens
@@ -71,7 +74,8 @@ it does not change what you can open.
 
 Click the panel button at the top (**Collapse sidebar**) to shrink the sidebar
 to a narrow strip of icons, one per section; click a section icon to pick one
-of its pages. **Expand sidebar** brings the names back.
+of its pages. The **Home** and **Studio** switch stays at the top as two icons.
+**Expand sidebar** brings the names back.
 
 On a tablet-width window the sidebar is a strip of six labelled items:
 **Home**, **Workspaces**, **Explorer**, **AI & ML**, **Monitor**, and

@@ -11,6 +11,9 @@ description: Save a query as a view, or keep its results stored and refreshed as
   them, so they are never older than the lag you choose. Queries against it
   are fast because the work is already done. It takes the place of a
   materialized view.
+- A [stream pipeline](/docs/sql/stream-pipelines) also stores a query's
+  results, but follows every change to the tables it reads and writes only
+  the rows that change, instead of refreshing to a target lag.
 
 ## Before you start
 

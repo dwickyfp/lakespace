@@ -36,8 +36,8 @@ import { type NavLink, type NavSection, type SidebarData } from '../types'
 export const sidebarData: SidebarData = {
   top: [
     { title: 'Home', url: '/', icon: House },
-    // LakeStudio is a full-page surface; it opens beside the console.
-    { title: 'Studio', url: '/studio', icon: Sparkles, newTab: true },
+    // LakeStudio has its own sidebar; the switch in both goes back and forth.
+    { title: 'Studio', url: '/studio', icon: Sparkles },
   ],
   sections: [
     {

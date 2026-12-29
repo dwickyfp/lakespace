@@ -3,11 +3,13 @@
 Generates an ``orders`` fact table and a ``customers`` dimension with DuckDB
 (``range`` and hashes, so no extension download), loads both into Iceberg
 with ``CREATE TABLE ... AS SELECT`` and measures ``CREATE STREAM PIPELINE``
-on three query shapes, each once as LakeSpace chooses (``AUTO``) and once with
+on four query shapes, each once as LakeSpace chooses (``AUTO``) and once with
 ``REFRESH_MODE = FULL`` as the baseline that recomputes the whole query:
 
 - ``grouped``: revenue, order count and largest order per segment and
   nation over ``orders`` joined to ``customers`` (125 groups);
+- ``grouped_sum``: the same groups with sums, counts and an average only,
+  which keep running totals (``aggregate``);
 - ``per_customer``: revenue and order count per customer (one group per
   customer);
 - ``keyed``: one row per order with its customer's segment, ``PRIMARY KEY
@@ -34,7 +36,7 @@ reported, never gated.
 Run from ``backend/`` with the catalog stack started::
 
     LAKESPACE_GATEWAY_BIN=... LAKESPACE_INSPECT_TEST_CATALOG=engine/catalog-stack \\
-    uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.pipeline_gateway \\
+    uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.pipeline_gateway \\
         --out /tmp/pipeline
 """
 
@@ -82,6 +84,10 @@ GROUPED = """SELECT c.segment, c.nation, SUM(o.amount) AS revenue, COUNT(*) AS o
        MAX(o.amount) AS biggest
 FROM {lake}.orders o JOIN {lake}.customers c ON c.customer_id = o.customer_id
 GROUP BY c.segment, c.nation"""
+GROUPED_SUM = """SELECT c.segment, c.nation, SUM(o.amount) AS revenue, COUNT(*) AS orders,
+       AVG(o.amount) AS mean
+FROM {lake}.orders o JOIN {lake}.customers c ON c.customer_id = o.customer_id
+GROUP BY c.segment, c.nation"""
 PER_CUSTOMER = """SELECT o.customer_id, c.segment, SUM(o.amount) AS revenue, COUNT(*) AS orders
 FROM {lake}.orders o JOIN {lake}.customers c ON c.customer_id = o.customer_id
 GROUP BY o.customer_id, c.segment"""
@@ -92,12 +98,14 @@ WHERE o.amount > 100"""
 #: order-independent digest for keyed.
 CHECKS = {
     "grouped": "SELECT * FROM ({query}) q ORDER BY segment, nation",
+    "grouped_sum": "SELECT * FROM ({query}) q ORDER BY segment, nation",
     "per_customer": "SELECT count(*), sum(revenue), sum(orders), sum(customer_id * orders), "
                     "sum(revenue * (customer_id % 7)) FROM ({query}) q",
     "keyed": "SELECT count(*), sum(amount), sum(order_id), count(DISTINCT order_id), "
              "sum(CASE WHEN status = 'F' THEN amount ELSE 0 END) FROM ({query}) q",
 }
-SHAPES = {"grouped": GROUPED, "per_customer": PER_CUSTOMER, "keyed": KEYED}
+SHAPES = {"grouped": GROUPED, "grouped_sum": GROUPED_SUM, "per_customer": PER_CUSTOMER,
+          "keyed": KEYED}
 
 
 def generate(duckdb: Any, orders: int, customers: int, directory: Path) -> dict[str, int]:

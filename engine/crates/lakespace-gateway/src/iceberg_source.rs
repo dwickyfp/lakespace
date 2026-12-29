@@ -1102,7 +1102,7 @@ impl IcebergDdl {
             .objects
             .get(&object_name(task))
             .await?
-            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe) && o.id == id)
+            .filter(|o| matches!(o.kind, Kind::Task | Kind::Pipe | Kind::Alert) && o.id == id)
             .ok_or_else(|| {
                 LakeSpaceError::new(ErrorCode::ObjectNotFound, format!("{task} does not exist"))
             })
@@ -3984,9 +3984,9 @@ impl TableDdl for IcebergDdl {
                     Kind::Stream => RecordKind::Stream,
                     Kind::Task => RecordKind::Task,
                     Kind::DynamicTable => RecordKind::DynamicTable,
-                    // Listed by SHOW STAGES, SHOW PIPES and SHOW USER
-                    // FUNCTIONS, never as a table.
-                    Kind::Stage | Kind::Pipe | Kind::Function => return None,
+                    // Listed by SHOW STAGES, SHOW PIPES, SHOW ALERTS and
+                    // SHOW USER FUNCTIONS, never as a table.
+                    Kind::Stage | Kind::Pipe | Kind::Alert | Kind::Function => return None,
                 };
                 Some(ObjectInfo {
                     kind,
@@ -4185,6 +4185,13 @@ impl TableDdl for IcebergDdl {
                     .await
             }
             None => Ok(vec![]),
+        }
+    }
+
+    async fn wake_pipes(&self, database: &str, stage_id: &str) -> LakeSpaceResult<u64> {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
+            Some(w) => w.objects.wake_pipes(database, stage_id).await,
+            None => Ok(0),
         }
     }
 
@@ -4871,6 +4878,18 @@ impl TableWrite for IcebergDdl {
             base: target.base,
             columns: target.columns,
             loaded: history.loaded,
+            loaded_at: history
+                .loaded_at
+                .into_iter()
+                .filter_map(|(key, ms)| {
+                    u64::try_from(ms).ok().map(|ms| {
+                        (
+                            key,
+                            std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms),
+                        )
+                    })
+                })
+                .collect(),
             complete: history.complete,
             since: history.since.and_then(|ms| {
                 u64::try_from(ms)

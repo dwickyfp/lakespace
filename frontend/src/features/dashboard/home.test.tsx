@@ -233,7 +233,7 @@ describe("RecentWorkList", () => {
     const next = { ...item, id: "2", title: "margin_by_plan.sql", fileId: "f2" };
     const screen = await render(<RecentWorkList items={[item, next]} loading={false} hasError={false} empty={EMPTY} onRetry={vi.fn()} onSelect={onSelect} />);
     const row = screen.getByRole("button", { name: /orders_by_region\.sql/ });
-    await expect.element(row).toHaveTextContent("orders_by_region.sqlSQL · Shared / Sales2 h ago");
+    await expect.element(row).toMatchTextContent("orders_by_region.sqlSQL · Shared / Sales2 h ago");
     // P1b: rows sit on a 64 px pitch, the divider included.
     const second = screen.getByRole("button", { name: /margin_by_plan\.sql/ });
     const pitch = second.element().getBoundingClientRect().top - row.element().getBoundingClientRect().top;
@@ -258,7 +258,7 @@ describe("RecentWorkList", () => {
     ]);
     const onSelect = vi.fn();
     const screen = await render(<RecentWorkList items={items} loading={false} hasError={false} empty={EMPTY} onRetry={vi.fn()} onSelect={onSelect} />);
-    await expect.element(screen.getByRole("button", { name: /Churn Coach/ })).toHaveTextContent("Churn CoachAgent · Studio10 min ago");
+    await expect.element(screen.getByRole("button", { name: /Churn Coach/ })).toMatchTextContent("Churn CoachAgent · Studio10 min ago");
     await screen.getByRole("button", { name: /Revenue Analyst/ }).click();
     expect(onSelect).toHaveBeenCalledWith(items[1]);
   });
@@ -270,7 +270,7 @@ describe("RecentWorkList", () => {
     const onRetry = vi.fn();
     const failed = await render(<RecentWorkList items={[]} loading={false} hasError empty={EMPTY} onRetry={onRetry} onSelect={vi.fn()} />);
     // Frame 83: a load failure is an error card with Try again, not the empty state.
-    await expect.element(failed.getByRole("alert")).toHaveTextContent("Recent work could not load");
+    await expect.element(failed.getByRole("alert")).toMatchTextContent("Recent work could not load");
     await failed.getByRole("button", { name: "Try again" }).click();
     expect(onRetry).toHaveBeenCalled();
   });

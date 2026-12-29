@@ -55,7 +55,7 @@ it('switches the appearance from the profile', async () => {
 it('offers a retry when the profile cannot load', async () => {
   const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('down'))
   const screen = await mount()
-  await expect.element(screen.getByRole('alert')).toHaveTextContent('Your profile could not be loaded')
+  await expect.element(screen.getByRole('alert')).toMatchTextContent('Your profile could not be loaded')
   get.mockResolvedValue(profile)
   await screen.getByRole('button', { name: 'Try again' }).click()
   await expect.element(screen.getByLabelText('Username')).toHaveValue('dwicky')
@@ -87,7 +87,7 @@ it('changes the password from the Security tab and shows a refusal', async () =>
   await expect.element(submit).toBeEnabled()
   await submit.click()
 
-  await expect.element(screen.getByRole('alert')).toHaveTextContent('Current password is incorrect.')
+  await expect.element(screen.getByRole('alert')).toMatchTextContent('Current password is incorrect.')
   const [url, init] = fetchSpy.mock.calls[0]
   expect(url).toBe('/api/v1/auth/change-password')
   expect(JSON.parse(String(init?.body))).toEqual({
@@ -109,7 +109,7 @@ it('confirms only other Console sessions and keeps the SQL client outside the re
   const screen = await mount()
   await screen.getByRole('tab', { name: 'Security' }).click()
   await screen.getByRole('button', { name: 'Sign out of other sessions' }).click()
-  await expect.element(screen.getByRole('dialog')).toHaveTextContent('Edge on Windows')
+  await expect.element(screen.getByRole('dialog')).toMatchTextContent('Edge on Windows')
   await screen.getByRole('button', { name: 'Cancel', exact: true }).click()
   expect(post).not.toHaveBeenCalled()
   await screen.getByRole('button', { name: 'Sign out of other sessions' }).click()

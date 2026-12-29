@@ -282,6 +282,7 @@ impl PolicyProvider for StaticPolicy {
             Securable::Table(t)
             | Securable::Task(t)
             | Securable::Pipe(t)
+            | Securable::Alert(t)
             | Securable::DynamicTable(t)
             | Securable::Stage(t)
             | Securable::Function(t) => t.to_string(),
@@ -291,6 +292,7 @@ impl PolicyProvider for StaticPolicy {
         let kind = match object {
             Securable::Task(_) => Some(PrivilegeKind::Task),
             Securable::Pipe(_) => Some(PrivilegeKind::Pipe),
+            Securable::Alert(_) => Some(PrivilegeKind::Alert),
             Securable::DynamicTable(_) => Some(PrivilegeKind::DynamicTable),
             Securable::Connection(_) => Some(PrivilegeKind::Connection),
             Securable::Stage(_) => Some(PrivilegeKind::Stage),
@@ -451,6 +453,7 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
                     "create stage" => Privilege::CreateStage,
                     "create function" => Privilege::CreateFunction,
                     "create pipe" => Privilege::CreatePipe,
+                    "create alert" => Privilege::CreateAlert,
                     "read" => Privilege::Read,
                     "write" => Privilege::Write,
                     _ => Privilege::Ownership,
@@ -608,7 +611,7 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         })
         .collect();
     // The revision changes with any change to the file.
-    let revision = format!("{:x}", Sha256::digest(text.as_bytes()))[..16].to_owned();
+    let revision = hex::encode(Sha256::digest(text.as_bytes()))[..16].to_owned();
     let policy = Arc::new(StaticPolicy {
         grants,
         compiled: Mutex::new(HashMap::new()),
@@ -672,6 +675,24 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
                 ),
         )),
         None => None,
+    };
+    // Notification integrations live in the coordinator's engine database,
+    // their URLs sealed under the gateway's notification key; this process
+    // delivers queued messages.
+    let notifications = match (
+        &config.coordinator,
+        crate::notifications::Sealer::from_env()?,
+    ) {
+        (Some(c), Some(sealer)) => {
+            let n = Arc::new(
+                crate::notifications::Notifications::connect(&c.db, sealer)
+                    .await
+                    .map_err(|_| "the notification catalog cannot be reached".to_owned())?,
+            );
+            n.clone().run();
+            Some(n)
+        }
+        _ => None,
     };
     let stage_get_max_bytes = config.stage_get_max_bytes;
     // Stage files are served with credentials issued per authorized stage.
@@ -750,6 +771,9 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         if let Some(c) = &connections {
             session.set_connections(c.clone());
             session.set_linked_catalog(c.clone());
+        }
+        if let Some(n) = &notifications {
+            session.set_notifications(n.clone());
         }
         if let Some(ddl) = &ddl {
             session.set_stages(ddl.clone());

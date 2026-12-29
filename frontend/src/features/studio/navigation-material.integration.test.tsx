@@ -46,9 +46,6 @@ vi.mock("./news/newspaper-page", () => ({
 vi.mock("./studio-capabilities", () => ({
   StudioCapabilities: () => <section>Capabilities workspace</section>,
 }));
-vi.mock("./studio-dashboards", () => ({
-  StudioDashboards: () => <section>Dashboard workspace</section>,
-}));
 
 const clients: QueryClient[] = [];
 const views: Awaited<ReturnType<typeof render>>[] = [];

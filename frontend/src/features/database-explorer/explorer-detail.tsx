@@ -152,10 +152,19 @@ export function ExplorerDetail({
     ? catalogsData?.catalogs.find((c) => c.name === node.catalog)
     : undefined
 
+  // A stream pipeline: its target table, with a Pipeline tab.
+  const pipeline =
+    node.type === 'stream_pipeline'
+      ? dbCache
+          ?.get(`${node.catalog ?? ''}/${node.database ?? ''}`)
+          ?.stream_pipelines?.find((p) => p.name === node.label)
+      : undefined
+
   // Table detail view
-  if ((node.type === 'table' || isSourceRelation) && tableDetail) {
+  if ((node.type === 'table' || node.type === 'stream_pipeline' || isSourceRelation) && tableDetail) {
     return (
       <TableDetail
+        pipeline={pipeline}
         node={node}
         tableDetail={tableDetail}
         isSourceRelation={isSourceRelation}
@@ -168,13 +177,13 @@ export function ExplorerDetail({
   }
 
   // Table loading/error state
-  if (node.type === 'table' || isSourceRelation) {
+  if (node.type === 'table' || node.type === 'stream_pipeline' || isSourceRelation) {
     if (tableLoading) {
       return (
         <div className='flex h-full min-h-[420px] items-center justify-center'>
           <div className='flex items-center gap-2 type-body text-muted-foreground'>
             <Spinner className='size-5' />
-            Loading table details
+            {node.type === 'stream_pipeline' ? 'Loading stream pipeline details' : 'Loading table details'}
           </div>
         </div>
       )

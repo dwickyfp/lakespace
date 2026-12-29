@@ -47,7 +47,7 @@ not this guide.
 ## Validation
 
 Follow the root validation router. In addition to applicable backend gates,
-run affected native contract/service/HTTP tests, real PG17 revision/ACL races,
+run affected native contract/service/HTTP tests, real PG18 revision/ACL races,
 and governed source checks through the normal gateway. Cover stale identity,
 role switches, revoked access, replacement sources, interrupted streams,
 publication privacy and unknown mutation outcomes. Browser consumers require

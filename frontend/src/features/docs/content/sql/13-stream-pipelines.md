@@ -89,14 +89,20 @@ PIPELINE` shows the method LakeSpace chose as `refresh_mode`.
 
 | Query | `refresh_mode` | What each change costs |
 | --- | --- | --- |
-| `GROUP BY` over filters and inner joins, with every `GROUP BY` column in the result | `grouped` | Only the groups the changed rows belong to are worked out again. Any aggregate works, `MIN`, `MAX` and `COUNT(DISTINCT ...)` included. |
+| `GROUP BY` over filters and inner joins, with every `GROUP BY` column and every `SUM` and `COUNT` in the result, and only `SUM`, `AVG` (of whole numbers or decimals) and `COUNT` | `aggregate` | The pipeline keeps running totals for each group and adds the totals of the changed rows to them. The sources are read only where the changed rows join them. |
+| Any other `GROUP BY` over filters and inner joins, with every `GROUP BY` column in the result | `grouped` | Only the groups the changed rows belong to are worked out again, from the whole sources. Any aggregate works, `MIN`, `MAX` and `COUNT(DISTINCT ...)` included. |
 | Filters and inner joins with a `PRIMARY KEY` | `keyed` | Only the result rows of the changed source rows are written. |
 | Filters over one table that only ever gets new rows | `incremental` | New rows are added. |
 | Anything else | `full` | The whole query runs again on each change. |
 
 A query with an outer join, a window function, a subquery, `UNION`, `LIMIT`,
 an aggregate without `GROUP BY`, or a source that is itself a dynamic table
-or pipeline runs as `full`.
+or pipeline runs as `full`. A `GROUP BY` with `HAVING`, a `SUM` of `DOUBLE`
+or `REAL` values, or `SCHEMA_EVOLUTION = ON` runs as `grouped`.
+
+An `aggregate` pipeline stores its running totals in extra columns of its
+target whose names start with `lakespace$`. Reading the pipeline in LakeSpace
+never shows them; another engine that reads the Iceberg table directly does.
 
 For a query without `GROUP BY`, give the columns that identify each result
 row as its `PRIMARY KEY`:
@@ -166,6 +172,8 @@ ALTER STREAM PIPELINE shop_city_revenue RESUME;
 ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 ```
 
+- In **Database Explorer**, each schema lists its pipelines under
+  **Stream pipelines**, with their state and how they run.
 - `SUSPEND` stops following the sources; the target keeps its rows.
   `RESUME` catches up with every change made meanwhile.
 - `REFRESH` runs the pipeline now. When no source changed since the last
@@ -210,3 +218,6 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 - Sources are tables in the same database. A stage, a view or an external
   catalog can't be a source.
 - Time travel with `AT` or `BEFORE` is not available on the target.
+- If one source can't be read for a while, only the pipelines that read it
+  wait; the others keep running, and the waiting pipeline catches up once
+  the source can be read again.

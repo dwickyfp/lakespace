@@ -1,4 +1,4 @@
-"""CREATE ROLE, DROP ROLE and DROP DATABASE's grants from the gateway on PG17 (0139).
+"""CREATE ROLE, DROP ROLE and DROP DATABASE's grants from the gateway on PG18 (0139).
 
 The gateway runs ``CREATE ROLE``, ``DROP ROLE`` and the policy-store part of
 ``DROP DATABASE`` on its own login (``lakespace_meta_engine``) as the

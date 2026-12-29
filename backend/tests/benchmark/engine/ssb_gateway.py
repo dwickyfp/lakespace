@@ -16,7 +16,7 @@ reference (``duckdb_parquet``, its own reader on local files, not Iceberg).
 Run from ``backend/`` with the catalog stack started::
 
     LAKESPACE_GATEWAY_BIN=... LAKESPACE_INSPECT_TEST_CATALOG=engine/catalog-stack \\
-    uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.ssb_gateway \\
+    uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.ssb_gateway \\
         --scale 1 --warm 3 --out /tmp/ssb
 
 Writes ``environment.json``, ``raw_results.jsonl``, ``summary.json`` and

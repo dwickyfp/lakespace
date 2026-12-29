@@ -57,7 +57,7 @@ deployment acceptance result.
   separated by privilege. Do not require `.env`, an override chain or opt-in
   profiles to start required production roles. Existing development overrides
   remain development tooling.
-- Use separate services for LakeSpace PG17 `lakespace_control.lakespace_meta`,
+- Use separate services for LakeSpace PG18 `lakespace_control.lakespace_meta`,
   critical/cache Redis and owning workloads. Keep analytical data
   in the LakeSpace engine (Iceberg tables in the Polaris catalog), and payloads
   with their storage owner. Do not expose metadata PG through user connection settings.
@@ -104,7 +104,7 @@ start another stack next to them.
 - Match the stack to the work. The `docker/docker-compose-engine.yml` project is
   the governed development stack and holds development data: use it for live
   Studio, policy and UI checks, never for suites that drop or reseed
-  data. Integration suites bring their own disposable PostgreSQL 17 and
+  data. Integration suites bring their own disposable PostgreSQL 18 and
   gateway fixtures, as CI runs them. If only the governed stack is running, use
   it for compatible, non-destructive checks. Report incompatible suite requirements and ask before creating a
   separate test stack; a different compose file does not authorize duplication.

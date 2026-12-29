@@ -28,7 +28,7 @@ Run from ``backend/`` with the catalog stack started (CI's
 "Engine TPC-H benchmark" job)::
 
     LAKESPACE_GATEWAY_BIN=... LAKESPACE_INSPECT_TEST_CATALOG=engine/catalog-stack \
-    uv run --locked --with duckdb==1.1.3 python -m tests.benchmark.engine.tpch_gateway \
+    uv run --locked --with duckdb==2.0.1 python -m tests.benchmark.engine.tpch_gateway \
         --scale 1 --warm 5 --out /tmp/tpch
 
 LAKESPACE_TPCH_RESOURCES=1 opts into Linux samples. Use only this run's

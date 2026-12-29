@@ -32,6 +32,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import sys
 import time
 import urllib.error
@@ -889,6 +890,10 @@ def main() -> int:
                   owner=GATEWAY_UID)
     for name, config in worker_configs(principals, catalog).items():
         write_private(STATE / name, json.dumps(config, indent=2).encode(), owner=GATEWAY_UID)
+    # The key notification integrations' webhook URLs are sealed with. Made
+    # once and kept: a new key would leave every stored URL unreadable.
+    if not (STATE / "notification.key").exists():
+        write_private(STATE / "notification.key", secrets.token_hex(32).encode(), owner=GATEWAY_UID)
     print("gateway: configuration written")
     return 0
 

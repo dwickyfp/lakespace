@@ -130,6 +130,30 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Front door gate on the proxy's own cost (2026-12-29, #886)
+
+Not a TPC-H change: the BR0 gate (`backend/scripts/benchmark_front_door.py`,
+CI job "Backend performance (BR0 proxy gate)") measures `lakespace-server` in
+front of one Uvicorn worker.
+
+- The dependency upgrade (FastAPI 0.169, Starlette 1.11, Uvicorn 0.58) made
+  the application about four times faster on the gate's fixture: 712 reads/s
+  direct on #878's run, 4,668 reads/s on #886's.
+- The ratio of proxied to direct throughput fell from 0.998 to 0.385. Accepted
+  connections kept Nagle on, so a proxied body waited for the client's delayed
+  ACK of its head. `lakespace-server` now sets TCP_NODELAY on each accepted
+  connection, and edits forwarded headers in place: the ratio rose to 0.938,
+  0.941 and 0.969 over three CI runs. Locally the proxy spends 37-39 us of
+  CPU per proxied read (strace: two writes and two reads per request).
+- Owner decision: the gate now fails on the proxy's own cost, added p99 over
+  1 ms, an SSE frame delayed by over 20 ms or proxy CPU over 25% of the
+  application's CPU for the same reads, and reports the throughput ratio
+  without failing on it, since that ratio divides by the application's rate.
+- A first limit of 60 us of proxy CPU per read failed in CI: the proxy spent
+  95-97 us per read there, on a runner where the app itself answered 2,193
+  reads/s against 4,668 in an earlier run. Microseconds follow the runner's
+  speed, so the limit is a share: about 0.15-0.18 locally and 0.21 in CI.
+
 ### The data block disk tier as RisingWave runs foyer, on by default (2026-12-28, #875)
 
 Commits 4ad50b8, c66f606 and 6a11cc7. Research and design:

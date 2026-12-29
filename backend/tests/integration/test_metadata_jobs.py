@@ -1,4 +1,4 @@
-"""Durable queue and outbox faults on the existing disposable PostgreSQL 17."""
+"""Durable queue and outbox faults on the existing disposable PostgreSQL 18."""
 
 from __future__ import annotations
 

@@ -42,7 +42,7 @@ describe("RunTrace", () => {
       />,
     );
     const linked = screen.getByTestId("run-linked-step");
-    await expect.element(linked).toHaveTextContent("Step 5 · SQL execution");
+    await expect.element(linked).toMatchTextContent("Step 5 · SQL execution");
     expect(linked.element().querySelectorAll('[data-testid="tool-card"]')).toHaveLength(1);
     expect(linked.element().querySelector('[data-step-id="q1"]')).not.toBeNull();
   });
@@ -88,12 +88,12 @@ describe("RunTrace", () => {
     };
     const screen = await render(<RunTrace steps={[thinking, denied]} running={false} />);
     const card = screen.getByTestId("access-denied-card");
-    await expect.element(card).toHaveTextContent("ANALYST can’t read finance_db.gl_adjustments");
-    await expect.element(card).toHaveTextContent("FINANCE can read it.");
+    await expect.element(card).toMatchTextContent("ANALYST can’t read finance_db.gl_adjustments");
+    await expect.element(card).toMatchTextContent("FINANCE can read it.");
     await expect.element(screen.getByRole("button", { name: "Switch to FINANCE" })).toBeVisible();
     await expect.element(screen.getByText("Denied")).toBeVisible();
     screen.rerender(<RunTrace steps={[thinking, { ...denied, access: { ...denied.access!, roles: [] } }]} running={false} />);
     await expect.element(screen.getByRole("button", { name: "Switch to FINANCE" })).not.toBeInTheDocument();
-    await expect.element(screen.getByTestId("access-denied-card")).toHaveTextContent("Ask your administrator for access to it.");
+    await expect.element(screen.getByTestId("access-denied-card")).toMatchTextContent("Ask your administrator for access to it.");
   });
 });

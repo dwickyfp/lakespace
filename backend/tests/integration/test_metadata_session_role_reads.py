@@ -1,4 +1,4 @@
-"""Sessions re-read their roles in every process that serves requests, on PG17 (0140).
+"""Sessions re-read their roles in every process that serves requests, on PG18 (0140).
 
 Only the web login reads the user store's tables (0065), but the query
 process serves the worksheet, refreshes a session whose roles changed and

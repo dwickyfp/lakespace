@@ -55,6 +55,7 @@ features! {
     "ddl.linked_database", V1, "CREATE DATABASE ... FROM CONNECTION", None;
     "ddl.database_refresh", V1x, "ALTER DATABASE ... REFRESH", None;
     "ddl.connection", V1, "CONNECTION", None;
+    "ddl.notification_integration", V1, "NOTIFICATION INTEGRATION", None;
     "ddl.model", V1, "MODEL", None;
     "ddl.semantic_view", P2, "SEMANTIC VIEW", None;
     "ddl.column_masking_policy", V1x, "WITH MASKING POLICY", None;
@@ -72,6 +73,7 @@ features! {
     // Pipelines (pipelines.md)
     "pipeline.copy_into", V1, "COPY INTO", None;
     "pipeline.pipe", V1, "PIPE", None;
+    "pipeline.alert", V1, "ALERT", None;
     "pipeline.stream", V1, "STREAM", None;
     "pipeline.task", V1, "TASK", None;
     "pipeline.dynamic_table", V1, "DYNAMIC TABLE", None;

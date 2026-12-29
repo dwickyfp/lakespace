@@ -383,6 +383,7 @@ fn schema_of(object: &Securable) -> Option<Securable> {
         Securable::Table(t)
         | Securable::Task(t)
         | Securable::Pipe(t)
+        | Securable::Alert(t)
         | Securable::DynamicTable(t)
         | Securable::Stage(t)
         | Securable::Function(t) => Some(Securable::Schema {

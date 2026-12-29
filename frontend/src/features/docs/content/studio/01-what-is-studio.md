@@ -25,12 +25,15 @@ its rows, the agent sees exactly the same.
 
 ## Open LakeStudio
 
-1. In the LakeSpace sidebar, click **Studio** (just below **Home**).
-2. LakeStudio opens in a **new browser tab**, so the page you were on stays open.
+1. At the top of the LakeSpace sidebar, click **Studio** in the **Home** and
+   **Studio** switch.
+2. LakeStudio opens in the same browser tab. To keep the page you were on open,
+   hold **Ctrl** (**Cmd** on a Mac) while you click **Studio**.
 
 LakeStudio remembers the agent you last talked to in this browser and opens it
-again next time. To go back to LakeSpace, click **Back to LakeSpace** at the
-bottom of the left sidebar.
+again next time. To go back to LakeSpace, click **Home** in the same switch at
+the top of the LakeStudio sidebar. On a tablet, click the logo first to open the
+sidebar.
 
 ## The parts of the screen
 

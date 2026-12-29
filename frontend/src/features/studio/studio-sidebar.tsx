@@ -1,7 +1,6 @@
 import { Logo } from "@/assets/logo";
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft,
   Blocks,
   Folder,
   LayoutDashboard,
@@ -9,6 +8,7 @@ import {
   MoreHorizontal,
   Newspaper,
   PanelLeft,
+  PanelLeftOpen,
   Pencil,
   SquarePen,
   Trash2,
@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { sidebarMenuButtonVariants } from "@/components/ui/sidebar";
+import { SurfaceSwitch } from "@/components/layout/surface-switch";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -95,8 +96,8 @@ const NEW_CHAT_KEYS =
 
 /**
  * LakeStudio's own sidebar, with the main sidebar's shadcn sizes: 248 wide on
- * the canvas, padding 8. The logo row, New chat, the views, Recent
- * chats, Back to LakeSpace and the account menu. Collapsed it is a 48 px rail.
+ * the canvas, padding 8. The logo row, the Home | Studio switch, New chat, the
+ * views, Recent chats and the account menu. Collapsed it is a 48 px rail.
  */
 export function StudioSidebar({
   view,
@@ -143,6 +144,9 @@ export function StudioSidebar({
   const activeView = view;
   // The tablet rail marks New chat while a chat is open (mkit tablet, M6).
   const tabletRail = useMedia(MEDIUM_QUERY);
+  // Where the main rail has its own Expand button, this one does too, so the
+  // Home | Studio switch is at the same place in both.
+  const expandButton = useMedia("(min-width: 1280px)");
 
   if (!open) {
     return (
@@ -151,12 +155,26 @@ export function StudioSidebar({
         aria-label="LakeStudio"
         className="studio-sidebar sidebar-navigation-material flex h-full w-12 shrink-0 flex-col items-center gap-1 pt-1.5 pb-2 text-foreground max-lg:w-[76px] max-lg:pt-2 max-lg:pb-3"
       >
-        <RailTip label="Expand sidebar">
-          <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex size-8 items-center justify-center rounded-md tap:size-11", focusRing)}>
+        {expandButton ? (
+          <span className="flex size-8 shrink-0 items-center justify-center">
             <Logo />
-          </button>
+          </span>
+        ) : null}
+        <RailTip label="Expand sidebar">
+          {expandButton ? (
+            <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={railItemClass}>
+              <PanelLeftOpen aria-hidden="true" />
+            </button>
+          ) : (
+            <button type="button" onClick={onToggle} aria-label="Expand sidebar" className={cn("flex size-8 items-center justify-center rounded-md tap:size-11", focusRing)}>
+              <Logo />
+            </button>
+          )}
         </RailTip>
         <div className="h-2 shrink-0" />
+        {/* The tablet rail (M9, M15) has no room for it; the expanded sidebar does. */}
+        <SurfaceSwitch surface="studio" collapsed className="max-lg:hidden" />
+        <div aria-hidden="true" className="my-1.5 h-px w-5 shrink-0 bg-input max-lg:hidden" />
         <RailTip label="New chat">
           <button type="button" onClick={onNewChat} aria-label="New chat" data-active={tabletRail && activeView === "chat"} className={railItemClass}>
             <RailItemBody icon={SquarePen} label="New chat" />
@@ -177,12 +195,6 @@ export function StudioSidebar({
           </RailTip>
         ))}
         <div className="flex-1" />
-        <RailTip label="Back to LakeSpace">
-          {/* The tablet rail (M9, M15) ends on the account; the way back is in the expanded sidebar. */}
-          <a href="/" aria-label="Back to LakeSpace" className={cn(railItemClass, "max-lg:hidden")}>
-            <RailItemBody icon={ArrowLeft} label="LakeSpace" />
-          </a>
-        </RailTip>
         <div className="h-1.5 shrink-0 max-lg:hidden" />
         {footer}
       </aside>
@@ -210,6 +222,8 @@ export function StudioSidebar({
         </Button>
       </div>
       <div className="h-2 shrink-0" />
+      <SurfaceSwitch surface="studio" />
+      <div className="h-3 shrink-0" />
       <button
         type="button"
         onClick={onNewChat}
@@ -299,10 +313,6 @@ export function StudioSidebar({
         </section>
       </ScrollArea>
 
-      <a href="/" className={cn(navItemClass, "shrink-0")}>
-        <ArrowLeft aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">Back to LakeSpace</span>
-      </a>
       <div className="h-1.5 shrink-0" />
       {footer ? <div className="shrink-0">{footer}</div> : null}
     </aside>

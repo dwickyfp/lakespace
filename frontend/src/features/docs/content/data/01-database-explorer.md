@@ -12,8 +12,9 @@ description: Find catalogs, databases, tables, views, and stages, read their col
   LakeSpace; other catalogs read from connected databases such as PostgreSQL
   or Snowflake, and show their source next to the name;
 - each catalog holds **databases** (also called schemas);
-- each LakeSpace database holds **Tables**, **Views**, **Streams**, **Pipes**,
-  **Stages**, **Tasks**, **Functions**, and LakeSpace objects such as
+- each LakeSpace database holds **Tables**, **Views**, **Streams**,
+  **Stream pipelines**, **Pipes**, **Stages**, **Tasks**, **Functions**, and
+  LakeSpace objects such as
   **Semantic views**, **Entities** and **Feature views**, each with a count.
   Databases in other catalogs show only **Tables**, **Views**, and
   **Materialized views**.
@@ -170,6 +171,15 @@ table's current version and how many writes to the source are waiting) and
 **Consumed by** (the task that reads it and its last run). Counts of waiting
 rows by kind, changes per hour and past consumes are not available yet.
 **Read changes** opens a query on it, and the **DDL** tab shows its statement.
+
+A **stream pipeline** is listed under **Stream pipelines** with its state
+(**Running**, **Suspended** or **Failed**); its target table is not listed
+again under **Tables**. It opens on **Pipeline**: **How it runs** (the refresh
+mode LakeSpace chose, the check interval, the lag and the last run) and
+**Options** (schema evolution and compaction). **Describe**, **Refresh now**
+and **Suspend** or **Resume** open the statement in a worksheet; nothing runs
+until you run it there. The other tabs are the target table's: **Columns**,
+**Data preview**, **Lineage** and the rest.
 
 A **pipe** opens on **Insights** for the last 7 days: **Files** (loaded,
 waiting and failed, and files loaded per day), **Last error** with **Retry

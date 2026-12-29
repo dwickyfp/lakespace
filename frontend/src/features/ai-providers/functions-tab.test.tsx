@@ -31,15 +31,15 @@ it('lists every SQL AI function with its model, calls and switch (60b)', async (
   const screen = await render(<QueryClientProvider client={new QueryClient()}><FunctionsTab /></QueryClientProvider>)
 
   const complete = screen.getByRole('row', { name: /ai_complete/ })
-  await expect.element(complete).toHaveTextContent(/Answers a prompt with text.*claude-haiku-5-5.*anthropic_main.*4,120/)
-  await expect.element(screen.getByRole('row', { name: /ai_embed/ })).toHaveTextContent(/Not set.*—/)
+  await expect.element(complete).toMatchTextContent(/Answers a prompt with text.*claude-haiku-5-5.*anthropic_main.*4,120/)
+  await expect.element(screen.getByRole('row', { name: /ai_embed/ })).toMatchTextContent(/Not set.*—/)
   await expect.element(screen.getByRole('switch', { name: 'ai_embed enabled' })).toBeDisabled()
-  await expect.element(screen.getByRole('row', { name: /ai_sentiment/ })).toHaveTextContent('Not registered')
-  await expect.element(screen.getByRole('radio', { name: /^On/ })).toHaveTextContent('1')
+  await expect.element(screen.getByRole('row', { name: /ai_sentiment/ })).toMatchTextContent('Not registered')
+  await expect.element(screen.getByRole('radio', { name: /^On/ })).toMatchTextContent('1')
 
   await screen.getByRole('switch', { name: 'ai_classify enabled' }).click()
   expect(put).toHaveBeenCalledWith('/ai/aliases/a2', { is_active: true })
-  await expect.element(screen.getByRole('radio', { name: /^On/ })).toHaveTextContent('2')
+  await expect.element(screen.getByRole('radio', { name: /^On/ })).toMatchTextContent('2')
 
   await screen.getByRole('radio', { name: /^Off/ }).click()
   expect(screen.getByRole('row', { name: /ai_complete/ }).query()).toBeNull()

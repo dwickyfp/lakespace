@@ -4,11 +4,13 @@ import * as React from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { XIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useOpening } from '@/hooks/use-opening'
 
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot='dialog' {...props} />
+  const opening = useOpening(props.open)
+  return <DialogPrimitive.Root key={opening} data-slot='dialog' {...props} />
 }
 
 function DialogTrigger({

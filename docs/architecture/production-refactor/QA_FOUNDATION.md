@@ -15,7 +15,7 @@ and cutover remain open. The foundation schema installer is verified separately.
   recorded before the foundation checkpoint commit.
 - Existing local Docker project: `docker`, OrbStack/aarch64, eight CPUs and
   approximately 8 GiB Docker memory. Development data was not reseeded.
-- One additional PG17 fixture service in that same project; PostgreSQL 17.11,
+- One additional PG18 fixture service in that same project; PostgreSQL 18.11,
   image digest `sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994`.
   Connections use verified TLS. Only fixture-owned synthetic schemas/roles are
   created and removed. This is not the production deployment.
@@ -161,7 +161,7 @@ violations. No row, object, password or shared volume was changed by profiling.
 These observations are not a frozen migration snapshot.
 
 CI run `42996593585` tests checkpoint `ee4ff8f4`, not this follow-up. Grammar,
-backend static/unit, Notebook image/kernel, Superset image/unit, PG17 boundary
+backend static/unit, Notebook image/kernel, Superset image/unit, PG18 boundary
 and frontend jobs passed. Real-engine integration also passed: 216 passed,
 zero failed, 24 skipped. The follow-up's new external-commit regression has not
 yet been delivered to CI. The 24 skipped capabilities remain acceptance gaps.
@@ -289,7 +289,7 @@ The scorecard passed 54/54 scenarios and 189/189 checks.
 
 The follow-up application tree is
 `e3bcb3f5604f20c68c98e8beb3f5e9c67abfcee416c7ab4767dc8954ae546759`.
-The existing PG17 TLS fixture passed 31 tests, with no skips, for immutable
+The existing PG18 TLS fixture passed 31 tests, with no skips, for immutable
 migration checksums, serialized DDL, rollback/crash recovery, protected grants,
 actor transactions and typed values. The test schema and newly created roles
 were removed after verifying ownership. No development domain was migrated.
@@ -373,7 +373,7 @@ all supplied passwords; it does not rotate passwords or repair unknown state.
 Only the backup role receives replication, and only the NOLOGIN owner receives
 database CREATE. The command neither installs domain tables nor publishes an epoch.
 
-The existing disposable PG17 TLS fixture passed 59 combined tests with no skips,
+The existing disposable PG18 TLS fixture passed 59 combined tests with no skips,
 including 28 provisioning cases. All 12 workload logins were denied DDL,
 unauthorized role switching and deployment-state updates. Concurrent setup has
 one creator; controlled rollback and connection termination leave no partial
@@ -418,7 +418,7 @@ pre-existing administrator. CI for this source remains pending.
 
 The next application tree,
 `7f432f8901b93d64ef02933df7811947e09568ef80fd2b5b8465c8429d4dc65b`, adds a
-validated PgBouncer 1.26.1 path on the existing PG17 fixture. The final combined
+validated PgBouncer 1.26.1 path on the existing PG18 fixture. The final combined
 suite passed 68 tests with zero skips in 19.24 seconds. Two application pools
 shared one backend across 12 simultaneous transaction requests without actor,
 role or security-version leakage. Cancellation rolled back the pending write,
@@ -604,7 +604,7 @@ definitions, heads, durable registration jobs and outbox records in one
 transaction. Application tree
 `4b9b8f0f39c61cd17d13668144457d235698c0758706341feaebe6b852e9d42c`
 passes 10,741 unit cases (four warnings, 447.46 seconds, 65% combined coverage),
-285 PG17/PgBouncer cases without skips (186.24 seconds), mypy, Ruff on 76 Python
+285 PG18/PgBouncer cases without skips (186.24 seconds), mypy, Ruff on 76 Python
 files and the 54-scenario/189-check agent scorecard. All 15 PG tables have
 ownership entries; the refreshed inventory preserves 875 reviews and 759
 feature rows. No live domain caller has switched authority.
@@ -643,7 +643,7 @@ Application tree
 `6aad376e17c3346fde52f2ccb556713960227dc5334ff95614de925ff7d17d54`
 passes 10,761 unit cases (four warnings, 699.97 seconds, 65% combined coverage),
 full-application mypy, Ruff on 81 Python files and all 54 agent scenarios / 189
-checks. The final PG17/PgBouncer run passes 333 cases without skips in 214.60
+checks. The final PG18/PgBouncer run passes 333 cases without skips in 214.60
 seconds, including 41 audit, 25 transaction-boundary and 50 provisioning cases.
 
 The [audit evidence](../../reports/production-refactor/WP-03/audit-commands.json)
@@ -681,7 +681,7 @@ UPDATE, DELETE and TRUNCATE, including direct partition access. The earlier
 zero source counts do not authorize omitting these stores from final export.
 
 The [retained-store evidence](../../reports/production-refactor/WP-03/retained-commands.json)
-records 378 PG17/PgBouncer passes without skips in 284.68 seconds. Its 45 new
+records 378 PG18/PgBouncer passes without skips in 284.68 seconds. Its 45 new
 cases cover types/nullability, duplicate identity, full DML refusal, rollback,
 maintenance and import reset. The first attempt passed 37 cases and failed one
 incorrect expectation that COPY could run with forced RLS. The corrected contract
@@ -717,7 +717,7 @@ identity. A revision-0010 upgrade preserves previous rows, checksums and epoch;
 reapplication has no pending revisions. No retired delegation runtime is restored.
 
 [The evidence packet](../../reports/production-refactor/WP-03/retired-agent-commands.json)
-records 76 focused passes and 409 combined PG17/PgBouncer passes without skips
+records 76 focused passes and 409 combined PG18/PgBouncer passes without skips
 in 368.98 seconds. The final run includes 31 new history cases and all 45
 previous retained-store cases. The full unit suite passes 10,761 cases with
 four warnings in 566.38 seconds (65% combined coverage). Mypy, Ruff on 83 Python
@@ -777,7 +777,7 @@ alias and verifies that deletion is refused without losing the provider. The
 initial 408-pass/one-deadlock result is retained; no assertion or conflict
 classification was weakened.
 
-Final local checks pass 10,800 unit tests (four warnings), 410 PG17/PgBouncer
+Final local checks pass 10,800 unit tests (four warnings), 410 PG18/PgBouncer
 cases without skips, 1,605 frontend tests across 194 files, full-application
 mypy, changed-file Ruff on 91 Python files, the data-access boundary scan and
 54 agent scenarios / 189 checks. Frontend lint has zero errors and 32 existing

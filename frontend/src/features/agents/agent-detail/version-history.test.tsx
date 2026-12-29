@@ -139,7 +139,7 @@ describe("Agent version history", () => {
       .click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Agent changed");
+      .toMatchTextContent("Agent changed");
     await expect.element(screen.getByRole("dialog")).toBeVisible();
     await expect
       .element(

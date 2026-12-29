@@ -119,7 +119,7 @@ describe("registered scenario decision composition", () => {
     await screen.getByRole("button", { name: "Save decision options" }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Try again");
+      .toMatchTextContent("Try again");
     await screen.getByRole("button", { name: "Save decision options" }).click();
     await vi.waitFor(() =>
       expect(onCreated).toHaveBeenCalledWith("decision-1"),
@@ -167,7 +167,7 @@ describe("registered scenario decision composition", () => {
     await screen.getByText("Prepare a decision", { exact: true }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("unsupported controls");
+      .toMatchTextContent("unsupported controls");
     await expect
       .element(screen.getByRole("button", { name: "Save decision options" }))
       .not.toBeInTheDocument();
@@ -225,7 +225,7 @@ describe("registered scenario decision composition", () => {
       await screen.getByText("Prepare a decision", { exact: true }).click();
       await expect
         .element(screen.getByRole("alert"))
-        .toHaveTextContent("Permission changed");
+        .toMatchTextContent("Permission changed");
       await expect
         .element(screen.getByRole("button", { name: "Save decision options" }))
         .not.toBeInTheDocument();
@@ -287,7 +287,7 @@ describe("registered scenario decision composition", () => {
     await screen.getByText("Prepare a decision", { exact: true }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("does not report scenario compatibility");
+      .toMatchTextContent("does not report scenario compatibility");
     await expect
       .element(screen.getByRole("button", { name: "Save decision options" }))
       .not.toBeInTheDocument();

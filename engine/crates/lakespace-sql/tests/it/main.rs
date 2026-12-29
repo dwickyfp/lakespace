@@ -4,6 +4,7 @@
 //! `cargo test -p lakespace-sql --test it ddl::`.
 
 mod ai_functions;
+mod alerts;
 mod analyze;
 mod asof;
 mod autoload;
@@ -21,6 +22,7 @@ mod grammar_reference;
 mod linked;
 mod listing;
 mod ml_functions;
+mod notifications;
 mod parameters;
 mod pipes;
 mod plan_shape;

@@ -76,7 +76,7 @@ describe("Add to Dataviz", () => {
     await expect.element(screen.getByText("Business meaning: Units sold")).toBeVisible();
     await screen.getByRole("option", { name: /Sales/ }).click();
     await screen.getByRole("button", { name: "Add chart" }).click();
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Dataviz is unavailable right now.");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Dataviz is unavailable right now.");
     await screen.getByRole("button", { name: "Add chart" }).click();
     await vi.waitFor(() => expect(dataviz.publish).toHaveBeenCalledTimes(2));
     const [first, second] = dataviz.publish.mock.calls.map(([body]) => body);
@@ -94,7 +94,7 @@ describe("Add to Dataviz", () => {
     await screen.getByRole("button", { name: "Add to Dataviz" }).click();
     await screen.getByRole("radio", { name: "New dashboard" }).click();
     await screen.getByRole("button", { name: "Create and add" }).click();
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Name the new dashboard.");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Name the new dashboard.");
     await screen.getByLabelText("Dashboard name").fill("Overview");
     await screen.getByRole("button", { name: "Create and add" }).click();
     await vi.waitFor(() =>

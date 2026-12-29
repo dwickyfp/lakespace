@@ -115,14 +115,14 @@ it("pages the result by the size chosen in Rows per page and starts again at pag
   );
 
   const size = page.getByRole("combobox", { name: "Rows per page" });
-  await expect.element(size).toHaveTextContent("100 per page");
+  await expect.element(size).toMatchTextContent("100 per page");
   await expect.element(page.getByText("Page 1 of 3")).toBeVisible();
   await page.getByRole("button", { name: "Next page" }).click();
   await expect.element(page.getByText("Page 2 of 3")).toBeVisible();
 
   await size.click();
   await page.getByRole("option", { name: "25 per page" }).click();
-  await expect.element(size).toHaveTextContent("25 per page");
+  await expect.element(size).toMatchTextContent("25 per page");
   await expect.element(page.getByText("Page 1 of 12")).toBeVisible();
   await expect.element(page.getByText("1–25 of 300 rows")).toBeVisible();
 

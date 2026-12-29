@@ -3,7 +3,7 @@ import {
   ArrowUpIcon,
   EyeNoneIcon,
 } from '@radix-ui/react-icons'
-import { type Column } from '@tanstack/react-table'
+import { type CellData, type Column, type RowData, type StockFeatures } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import {
   DropdownMenu,
@@ -13,13 +13,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
-type DataTableColumnHeaderProps<TData, TValue> =
+type DataTableColumnHeaderProps<TData extends RowData, TValue extends CellData> =
   React.HTMLAttributes<HTMLDivElement> & {
-    column: Column<TData, TValue>
+    column: Column<StockFeatures, TData, TValue>
     title: string
   }
 
-export function DataTableColumnHeader<TData, TValue>({
+export function DataTableColumnHeader<TData extends RowData, TValue extends CellData>({
   column,
   title,
   className,

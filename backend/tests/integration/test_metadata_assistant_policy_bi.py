@@ -771,7 +771,7 @@ async def test_user_inventory_reads_last_login_from_pg(meta):
 
 
 def _access_service(meta, monkeypatch, *, refuse=None):
-    """The Access Control service on the PG17 access workload, with its
+    """The Access Control service on the PG18 access workload, with its
     engine session faked: statements are recorded, and ``refuse`` (a
     substring) makes the engine refuse a statement."""
     from contextlib import asynccontextmanager as context

@@ -1,4 +1,4 @@
-"""Production preference DDL and repositories on the existing disposable PG17."""
+"""Production preference DDL and repositories on the existing disposable PG18."""
 
 from __future__ import annotations
 

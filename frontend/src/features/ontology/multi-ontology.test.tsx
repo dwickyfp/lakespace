@@ -181,9 +181,9 @@ it('previews bootstrapping several views as a diff and proposes only the new con
 
   expect(preview).toHaveBeenCalledWith({ view_ids: ['v_orders', 'v_returns'], domain_id: 'dom_s' })
   const table = (name: string) => screen.getByRole('table', { name })
-  await expect.element(table('Create')).toHaveTextContent('orders.net_revenue')
-  await expect.element(table('Already bound')).toHaveTextContent('orders.order_count')
-  await expect.element(table('Collision')).toHaveTextContent('Refunds already names another concept')
+  await expect.element(table('Create')).toMatchTextContent('orders.net_revenue')
+  await expect.element(table('Already bound')).toMatchTextContent('orders.order_count')
+  await expect.element(table('Collision')).toMatchTextContent('Refunds already names another concept')
 
   await screen.getByRole('button', { name: 'Propose 1 concept' }).click()
   await vi.waitFor(() => expect(bootstrap).toHaveBeenCalledTimes(1))
