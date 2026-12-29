@@ -49,7 +49,7 @@ it('adds an approver role picked from the role menu', async () => {
   await screen.getByRole('button', { name: 'Role' }).click()
   const picker = screen.getByRole('combobox', { name: 'Add a role that may approve' })
   await expect.element(picker).toHaveFocus()
-  await expect.element(picker).toHaveTextContent('Choose a role')
+  await expect.element(picker).toMatchTextContent('Choose a role')
   await picker.click()
   // Roles already approving are not offered again.
   await expect.element(screen.getByRole('option', { name: 'ANALYST' })).not.toBeInTheDocument()

@@ -152,7 +152,7 @@ describe("SQL copilot execution", () => {
     await screen.getByRole("button", { name: "Run statement" }).click();
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Replace the remaining SQL placeholders");
+      .toMatchTextContent("Replace the remaining SQL placeholders");
     expect(fetch).not.toHaveBeenCalled();
   });
 });

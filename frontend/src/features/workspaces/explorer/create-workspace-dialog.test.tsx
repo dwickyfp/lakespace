@@ -27,8 +27,8 @@ describe("CreateWorkspaceDialog", () => {
     await userEvent.fill(screen.getByRole("textbox", { name: "Add a person by user name" }), "priya");
     await userEvent.keyboard("{Enter}");
     await expect.element(screen.getByText("Person", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("tab", { name: /People/ })).toHaveTextContent("People1");
-    await expect.element(screen.getByRole("tab", { name: /Roles/ })).toHaveTextContent("Roles1");
+    await expect.element(screen.getByRole("tab", { name: /People/ })).toMatchTextContent("People1");
+    await expect.element(screen.getByRole("tab", { name: /Roles/ })).toMatchTextContent("Roles1");
     await userEvent.click(screen.getByRole("button", { name: "Create workspace" }));
     await vi.waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(post).toHaveBeenCalledWith("/workspaces/spaces", { name: "Sales analytics" });

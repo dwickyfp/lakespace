@@ -32,7 +32,7 @@ async function preview() {
     </QueryClientProvider>,
   );
   const roles = page.getByRole("combobox", { name: "Runs as" });
-  await expect.element(roles).toHaveTextContent("ANALYST");
+  await expect.element(roles).toMatchTextContent("ANALYST");
   await roles.click();
   await expect.element(page.getByRole("listbox")).toBeVisible();
   expect(
@@ -75,7 +75,7 @@ it("stops creation when the server refuses the confirmed role switch", async () 
   await page.getByRole("button", { name: "Switch and create" }).click();
   await expect
     .element(page.getByRole("alert"))
-    .toHaveTextContent("Role revoked");
+    .toMatchTextContent("Role revoked");
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
     expect.stringMatching(/\/auth\/switch-role$/),
   ]);
@@ -100,7 +100,7 @@ it("submits the task with the confirmed session version and shows a governed ref
   await page.getByRole("button", { name: "Switch and create" }).click();
   await expect
     .element(page.getByRole("alert"))
-    .toHaveTextContent("Creation refused");
+    .toMatchTextContent("Creation refused");
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
     expect.stringMatching(/\/auth\/switch-role$/),
     expect.stringMatching(/\/task-orchestration\/definitions$/),
@@ -125,12 +125,12 @@ it("switches the schedule to a custom cron pattern from the Repeat menu", async 
   await page.getByRole("button", { name: "Next" }).click();
   await page.getByRole("button", { name: "Next" }).click();
   const repeat = page.getByRole("combobox", { name: "Repeat" });
-  await expect.element(repeat).toHaveTextContent("Every day");
+  await expect.element(repeat).toMatchTextContent("Every day");
   await expect.element(page.getByRole("textbox", { name: "Cron pattern" })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Mon" })).toBeVisible();
   await repeat.click();
   await page.getByRole("option", { name: "Custom pattern" }).click();
-  await expect.element(repeat).toHaveTextContent("Custom pattern");
+  await expect.element(repeat).toMatchTextContent("Custom pattern");
   await expect.element(page.getByRole("textbox", { name: "Cron pattern" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Mon" })).not.toBeInTheDocument();
 });

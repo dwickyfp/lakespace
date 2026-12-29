@@ -116,7 +116,7 @@ describe("DatabaseTree", () => {
     await expect.element(screen.getByRole("treeitem", { name: "sales" })).toBeVisible();
     await expect.element(screen.getByRole("treeitem", { name: "refunds" })).not.toBeInTheDocument();
     await expect.element(screen.getByRole("treeitem", { name: "hr" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("status")).toHaveTextContent("1 match");
+    await expect.element(screen.getByRole("status")).toMatchTextContent("1 match");
 
     // A match folds away and comes back like any other row.
     await screen.getByRole("treeitem", { name: "lake" }).click();
@@ -133,7 +133,7 @@ describe("DatabaseTree", () => {
     const fail = new Set(["/hr/objects"]);
     fakeBackend(fail);
     const screen = await show({ search: "orders" });
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not search hr");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Could not search hr");
     await expect.element(screen.getByRole("treeitem", { name: "orders" })).toBeVisible();
     fail.clear();
     await screen.getByRole("button", { name: "Try again" }).click();
@@ -143,7 +143,7 @@ describe("DatabaseTree", () => {
   it("says when the databases could not load, and tries again", async () => {
     const onRetry = vi.fn();
     const screen = await show({ databases: null, failed: true, onRetry });
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("Databases could not load");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("Databases could not load");
     await screen.getByRole("button", { name: "Try again" }).click();
     expect(onRetry).toHaveBeenCalledOnce();
   });
@@ -163,7 +163,7 @@ describe("DatabaseTree", () => {
     await expect.element(screen.getByText("Nothing your role can read")).toBeVisible();
     await screen.getByRole("treeitem", { name: "lake" }).click();
     await screen.getByRole("treeitem", { name: "sales" }).click();
-    await expect.element(screen.getByRole("alert")).toHaveTextContent("sales could not load");
+    await expect.element(screen.getByRole("alert")).toMatchTextContent("sales could not load");
     fail.clear();
     await screen.getByRole("button", { name: "Try again" }).click();
     await expect.element(screen.getByRole("treeitem", { name: "orders" })).toBeVisible();

@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { type Table } from '@tanstack/react-table'
+import { type RowData, type StockFeatures, type Table } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import {
   Select,
@@ -9,8 +9,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
-type DataTablePaginationProps<TData> = {
-  table: Table<TData>
+type DataTablePaginationProps<TData extends RowData> = {
+  table: Table<StockFeatures, TData>
   className?: string
 }
 
@@ -22,11 +22,11 @@ const pagerButton =
  * under the table with "Showing 1–3 of 41",
  * rows per page, "Page x of y" and 22 px previous and next buttons.
  */
-export function DataTablePagination<TData>({
+export function DataTablePagination<TData extends RowData>({
   table,
   className,
 }: DataTablePaginationProps<TData>) {
-  const { pageIndex, pageSize } = table.getState().pagination
+  const { pageIndex, pageSize } = table.store.state.pagination
   const totalPages = Math.max(table.getPageCount(), 1)
   const total = table.getFilteredRowModel().rows.length
   const first = total === 0 ? 0 : pageIndex * pageSize + 1

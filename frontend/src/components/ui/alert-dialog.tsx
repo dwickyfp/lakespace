@@ -1,12 +1,15 @@
 import * as React from 'react'
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
 import { cn } from '@/lib/utils'
+import { useOpening } from '@/hooks/use-opening'
 import { buttonVariants } from '@/components/ui/button'
 
 function AlertDialog({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
-  return <AlertDialogPrimitive.Root data-slot='alert-dialog' {...props} />
+  // A fresh dialog for each controlled opening; see useOpening.
+  const opening = useOpening(props.open)
+  return <AlertDialogPrimitive.Root key={opening} data-slot='alert-dialog' {...props} />
 }
 
 function AlertDialogTrigger({

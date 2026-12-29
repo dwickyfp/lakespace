@@ -12,7 +12,7 @@ describe('LoadErrorCard (frame 83)', () => {
       </LoadErrorCard>
     )
     const card = screen.getByRole('alert')
-    await expect.element(card).toHaveTextContent('Agents could not load')
+    await expect.element(card).toMatchTextContent('Agents could not load')
     await screen.getByRole('button', { name: 'Try again' }).click()
     expect(retry).toHaveBeenCalledOnce()
 

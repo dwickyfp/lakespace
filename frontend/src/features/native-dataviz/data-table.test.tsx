@@ -105,7 +105,7 @@ describe('shared typed dataset table', () => {
 
   it('reports an empty result without inventing sample rows', async () => {
     const screen = await render(frame([field('value')], []))
-    await expect.element(screen.getByRole('status')).toHaveTextContent('No rows returned.')
+    await expect.element(screen.getByRole('status')).toMatchTextContent('No rows returned.')
     expect(document.querySelector('[role=gridcell]')).toBeNull()
   })
 })

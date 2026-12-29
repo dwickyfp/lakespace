@@ -211,7 +211,7 @@ def _closed_weekdays(frame: pd.DataFrame, frequency: str) -> set[int]:
     span = frame["ds"].max() - frame["ds"].min()
     if span < pd.Timedelta(days=21):
         return set()
-    seen = set(frame["ds"].dt.weekday.unique())
+    seen = set(frame["ds"].dt.day_of_week.unique())
     closed = set(range(7)) - {int(day) for day in seen}
     return closed if len(closed) < 7 else set()
 
@@ -239,7 +239,7 @@ def _regular_periods(
             continue
         regular = group.set_index("ds")[["y"]].reindex(grid)
         if closed_weekdays:
-            shut = pd.DatetimeIndex(regular.index).weekday.isin(sorted(closed_weekdays))
+            shut = pd.DatetimeIndex(regular.index).day_of_week.isin(sorted(closed_weekdays))
             regular.loc[shut & regular["y"].isna(), "y"] = 0.0
         missing = int(regular["y"].isna().sum())
         if missing:
@@ -264,6 +264,11 @@ def _step_frequency(values: pd.Series) -> str | None:
         return None
     if (steps % step != pd.Timedelta(0)).any():
         return None
+    day = pd.Timedelta(days=1)
+    if step % day == pd.Timedelta(0):
+        # Whole days as a day alias: pandas 3 spells a timedelta of one day "24h".
+        days = step // day
+        return "D" if days == 1 else f"{days}D"
     return pd.tseries.frequencies.to_offset(step).freqstr
 
 

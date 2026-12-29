@@ -211,7 +211,7 @@ describe("AssistantComposer query chip", () => {
       withClient(<AssistantComposer onSendMessage={vi.fn()} attachments={[attachment]} astroThreadId={null} />),
     );
     await screen.getByRole("group", { name: "Attached queries" }).getByText("orders_by_region.sql").hover();
-    await expect.element(screen.getByRole("tooltip")).toHaveTextContent("ANALYST · sales_db");
+    await expect.element(screen.getByRole("tooltip")).toMatchTextContent("ANALYST · sales_db");
     await expect.element(screen.getByText("Sent with your message")).toBeVisible();
     await screen.getByRole("button", { name: "Show in editor" }).click();
     expect(shown).toHaveBeenCalledTimes(1);

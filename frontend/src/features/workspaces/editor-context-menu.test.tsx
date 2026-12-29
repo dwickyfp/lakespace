@@ -33,7 +33,7 @@ describe("EditorContextMenu (02w)", () => {
       </div>,
     );
     const items = screen.getByRole("menuitem");
-    await expect.element(items.first()).toHaveTextContent("Ask Astro");
+    await expect.element(items.first()).toMatchTextContent("Ask Astro");
     await items.first().hover();
     await expect
       .element(screen.getByText("Opens Astro with lines 2–8, the file and sales_db as context. Nothing runs."))

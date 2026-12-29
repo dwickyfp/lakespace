@@ -84,7 +84,7 @@ describe('shadcn parts in the LakeSpace kit', () => {
     expect(box(input).height).toBe(28)
     expect(Math.round(box(input).top - box(label).bottom)).toBe(6)
     expect(style(label).fontSize).toBe('11px')
-    await expect.element(page.getByRole('alert')).toHaveTextContent('Write a subject line.')
+    await expect.element(page.getByRole('alert')).toMatchTextContent('Write a subject line.')
   })
 
   it('Empty draws the 36 px tile and a Title/Section heading', async () => {

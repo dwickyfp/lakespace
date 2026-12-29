@@ -82,7 +82,7 @@ describe('Multi-value filter list', () => {
     await open({ 'aaaaaaaa-0000-4000-8000-0000000000c4': saved }, changes)
     const north = page.getByRole('option', { name: /North/ })
     await expect.element(north).toHaveAttribute('aria-selected', 'true')
-    await expect.element(north).toHaveTextContent('Not in the data now')
+    await expect.element(north).toMatchTextContent('Not in the data now')
     await expect.element(page.getByRole('option', { name: 'East' })).toHaveAttribute('aria-selected', 'true')
     expect(page.getByRole('option').elements().map(item => item.textContent)).toEqual(['NorthNot in the data now', 'East', 'West'])
     // Nothing changed until the viewer acts; removing it keeps the other choice.

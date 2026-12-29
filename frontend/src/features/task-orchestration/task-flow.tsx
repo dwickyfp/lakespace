@@ -6,7 +6,7 @@ import {
   useNodesState,
   useNodesInitialized,
   useReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -40,9 +40,9 @@ function FlowControls({ bottomInset }: { bottomInset: number }) {
   const { getNodes, getNodesBounds, setViewport, zoomIn, zoomOut } =
     useReactFlow<TaskFlowNode, Edge>();
   const initialized = useNodesInitialized();
-  const width = useStore((state) => state.width);
-  const height = useStore((state) => state.height);
-  const zoom = useStore((state) => state.transform[2]);
+  const width = useViewportStore((state) => state.width);
+  const height = useViewportStore((state) => state.height);
+  const zoom = useViewportStore((state) => state.transform[2]);
   const fit = useCallback(() => {
     if (!initialized || !width || !height) return;
     void setViewport(
@@ -201,7 +201,7 @@ export function TaskFlow({
       }}
       onPaneClick={() => onSelect?.(null)}
       nodeTypes={NODE_TYPES}
-      colorMode={resolvedTheme}
+      forceColorMode={resolvedTheme}
       minZoom={0.01}
       maxZoom={1.5}
       nodesConnectable={false}

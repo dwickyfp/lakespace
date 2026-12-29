@@ -46,7 +46,7 @@ describe("QueryHistory", () => {
   it("says when the list could not be read, and tries again", async () => {
     const get = vi.spyOn(api, "get").mockRejectedValueOnce(new Error("down")).mockResolvedValue({ items: [], total: 0 });
     show("f1");
-    await expect.element(page.getByRole("alert")).toHaveTextContent("History could not be loaded");
+    await expect.element(page.getByRole("alert")).toMatchTextContent("History could not be loaded");
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(page.getByText("No queries run yet")).toBeVisible();
     expect(get).toHaveBeenCalledTimes(2);

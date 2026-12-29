@@ -79,7 +79,7 @@ describe('NDV-FILTER-019 KPI with no data', () => {
       respond({ status: 200, body: body([REVENUE], rows) })
       const screen = await show(kpi)
       await expect.element(screen.getByText('No data for the current filters', { exact: true })).toBeVisible()
-      await expect.element(screen.getByRole('status')).toHaveTextContent('No data for the current filters')
+      await expect.element(screen.getByRole('status')).toMatchTextContent('No data for the current filters')
       expect(screen.getByTestId('kpi-value').element().querySelector('[aria-hidden="true"]')?.textContent).toBe('–')
       await cleanup()
     }
@@ -99,21 +99,21 @@ describe('NDV-CHART-012 KPI delta', () => {
   it('shows the current value and the change against the prior period as a share of the prior', async () => {
     respond({ status: 200, body: kpiBody('120', '100') })
     const up = await show(kpi)
-    await expect.element(up.getByTestId('kpi-value')).toHaveTextContent('120')
+    await expect.element(up.getByTestId('kpi-value')).toMatchTextContent('120')
     await expect.element(up.getByText('+20.0%')).toBeVisible()
     await expect.element(up.getByText('vs sum of revenue prior')).toBeVisible()
     await cleanup()
 
     respond({ status: 200, body: kpiBody('80', '100') })
     const down = await show(kpi)
-    await expect.element(down.getByTestId('kpi-value')).toHaveTextContent('80')
+    await expect.element(down.getByTestId('kpi-value')).toMatchTextContent('80')
     await expect.element(down.getByText('\u221220.0%')).toBeVisible()
     await cleanup()
 
     // A negative prior period: the change is measured against its magnitude.
     respond({ status: 200, body: kpiBody('-50', '-100') })
     const recovered = await show(kpi)
-    await expect.element(recovered.getByTestId('kpi-value')).toHaveTextContent('-50')
+    await expect.element(recovered.getByTestId('kpi-value')).toMatchTextContent('-50')
     await expect.element(recovered.getByText('+50.0%')).toBeVisible()
   })
 
@@ -121,7 +121,7 @@ describe('NDV-CHART-012 KPI delta', () => {
     for (const prior of ['0', null]) {
       respond({ status: 200, body: kpiBody('120', prior) })
       const screen = await show(kpi)
-      await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('120')
+      await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('120')
       expect(screen.container.textContent).not.toMatch(/%|Infinity|NaN/)
       expect(screen.container.textContent).not.toContain('vs ')
       await cleanup()
@@ -204,7 +204,7 @@ describe('NDV-INTER-003 measure-only charts', () => {
     respond({ status: 200, body: body([REVENUE], [[d('15257')]]) })
     const screen = await show(definition('kpi', { kind: 'single_measure', measure: { field_id: 'revenue', aggregation: 'sum' } }, 'Revenue'), onSelect)
     const value = screen.getByTestId('kpi-value')
-    await expect.element(value).toHaveTextContent('15,257')
+    await expect.element(value).toMatchTextContent('15,257')
     await userEvent.click(value)
     await userEvent.click(screen.container.firstElementChild as HTMLElement)
     expect(onSelect).not.toHaveBeenCalled()
@@ -260,20 +260,20 @@ describe('NDV-A11Y-010 empty, denied and failed charts', () => {
 
     respond(denied)
     const refused = await show(bar)
-    await expect.element(refused.getByRole('alert')).toHaveTextContent('This data is unavailable with your current role.')
+    await expect.element(refused.getByRole('alert')).toMatchTextContent('This data is unavailable with your current role.')
     expect(refused.container.textContent).not.toContain('Source schema')
     await cleanup()
 
     respond(failed)
     const broken = await show(bar)
-    await expect.element(broken.getByRole('alert')).toHaveTextContent('The chart could not be loaded.')
+    await expect.element(broken.getByRole('alert')).toMatchTextContent('The chart could not be loaded.')
     expect(broken.container.textContent).not.toContain('10.0.0.1')
   })
 
   it('retries a failed query and then draws the chart', async () => {
     respond(failed, ok)
     const screen = await show(bar)
-    await expect.element(screen.getByRole('alert')).toHaveTextContent('The chart could not be loaded.')
+    await expect.element(screen.getByRole('alert')).toMatchTextContent('The chart could not be loaded.')
     expect(queries()).toBe(1)
     await screen.getByRole('button', { name: 'Retry' }).click()
     await expect.element(screen.getByRole('img', { name: 'Revenue by region: bar chart' })).toBeInTheDocument()

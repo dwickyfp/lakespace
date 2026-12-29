@@ -19,11 +19,11 @@ describe('QA grid', { timeout: 30_000 }, () => {
       chartWidget(BAR_WIDGET, BAR_CHART, { x: 3, y: 0, w: 6, h: 3 }),
     ])
     const screen = await mount()
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     // Editing reads the draft, which is its own query; measure from there.
     await screen.getByRole('button', { name: 'Edit' }).click()
     await expect.poll(() => queries().filter(call => call.body?.draft === true).length).toBe(2)
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
     const { host, chart } = await echartsIn(BAR_WIDGET)
     const before = queries().length
     // Selecting the chart docks its Format pane, which rescales the page; measure once that settles.
@@ -55,7 +55,7 @@ describe('QA grid', { timeout: 30_000 }, () => {
     await expect.poll(() => Math.abs(chart.getWidth() - host.clientWidth)).toBeLessThanOrEqual(1)
     await wait(300)
     expect(queries()).toHaveLength(before)
-    await expect.element(screen.getByTestId('kpi-value')).toHaveTextContent('15,257')
+    await expect.element(screen.getByTestId('kpi-value')).toMatchTextContent('15,257')
   })
 })
 

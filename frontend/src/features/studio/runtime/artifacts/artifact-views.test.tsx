@@ -82,7 +82,7 @@ describe("save suggestion", () => {
     const screen = await render(
       <SaveSuggestion part={suggestion({ capability: "role_cannot_author", reasonCode: "ROLE_CANNOT_READ_SOURCE", message })} scope={scope()} />,
     );
-    await expect.element(screen.getByRole("note")).toHaveTextContent(message);
+    await expect.element(screen.getByRole("note")).toMatchTextContent(message);
     expect(screen.getByRole("button").query()).toBeNull();
   });
 

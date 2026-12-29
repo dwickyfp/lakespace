@@ -77,7 +77,7 @@ describe("AgentAccessTab verification", () => {
 
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("1 access gap found");
+      .toMatchTextContent("1 access gap found");
     await expect
       .element(screen.getByText("SALES.fact_sales"))
       .toBeVisible();
@@ -125,7 +125,7 @@ describe("AgentAccessTab verification", () => {
 
     await expect
       .element(screen.getByRole("alert"))
-      .toHaveTextContent("Verification could not finish");
+      .toMatchTextContent("Verification could not finish");
     await expect
       .element(screen.getByText("Verification service unavailable"))
       .toBeVisible();
