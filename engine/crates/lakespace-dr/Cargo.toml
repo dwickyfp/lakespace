@@ -10,6 +10,9 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+chrono = { workspace = true }
+http = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 iceberg = { workspace = true }
 lakespace-gateway = { path = "../lakespace-gateway" }
 lakespace-iceberg = { path = "../lakespace-iceberg" }

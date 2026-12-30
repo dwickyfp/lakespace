@@ -380,6 +380,58 @@ async def test_studio_runs_the_first_select_on_lakespace(lakespace, audited) -> 
     assert success and event.engine_query_ids == tuple(result.engine_query_ids)
 
 
+async def test_http_trace_joins_the_gateway_statement_audit(
+    lakespace, audited, gateway_audit, monkeypatch
+) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from app.core.config import settings
+    from app.observability import traces
+    from app.observability.http import HTTPMetricsMiddleware
+
+    lines: list[bytes] = []
+    monkeypatch.setattr(settings, "LAKESPACE_TRACE_SAMPLE_PERCENT", 100)
+    monkeypatch.setattr(traces._exporter, "submit", lines.append)
+    app = FastAPI()
+    app.add_middleware(HTTPMetricsMiddleware)
+
+    @app.get("/studio")
+    async def studio():
+        result = await _run(_studio_user(), "SELECT name FROM lakespace.public.emp ORDER BY name")
+        assert result.error is None
+        return result.engine_query_ids
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/studio", headers={"traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01"}
+        )
+
+    assert response.status_code == 200
+    sql, http = [
+        json.loads(line)["resourceSpans"][0]["scopeSpans"][0]["spans"][0] for line in lines
+    ]
+    assert sql["traceId"] == http["traceId"] and sql["parentSpanId"] == http["spanId"]
+    attrs = {a["key"]: a["value"] for a in sql["attributes"]}
+    ids = [v["stringValue"] for v in attrs["lakespace.query_ids"]["arrayValue"]["values"]]
+    assert ids and ids == response.json()
+    prefix = "lakespace-gateway audit: "
+    records = [
+        json.loads(line.removeprefix(prefix))
+        for line in gateway_audit.read_text().splitlines() if line.startswith(prefix)
+    ]
+    assert http["traceId"] != "a" * 32
+    assert set(ids) <= {
+        r["query_id"] for r in records
+        if r["event"] == "statement" and r["outcome"] == "ok"
+        and r.get("trace_id") == sql["traceId"] and r.get("parent_span_id") == sql["spanId"]
+    }
+    for private in (b"SELECT", b"alice", b"analyst", b"public.emp", b"never-sent"):
+        assert private not in b"".join(lines)
+
+
 async def test_dataviz_reads_through_one_held_session_on_lakespace(lakespace, audited) -> None:
     from app.modules.viz.dataset_service import held_engine_session
 

@@ -497,6 +497,30 @@ statement that was running when its connection closed still fails; it is
 never sent again, because its outcome is unknown. Each close and reopen is
 logged on stderr.
 
+## Trace a FastAPI query
+
+The Python API samples 1% of HTTP requests by default. Set
+`LAKESPACE_TRACE_SAMPLE_PERCENT` to an integer from 1 to 100 in the API
+process. For a controlled check use 100, then restore the normal rate.
+The API generates fresh identifiers even if a client supplies a trace header.
+It emits one OTLP JSON request per span on stdout. Route lines with
+`resourceSpans` to the collector separately from ordinary application logs.
+
+Match the HTTP span to `lakespace.sql.execute` by `traceId` and
+`parentSpanId`. A sampled Flight SQL statement carries the SQL span in
+`traceparent`. Match the gateway's statement audit fields `trace_id` and
+`parent_span_id` to the SQL span's `traceId` and `spanId`. Its
+`lakespace.query_ids` attribute can include up to 16 gateway query UUIDs.
+A trace header provides correlation only. It grants no access and never
+becomes session state.
+
+Spans contain route templates, method, status and identifiers. They omit
+SQL, parameters, principals and raw paths. Each API process queues up to
+256 lines of at most 4096 bytes. Watch `lakespace_trace_spans_dropped_total`
+for queue overflow and export errors. Abrupt shutdown can lose queued spans.
+The gateway writes audit events to stderr. Check collection and access
+controls on both streams in the deployed environment.
+
 ## Run a recovery drill
 
 `lakespace-dr` works against a running catalog stack (`catalog-stack/`); it never
@@ -612,6 +636,7 @@ export LAKESPACE_DR_COPY_ACCESS_KEY_ID=... LAKESPACE_DR_COPY_SECRET_ACCESS_KEY=.
 export LAKESPACE_DR_COPY_ENDPOINT=https://backup-store.example:9000   # omit for AWS S3
 lakespace-dr copy --stack-dir catalog-stack --checkpoint /backups/cp-1 \
   --to s3://lakespace-dr-copies/site-a
+lakespace-dr retention --checkpoint /backups/cp-1 --from s3://lakespace-dr-copies/site-a
 # After losing the host:
 lakespace-dr fetch --from s3://lakespace-dr-copies/site-a --checkpoint-id <ID> \
   --out /recovery/cp-1 --objects /recovery/objects
@@ -626,6 +651,19 @@ lakespace-dr fetch --from s3://lakespace-dr-copies/site-a --checkpoint-id <ID> \
   `<ID>/manifest.sha256` last, as the mark of a complete copy, and never
   writes over a complete copy. The report (`copy-<ID>.json` beside the
   checkpoint) gives the objects, bytes and `elapsed_ms`.
+- `retention` checks the current versions against a trusted local v2 manifest,
+  completion marker and inventory. It matches the version ID on HEAD and GET
+  and streams the bytes through SHA-256, including the final marker. Grant
+  the checking identity read access to objects and their retention metadata.
+  Missing headers, a concurrent version change, a digest mismatch or an
+  expired lock fails the check. An unlocked copy remains available to `fetch`.
+- The retention report gives the latest write, earliest expiry and counts by
+  lock mode. Every version must share at least 90 days of coverage from the
+  last write. The check allows one extra second for the precision of
+  `Last-Modified`. Allow time for uploads when configuring the bucket. For example,
+  a 91-day default covers a copy that finishes within one day. Check who can
+  bypass GOVERNANCE, verify the store is independent of the host, and retain
+  the report with the access review. The command cannot establish those facts.
 - `fetch` needs only the copy: it does not read the stack. It refuses a copy
   without the completion mark, then writes the checkpoint files to `--out`
   and the objects to `--objects` as `<bucket>/<key>`, checking every digest
@@ -650,16 +688,19 @@ Recovery targets, decided by the owner on 6 December 2026
 - **Retention 90 days.** Keep every off-host copy 90 days under object lock
   on the copy bucket.
 
-A timed restore at production size, in the rehearsal window, has yet to
-confirm the RTO targets.
+Confirm both RTO targets with a timed production-size restore through
+write resumption.
 
 The CI step **Recover a checkpoint from an off-host copy (W5 R13)** starts
 a separate object store server (RustFS) with its own generated credentials as the copy
-store. It copies a verified one-table checkpoint, deletes the local
-checkpoint and the table's objects, fetches the copy, reloads the objects,
+store. The drill requires rejection of an unlocked control and checks
+91-day COMPLIANCE locks on a second copy. It deletes the local
+checkpoint and the table's objects, fetches the locked copy, reloads the objects,
 restores to `VERIFIED` and reads all 80 orders natively. A damaged object in
 the copy store must refuse the fetch, and no output may contain the copy
-store's credentials. The step writes the measured times to the job summary.
+store's credentials. The job summary records the recovery point gap at
+simulated loss and elapsed time through the native read. Writes remain
+closed during the drill, so the measurement stops short of full RTO.
 
 The Linux catalog-stack test `independent_copy::restores_checkpoint_and_warehouse_objects_from_an_independent_copy`
 copies both dumps, the manifest and its digest, the inventory, and every

@@ -57,6 +57,12 @@ fn safe_target(stack: &Stack, manifest: &Value, target: &str) -> Result<()> {
 }
 
 pub(crate) async fn read_manifest(dir: &Path) -> Result<Value> {
+    read_manifest_and_marker(dir)
+        .await
+        .map(|(manifest, _)| manifest)
+}
+
+pub(crate) async fn read_manifest_and_marker(dir: &Path) -> Result<(Value, String)> {
     let text = tokio::fs::read(dir.join(MANIFEST))
         .await
         .map_err(|_| fail(format!("{MANIFEST} is missing in {}", dir.display())))?;
@@ -79,7 +85,7 @@ pub(crate) async fn read_manifest(dir: &Path) -> Result<Value> {
             ));
         }
     }
-    Ok(manifest)
+    Ok((manifest, want))
 }
 
 /// One verification and its outcome.

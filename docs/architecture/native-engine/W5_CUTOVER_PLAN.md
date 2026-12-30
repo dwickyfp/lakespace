@@ -729,6 +729,12 @@ store, and site recovery also needs a host, the stack and its secrets.
   or provider, with object lock, written by credentials that can write only
   that bucket.
 
+After each copy, run [`lakespace-dr retention`](../../../engine/README.md#keep-a-copy-off-the-host)
+and retain its version counts and earliest expiry with the checkpoint ID.
+Allow enough time for the uploads so the entire set stays locked for 90 days.
+Verify the physical location and bypass permissions separately. The RustFS
+test exercises lock metadata on a disposable server on the same runner.
+
 Use the [recovery objectives command](../../../engine/README.md#measure-recovery-objectives)
 with recorded incident and write-resumption times. Keep the scratch restore
 duration separate from the full recovery time.

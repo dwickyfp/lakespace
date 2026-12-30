@@ -12,6 +12,10 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 SQL_SOURCE: ContextVar[str] = ContextVar("lakespace_sql_metric_source", default="internal")
 
+TRACE_SPANS_DROPPED = Counter(
+    "lakespace_trace_spans_dropped_total", "Spans dropped by the bounded stdout exporter."
+)
+
 HTTP_REQUESTS = Counter(
     "lakespace_http_requests_total",
     "Completed HTTP requests.",

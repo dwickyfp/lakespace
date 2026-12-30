@@ -44,11 +44,52 @@ docker run --rm --network "container:$copy_store" -e RC_CONFIG_DIR=/tmp/rc \
         rc bucket create "copy/$LAKESPACE_DR_COPY_BUCKET" >/dev/null
     '
 
+# Leave a day for the interval between the first upload and the last marker.
+export LAKESPACE_DR_LOCKED_BUCKET=lakespace-dr-locked
+uv run --locked --project ../backend python - <<'PYTHON'
+import os
+
+import boto3
+from botocore.config import Config
+
+bucket = os.environ["LAKESPACE_DR_LOCKED_BUCKET"]
+client = boto3.client(
+    "s3",
+    endpoint_url=os.environ["LAKESPACE_DR_COPY_ENDPOINT"],
+    aws_access_key_id=os.environ["LAKESPACE_DR_COPY_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["LAKESPACE_DR_COPY_SECRET_ACCESS_KEY"],
+    region_name="us-east-1",
+    config=Config(s3={"addressing_style": "path"}, proxies={}),
+)
+client.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
+client.put_object_lock_configuration(
+    Bucket=bucket,
+    ObjectLockConfiguration={
+        "ObjectLockEnabled": "Enabled",
+        "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 91}},
+    },
+)
+PYTHON
+
 export LAKESPACE_DR_EVIDENCE_DIR="$work"
 test_phase offhost_copy::a_checkpoint_survives_host_loss_through_an_off_host_copy
-jq -e '.restore_rto_ms > 0 and .copy_ms > 0 and .fetch_ms > 0' "$work/offhost-copy.json" >/dev/null
+jq -e '
+    .retention.status == "VERIFIED" and .retention.required_days == 90 and
+    .retention.checkpoint_id == .checkpoint_id and
+    .retention.compliance_versions == .retention.versions_checked and
+    (.retention.earliest_expiry_ms - .retention.last_write_ms) >= (90 * 86400000 + 1000) and
+    .unlocked_bucket_refused == true and .incident_source == "recorded" and
+    .rpo_ms == (.incident_at_ms - .recovery_point_ms) and
+    .rpo_ms >= .recovery_point_age_at_copy_ms and
+    .rpo_met == true and .rpo_ms <= .rpo_target_ms and
+    .restore_rto_ms > 0 and .copy_ms > 0 and .fetch_ms > 0 and
+    .recovery_from_copy_ms >= (.fetch_ms + .object_reload_ms + .restore_rto_ms) and
+    .loss_to_native_read_ms >= .recovery_from_copy_ms
+' "$work/offhost-copy.json" >/dev/null
 {
     echo "### W5 R13 off-host copy drill"
+    echo
+    echo 'Recovery used the locked bucket. The unlocked control failed the retention check as expected. Timing ends at a verified native read. The drill does not measure write resumption.'
     echo
     echo '```json'
     cat "$work/offhost-copy.json"

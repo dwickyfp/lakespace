@@ -15,6 +15,8 @@
 //! - with the scheduler stopped, the same query runs on the gateway. The
 //!   original executors resume serving the same Flight SQL session when a
 //!   replacement scheduler takes over the address;
+//! - scheduler loss during a blocked scan returns the complete aggregate
+//!   locally before the executor is released, then the session rejoins;
 //! - a disconnected client and a statement timeout each free the only
 //!   executor slot while a catalog read is still blocked;
 //! - timings against a gateway without `distributed`, same table and host.
@@ -62,6 +64,18 @@ impl Workers {
             .find(|(n, _)| n == name)
             .is_some_and(|(_, c)| matches!(c.try_wait(), Ok(None)))
     }
+
+    fn start_replacement(&mut self, dir: &Path) {
+        self.0.push((
+            "replacement".into(),
+            spawn_worker(
+                "scheduler",
+                &dir.join("scheduler.json"),
+                &dir.join("replacement.log"),
+            ),
+        ));
+    }
+
     fn stop(&mut self, name: &str) {
         if let Some((_, c)) = self.0.iter_mut().find(|(n, _)| n == name) {
             let _ = c.kill();
@@ -116,7 +130,7 @@ fn spawn_worker(role: &str, config: &Path, log: &Path) -> Child {
     child
 }
 
-fn executors_in(dir: &Path) -> BTreeSet<String> {
+fn scans_in(dir: &Path) -> impl Iterator<Item = serde_json::Value> {
     std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -126,9 +140,13 @@ fn executors_in(dir: &Path) -> BTreeSet<String> {
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                .filter_map(|v| v["executor"].as_str().map(str::to_string))
                 .collect::<Vec<_>>()
         })
+}
+
+fn executors_in(dir: &Path) -> BTreeSet<String> {
+    scans_in(dir)
+        .filter_map(|v| v["executor"].as_str().map(str::to_string))
         .collect()
 }
 
@@ -253,9 +271,16 @@ fn start_executor(
     workers.0.push((format!("exec-{i}"), child));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
-async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
+struct SingleSlot {
+    workers: Workers,
+    relay: super::merge_recovery::Relay,
+    _gateway: Gateway,
+    address: String,
+    tables: [String; 2],
+    evidence: PathBuf,
+}
+
+async fn single_slot(dir: &Path, cases: [&str; 2]) -> SingleSlot {
     use super::merge_recovery::Relay;
 
     let stack = CatalogStack::load();
@@ -263,22 +288,21 @@ async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
     let suffix = uuid::Uuid::now_v7().simple();
     let db = format!("dist_{suffix}");
     // Each case needs a cold executor credential cache.
-    let names = [format!("disconnect_{suffix}"), format!("timeout_{suffix}")];
+    let names = cases.map(|case| format!("{case}_{suffix}"));
     for name in &names {
         fresh_table(&writer, name, FormatVersion::V2).await;
         super::iceberg_stack::append(&coordinator, &format!("{WRITE_NS}.{name}"), 0..10).await;
     }
 
-    let dir = dir();
     let evidence = dir.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
-    let (mut workers, port) = start_scheduler(&dir, &stack, &db);
+    let (mut workers, port) = start_scheduler(dir, &stack, &db);
     // Only the executor uses this relay. Reaching its barrier means the
     // scheduler dispatched a real scan and the only slot is occupied.
-    let relay = Relay::new(&stack.catalog_config(EXECUTOR).uri, &dir);
+    let relay = Relay::new(&stack.catalog_config(EXECUTOR).uri, dir);
     let mut executor = profile(&stack, &db, EXECUTOR);
     executor[format!("lake.{db}")]["uri"] = json!(relay.uri);
-    start_executor(&mut workers, &dir, port, executor, 0, 1);
+    start_executor(&mut workers, dir, port, executor, 0, 1);
 
     let path = dir.join("gateway.json");
     let tables = names.map(|name| format!("{db}.{WRITE_NS}.{name}"));
@@ -301,6 +325,28 @@ async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
     });
     write_private(&path, &settings.to_string());
     let (_gateway, address) = start(&path);
+    SingleSlot {
+        workers,
+        relay,
+        _gateway,
+        address,
+        tables,
+        evidence,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
+    let dir = dir();
+    let SingleSlot {
+        mut workers,
+        relay,
+        _gateway,
+        address,
+        tables,
+        evidence,
+    } = single_slot(&dir, ["disconnect", "timeout"]).await;
     let mut probe = client(&address).await;
     probe.handshake("reader", "pw").await.unwrap();
 
@@ -345,6 +391,74 @@ async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
         assert!(workers.running("exec-0"));
         std::fs::write(held, []).unwrap();
     }
+    drop(workers);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+async fn scheduler_loss_during_a_blocked_scan_returns_one_complete_result_and_rejoins() {
+    let dir = dir();
+    let SingleSlot {
+        mut workers,
+        relay,
+        _gateway,
+        address,
+        tables: [blocked, probe],
+        evidence,
+    } = single_slot(&dir, ["interrupted", "rejoined"]).await;
+    let mut reader = client(&address).await;
+    reader.handshake("reader", "pw").await.unwrap();
+
+    // Only the executor uses the relay. Hold it before the first batch so
+    // the gateway can safely run this read locally. Submit it exactly once.
+    relay.arm("GET", blocked.rsplit('.').next().unwrap());
+    let sql = format!("SELECT COUNT(*), SUM(id) FROM {blocked}");
+    {
+        let read = query(&mut reader, &sql);
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            _ = &mut read => panic!("the read finished before scheduler loss"),
+            () = relay.reached() => {}
+        }
+        assert!(workers.running("scheduler"));
+        workers.stop("scheduler");
+        assert!(!workers.running("scheduler"));
+        let result = timeout(Duration::from_secs(15), read)
+            .await
+            .expect("scheduler loss stalled a blocked read");
+        assert_eq!(result.unwrap(), ["10|45"]);
+    }
+    assert!(executors_in(&evidence).is_empty());
+    assert!(workers.running("exec-0"));
+    relay.release();
+
+    // A late completion of the abandoned scan must not count as recovery.
+    // Require executor evidence for a different table on the same session.
+    workers.start_replacement(&dir);
+    let table = probe.split_once('.').unwrap().1;
+    // Keep each probe out of the session result cache during re-registration.
+    let mut limit = 10_u64;
+    timeout(Duration::from_secs(45), async {
+        loop {
+            assert!(workers.running("replacement"));
+            assert!(workers.running("exec-0"));
+            limit += 1;
+            let next = format!("SELECT SUM(id) FROM {probe} WHERE id >= 2 AND id < {limit}");
+            assert_eq!(query(&mut reader, &next).await.unwrap(), ["44"]);
+            if scans_in(&evidence).any(|row| {
+                row["executor"] == "exec-0"
+                    && row["table"] == table
+                    && row["rows"].as_u64().is_some_and(|n| n > 0)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("the original executor did not scan the second table after scheduler loss");
     drop(workers);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -575,14 +689,7 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
     // Ballista re-registers surviving executors on their next heartbeat.
     // The scheduler starts empty. Keep the gateway and Flight SQL session
     // open and require a new scan, so continued local fallback cannot pass.
-    workers.0.push((
-        "replacement".into(),
-        spawn_worker(
-            "scheduler",
-            &dir.join("scheduler.json"),
-            &dir.join("replacement.log"),
-        ),
-    ));
+    workers.start_replacement(&dir);
     timeout(Duration::from_secs(45), async {
         loop {
             assert!(workers.running("replacement"));

@@ -18,6 +18,7 @@ from app.observability.metrics import (
     HTTP_REQUESTS,
     SQL_SOURCE,
 )
+from app.observability.traces import CURRENT_TRACE, finish_http, sample_request
 
 
 class HTTPMetricsMiddleware:
@@ -53,6 +54,7 @@ class HTTPMetricsMiddleware:
         known_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
         method = raw_method if raw_method in known_methods else "OTHER"
         status = 500
+        trace_token = CURRENT_TRACE.set(sample_request())
         HTTP_IN_FLIGHT.inc()
         source_token = SQL_SOURCE.set("web")
         surface = dict(scope.get("headers", ())).get(b"x-lakespace-client", b"")
@@ -64,13 +66,17 @@ class HTTPMetricsMiddleware:
                 status = int(message["status"])
             await send(message)
 
+        completed = False
         try:
             await self.app(scope, receive, send_with_status)
+            completed = True
         except asyncio.CancelledError:
             status = 499
             raise
         finally:
             route_label = self._route_template(scope)
+            finish_http(method, route_label, status, completed=completed)
+            CURRENT_TRACE.reset(trace_token)
             HTTP_REQUESTS.labels(method=method, route=route_label, status=str(status)).inc()
             HTTP_REQUEST_DURATION.labels(method=method, route=route_label).observe(
                 time.perf_counter() - started

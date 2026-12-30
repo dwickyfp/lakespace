@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     #: Every role mounts every route; the gateway decides where a request lands.
     LAKESPACE_PROCESS_ROLE: Literal["all", "web", "query"] = "all"
 
+    #: Percentage of HTTP requests sampled for OTLP JSON trace output on stdout.
+    LAKESPACE_TRACE_SAMPLE_PERCENT: int = Field(default=1, ge=1, le=100)
+
     # --- MySQL protocol proxy ---
     # Values mirror the ``proxy:`` block in docker/lakespace.yaml; the defaults here
     # are what the embedded lifespan uses when nothing overrides them.

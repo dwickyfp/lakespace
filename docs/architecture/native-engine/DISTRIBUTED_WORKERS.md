@@ -158,6 +158,7 @@ shown by these numbers. Raw output of both runs (each test prints one JSON line)
 | `lakespace-worker` `cluster::executors_join_a_running_cluster` (catalog stack) | Separate scheduler and executor processes; an executor added during a query takes tasks |
 | `lakespace-gateway` `binary::distributed::reads_run_on_a_cluster_of_worker_processes` (catalog stack) | Flight SQL through the gateway to worker processes: rows, row filter and mask, executor evidence, a new executor used by later queries without restarts, local fallback during scheduler loss and a fresh executor scan on the same session after same-address scheduler replacement |
 | `lakespace-gateway` `binary::distributed::timeout_and_disconnect_each_free_the_only_running_executor_slot` (catalog stack) | A blocked catalog response holds the only executor slot. After disconnect or pool timeout, a second scan must return the expected rows on that executor before the response is released. |
+| `lakespace-gateway` `binary::distributed::scheduler_loss_during_a_blocked_scan_returns_one_complete_result_and_rejoins` (catalog stack) | Kill the scheduler before the first batch while the only executor waits for catalog access. One Flight request must return the full aggregate within 15 seconds. After replacement, a scan of a second table must run on the original executor within 45 seconds on the same client session. |
 | `backend/tests/unit/test_lakespace_engine_bootstrap.py` | Bootstrap: executor principal, worker files, `distributed` only with a scheduler |
 
 Run the catalog-stack tests with the stack from `engine/catalog-stack`:
@@ -173,5 +174,5 @@ cargo test --release -p lakespace-worker --test it -- --ignored --nocapture
 
 - Multi-host runs and TLS between gateway, scheduler and executors (gRPC and
   Flight inside the Compose network are plain; the network has no host port).
-- Recovery of lost shuffle output, executor drain and scale-down. Replacing a scheduler process on one host does not establish failover or recovery of in-flight jobs.
+- Recovery of lost shuffle output, executor drain and scale-down. The single-host drill covers fallback before any rows reach the client. Cross-host failover and resuming a partially delivered result remain open.
 - Writes on the cluster (`INSERT ... SELECT`, MERGE) stay on the gateway.

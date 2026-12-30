@@ -6,10 +6,11 @@
 //! lakespace-dr objectives --checkpoint DIR --name NAME --loss host|service --writes-resumed-at-ms EPOCH_MS
 //! lakespace-dr discard    --stack-dir DIR --name NAME [--container ID]
 //! lakespace-dr copy       --stack-dir DIR --checkpoint DIR --to s3://BUCKET[/PREFIX] [--container ID]
+//! lakespace-dr retention  --checkpoint DIR --from s3://BUCKET[/PREFIX]
 //! lakespace-dr fetch      --from s3://BUCKET[/PREFIX] --checkpoint-id ID --out DIR --objects DIR
 //! ```
 //!
-//! `copy` and `fetch` read the off-host store's credentials from
+//! `copy`, `retention` and `fetch` read the off-host store's credentials from
 //! `LAKESPACE_DR_COPY_ACCESS_KEY_ID` and `LAKESPACE_DR_COPY_SECRET_ACCESS_KEY`
 //! (and `LAKESPACE_DR_COPY_ENDPOINT`, `LAKESPACE_DR_COPY_REGION` when set).
 //!
@@ -28,6 +29,7 @@ const USAGE: &str = "usage:
   lakespace-dr objectives --checkpoint DIR --name NAME --loss host|service --writes-resumed-at-ms EPOCH_MS
   lakespace-dr discard    --stack-dir DIR --name NAME [--container ID]
   lakespace-dr copy       --stack-dir DIR --checkpoint DIR --to s3://BUCKET[/PREFIX] [--container ID]
+  lakespace-dr retention  --checkpoint DIR --from s3://BUCKET[/PREFIX]
   lakespace-dr fetch      --from s3://BUCKET[/PREFIX] --checkpoint-id ID --out DIR --objects DIR";
 
 #[derive(Default)]
@@ -103,6 +105,16 @@ async fn run() -> Result<serde_json::Value, String> {
     }
     if a.loss.is_some() || a.resumed_ms.is_some() {
         return Err("--loss and --writes-resumed-at-ms apply only to objectives".into());
+    }
+    if command == "retention" {
+        let target =
+            lakespace_dr::offsite::Target::from_env(&need(a.from, "--from")?).map_err(|e| e.0)?;
+        return lakespace_dr::offsite::verify_retention(
+            &target,
+            &need(a.checkpoint, "--checkpoint")?,
+        )
+        .await
+        .map_err(|e| e.0);
     }
     if command == "fetch" {
         // Runs where the stack may be gone: it needs only the copy.
