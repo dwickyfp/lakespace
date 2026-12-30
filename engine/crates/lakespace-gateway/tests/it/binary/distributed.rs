@@ -463,6 +463,87 @@ async fn scheduler_loss_during_a_blocked_scan_returns_one_complete_result_and_re
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Compare visible Flight rows and require scan evidence so a gateway
+/// fallback or a cached result cannot masquerade as distributed parity.
+async fn governed_reads(remote_config: &Path, local_address: &str, table: &str, evidence: &Path) {
+    // Isolate these requests from the deliberate scheduler-loss fallback
+    // below. A worker can scan successfully before a later stage fails.
+    let (mut gateway, address) = start(remote_config);
+    let mut remote = client(&address).await;
+    remote.handshake("ana", "pw").await.unwrap();
+    let mut local = client(local_address).await;
+    local.handshake("ana", "pw").await.unwrap();
+    let top = format!(
+        "select * exclude (region) replace (qty + 1 as qty) from {table} where id < 10 \
+         qualify row_number() over (order by qty desc, id) = 1"
+    );
+    let union = format!(
+        "select id, qty from {table} where id between 3 and 5 \
+         union all by name select qty, try_cast(region as int) as code from {table} where id = 8"
+    );
+    for (sql, expected) in [(top, vec!["0|1"]), (union, vec!["4|0|NULL", "NULL|0|NULL"])] {
+        clear_evidence(evidence);
+        for c in [&mut local, &mut remote] {
+            let mut rows = query(c, &sql).await.unwrap();
+            rows.sort();
+            assert_eq!(rows, expected, "{sql}");
+        }
+        assert!(!executors_in(evidence).is_empty(), "no worker scan: {sql}");
+    }
+
+    // Each file contains a north row with a nonzero quantity and a south
+    // row. Only the masked north row and its two children should survive.
+    let stride = ROWS / FILES;
+    let input = format!("(select id, qty from {table} where id % {stride} in (4, 5)) s");
+    let call = "flatten(input => array_construct(s.qty, s.qty + 1))";
+    let mut expected = Vec::new();
+    for i in 0..FILES {
+        for index in 0..2 {
+            expected.push(format!("{}|{index}|{index}", i * stride + 4));
+        }
+    }
+    expected.sort();
+    for (source, seq) in [
+        (format!("lateral {call}"), ""),
+        (format!("table({call})"), ", f.seq"),
+    ] {
+        let sql = format!("select s.id, f.index, to_json(f.value){seq} from {input}, {source} f");
+        clear_evidence(evidence);
+        for c in [&mut local, &mut remote] {
+            let mut actual = query(c, &sql).await.unwrap();
+            if !seq.is_empty() {
+                let mut parents = std::collections::BTreeMap::new();
+                for row in &mut actual {
+                    let (values, seq) = row.rsplit_once('|').unwrap();
+                    let id = values.split_once('|').unwrap().0.to_owned();
+                    let number = seq.parse::<i64>().unwrap();
+                    assert_eq!(*parents.entry(id).or_insert(number), number);
+                    row.truncate(values.len());
+                }
+                assert_eq!(
+                    parents.values().collect::<BTreeSet<_>>().len(),
+                    FILES as usize
+                );
+            }
+            actual.sort();
+            assert_eq!(actual, expected, "{sql}");
+        }
+        assert_eq!(
+            executors_in(evidence).len(),
+            2,
+            "expected both workers: {sql}"
+        );
+    }
+    gateway.kill().unwrap();
+    gateway.wait().unwrap();
+    assert!(
+        !gateway
+            .take_stderr()
+            .contains("a query runs on the gateway instead"),
+        "a governed query fell back to the gateway after dispatch"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
 async fn reads_run_on_a_cluster_of_worker_processes() {
@@ -587,6 +668,14 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
         !executors_in(&evidence).is_empty(),
         "the filtered read ran on the cluster"
     );
+
+    governed_reads(
+        &dir.join("distributed.json"),
+        &local_address,
+        &table,
+        &evidence,
+    )
+    .await;
 
     // Timings: the same query on the gateway alone and on two executors.
     assert_eq!(query(&mut local, &sql()).await.unwrap(), all);

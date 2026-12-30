@@ -167,7 +167,7 @@ It checks cancellation before dispatch, SQLSTATE `40001` on a changed target,
 and SQLSTATE `08007` after the catalog accepts the commit. Query inspection
 after a restart verifies the original intent and snapshot count.
 
-W4/W5 below is the proposed integration and verification window. The
+W4/W5 below records the integration and verification window. The
 [conformance registry](../../../engine/crates/lakespace-sql/conformance/registry.tsv)
 records NSQL-DML-010 (`ALL BY NAME`, gateway catalog-stack test) and
 NSQL-DML-014 (v3 row lineage after UPDATE and MERGE, write gate with the
@@ -177,10 +177,14 @@ NSQL-TT-004/008 have Flight SQL and Iceberg snapshot evidence.
 | Priority and integration window | Work and prerequisite | Delivery owner and exit |
 |---|---|---|
 | P0, v1, complete | The [registry](../../../engine/crates/lakespace-sql/conformance/registry.tsv) records `pass` for governed equality-key `MERGE` (NSQL-DML-008/009/010 and NSQL-TT-008). | Keep the [Flight SQL cases](../../../engine/crates/lakespace-gateway/tests/it/binary.rs) and writer recovery checks as regression gates. |
-| P1, v1, W4/W5 | TT-004 resolves a visible query ID to its recorded read or write snapshot. TT-008 covers pinned `MERGE` sources. Reuse snapshot reads and authorize historical data under the current role. | A owns query-ID resolution, B owns retained history, C verifies role isolation. Expired history must fail without a newer result. |
-| P1, v1, W5 conformance | Retain `QUALIFY`, `TRY_CAST`, star projection and both `FLATTEN` forms. Focus remaining work on role-aware window results, set-quantifier admission, distributed policy parity and the scope of `FLATTEN.SEQ`. | A owns session and Ballista parity, C owns role and client checks. Reuse the existing registry and PR evidence before adding tests. |
+| P1, v1, W4/W5, complete | TT-004 and TT-008 pin the recorded source for historical reads and `MERGE`. The current role controls row visibility and masking even when the principal read the source under a different role. | [Flight regression](../../../engine/crates/lakespace-gateway/tests/it/binary.rs) checks receipts before expiry, permission checks before history lookup, and unchanged target rows and snapshot on refusal. |
+| P1, v1, W5 conformance, complete | The validator checks set quantifiers before planning. Each `FLATTEN` or split call numbers parents across tasks and prunes the window when `SEQ` is unused. | [Session cases](../../../engine/crates/lakespace-sql/tests/it/distributed/governed.rs) compare role-aware windows, star projection, `TRY_CAST`, name alignment and expansion. [Worker cases](../../../engine/crates/lakespace-gateway/tests/it/binary/distributed.rs) compare Flight rows and check scan evidence and fallback. |
 | Existing M5 work, v1.x | Deliver `CHANGES` against the change reader and full refresh at a recorded source snapshot vector. Consider incremental refresh per proven operator only after full-refresh equivalence. | A owns SQL and refresh planning, B owns change ranges and sink commits, C owns caller and recovery checks. Track under M5-001 through M5-008. |
 | Deferred, outside W5 | Strict `UNION ALL BY NAME` would change the accepted missing-column result. Keep the existing null-filling operator. | A can revisit strict schema checking after a concrete workload and a separate ADR decision. No syntax or registry reservation. |
+
+The [P1 verification record](../native-engine/analytical-sql.md#p1-local-verification)
+covers the two SQL entries on the feature branch. Production validation
+and the wider feature QA inventory remain separate.
 
 The native SQL session binds equality-key MERGE and sends its governed source
 rows and target UUID, schema and snapshot to the Iceberg writer. The session

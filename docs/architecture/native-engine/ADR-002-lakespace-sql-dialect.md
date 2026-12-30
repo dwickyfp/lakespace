@@ -1136,15 +1136,17 @@ Flatten (`plan/flatten.rs`). DataFusion 56 plans a lateral subquery but
 cannot execute one, so `, LATERAL FLATTEN(...)` and `TABLE(FLATTEN(...))` are
 lowered to a lateral marker subquery. In it, `lakespace$flatten_row(input, ...)`
 binds the input against the relations to its left and gives the alias the
-six output columns. After planning, the join with the marker becomes a
-projection of the left columns and `lakespace$flatten(input, ...)`, an unnest of
-that list, and the six fields under the alias. A marker with a constant
-input becomes the same pipeline over one row. The input is a `VARIANT`,
+six output columns. After planning, an unpartitioned `ROW_NUMBER() OVER ()`
+numbers parents before `lakespace$flatten_v2(input, ...)` expands each into a
+list of elements. Unnest repeats the parent number alongside the five
+element fields. Projection pruning removes the window when no expression
+uses `SEQ`. A constant input uses the same pipeline over one row.
+The input is a `VARIANT`,
 `ARRAY` or `MAP`; a scalar has no elements. `PATH` takes keys and `[n]`
 indexes, output paths are written in that form from the input, and object
-keys come in key order. `seq` numbers the input rows of one call: it is
-unique in the statement but not ordered. `FLATTEN` without `LATERAL` or
-`TABLE()` is `LAKESPACE_SYNTAX_ERROR` (NSQL-QRY-010, NSQL-QRY-011).
+keys come in key order. Within one call each input row has a distinct `SEQ`
+across all tasks. Its value conveys no ordering and can change between runs.
+`FLATTEN` without `LATERAL` or `TABLE()` is `LAKESPACE_SYNTAX_ERROR` (NSQL-QRY-010, NSQL-QRY-011).
 
 Sampling (`plan/sample.rs`). The validator admits only the dialect's
 form on a named table: `SAMPLE (n ROWS)` or `SAMPLE (p PERCENT)` with
@@ -1229,9 +1231,11 @@ the variant tag of an argument: the plan converts object function values to
 no other struct). A failed task comes back as text; `engine_error` recovers
 the LakeSpace code from it and drops the data values the text holds. The same
 accepted and rejected statements, with the same rows and error codes, hold
-locally and on a two-executor cluster (NSQL-VAL-009). Open: `FLATTEN`'s
-`SEQ` restarts in each executor task, so it is unique within a task, not
-across a distributed statement.
+locally and on a two-executor cluster (NSQL-VAL-009). The gateway admits
+the single-list unnest produced by `FLATTEN` and the two split functions.
+Selecting `SEQ` gathers the parents for global numbering. Upgrade gateway
+and workers together. The codec rejects the earlier element layout, which
+included a task-local sequence.
 
 DataFusion's `enable_ident_normalization` stays on, which gives the lowercase
 folding of Q1 without LakeSpace code. Platform statements (DDL, stream, task,

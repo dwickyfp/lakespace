@@ -1,6 +1,8 @@
 //! LakeSpace sessions on Ballista: a scheduler and two executors in this process,
 //! reading Parquet files, against the same session run locally.
 
+mod governed;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

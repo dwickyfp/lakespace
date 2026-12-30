@@ -193,8 +193,12 @@ flatten_call ::= FLATTEN '(' INPUT '=>' expr
 
 `FLATTEN` is a table function over a `VARIANT`, `ARRAY` or `MAP` value. Its
 output columns are `seq BIGINT`, `key VARCHAR`, `path VARCHAR`,
-`index BIGINT`, `value VARIANT` and `this VARIANT`. With `OUTER => TRUE` an
-empty or NULL input produces one row of NULLs. It is used as
+`index BIGINT`, `value VARIANT` and `this VARIANT`. Within a call, siblings
+share a `seq` and distinct input rows have distinct numbers across tasks.
+The numbers give no ordering guarantee. With `OUTER => TRUE` an empty or
+NULL input retains the parent number and yields NULL for `key`, `path`,
+`index` and `value`. The `this` column retains the empty container or NULL.
+Use the function as
 `, LATERAL FLATTEN(...)` or `TABLE(FLATTEN(...))`.
 
 `SPLIT_TO_TABLE(text, delimiter)` and `STRTOK_SPLIT_TO_TABLE(text [,

@@ -26,7 +26,7 @@ use sqlparser::ast::{
     MergeUpdateKind, NamedWindowDefinition, NamedWindowExpr, ObjectName, ObjectNamePart, Offset,
     OrderBy, OrderByExpr, OrderByKind, PivotValueSource, Query, RenameSelectItem,
     ReplaceSelectElement, ReplaceSelectItem, Select, SelectFlavor, SelectItem,
-    SelectItemQualifiedWildcardKind, SetExpr, SetOperator, Spanned, TableAlias,
+    SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier, Spanned, TableAlias,
     TableAliasColumnDef, TableFactor, TableFunctionArgs, TableObject, TableSample, TableSampleKind,
     TableSampleModifier, TableSampleQuantity, TableSampleSeed, TableSampleSeedModifier,
     TableSampleUnit, TableVersion, TableWithJoins, UnaryOperator, Update, UpdateTableFromKind,
@@ -793,11 +793,19 @@ impl Validator<'_> {
             SetExpr::SetOperation {
                 left,
                 op,
-                set_quantifier: _,
+                set_quantifier,
                 right,
             } => {
-                if *op == SetOperator::Minus {
-                    return Err(synonym(s.span(), "minus", "EXCEPT"));
+                use SetOperator::{Except, Intersect, Minus, Union};
+                use SetQuantifier::{All, AllByName, ByName, Distinct, DistinctByName};
+                match (op, set_quantifier) {
+                    (Minus, _) => return Err(synonym(s.span(), "minus", "EXCEPT")),
+                    (Union | Intersect | Except, SetQuantifier::None)
+                    | (Union, All | ByName | AllByName) => {}
+                    (Union | Intersect | Except, Distinct | DistinctByName)
+                    | (Intersect | Except, All | ByName | AllByName) => {
+                        return Err(not_lakespace(s.span(), &format!("{op} {set_quantifier}")));
+                    }
                 }
                 self.set_expr(left)?;
                 self.set_expr(right)

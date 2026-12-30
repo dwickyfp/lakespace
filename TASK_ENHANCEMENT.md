@@ -37,6 +37,29 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 2. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
 3. Saat lingkungan produksi tersedia, jalankan [validasi produksi](#validasi-produksi-di-luar-p0).
 
+## Status P1 SQL · 30 Desember 2026
+
+**Dua butir P1 SQL selesai di branch `feat/p1-sql-correctness`.**
+Cakupan mengikuti dua baris di
+[backlog SQL](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-sql-dialect-delivery-order).
+Validasi memakai satu host terisolasi dengan gateway, worker Ballista,
+Polaris, RustFS dan PostgreSQL 18 TLS. Basis branch `15390af`.
+
+- [x] TT-004 dan TT-008 — Verifikasi snapshot historis setelah perubahan
+  sumber, penerapan filter dan mask milik role aktif, serta penolakan akses
+  dan riwayat kedaluwarsa tanpa mengubah snapshot atau isi target.
+- [x] Konsistensi kueri — Batasi modifier operasi himpunan sesuai tata bahasa.
+  Cocokkan hasil lokal dan terdistribusi untuk `QUALIFY`, `TRY_CAST`,
+  proyeksi bintang, `UNION ALL BY NAME`, `FLATTEN` dan fungsi split.
+  Anak dari satu baris berbagi `SEQ` di setiap pemanggilan. Angka ini
+  unik per baris induk dalam pemanggilan tersebut dan tidak menentukan urutan.
+
+Saat rilis, perbarui gateway dan worker bersama karena format internal
+`FLATTEN` berubah. Pemilihan `SEQ` membutuhkan penomoran global.
+[Catatan teknis](docs/architecture/native-engine/analytical-sql.md#p1-local-verification)
+memuat hasil pengujian, batasan dan pengukuran kinerja. Status STAB-6, PERF-2
+dan validasi produksi tetap terpisah.
+
 ## Status P0 · 30 Desember 2026
 
 **P0 rekayasa selesai.** Pemilik repo menyetujui penutupan berdasarkan

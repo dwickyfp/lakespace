@@ -15,6 +15,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use ballista_core::extension::SessionConfigExt;
+use ballista_core::registry::BallistaFunctionRegistry;
+use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::execution::{SessionState, SessionStateBuilder};
 use datafusion::prelude::SessionConfig;
 use lakespace_iceberg::catalog::RestCatalogConfig;
@@ -298,6 +301,13 @@ pub async fn run_scheduler(config: WorkerConfig) -> Result<(), String> {
         .map_err(|e| format!("the scheduler stopped: {e}"))
 }
 
+// Ballista's default registry omits the nested scalar functions the scheduler
+// plans by name, including make_array for FLATTEN over ARRAY_CONSTRUCT.
+fn executor_functions() -> BallistaFunctionRegistry {
+    let state = SessionStateBuilder::new().with_default_features().build();
+    BallistaFunctionRegistry::from(&state)
+}
+
 /// Runs an executor until SIGINT or SIGTERM (or the scheduler stops it).
 pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
     use ballista_executor::executor_process::{ExecutorProcessConfig, start_executor_process};
@@ -371,6 +381,7 @@ pub async fn run_executor(config: WorkerConfig) -> Result<(), String> {
         // keeps them until this sweep, or the work folder fills.
         job_data_ttl_seconds: JOB_DATA_TTL_SECS,
         job_data_clean_up_interval_seconds: JOB_DATA_SWEEP_SECS,
+        override_function_registry: Some(Arc::new(executor_functions())),
         override_config_producer: Some(producer),
         override_logical_codec: Some(base.ballista_logical_extension_codec()),
         override_physical_codec: Some(base.ballista_physical_extension_codec()),
@@ -437,6 +448,33 @@ impl fmt::Debug for ClusterClient {
     }
 }
 
+/// Ballista advertises the logical schema, but a physical UNION branch can
+/// carry different field metadata or stricter nullability. Flight needs the
+/// advertised schema on every batch. Keep the arrays, verifying column order,
+/// types and non-null constraints before attaching that schema.
+fn result_batch(schema: &SchemaRef, batch: RecordBatch) -> datafusion::error::Result<RecordBatch> {
+    if schema == batch.schema_ref() {
+        return Ok(batch);
+    }
+    let (actual, columns, rows) = batch.into_parts();
+    if actual
+        .fields()
+        .iter()
+        .zip(schema.fields())
+        .any(|(a, b)| a.name() != b.name() || a.data_type() != b.data_type())
+    {
+        return datafusion::common::exec_err!(
+            "cluster result columns differ from the planned schema"
+        );
+    }
+    let options = RecordBatchOptions::new().with_row_count(Some(rows));
+    Ok(RecordBatch::try_new_with_options(
+        schema.clone(),
+        columns,
+        &options,
+    )?)
+}
+
 impl ClusterClient {
     /// `scheduler` is `host:port`; `partitions` is the shuffle width of a
     /// distributed query; `profiles` are the storage profiles the workers
@@ -487,6 +525,10 @@ impl ClusterClient {
             inner: futures::stream::iter(first.map(Ok)).chain(stream).boxed(),
             guard,
         };
+        // Validate inside the returned stream so a malformed batch is an
+        // error to the caller and cannot trigger local re-execution.
+        let expected = schema.clone();
+        let rest = rest.map(move |item| item.and_then(|batch| result_batch(&expected, batch)));
         Ok(
             Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, rest))
                 as datafusion::physical_plan::SendableRecordBatchStream,
@@ -652,6 +694,39 @@ mod tests {
             "credential": "id:not-a-real-secret", "lake_root": "s3://lake/warehouse",
             "storage": {"s3.region": "us-east-1"}}}
     }"#;
+
+    #[test]
+    fn distributed_results_preserve_the_advertised_schema_and_arrays() {
+        use datafusion::arrow::array::Int32Array;
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+
+        let schema =
+            |name: &str, ty, nullable| Arc::new(Schema::new(vec![Field::new(name, ty, nullable)]));
+        let expected = schema("id", DataType::Int32, true);
+        let strict = schema("id", DataType::Int32, false);
+        let values = Arc::new(Int32Array::from(vec![4]));
+        let batch = RecordBatch::try_new(strict.clone(), vec![values]).unwrap();
+        let result = result_batch(&expected, batch.clone()).unwrap();
+        assert_eq!(result.schema(), expected);
+        assert!(Arc::ptr_eq(batch.column(0), result.column(0)));
+        let nulls =
+            RecordBatch::try_new(expected, vec![Arc::new(Int32Array::from(vec![None]))]).unwrap();
+        assert!(result_batch(&strict, nulls).is_err());
+        assert!(result_batch(&schema("tax", DataType::Int32, true), batch.clone()).is_err());
+        assert!(result_batch(&schema("id", DataType::Int64, true), batch).is_err());
+    }
+
+    #[test]
+    fn executor_resolves_the_schedulers_builtin_scalars() {
+        let registry = executor_functions();
+        for function in datafusion::execution::SessionStateDefaults::default_scalar_functions() {
+            assert!(
+                registry.scalar_functions.contains_key(function.name()),
+                "missing {}",
+                function.name()
+            );
+        }
+    }
 
     #[test]
     fn a_valid_configuration_builds_its_profiles() {

@@ -126,8 +126,12 @@ SELECT 'Medan'
 ORDER BY city;
 ```
 
-`UNION` removes repeated rows; `UNION ALL` keeps them. `UNION BY NAME`
-matches the columns of the two queries by name instead of by position.
+`UNION` removes repeated rows. `UNION ALL` keeps them. Both match columns
+by position. Use `UNION BY NAME` or `UNION ALL BY NAME` to match columns by name.
+
+`INTERSECT` returns rows that appear in both queries. `EXCEPT` returns rows
+that appear only in the first query. Both remove duplicates. Use these
+operators without modifiers.
 
 ## Window functions
 
@@ -251,6 +255,11 @@ true           true         true
   `IS_BINARY` tell what kind of value a `VARIANT` holds. `AS_INTEGER`,
   `AS_VARCHAR` and the other `AS_` functions read the value only when it is
   of that kind, and return `NULL` otherwise.
+
+`FLATTEN` turns array elements or object fields into rows. All rows from
+the same input row share a `SEQ` value. Each input row gets a unique value
+within one `FLATTEN` call, even when tasks run in parallel. `SEQ` does
+not indicate row order.
 
 Array positions count from 0, as in Snowflake. `SPLIT_TO_TABLE` turns text
 into one row per part, numbered from 1:
