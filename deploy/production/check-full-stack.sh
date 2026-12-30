@@ -73,18 +73,13 @@ VALUES ('database','lake','USAGE','checker','compose-check'),
        ('database','lake','CREATE SCHEMA','checker','compose-check');
 SET session_replication_role=origin;
 SQL
-compose up -d --wait --wait-timeout 600
-address=$(compose port lakespace-edge 8443)
-[[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "Missing CI edge port" >&2; exit 1; }
-edge="https://localhost:${address##*:}"
-curl -fsS --cacert "$work/secrets/edge_tls_cert" "$edge/" >/dev/null
-python3 "$here/check-private-network.py" "full-stack-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$file"
+# Seed both identities before the gateway first reads the role grants.
 # Use the same actor-bound user repository as the web service. Fixture
 # passwords reach only that process and the TLS client, both via stdin.
 reader_password=7$(openssl rand -hex 24)
 monitor_password=7$(openssl rand -hex 24)
 printf '%s\n' "$reader_password" "$monitor_password" | \
-  compose exec -T lakespace-web sh /lakespace/secret-env.sh python -c '
+  compose run --rm --no-deps -T lakespace-web python -c '
 import asyncio
 import sys
 from app.core.metadata_process import close_process_metadata, open_process_metadata
@@ -98,13 +93,22 @@ async def provision():
         async with db.transaction(actor) as connection:
             users = LakeSpaceUserRepository(connection, actor)
             for name, role in [("compose_reader", "checker"), ("compose_monitor", "accountadmin")]:
+                password = sys.stdin.readline().strip()
+                if len(password) != 49:
+                    raise SystemExit("Incomplete fixture input")
                 await users.create_user(name, roles=[role], default_role=role,
-                                        password=sys.stdin.readline().strip(), must_change_password=False)
+                                        password=password, must_change_password=False)
     finally:
         await close_process_metadata(db, "web")
 
 asyncio.run(provision())
 '
+compose up -d --wait --wait-timeout 600
+address=$(compose port lakespace-edge 8443)
+[[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "Missing CI edge port" >&2; exit 1; }
+edge="https://localhost:${address##*:}"
+curl -fsS --cacert "$work/secrets/edge_tls_cert" "$edge/" >/dev/null
+python3 "$here/check-private-network.py" "full-stack-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$file"
 printf '%s\n' "$reader_password" "$monitor_password" | \
   python3 "$here/check-requests.py" "$edge" "$work/secrets/edge_tls_cert" >"$work/trace-query-id"
 unset reader_password monitor_password

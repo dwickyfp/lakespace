@@ -27,6 +27,14 @@ def check(edge, certificate, passwords):
                 "POST" if payload else "GET", "/api/v1/" + path, payload, headers
             )
             response = client.getresponse()
+            if path == "auth/login" and response.status == 401:
+                body_text = response.read()
+                reason = "login"
+                if b"The data engine did not accept this role" in body_text:
+                    reason = "gateway role"
+                elif b"Invalid username or password" in body_text:
+                    reason = "user store"
+                raise SystemExit(f"{body['username']} refused at {reason}")
             if response.status != expected:
                 raise SystemExit(
                     f"{path} returned HTTP {response.status}, expected {expected}"
