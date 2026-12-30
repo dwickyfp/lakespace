@@ -564,13 +564,29 @@ The `Production Compose` job runs on every change under `deploy/`:
 The same job also checks that `compose.multi-node.yaml` is what
 `multi-node.py` writes and that it passes the same rules.
 
-The full-stack CI job runs once per file. It builds the backend, frontend and gateway images, sets
-a disposable test epoch, waits for all roles, and requests `AI_COMPLETE`
-over Flight SQL. For the multi-node file it also checks that the scheduler
-and both executors keep running and that the gateway's configuration names
-the scheduler; a distributed read itself is proven by the engine's
-TPC-H Ballista track, not by this job. With an empty model registry the expected answer is the
-app’s no-model refusal. External provider inference requires a selected model.
+The [full-stack CI job](check-full-stack.sh) runs each profile on its own
+disposable host with a synthetic epoch. The job checks both published ports
+are loopback-only, verifies the internal network membership of running state
+services and requires the gateway to reject Python UDF creation. With an
+empty registry, `AI_COMPLETE` must return the app’s no-model refusal.
+
+Two fixture users sign in over HTTPS. The reader runs `SELECT 42`, and
+Cluster Monitor must refuse that reader while reporting the query to the
+administrator. A short-lived OpenTelemetry Collector reads the two selected
+OTLP JSON records offline. The check matches the SQL span, HTTP span and
+gateway audit to the query ID. Only the CI query process samples every request.
+
+On the multi-node profile, each executor gets one slot and a private scan
+log. The test requires both executors to read the same snapshot, then stops
+the scheduler. The gateway must return the same aggregate locally. After
+restart both original executors must read it again.
+
+The [canary rehearsal](check-canary.sh) uses a second TLS listener and a
+second Rust front door on the same build and metadata epoch. One of ten
+cohorts uses the candidate. Stopping it must leave the stable cohort serving.
+The test reloads stable-only routing and checks all ten cohorts again.
+This covers traffic rollback on a single host. It leaves image downgrades,
+schema rollback and production rollout for a separate rehearsal.
 
 The gateway calls the web role on the private app network. The web role trusts
 the gateway’s fixed address there. Choose an unused subnet at deployment and
