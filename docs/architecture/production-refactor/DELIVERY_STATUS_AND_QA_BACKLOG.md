@@ -514,9 +514,15 @@ findings. In particular:
   publication, sign-in racing the change). Still open: a MySQL proxy
   connection signed in with a password keeps its pinned role until it
   reconnects (the gateway checks the grant per session, not per statement:
-  engine work); dropping or locking a user does not end their open web
-  sessions; a statement or delegated scheduled run already in flight
-  finishes; no live browser or multi-replica acceptance was run.
+  engine work). A statement or delegated scheduled run already in flight
+  finishes. Browser and multi-replica acceptance remain open.
+- [Account locks and removal](../native-engine/USER_STORE.md#account-locks-and-removal)
+  now invalidate web sessions through the credential epoch. Five regression
+  cases failed before the change. The corrected code passed the account
+  lock and user DDL tests, including revision conflicts, unavailable Redis
+  and an unconfirmed commit. The PG18 TLS fixture with FakeRedis verified
+  the Users and SQL paths across unlock and account recreation
+  (`test_metadata_lakespace_users_admin.py`).
 - SQL role definition and internal database drop (12 December 2026,
   metadata 0139, engine 0039,
   [POLICY_STORE.md](../native-engine/POLICY_STORE.md#roles-created-in-sql-0139)):

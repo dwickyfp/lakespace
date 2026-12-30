@@ -455,7 +455,9 @@ authorization 128 dan dependency_failure 743. Pengujian parsial tetap dicatat te
 - [ ] Data/SQL: Explorer, DDL/DML, view, stage, katalog, Pipes, proxy MySQL, termasuk kasus izin dan kegagalan dependensi
 - [ ] Tasks/Streams: jadwal, DAG, overlap, cancel/retry, offset, pemulihan crash
 - [ ] Workspace/Notebook, Studio/Dataviz, AI/ML, Operasi, UI/docs, Konkurensi/fault, Sandbox/keamanan (daftar lengkap di DELIVERY_STATUS)
-- [ ] Alur runtime tahan lama: giliran yang dijeda belum bertahan saat restart; menghapus atau mengunci user belum mengakhiri sesi web yang terbuka
+- [x] Penguncian dan penghapusan akun lewat Users dan SQL membatalkan sesi web lama. Tes PG18 dengan FakeRedis memeriksa buka kunci dan pembuatan ulang akun.
+- [ ] Uji pencabutan sesi di browser dan beberapa replika, serta masa berlaku role pada koneksi MySQL yang masuk dengan kata sandi.
+- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang.
 
 ### STAB-7: tes yang tidak stabil
 

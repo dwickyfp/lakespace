@@ -228,12 +228,16 @@ class LakeSpaceUserAdmin:
     async def drop(self, actor: SecurityContext, name: str, host: str = "%") -> None:
         _host(host)
         _protect(name)
-        async with metadata_db().transaction(actor) as connection:
+        async with (
+            session_store.account_change(name) as revoke,
+            metadata_db().transaction(actor) as connection,
+        ):
             users = LakeSpaceUserRepository(connection, actor)
             current = await users.user(name)
             if current is None:
                 raise UserAdminError(f"User '{name}@%' not found")
             await users.remove_user(name, expected_revision=int(current["revision"]))
+            await revoke()
 
 
 lakespace_user_admin = LakeSpaceUserAdmin()

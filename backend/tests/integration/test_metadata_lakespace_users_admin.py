@@ -13,14 +13,21 @@ from __future__ import annotations
 import pytest
 from fakeredis.aioredis import FakeRedis
 
-from app.core import metadata_scope
-from app.core.metadata_db import MetadataIntegrityViolation, MetadataPermissionDenied
+from app.core import metadata_runtime, metadata_scope
+from app.core.metadata_db import (
+    MetadataConflict,
+    MetadataIntegrityViolation,
+    MetadataPermissionDenied,
+)
 from app.core.redis import session_store
 from app.modules.auth import session_roles
+from app.modules.auth.user_ddl import apply_user_statement
 from app.modules.auth.user_store import LakeSpaceUserRepository
 from app.modules.users import lakespace_users
 from app.modules.users.lakespace_users import LakeSpaceUserAdmin, UserAdminError
-from app.modules.users.schemas import UserCreate, UserUpdate
+from app.modules.users.router import set_account_lock
+from app.modules.users.schemas import UserCreate, UserLockChange, UserUpdate
+from app.sql_frontend.engine.analysis import UserStatement
 from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_policy_roles import (  # noqa: F401
     ADMIN,
@@ -37,6 +44,7 @@ PASSWORD = "correct horse battery 7"
 async def admin(store, monkeypatch):  # noqa: F811
     web = await store.database("web")
     monkeypatch.setattr(lakespace_users, "metadata_db", lambda: web)
+    monkeypatch.setattr(metadata_runtime, "metadata_db", lambda: web)
     # Creating a user joins or opens a metadata transaction on the same store.
     monkeypatch.setattr(metadata_scope, "metadata_db", lambda: web)
     # A revoked role is published to the user's open sessions, read on the same store.
@@ -130,10 +138,58 @@ async def test_reset_and_drop(admin, store) -> None:  # noqa: F811
         assert (await LakeSpaceUserRepository(connection, ADMIN).user("ana"))[
             "must_change_password"
         ] is True
+    renewed = await session_store.create(
+        "ana", "", ["analyst"], default_role="analyst", active_role="analyst",
+        credential_epoch=await session_store.credential_epoch("ana"),
+    )
+    assert await session_store.get(renewed) is not None
     await admin.drop(ADMIN, "ana")
+    assert await session_store.get(renewed) is None
+    assert not (await session_store.credential_epoch("ana")).startswith("pending:")
     assert "ana" not in {u["username"] for u in await admin.list_users(ADMIN)}
     with pytest.raises(UserAdminError):
         await admin.drop(ADMIN, "ana")
+
+
+async def test_lock_and_user_ddl_end_sessions_across_unlock_and_recreation(admin) -> None:
+    caller = {
+        "username": ADMIN.principal, "roles": ["ACCOUNTADMIN"],
+        "active_role": "ACCOUNTADMIN", "session_id": ADMIN.session_id,
+    }
+
+    async def session():
+        return await session_store.create(
+            "ana", "", ["analyst"], default_role="analyst", active_role="analyst",
+            credential_epoch=await session_store.credential_epoch("ana"),
+        )
+
+    created = await admin.create(ADMIN, _create())
+    revision = created["lock_revision"]
+    sid = await session()
+    with pytest.raises(MetadataConflict):
+        await set_account_lock(
+            "ana", UserLockChange(locked=True, expected_revision=revision + 1), caller,
+        )
+    assert await session_store.get(sid) is not None
+    locked = await set_account_lock(
+        "ana", UserLockChange(locked=True, expected_revision=revision), caller,
+    )
+    assert await session_store.get(sid) is None
+    await set_account_lock(
+        "ana", UserLockChange(locked=False, expected_revision=locked["lock_revision"]), caller,
+    )
+    assert await session_store.get(sid) is None
+    next_sid = await session()
+    for disabled in (True, False):
+        await apply_user_statement(
+            UserStatement(action="set", name="ana", properties={"DISABLED": disabled}), ADMIN,
+        )
+        assert await session_store.get(next_sid) is None
+    last_sid = await session()
+    await apply_user_statement(UserStatement(action="drop", name="ana", properties={}), ADMIN)
+    await admin.create(ADMIN, _create())
+    assert await session_store.get(last_sid) is None
+    assert await session_store.get(await session()) is not None
 
 
 async def test_refusals(admin) -> None:

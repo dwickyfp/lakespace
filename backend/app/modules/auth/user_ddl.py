@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.core.metadata_db import MetadataConflict, MetadataPermissionDenied
+from app.core.redis import session_store
 from app.modules.access_control.security_context import SecurityContext
 from app.sql_frontend.engine.analysis import UserStatement
 
@@ -68,7 +69,10 @@ async def apply_user_statement(statement: UserStatement, actor: SecurityContext)
     from app.modules.auth.user_store import LakeSpaceUserRepository
 
     name = _name(statement.name)
-    async with metadata_db().transaction(actor) as connection:
+    async with (
+        session_store.account_change(name) as revoke,
+        metadata_db().transaction(actor) as connection,
+    ):
         store = LakeSpaceUserRepository(connection, actor)
         current = await store.user(name)
         if statement.action == "create":
@@ -98,6 +102,7 @@ async def apply_user_statement(statement: UserStatement, actor: SecurityContext)
         revision = int(current["revision"])
         if statement.action == "drop":
             await store.remove_user(name, expected_revision=revision)
+            await revoke()
             return f"User {name} dropped"
         if statement.action != "set":
             raise UserStatementRefused(
@@ -117,7 +122,9 @@ async def apply_user_statement(statement: UserStatement, actor: SecurityContext)
             )
         disabled = _bool(statement.properties, "DISABLED")
         if disabled is not None:
-            revision = await store.set_locked(name, disabled, expected_revision=revision)
+            await store.set_locked(name, disabled, expected_revision=revision)
+            if disabled:
+                await revoke()
         return f"User {name} altered"
 
 

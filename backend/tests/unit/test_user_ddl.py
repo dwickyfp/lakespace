@@ -6,8 +6,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 
 from app.core.metadata_db import MetadataPermissionDenied
+from app.core.redis import session_store
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.auth import user_ddl
 from app.modules.auth.user_ddl import UserStatementRefused, apply_user_statement
@@ -50,7 +52,7 @@ class _Store:
 
 
 @pytest.fixture
-def store(monkeypatch):
+async def store(monkeypatch):
     held = _Store({"carol": {"revision": 4}})
     actors = []
 
@@ -65,7 +67,9 @@ def store(monkeypatch):
         "app.modules.auth.user_store.LakeSpaceUserRepository", lambda connection, actor: held,
     )
     held.actors = actors
-    return held
+    async with FakeRedis(decode_responses=True) as redis:
+        monkeypatch.setattr(session_store, "_redis", redis)
+        yield held
 
 
 def _user(action: str, name: str = "bob", **kwargs) -> UserStatement:
@@ -127,3 +131,24 @@ async def test_a_missing_user_reads_like_a_hidden_one(store) -> None:
     with pytest.raises(UserStatementRefused, match="one part"):
         await apply_user_statement(_user("drop", "a.b"), ADMIN)
     assert user_ddl.__all__
+
+@pytest.mark.parametrize("action,properties,revoked", [
+    ("set", {"DISABLED": True}, True),
+    ("drop", {}, True),
+    ("set", {"DISABLED": False}, False),
+    ("set", {"DEFAULT_ROLE": "viewer"}, False),
+])
+async def test_user_statement_invalidates_only_the_affected_account(
+    store, action, properties, revoked,
+):
+    async def sign_in(name):
+        return await session_store.create(
+            name, "", ["viewer"], default_role="viewer", active_role="viewer",
+        )
+
+    target = await sign_in("carol")
+    other = await sign_in("CarOl")
+    await apply_user_statement(_user(action, "CAROL", properties=properties), ADMIN)
+    assert (await session_store.get(target) is None) == revoked
+    assert await session_store.get(other) is not None
+    assert not (await session_store.credential_epoch("carol")).startswith("pending:")
