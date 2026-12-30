@@ -47,11 +47,14 @@ repositories are not proof that their runtime callers use PostgreSQL.
 
 ## Native engine M6 exit review
 
-Since W5 (owner decision 2026-12-07) the Rust gateway is the only engine; the W5 readiness report (`scripts/w5_readiness.py`) has every prerequisite done or cancelled except R14. The delegate accepted the [historical SF1 measurements](../native-engine/BASELINE.md#w5-r14-sign-off) in #907. Operational sign-off remains pending. The M6 acceptance contract requires the hard safety gates, a signed capacity report and demonstrated recovery runbooks. The single-host checks cover individual gates; M6 remains open.
+The Rust gateway has been the only engine since the 2026-12-07 owner decision.
+The delegate accepted the [historical SF1 measurements](../native-engine/BASELINE.md#w5-r14-sign-off)
+in #907. On 2026-12-30 the owner separately [approved W5 R14](../native-engine/W5_R14_APPROVAL.md).
+The strict W5 report now returns GO with 16 prerequisites done and four cancelled.
 
-On 30 December 2026 the owner confirmed that a production-representative
-test environment, M6 evidence and operational approval for W5 R14 are
-unavailable. These block P0 acceptance. Keep the original W5 measurements
+M6 still blocks P0. The owner has no production-representative test environment
+or M6 acceptance evidence yet. The safety gates, signed capacity report and
+demonstrated recovery runbooks remain open. Keep the original SF1 measurements
 separate from the current RustFS catalog drills.
 
 The [gateway and worker tests](../native-engine/DISTRIBUTED_WORKERS.md#tests)

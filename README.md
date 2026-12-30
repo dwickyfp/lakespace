@@ -212,9 +212,10 @@ external catalog type that users can add.
   recovery on the new engine and the stage credential vendor are in place.
 - **Done (R10).** The control metadata inventory has 154 active PostgreSQL
   targets and 14 retired entries.
-- **Pending (R14).** The delegate accepted the [historical SF1 report](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off).
-  W5 awaits the operational sign-off in the cutover plan. The M6 production
-  checks cover capacity, security and recovery separately.
+- **Done (R14).** The owner [approved the historical SF1 benchmark](docs/architecture/native-engine/W5_R14_APPROVAL.md)
+  on 30 December 2026. W5 reports GO with 16 prerequisites complete and
+  four cancelled. The [M6 production checks](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review)
+  for capacity, security and recovery remain open.
 
 Each item, its gate and its current state is tracked in the
 [W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md).

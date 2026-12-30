@@ -33,7 +33,9 @@ are missing does it build them from the tag.
 - **MINOR** for new behavior, a new metadata migration or a new setting;
 - **MAJOR** for a change that breaks an existing API, SQL statement,
   notebook or saved object. Releases stay at `0.x` until the owner signs
-  off production readiness (W5 and R14).
+  off production readiness. [W5 R14](docs/architecture/native-engine/W5_R14_APPROVAL.md)
+  covers the SF1 benchmark only. The [M6 exit review](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review)
+  tracks the remaining production evidence.
 
 ## Cutting a release
 
