@@ -727,8 +727,16 @@ A new Polaris process connects to the restored catalog database. With the
 source containers still stopped, a second scratch restore must return
 `VERIFIED`. A fresh native reader resolves the table by name through the
 replacement server, checks its UUID, metadata location and snapshot, and
-reads all 80 expected orders. The fixture retains the runner, checkpoint,
-object store data, service configuration and credentials.
+reads all 80 expected orders. The engine writer then appends one order
+through the restored catalog and intent store. Fresh reads must return 81
+orders at the new head and 80 at the original snapshot. The restored
+database must show a third completed write for the fixture.
+
+The drill measures the checkpoint gap and the time from stopping the
+sources through these write and read checks. It fails if the gap exceeds
+24 hours or the outage exceeds one hour. This measures one table on the
+same runner with the original object store, configuration and credentials.
+Production traffic stays outside this drill.
 
 The CI step **Recover the Iceberg warehouse after object store loss** takes
 an unscoped checkpoint of the two-table fixture and copies the entire warehouse

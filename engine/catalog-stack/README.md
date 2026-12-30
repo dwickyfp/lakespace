@@ -198,8 +198,16 @@ Polaris's key and expire within an hour; a writer's key writes only its
 table's location; an executor's key reads its table, cannot write and cannot
 read another table's files; engine principals cannot create or attach
 maintenance policies, the policy administrator can, and the maintenance
-principal reads the policies that apply to a table. It prints results only and writes
-`acceptance.json` (gitignored, no secrets).
+principal reads the policies that apply to a table.
+
+A temporary writer updates a property on one test table. The script
+detaches its table-scoped role and the regular writer advances the table
+metadata. Polaris must reject a delayed update from the original writer
+with HTTP 403 and preserve the replacement metadata and property. This
+checks requests submitted after revocation. A commit already in progress
+at handoff still needs a separate drain check. The script removes the
+temporary principal and roles and records results in `acceptance.json`
+(gitignored, no secrets).
 
 ## Run
 
@@ -214,8 +222,9 @@ docker compose down -v          # by project name: also drop both volumes
 ```
 
 `.env` and `principals.env` hold secrets: they are gitignored, and nothing
-here prints them. The root principal's secret is used by `bootstrap.sh`
-only.
+here prints them. Both `bootstrap.sh` and `acceptance.sh` use the root
+principal for fixture administration. Engine operations use their own
+principals.
 
 A stack started before the object store moved from MinIO to RustFS keeps its
 lake in the old `lake` volume, which RustFS does not read, while its catalog

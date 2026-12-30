@@ -39,6 +39,10 @@ test_phase postgres_service_loss::checkpoints_orders_before_postgres_loss
 system_id='SELECT system_identifier FROM pg_control_system()'
 original_id=$(psql_admin "$src_pg" "$system_id")
 [[ $original_id =~ ^[0-9]+$ ]]
+# Reuse only the disposable source's loopback port for the restored app.
+binding=$(docker port "$src_pg" 5432/tcp)
+[[ $binding =~ ^127[.]0[.]0[.]1:[0-9]+$ ]]
+incident_ms=$(date +%s%3N)
 stopped=true
 docker stop "$src_polaris" "$src_pg" >/dev/null
 assert_source_down
@@ -49,7 +53,7 @@ source "$stack/.env"
 dst_pg=$(POSTGRES_PASSWORD="$CATALOG_DB_ADMIN_PASSWORD" \
     POLARIS_OWNER_PASSWORD="$POLARIS_OWNER_PASSWORD" POLARIS_APP_PASSWORD="$POLARIS_APP_PASSWORD" \
     docker run --detach --rm --name "$db_name" --network "$net" \
-    --tmpfs /var/lib/postgresql:rw,size=512m \
+    --publish "$binding:5432" --tmpfs /var/lib/postgresql:rw,size=512m \
     --mount "type=bind,src=$stack/db-init.sh,dst=/docker-entrypoint-initdb.d/10-polaris.sh,readonly" \
     -e POSTGRES_DB=polaris -e POSTGRES_USER=catalog_admin -e POSTGRES_PASSWORD \
     -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 -e POLARIS_OWNER_PASSWORD -e POLARIS_APP_PASSWORD \
@@ -87,30 +91,46 @@ jq -e '.status == "SAFE_HOLD" and .databases.catalog == "lakespace_dr_offline_po
     and .confirmed_snapshots == {}' "$report" >/dev/null
 
 # Authenticate the engine app against the restored engine DB and find the
-# two committed writes for this fixture. The source port is still offline.
+# two committed writes for this fixture. Only the replacement listens on the app port.
 fixture=$(jq -er '.catalog.tables[0].name' "$LAKESPACE_DR_CHECKPOINT_DIR/manifest.json")
 app_psql=(docker exec -i -e PGPASSWORD "$dst_pg" psql -XwqAt -h 127.0.0.1
-    -U lakespace_engine_app -d lakespace_dr_offline_engine -v ON_ERROR_STOP=1)
+    -U lakespace_engine_app -v ON_ERROR_STOP=1)
 rc=0
-refusal=$(PGPASSWORD=invalid-drill-password "${app_psql[@]}" -c 'SELECT 1' 2>&1) || rc=$?
+refusal=$(PGPASSWORD=invalid-drill-password "${app_psql[@]}" -d lakespace_dr_offline_engine -c 'SELECT 1' 2>&1) || rc=$?
 if [[ $rc != 2 || $refusal != *'password authentication failed for user "lakespace_engine_app"'* ]]; then
     echo "Expected PostgreSQL to reject the incorrect engine app password" >&2
     exit 1
 fi
-commits=$(PGPASSWORD="$LAKESPACE_ENGINE_DB_APP_PASSWORD" "${app_psql[@]}" -v fixture="$fixture" <<'SQL'
+count_commits() {
+    PGPASSWORD="$LAKESPACE_ENGINE_DB_APP_PASSWORD" "${app_psql[@]}" -d "$1" -v fixture="$fixture" <<'SQL'
 SELECT count(*) FROM lakespace_engine.write_intents WHERE table_name = :'fixture' AND state = 'DONE';
 SQL
-)
-[[ $commits == 2 ]]
+}
+[[ $(count_commits lakespace_dr_offline_engine) == 2 ]]
 echo "Independent PG18 cluster restored both dumps. The offline catalog held verification. SCRAM rejected the incorrect app password and the authenticated engine app read both committed intents."
 
-# The new server uses the original listener and object store endpoint. Its only
-# metadata connection points to the catalog just restored on the new PG.
-dst_polaris=$("${compose[@]}" run --rm -d --no-deps --service-ports \
-    -e "QUARKUS_DATASOURCE_JDBC_URL=jdbc:postgresql://$db_name:5432/lakespace_dr_offline_polaris?currentSchema=polaris_schema" polaris)
-ready "$dst_polaris"
-assert_source_down
-export LAKESPACE_DR_RECOVERY_CONTAINER="$dst_pg"
+start_catalog() {
+    dst_polaris=$("${compose[@]}" run --rm -d --no-deps --service-ports \
+        -e "QUARKUS_DATASOURCE_JDBC_URL=jdbc:postgresql://$db_name:5432/$1?currentSchema=polaris_schema" polaris)
+    ready "$dst_polaris"
+    assert_source_down
+    [[ $(psql_admin "$dst_pg" "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname='$1' AND usename='polaris_app'") == t ]]
+}
+
+# Bootstrap vending from the offline catalog. Only the second, verified
+# database pair can serve the controlled read/write exercise.
+start_catalog lakespace_dr_offline_polaris
+"$tool" restore --stack-dir "$stack" --container "$dst_pg" --name confirmed \
+    --checkpoint "$LAKESPACE_DR_CHECKPOINT_DIR" --incident-at-ms "$incident_ms" |
+    jq -e '.status == "VERIFIED" and .databases.engine == "lakespace_dr_confirmed_engine"
+        and .databases.catalog == "lakespace_dr_confirmed_polaris"' >/dev/null
+docker stop "$dst_polaris" >/dev/null
+dst_polaris=
+start_catalog lakespace_dr_confirmed_polaris
+[[ $(count_commits lakespace_dr_confirmed_engine) == 2 ]]
 test_phase postgres_service_loss::verifies_backup_and_reads_orders_through_the_restored_catalog
-[[ $(psql_admin "$dst_pg" "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname='lakespace_dr_offline_polaris' AND usename='polaris_app'") == t ]]
 assert_source_down
+[[ $(count_commits lakespace_dr_confirmed_engine) == 3 ]]
+"$tool" objectives --checkpoint "$LAKESPACE_DR_CHECKPOINT_DIR" --name confirmed \
+    --loss service --writes-resumed-at-ms "$(date +%s%3N)" |
+    jq -e 'select(.status == "MET") | {status, loss, rpo_ms, rto_ms, rpo_target_ms, rto_target_ms}'
