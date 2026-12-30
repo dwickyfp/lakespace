@@ -3,6 +3,7 @@
 //! ```text
 //! lakespace-dr checkpoint --stack-dir DIR --out DIR [--namespace NS]... [--table NS.NAME]... [--container ID]
 //! lakespace-dr restore    --stack-dir DIR --checkpoint DIR --name NAME [--incident-at-ms EPOCH_MS] [--container ID]
+//! lakespace-dr objectives --checkpoint DIR --name NAME --loss host|service --writes-resumed-at-ms EPOCH_MS
 //! lakespace-dr discard    --stack-dir DIR --name NAME [--container ID]
 //! lakespace-dr copy       --stack-dir DIR --checkpoint DIR --to s3://BUCKET[/PREFIX] [--container ID]
 //! lakespace-dr fetch      --from s3://BUCKET[/PREFIX] --checkpoint-id ID --out DIR --objects DIR
@@ -13,8 +14,8 @@
 //! (and `LAKESPACE_DR_COPY_ENDPOINT`, `LAKESPACE_DR_COPY_REGION` when set).
 //!
 //! Prints the manifest or report as JSON. Exits 0 when the result is
-//! `VERIFIED`, 2 when it is not (`UNRESOLVED`, `BROKEN`, `SAFE_HOLD`) and
-//! 1 on a refusal or error.
+//! `VERIFIED` or objectives are `MET`, 2 for other results, and 1 on a
+//! refusal or error.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,6 +25,7 @@ use lakespace_dr::{Scope, Stack};
 const USAGE: &str = "usage:
   lakespace-dr checkpoint --stack-dir DIR --out DIR [--namespace NS]... [--table NS.NAME]... [--container ID]
   lakespace-dr restore    --stack-dir DIR --checkpoint DIR --name NAME [--incident-at-ms EPOCH_MS] [--container ID]
+  lakespace-dr objectives --checkpoint DIR --name NAME --loss host|service --writes-resumed-at-ms EPOCH_MS
   lakespace-dr discard    --stack-dir DIR --name NAME [--container ID]
   lakespace-dr copy       --stack-dir DIR --checkpoint DIR --to s3://BUCKET[/PREFIX] [--container ID]
   lakespace-dr fetch      --from s3://BUCKET[/PREFIX] --checkpoint-id ID --out DIR --objects DIR";
@@ -35,6 +37,8 @@ struct Args {
     checkpoint: Option<PathBuf>,
     name: Option<String>,
     incident_ms: Option<u64>,
+    loss: Option<String>,
+    resumed_ms: Option<u64>,
     container: Option<String>,
     to: Option<String>,
     from: Option<String>,
@@ -53,6 +57,14 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--checkpoint" => a.checkpoint = Some(value()?.into()),
             "--incident-at-ms" => {
                 a.incident_ms = Some(value()?.parse().map_err(|_| "invalid incident timestamp")?)
+            }
+            "--loss" => a.loss = Some(value()?),
+            "--writes-resumed-at-ms" => {
+                a.resumed_ms = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "invalid write resumption timestamp")?,
+                )
             }
             "--name" => a.name = Some(value()?),
             "--container" => a.container = Some(value()?),
@@ -76,6 +88,22 @@ async fn run() -> Result<serde_json::Value, String> {
     let mut argv = std::env::args().skip(1);
     let command = argv.next().ok_or(USAGE.to_owned())?;
     let a = parse(argv)?;
+    if command == "objectives" {
+        if a.incident_ms.is_some() {
+            return Err("record --incident-at-ms at restore time".into());
+        }
+        return lakespace_dr::objectives::assess(
+            &need(a.checkpoint, "--checkpoint")?,
+            &need(a.name, "--name")?,
+            &need(a.loss, "--loss")?,
+            need(a.resumed_ms, "--writes-resumed-at-ms")?,
+        )
+        .await
+        .map_err(|e| e.0);
+    }
+    if a.loss.is_some() || a.resumed_ms.is_some() {
+        return Err("--loss and --writes-resumed-at-ms apply only to objectives".into());
+    }
     if command == "fetch" {
         // Runs where the stack may be gone: it needs only the copy.
         let target =
@@ -128,7 +156,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-            if v["status"] == "VERIFIED" {
+            if v["status"] == "VERIFIED" || v["status"] == "MET" {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

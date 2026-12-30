@@ -290,6 +290,87 @@ class EvidenceTest(unittest.TestCase):
                          {"config_a", "config_b", "config_c", "config_d", "config_e"})
 
 
+class OperationalDecisionTest(unittest.TestCase):
+    pending = "| Pending | 123 | — | — | — |"
+    approved = "| Approved | 123 | Alex Lee | 2025-10-02 | docs/decision.md |"
+    baseline = "### W5 R14 sign-off\n[Job](https://github.com/org/project/actions/runs/123/job/9)"
+
+    def check_record(self, record, state="Run 123 accepted in #907", baseline=baseline):
+        decision = ""
+        if record is not None:
+            decision = ("### R14 operational decision\n"
+                        "| Decision | SF1 run | Approver | Date | Review |\n"
+                        "|---|---|---|---|---|\n" + record + "\n")
+        plan = PLAN.replace("### Owner inputs",
+                            f"| R14 | Benchmark | Lane A | Approval | {state} |\n"
+                            + decision + "### Owner inputs")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(Path(tmp), plan, {
+                w5.BASELINE: baseline,
+                "docs/decision.md": "Alex Lee approved W5 operations for run 123.",
+            })
+            rows, _ = w5.readiness(root, run_compose=False)
+            return by_id(rows)["R14"]
+
+    def test_historical_acceptance_alone_never_authorizes_operations(self):
+        for record in (None, self.pending):
+            for state in ("Run 123 accepted in #907", "Run 123. Operational approval pending"):
+                with self.subTest(record=record, state=state):
+                    row = self.check_record(record, state)
+                    self.assertEqual(row.status, w5.OWNER)
+                    self.assertTrue(w5.summary([row], []).startswith("NO-GO"))
+
+    def test_separate_operational_review_can_close_the_gate(self):
+        for record in (self.approved, self.approved.replace("Alex Lee", "@alex").replace(
+                "docs/decision.md", "https://github.com/org/project/issues/99#issuecomment-32")):
+            with self.subTest(record=record):
+                row = self.check_record(record)
+                self.assertEqual(row.status, w5.DONE, row.evidence_failures)
+                self.assertTrue(row.evidence_notes)
+
+    def test_operational_approval_conflicting_with_the_plan_is_not_ready(self):
+        for state in ("Operational approval pending", "Awaiting operational sign-off",
+                      "The operational record waits for sign-off from the owner's delegate"):
+            with self.subTest(state=state):
+                row = self.check_record(self.approved, f"Run 123. {state}")
+                self.assertEqual(row.status, w5.OPEN)
+                self.assertFalse(row.evidence_notes)
+
+    def test_wrong_or_missing_historical_run_blocks_approval(self):
+        for baseline in ("", self.baseline.replace("123", "124"), self.baseline * 2):
+            self.assertEqual(self.check_record(self.approved, baseline=baseline).status, w5.OPEN)
+        self.assertEqual(self.check_record(self.approved, state="Run 124").status, w5.OPEN)
+
+    def test_invalid_decisions_block_approval(self):
+        for record in (
+            self.approved + "\n" + self.pending,
+            self.approved + "\n### R14 operational decision",
+            self.approved.replace("Approved", "Historical baseline accepted"),
+            self.approved.replace("Approved", "Pending"),
+            self.approved.replace("123", "124"),
+            self.approved.replace("Alex Lee", "TBD"),
+            self.approved.replace("Alex Lee", ""),
+            self.approved.replace("2025-10-02", "2025-02-29"),
+            self.approved.replace("2025-10-02", "9999-01-01"),
+            self.approved.replace(" | docs/decision.md", ""),
+        ):
+            with self.subTest(record=record):
+                self.assertEqual(self.check_record(record).status, w5.OPEN)
+
+    def test_invalid_or_historical_references_are_never_approval(self):
+        for reference in (
+            "", "docs/missing.md", "TBD", w5.PLAN, w5.BASELINE,
+            "https://github.com/dwickyfp/lakespace/pull/907#review",
+            "https://github.com/org/project/actions/runs/123/job/9",
+            "https://user:example@host/decision", "https://host/decision?key=example",
+            "https://[invalid", "http://host/decision",
+        ):
+            with self.subTest(reference=reference):
+                row = self.check_record(self.approved.replace("docs/decision.md", reference))
+                self.assertEqual(row.status, w5.OPEN)
+                self.assertNotIn("example", w5.render_text([row], []))
+
+
 class OutputTest(unittest.TestCase):
     def test_go_only_when_every_prerequisite_is_done(self):
         done = w5.Prerequisite("R1", "x", "Done")

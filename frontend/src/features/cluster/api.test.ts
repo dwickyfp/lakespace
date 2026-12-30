@@ -64,10 +64,11 @@ describe('cluster health derivation', () => {
     expect(successRate({ query_total: 10, query_success: 15 })).toBe(1)
   })
 
-  it('distinguishes an absent counter from a real zero', () => {
-    expect(metricValue({ slow_query: 0 }, 'slow_query')).toBe(0)
-    expect(metricValue({}, 'slow_query')).toBeNull()
-    expect(metricValue({}, 'query_err')).toBeNull()
+  it.each(FE_METRIC_KEYS)('distinguishes missing %s from a real zero', (key) => {
+    const metrics = { [key]: 0 }
+    expect(hasAnyMetric(metrics)).toBe(true)
+    expect(metricValue(metrics, key)).toBe(0)
+    expect(metricValue({}, key)).toBeNull()
   })
 
   it('covers only the metric keys the UI is allowed to render', () => {

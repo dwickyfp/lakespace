@@ -173,11 +173,51 @@ async fn a_checkpoint_restores_verified_and_an_unfinished_write_holds() {
             .contains("precedes")
     );
     assert!(!dr_exists(&dr, drill).await);
-    let incident = m["recovery_point_ms"].as_u64().unwrap() + 7000;
+    let incident = m["created_at_ms"].as_u64().unwrap();
+    for invalid in [incident - 1, u64::MAX] {
+        assert!(
+            lakespace_dr::restore::restore_at(&dr, &dir, drill, invalid)
+                .await
+                .is_err()
+        );
+        assert!(!dr_exists(&dr, drill).await);
+    }
     let r = lakespace_dr::restore::restore_at(&dr, &dir, drill, incident)
         .await
         .unwrap();
-    assert_eq!(r["rpo_ms"], 7000);
+    assert_eq!(
+        r["rpo_ms"],
+        incident - m["recovery_point_ms"].as_u64().unwrap()
+    );
+    assert_eq!(r["rpo_met"], true);
+    assert_eq!(r["incident_source"], "recorded");
+    // Simulate the operator's write-resumption marker just after verification.
+    let resumed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .to_string();
+    let summary = std::process::Command::new(env!("CARGO_BIN_EXE_lakespace-dr"))
+        .args(["objectives", "--checkpoint"])
+        .arg(&dir)
+        .args([
+            "--name",
+            drill,
+            "--loss",
+            "service",
+            "--writes-resumed-at-ms",
+            &resumed,
+        ])
+        .output()
+        .unwrap();
+    assert!(summary.status.success(), "{:?}", summary.stderr);
+    let measured: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert_eq!(measured["status"], "MET");
+    assert_eq!(
+        measured["rto_ms"],
+        resumed.parse::<u64>().unwrap() - incident
+    );
+    assert_eq!(measured["scratch_restore_ms"], r["rto_ms"]);
     assert_eq!(r["confirmed_snapshots"][&table], t["current_snapshot"]);
     assert!(t["current_snapshot"]["id"].is_i64());
     assert!(
@@ -279,6 +319,14 @@ async fn a_checkpoint_restores_verified_and_an_unfinished_write_holds() {
     lakespace_dr::discard(&dr, drill).await.unwrap();
     let recovered = lakespace_dr::restore(&dr, &dir, drill).await.unwrap();
     assert_eq!(recovered["status"], "VERIFIED");
+    assert_eq!(recovered["incident_source"], "restore_start");
+    assert!(
+        lakespace_dr::objectives::assess(&dir, drill, "host", u64::MAX)
+            .await
+            .unwrap_err()
+            .0
+            .contains("recorded incident")
+    );
     lakespace_dr::discard(&dr, drill).await.unwrap();
     // A v1 checkpoint has a valid inventory but no content digests.
     let legacy = std::fs::read_to_string(dir.join("inventory.tsv"))
@@ -357,6 +405,7 @@ async fn a_checkpoint_restores_verified_and_an_unfinished_write_holds() {
     lakespace_dr::discard(&dr, drill).await.unwrap();
     assert_eq!(damaged["status"], "SAFE_HOLD");
     assert!(damaged["rpo_ms"].is_null());
+    assert!(damaged["rpo_met"].is_null());
     assert_eq!(
         check(&damaged, "storage reachability")["detail"]["unreachable"],
         serde_json::json!([format!("{table}: content digest mismatch {lost}")])

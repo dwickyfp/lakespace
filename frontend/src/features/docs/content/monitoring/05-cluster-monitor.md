@@ -25,7 +25,14 @@ whole page at once.
 | Section | What it tells you |
 | --- | --- |
 | Service cards | **Query engine** is ready to serve queries; **Session store** answers a connection check; **Scheduler** has a current leadership lease; **Workers** have a recent heartbeat. Each card shows **Healthy**, **Unhealthy**, or **Unknown** with a short note. |
-| **Query health** | Counters since the query engine last started: **Success rate** (with the number of successful queries out of the total), **Failed**, **Slow**, **Connections**, and latency (**Average**, **p95**, **p99**). |
+| **At last refresh** | **Running** counts queries in progress across all workload pools. **Queued** counts queries waiting for a place. **Connections** counts active sessions. Select **Refresh** to check again. |
+| **Since the query engine started** | **Success rate** shows the share of queries that succeeded. **Failed** and **Cancelled** count failures and cancellations. **Result cache hits** counts how often the engine reused a saved result. These totals reset when the engine restarts. |
+
+**Average latency** measures how long the engine takes to get a result ready.
+**p95 latency** and **p99 latency** estimate how long it takes for 95% and 99%
+of queries, respectively. These figures cover the same period since startup.
+
+A dash means the figure is unavailable. A zero means the engine reported zero.
 
 When the query engine is not ready, the page title shows **Query engine not
 ready**.
