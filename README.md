@@ -210,8 +210,11 @@ external catalog type that users can add.
   SQL parser; the PostgreSQL user and policy stores are active; the MySQL
   proxy, tasks, streams and pipes run on the gateway; production Compose,
   recovery on the new engine and the stage credential vendor are in place.
-- **Open:** the readiness check for control metadata (R10) and the signed
-  benchmark report, which waits for the owner's sign-off (R14).
+- **Done (R10).** The control metadata inventory has 154 active PostgreSQL
+  targets and 14 retired entries.
+- **Pending (R14).** The delegate accepted the [historical SF1 report](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off).
+  W5 awaits the operational sign-off in the cutover plan. The M6 production
+  checks cover capacity, security and recovery separately.
 
 Each item, its gate and its current state is tracked in the
 [W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md).

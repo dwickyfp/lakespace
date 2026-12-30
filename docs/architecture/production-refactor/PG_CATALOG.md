@@ -114,7 +114,7 @@ audited, as in the source.
   work above.
 - Legacy catalog/tag migration no longer runs at application startup. The
   one-shot import owns historical preservation.
-- Source timestamps are naive deployment-zone values (`nova_now`); import must
+- Source timestamps are naive deployment-zone values (`lakespace_now`); import must
   convert them with the recorded zone. Runtime rows use the database clock, and
   lineage times come from audit event times, which must be timezone-aware.
 - A legacy catalog with invalid `properties_json` is imported as is but must be

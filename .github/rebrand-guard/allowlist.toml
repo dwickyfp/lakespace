@@ -151,11 +151,6 @@ reason = "A dated grammar-pin record names the drift markers of the removed app 
 removed_in = "never"
 
 [[tokens]]
-pattern = '\bLEGACY_ALIAS = "nova"|\bnova\.<database>'
-reason = "Notebooks saved before R7d still read LakeSpace's tables as nova.<database>: the kernel attaches that name read-only beside lakespace."
-removed_in = "R8"
-
-[[tokens]]
 pattern = 'nova-openui-\d+'
 reason = "Catalog versions stored in saved answers; the reader keeps them readable."
 removed_in = "never"
@@ -169,11 +164,6 @@ removed_in = "never"
 pattern = '\bnoValue\b'
 reason = "Grafana's field option noValue is an ordinary word that contains the letters nova."
 removed_in = "never"
-
-[[tokens]]
-pattern = 'arch-20-nova-notebook\.md|13-nova-streams\.md'
-reason = "Docs pages that move with the docs."
-removed_in = "R8e"
 
 [[tokens]]
 pattern = 'docs/benchmarks/[\w.-]+'
@@ -221,4 +211,46 @@ removed_in = "never"
 file = "docs/arch-08-agent-harness.md"
 pattern = '\bnova-agent-worker\b'
 reason = "This archived harness describes the worker process removed on 2026-11-07."
+removed_in = "never"
+
+[[tokens]]
+file = "docker/notebook-runtime/lakespace_runtime/legacy_notebooks.py"
+pattern = '^LEGACY_ALIAS = "nova"'
+reason = "Saved notebooks require the original read-only attachment."
+removed_in = "never"
+
+[[tokens]]
+file = "frontend/src/features/docs/content/notebooks/03-lakespace.md"
+pattern = '`nova\.<database>\.<table>`'
+reason = "The compatibility note identifies the read-only spelling in saved notebooks."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/TABLE_ACCESS_REVIEW.csv"
+pattern = '\bNova control tables\b'
+reason = "The original review records the source of four variable reads."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/PG_STORAGE_OWNERSHIP.csv"
+pattern = '\bnova-(?:ai|pipes)\b'
+reason = "The ownership inventory identifies service actors before R8f2."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/PG_STREAMS.md"
+pattern = '\bnova-managed/stream-journals\b'
+reason = "The revision 0017 design names the retired Ranger policy."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/production-refactor/ENGINE_PORT_CUTOVER_AUDIT.md"
+pattern = '\b_NOVA_(?:FEATURES|AI_SEARCH)\b'
+reason = "The retired source projections identify the stores replaced by Iceberg tables."
+removed_in = "never"
+
+[[tokens]]
+file = "docs/architecture/native-engine/W5_CUTOVER_PLAN.md"
+pattern = '\bnova-starrocks-export/1\b'
+reason = "The rehearsal recorded the original manifest version before its rename."
 removed_in = "never"

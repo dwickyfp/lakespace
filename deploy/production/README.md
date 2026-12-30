@@ -120,11 +120,17 @@ free space; it can be deleted while the gateway is stopped and is not part
 of a backup. In the multi-node file each executor keeps its own, emptied at
 every start.
 
-The gateway's memory caches (metadata, footers and up to 512 MiB of table
-data blocks, `LAKESPACE_GATEWAY_DATA_CACHE_BYTES`) and the disk cache's
-120 MiB of queue and write buffers are taken from the `default` pool's
-memory: its queries get that much less. The gateway refuses to start when
-the caches would take more than half of it.
+The gateway charges its memory caches and disk write buffers to the
+`default` pool. Without a `LAKESPACE_GATEWAY_DATA_CACHE_BYTES` override,
+the data cache takes the larger of these two amounts.
+
+- One tenth of the pool, capped at 512 MiB.
+- Half of the memory above 2 GiB.
+
+For example, an 8 GiB pool reserves 3 GiB for data. Set the override to
+zero to disable the memory data cache. The gateway refuses to start if
+the caches would consume more than half the pool. See the
+[engine settings](../../engine/README.md#run-the-gateway) for the other limits.
 
 A deployment created before `LAKESPACE_METADATA_DATABASE` existed has its
 metadata in `nova_control`. Set that name on the setting's line in the new <!-- rebrand-r7: keep, rebrand-r8d: keep -->
@@ -232,6 +238,13 @@ then remove them with the stack stopped (`docker volume rm
 lakespace_metadata_db lakespace_catalog_db`); Compose creates them again
 empty, which the start check ignores. `scripts/prod-local-up.sh upgrade` does
 the upgrade for the local stack.
+
+### RustFS 1.1.0
+
+Back up the object store before upgrading in place. Downgrading the
+upgraded volume is unsupported. To roll back, restore the pre-upgrade copy.
+Without `ListBucket`, a missing key may return HTTP 403. Check the deployment
+policy before diagnosing missing objects.
 
 ### From MinIO to RustFS
 
