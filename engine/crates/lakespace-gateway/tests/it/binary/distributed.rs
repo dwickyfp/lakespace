@@ -544,6 +544,120 @@ async fn governed_reads(remote_config: &Path, local_address: &str, table: &str, 
     );
 }
 
+/// Serve only the model definition. Source identity, caller policies,
+/// planning, worker scans and results all go through the real gateway.
+async fn semantic_read(dir: &Path, stack: &CatalogStack, table: &str, evidence: &Path) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let secret = dir.join("semantic-token");
+    write_private(&secret, &token);
+    let db = table.split_once('.').unwrap().0;
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("distributed.json")).unwrap()).unwrap();
+    config["roles"][1]["privileges"] = json!([
+        {"privilege":"usage", "on":db},
+        {"privilege":"usage", "on":format!("{db}.{WRITE_NS}")}
+    ]);
+    config["semantic_views"] = json!({
+        "endpoint": format!("http://{}", listener.local_addr().unwrap()),
+        "token": {"file": secret}
+    });
+    config["coordinator"] = json!({"db":stack.engine_db_config(), "name":db, "heartbeat_secs":1});
+    let catalog = &mut config["databases"][0]["iceberg"];
+    catalog["ddl_credential"] = json!(stack.catalog_config(WRITER).credential);
+    catalog["engine_db"] = json!(stack.engine_db_config());
+    let path = dir.join("semantic.json");
+    write_private(&path, &config.to_string());
+    let (mut gateway, address) = start(&path);
+    let mut session = client(&address).await;
+    session.handshake("ana", "pw").await.unwrap();
+    let mut action = session
+        .do_action(arrow_flight::Action::new(
+            "BindSemanticSources",
+            json!([table]).to_string().into_bytes(),
+        ))
+        .await
+        .unwrap();
+    let ids: serde_json::Value =
+        serde_json::from_slice(&action.message().await.unwrap().unwrap().body).unwrap();
+    assert!(ids[table].as_str().is_some_and(|id| !id.is_empty()));
+    let metric = |name: &str, expression: &str| {
+        json!({
+            "name": name, "expression":expression, "base_dataset":"orders",
+            "allowed_dimensions":[], "non_additive_dimensions":[]
+        })
+    };
+    let model = json!({
+        "view_id": uuid::Uuid::new_v4().to_string(), "version":1, "fingerprint":"a".repeat(64),
+        "datasets":[{"name":"orders", "source":table, "object_id":ids[table],
+                     "dimensions":[{"name":"region", "expression":"orders.region"}]}],
+        "metrics":[metric("num_orders","count(*)"), metric("total_id","sum(id)"), metric("units","sum(orders.qty)")],
+        "relationships":[]
+    }).to_string();
+
+    let resolve = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = tokio::io::BufReader::new(socket);
+        let mut length = None;
+        let mut authorized = false;
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((key, value)) = line.split_once(':') {
+                if key.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                if key.eq_ignore_ascii_case("x-lakespace-internal-token") {
+                    authorized = value.trim() == token;
+                }
+            }
+        }
+        assert!(authorized);
+        let mut body = vec![0; length.unwrap()];
+        reader.read_exact(&mut body).await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            request,
+            json!({"user":"ana", "role":"north", "database":db, "schema":WRITE_NS, "name":"sales"})
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{model}",
+            model.len()
+        );
+        reader
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+    };
+    let sql = format!(
+        "SELECT * FROM SEMANTIC_VIEW({db}.{WRITE_NS}.sales DIMENSIONS orders.region \
+         METRICS num_orders, total_id, units WHERE region IN ('north','south'))"
+    );
+    clear_evidence(evidence);
+    let (_, rows) = timeout(Duration::from_secs(45), async {
+        tokio::join!(resolve, query(&mut session, &sql))
+    })
+    .await
+    .expect("semantic view lookup or distributed query stalled");
+    assert_eq!(rows.unwrap(), expected(|r| r == "north", true));
+    assert_eq!(
+        executors_in(evidence).len(),
+        2,
+        "both workers must scan the semantic source"
+    );
+    gateway.kill().unwrap();
+    gateway.wait().unwrap();
+    let log = gateway.take_stderr();
+    assert!(!log.contains("a query runs on the gateway instead"));
+    assert!(!log.contains(&token));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
 async fn reads_run_on_a_cluster_of_worker_processes() {
@@ -676,6 +790,8 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
         &evidence,
     )
     .await;
+
+    semantic_read(&dir, &stack, &table, &evidence).await;
 
     // Timings: the same query on the gateway alone and on two executors.
     assert_eq!(query(&mut local, &sql()).await.unwrap(), all);

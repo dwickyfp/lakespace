@@ -45,6 +45,10 @@ def service(monkeypatch):
     svc._audit = AsyncMock()  # type: ignore[method-assign]
     svc._audit_import = AsyncMock()  # type: ignore[method-assign]
     monkeypatch.setattr(module, "_relink", AsyncMock())
+    monkeypatch.setattr(module, "publication_bindings",
+                        AsyncMock(side_effect=lambda ir, *_: {
+                            dataset.source: dataset.name for dataset in ir.datasets
+                        }))
     published = AsyncMock()
     monkeypatch.setattr("app.modules.ontology.representations.refresh_after_publish", published)
     existing: dict = {"row": None, "created": [], "status": "ACTIVE", "error": None}
@@ -94,6 +98,8 @@ async def test_a_create_stores_checks_and_publishes_as_the_caller(service):
         "tpcds", "public", "tpcds_retail_model")
     assert created["validation"] == {"valid": True, "errors": []}
     assert created["definition"]["name"] == "tpcds_retail_model"
+    assert len(created["source_bindings"]) == 5
+    assert module.publication_bindings.await_args.args[1:] == ("tpcds", "public", _user())
     view_id, view, definition, user = service._report.await_args.args
     assert view_id == created["view_id"] and view == {"database_name": "tpcds",
                                                       "active_version": None}

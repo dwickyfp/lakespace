@@ -89,7 +89,7 @@ async def backfill(
             )
             if found:
                 cursor = await conn.execute(INDEX_FILE_REFERENCES, (
-                    entry["id"], reference_rows((r.view, r.database, r.metric) for r in found),
+                    entry["id"], reference_rows(found),
                 ))
                 references += cursor.rowcount
         indexed += 1

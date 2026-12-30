@@ -1793,6 +1793,44 @@ impl FlightSqlService for FlightSqlGateway {
                 })]));
             return Ok(Response::new(output));
         }
+        if request.get_ref().r#type == "BindSemanticSources" {
+            let session = self.session(request.metadata())?;
+            let invalid = || Status::invalid_argument("invalid semantic sources");
+            let body = &request.get_ref().body;
+            if body.len() > 128 * 1024 {
+                return Err(invalid());
+            }
+            let names: Vec<String> = serde_json::from_slice(body).map_err(|_| invalid())?;
+            if names.is_empty() || names.len() > 256 {
+                return Err(invalid());
+            }
+            let tables = names
+                .iter()
+                .map(|n| crate::semantic::source(n).ok_or_else(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            let decided = session
+                .lakespace
+                .lock()
+                .await
+                .bind_semantic_sources(&tables)
+                .await;
+            let role = active_role(&session).await;
+            session_record(
+                "bind_semantic_sources",
+                if decided.is_ok() { "ok" } else { "denied" },
+                &session,
+                &role,
+            )
+            .emit();
+            let ids = decided.map_err(|e| status(&e))?;
+            let bindings: std::collections::BTreeMap<_, _> = names.into_iter().zip(ids).collect();
+            let body = serde_json::to_vec(&bindings)
+                .map_err(|_| Status::internal("semantic source binding failed"))?
+                .into();
+            let output: <Self as FlightService>::DoActionStream =
+                Box::pin(stream::iter([Ok(arrow_flight::Result { body })]));
+            return Ok(Response::new(output));
+        }
         let authorizing = match request.get_ref().r#type.as_str() {
             AUTHORIZE_CREATE_MODEL => Some("authorize_create_model"),
             AUTHORIZE_CREATE_SEMANTIC_VIEW => Some("authorize_create_semantic_view"),

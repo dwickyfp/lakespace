@@ -316,6 +316,10 @@ def test_the_production_template_sets_every_gateway_limit(bootstrap, monkeypatch
         "batch_rows": 16, "concurrency": 4, "timeout_secs": 60,
         "max_rows": 10_000, "max_tokens": 1_000_000,
     }
+    assert config["semantic_views"] == {
+        "endpoint": "http://lakespace-web:8000",
+        "token": {"file": "/run/secrets/gateway_internal_token"},
+    }
     assert config["ml_functions"]["token"] == config["ai_functions"]["token"]
     assert (config["ml_functions"]["batch_rows"], config["ml_functions"]["max_rows"]) == (
         1000, 1_000_000)

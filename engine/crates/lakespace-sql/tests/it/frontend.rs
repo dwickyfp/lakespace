@@ -1459,3 +1459,23 @@ fn a_task_body_may_change_rows() {
         "create or replace task t schedule = every 1 day as delete from lake.s.dst using lake.s.feed f where lake.s.dst.id = f.id",
     );
 }
+
+#[test]
+fn semantic_view_admits_named_members_and_dimension_predicates_only() {
+    ok(
+        "SELECT * FROM SEMANTIC_VIEW(sales DIMENSIONS stores.region METRICS total WHERE region IN ('N', 'S') AND NOT (year BETWEEN 2019 AND 2021 OR region IS NULL)) AS s",
+    );
+    for spec in [
+        "METRICS orders.*",
+        "DIMENSIONS lower(region)",
+        "FACTS price",
+        "METRICS total WHERE price > cost",
+        "METRICS total WHERE region IN (SELECT region FROM stores)",
+        "METRICS total WHERE lower(region) = 'north'",
+    ] {
+        rejects(
+            &format!("SELECT * FROM SEMANTIC_VIEW(sales {spec})"),
+            ErrorCode::SyntaxError,
+        );
+    }
+}

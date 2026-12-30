@@ -14,8 +14,19 @@ def triples(sql):
 
 def test_semantic_view_call_reads_only_the_metrics_clause():
     assert triples(
-        "SELECT * FROM SEMANTIC_VIEW(sales_db.sv DIMENSIONS r.region "
+        "SELECT * FROM SEMANTIC_VIEW(sales_db.public.sv DIMENSIONS r.region "
         "METRICS t.m1, m2 WHERE x > 1)") == [("sv", "sales_db", "m1"), ("sv", "sales_db", "m2")]
+
+
+def test_saved_sql_keeps_database_and_schema_separate():
+    references = extract_metric_references(
+        'SELECT * FROM SEMANTIC_VIEW("retail"."models"."sv" METRICS orders.total) '
+        'UNION ALL SELECT * FROM SEMANTIC_VIEW(models.sv METRICS orders.total)'
+    )
+    assert reference_rows(references).obj == [
+        {"view_name": "sv", "db": "retail", "schema_name": "models", "metric": "total"},
+        {"view_name": "sv", "db": "", "schema_name": "models", "metric": "total"},
+    ]
 
 
 def test_comments_and_strings_are_not_references():
@@ -36,7 +47,9 @@ def test_repeats_are_kept_once_and_the_list_is_bounded():
 
 def test_sql_files_and_rows():
     assert is_sql_file("Margin.SQL") and not is_sql_file("notes.md")
-    assert reference_rows([("sv", None, "m")]).obj == [{"view_name": "sv", "db": "", "metric": "m"}]
+    assert reference_rows(extract_metric_references("SELECT m FROM SEMANTIC sv")).obj == [
+        {"view_name": "sv", "db": "", "schema_name": "", "metric": "m"}
+    ]
 
 
 def test_a_version_changes_the_metrics_it_drops_or_redefines():

@@ -112,8 +112,7 @@ async def sql_file(viz, text, name="margin_by_plan.sql"):  # noqa: F811
             content_sha256="a" * 64,
         )
         refs = extract_metric_references(text)
-        await files.replace_semantic_references(
-            entry["id"], [(r.view, r.database, r.metric) for r in refs])
+        await files.replace_semantic_references(entry["id"], refs)
     return entry
 
 
@@ -123,8 +122,18 @@ async def resave(viz, entry_id, text):  # noqa: F811
         WorkspaceFileRepository.bind(conn, user) as files,
     ):
         refs = extract_metric_references(text)
-        await files.replace_semantic_references(
-            entry_id, [(r.view, r.database, r.metric) for r in refs])
+        await files.replace_semantic_references(entry_id, refs)
+
+
+async def test_sql_file_respects_view_scope_and_metric_case(viz):  # noqa: F811
+    view_id = await semantic_view(viz)
+    entry = await sql_file(
+        viz, "SELECT * FROM SEMANTIC_VIEW(sales_db.sales_db.sales_analytics METRICS ORDERS)"
+    )
+    assert (await counts(viz, view_id))["orders"] == 1
+    for name in ("other.sales_db.sales_analytics", "sales_db.other.sales_analytics"):
+        await resave(viz, entry["id"], f"SELECT * FROM SEMANTIC_VIEW({name} METRICS orders)")
+        assert (await counts(viz, view_id))["orders"] == 0
 
 
 async def counts(viz, view_id, name="owner", role="ANALYST"):  # noqa: F811
@@ -264,7 +273,7 @@ async def test_files_saved_before_0083_are_indexed_once_in_maintenance(viz):  # 
 
 def test_sql_text_references():
     refs = extract_metric_references(
-        "/* SEMANTIC_VIEW(x METRICS hidden) */ SELECT * FROM SEMANTIC_VIEW(sales_db.sv "
+        "/* SEMANTIC_VIEW(x METRICS hidden) */ SELECT * FROM SEMANTIC_VIEW(sales_db.public.sv "
         "DIMENSIONS a.b METRICS t.m1, m2 WHERE x = 'METRICS m3') ;\n"
         "select m4 as four, t.m5 from semantic sv")
     assert [(r.view, r.database, r.metric) for r in refs] == [

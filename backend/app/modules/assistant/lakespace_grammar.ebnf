@@ -773,7 +773,7 @@ table_ref    ::= object_name [ time_travel | changes_clause ] [ sample_clause ] 
                | TABLE '(' table_function_call ')' [ alias ]
                | TABLE '(' model_function ')' [ alias ]                   -- §2.6
                | stage_ref [ '(' FORMAT '=>' format_spec ')' ] [ alias ]  -- pipelines.md
-               | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- [P2]
+               | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- §3.4
 
 -- source: query.md#2-from-items
 alias        ::= [ AS ] identifier [ '(' list(identifier) ')' ]
@@ -901,8 +901,11 @@ path_step    ::= '.' path_key | '[' expr ']'
 -- source: query.md#32-variant-paths-v1
 path_key     ::= unquoted_identifier | quoted_identifier
 
--- source: query.md#34-semantic-view-query-p2
+-- source: query.md#34-semantic-view-query
 semantic_view_query ::= object_name
-                        [ DIMENSIONS list(identifier) ]
-                        [ METRICS list(identifier) ]
-                        [ WHERE expr ]
+                        [ DIMENSIONS list(member) ]
+                        [ METRICS list(member) ]
+                        [ WHERE dimension_predicate ]
+
+-- source: query.md#34-semantic-view-query
+member              ::= [ identifier '.' ] identifier

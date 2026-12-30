@@ -156,19 +156,20 @@ class IntelligenceMetadataRepository:
     async def create_from_import(
         self, *, database: str, schema: str, name: str, view_id: str,
         definition: dict[str, Any], fingerprint: str, validation: dict[str, Any],
+        source_bindings: dict[str, str] | None = None,
     ) -> str:
         """Create a view from an Ossie import with its first version and check
         report, published when the report passes: one call of the store's
-        ``create_semantic_view_from_import`` (0131), for a bound user. The
+        ``create_semantic_view_from_import`` (0146), for a bound user. The
         caller has asked the gateway's AuthorizeCreateSemanticView first; the
         store cannot resolve a schema's grants by name. Returns ``ACTIVE`` or
         ``DRAFT``. The query login may write nothing else."""
         await self._bound()
         row = await self._one(
             "SELECT lakespace_meta.create_semantic_view_from_import"
-            "(%s,%s,%s,%s,%s,%s,%s) AS status",
+            "(%s,%s,%s,%s,%s,%s,%s,%s) AS status",
             (database, schema, name, view_id, Jsonb(definition), fingerprint,
-             Jsonb(validation)),
+             Jsonb(validation), Jsonb(source_bindings) if source_bindings is not None else None),
         )
         assert row is not None
         return str(row["status"])
@@ -188,6 +189,25 @@ class IntelligenceMetadataRepository:
             "AND database_name=%s AND schema_name=%s AND name=%s",
             (catalog, database, schema, name),
         )
+
+    async def resolve_active_view(
+        self, database: str, schema: str, name: str,
+    ) -> dict[str, Any] | None:
+        """Read the active pointer and its version in one snapshot, rejecting ambiguous names."""
+        await self._bound()
+        rows = await self._all(
+            "SELECT v.id,v.owner_name,v.visibility,v.active_version,v.database_name,"
+            "v.schema_name,v.name,s.definition,s.fingerprint,s.source_bindings,s.validation "
+            "FROM lakespace_meta.config_semantic_views v "
+            "JOIN lakespace_meta.config_semantic_view_versions s "
+            "ON s.view_id=v.id AND s.version=v.active_version "
+            "WHERE v.catalog_name='default_catalog' AND v.status='ACTIVE' AND s.status='ACTIVE' "
+            "AND lower(v.database_name)=lower(%s) "
+            "AND lower(coalesce(nullif(v.schema_name,''),'public'))=lower(%s) "
+            "AND lower(v.name)=lower(%s) LIMIT 2",
+            (database, schema or "public", name),
+        )
+        return rows[0] if len(rows) == 1 else None
 
     async def view_query_counts(self, view_ids: list[str]) -> dict[str, int]:
         """Everyone's semantic queries per visible view, last seven days (0095)."""
@@ -308,14 +328,16 @@ class IntelligenceMetadataRepository:
 
     async def publish(
         self, view_id: str, version: int, *, expected_revision: int,
-        expected_active: int | None,
+        expected_active: int | None, source_bindings: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Activate ``version`` and move the pointer from ``expected_active``, atomically."""
         await self._bound()
         _positive(expected_revision, "revision")
         await self.connection.execute(
-            "UPDATE lakespace_meta.config_semantic_view_versions SET status='ACTIVE' "
-            "WHERE view_id=%s AND version=%s AND status='VALIDATED'", (view_id, version),
+            "UPDATE lakespace_meta.config_semantic_view_versions "
+            "SET status='ACTIVE',source_bindings=%s "
+            "WHERE view_id=%s AND version=%s AND status='VALIDATED'",
+            (Jsonb(source_bindings) if source_bindings is not None else None, view_id, version),
         )
         view = await self._one(
             "UPDATE lakespace_meta.config_semantic_views SET active_version=%s,status='ACTIVE',"

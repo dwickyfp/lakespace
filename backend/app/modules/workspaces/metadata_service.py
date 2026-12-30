@@ -63,9 +63,7 @@ async def _index_semantic_references(
     if not is_sql_file(str(entry.get("name") or entry.get("path") or "")):
         return
     references = extract_metric_references(data.decode("utf-8", "replace"))
-    await files.replace_semantic_references(
-        str(entry["id"]), [(ref.view, ref.database, ref.metric) for ref in references],
-    )
+    await files.replace_semantic_references(str(entry["id"]), references)
 
 class ObjectStore(Protocol):
     def key(self, namespace: str, *parts: str) -> str: ...

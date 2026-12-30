@@ -591,6 +591,9 @@ class LakeSpaceSession:
 
         await self._run(ask)
 
+    async def bind_semantic_sources(self, sources: list[str]) -> dict[str, str]:
+        return await self._run(lambda gateway: gateway.bind_semantic_sources(sources))
+
     async def authorize_create_semantic_view(self, database: str, schema: str) -> None:
         """Whether this session's role may create a semantic view in ``database.schema``.
 

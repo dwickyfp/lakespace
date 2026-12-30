@@ -57,6 +57,7 @@ pub mod postgres_reader;
 pub mod queries;
 mod query_history;
 pub mod schema_version;
+mod semantic;
 pub mod sessions;
 pub mod source_connections;
 pub mod spark;
