@@ -4,8 +4,8 @@
 //! forwards every public application route to the FastAPI role that serves
 //! it, the rest of the origin to the frontend image, and answers the
 //! application's internal and management paths with 404 without forwarding
-//! them. It holds no credential and makes no authorization decision yet: the
-//! application keeps its own checks until BR1 moves identity
+//! them. The front door holds no credential. FastAPI authenticates the
+//! caller and the gateway enforces data policies
 //! ([backend roadmap](../../../../docs/roadmap/BACKEND_RUST.md)).
 
 pub mod config;

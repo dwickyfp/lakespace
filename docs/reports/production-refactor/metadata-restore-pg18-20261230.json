@@ -1,0 +1,93 @@
+{
+  "started_at": "2026-12-30T01:58:58.930127+00:00",
+  "result": "PASS",
+  "backup": {
+    "bytes": 3210515,
+    "dump_sha256": "15375fc2cc65f68319cb44b59cec40c5c71dd0249025eca1304bb807a8b920fc",
+    "receipt_sha256": "15375fc2cc65f68319cb44b59cec40c5c71dd0249025eca1304bb807a8b920fc"
+  },
+  "restore_seconds": 1.8,
+  "disposable_state": "schema and roles removed by the fixture teardown",
+  "steps": [
+    {
+      "step": "the backup file matches the digest recorded when it was taken",
+      "passed": true
+    },
+    {
+      "step": "the bootstrap provisions the deployment's roles on the new server",
+      "passed": true,
+      "logins": 16,
+      "expected_logins": 16
+    },
+    {
+      "step": "the backup restores in one transaction with its grants and policies",
+      "passed": true,
+      "returncode": 0
+    },
+    {
+      "step": "schema version and epoch match the backup receipt",
+      "passed": true,
+      "schema_version": 145
+    },
+    {
+      "step": "every applied migration matches this checkout's migration file",
+      "passed": true,
+      "applied": 145
+    },
+    {
+      "step": "every table holds the row count recorded at freeze time",
+      "passed": true,
+      "tables": 241,
+      "rows": 174,
+      "mismatched": {}
+    },
+    {
+      "step": "every foreign key is restored and validated",
+      "passed": true,
+      "foreign_keys": 65
+    },
+    {
+      "step": "every Dataviz revision matches its stored digest",
+      "passed": true,
+      "revisions": 1,
+      "mismatched": 0
+    },
+    {
+      "step": "every resource's revisions are complete up to its draft",
+      "passed": true,
+      "incomplete": 0
+    },
+    {
+      "step": "every publication, reference and dependency resolves",
+      "passed": true,
+      "dangling": {
+        "publications": 0,
+        "publication_references": 0,
+        "revision_dependencies": 0,
+        "current_publications": 0
+      }
+    },
+    {
+      "step": "every restored file reference has its object with the recorded digest",
+      "passed": true,
+      "objects": 2,
+      "verified": 2,
+      "missing": 0,
+      "changed": 0
+    },
+    {
+      "step": "the normal migrator brings the restored copy to this code's schema without changing data",
+      "passed": true,
+      "schema_version": 145,
+      "changed": {}
+    },
+    {
+      "step": "a workload login works through the restored grants and policies",
+      "passed": true,
+      "keys": 2,
+      "seen": 2,
+      "other_identity_saw": 0
+    }
+  ],
+  "finished_at": "2026-12-30T01:59:04.776134+00:00"
+}

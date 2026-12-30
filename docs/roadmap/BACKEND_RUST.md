@@ -1,4 +1,61 @@
-# LakeSpace hybrid backend roadmap
+# Backend architecture · FastAPI and Rust
+
+## Owner decision · 30 December 2026
+
+Python with the latest stable FastAPI owns the LakeSpace application API permanently.
+Rust owns the core. This decision supersedes the BR1–BR5 plan to migrate HTTP
+handlers and retire the FastAPI application. The old effort estimates and
+per-handler migration targets no longer apply.
+
+| Boundary | Current owner | Direction |
+| --- | --- | --- |
+| Public origin | Rust `lakespace-server` (BR0) | Keep the route manifest, streaming, disconnect propagation and isolation of internal routes. |
+| Application API | FastAPI web and query roles | Keep HTTP, OpenAPI, validation, session lifecycle, SSE, error translation and agent tool adapters here. |
+| Data and execution | Rust gateway, SQL, policy, Iceberg and worker crates | Build core execution, planning, policy enforcement, storage, scheduling primitives and protocol engines in safe Rust. Preserve caller identity through Flight SQL. |
+| Existing Python components | Agent orchestration, ML and notebook runtimes, workers and MySQL proxy | Keep Python-specific execution isolated. Move remaining core work behind typed interfaces with parity, load, recovery and rollback evidence. Preserve each current writer until cutover. |
+
+### API delivery requirements
+
+- **Versions.** Check the latest stable [FastAPI release](https://pypi.org/project/fastapi/)
+  on every API dependency update and before release. Update the constraint and
+  `uv.lock` together with `uv lock --upgrade-package fastapi` in `backend/`.
+  Run `uv sync --locked`, contract, startup and integration tests on that lock.
+  Production installs the reviewed lock. A blocked upgrade needs a recorded
+  incompatibility and a follow-up before release.
+- **Durability.** Commit the actor, idempotency key, job intent and outbox
+  in the owning metadata transaction. Reconcile uncertain effects by receipt.
+  Test retries, disconnects, restarts, worker loss and cancellation. Keep
+  request processes stateless across replicas.
+- **Performance.** Bound queues, pools, timeouts and response sizes. Stream large
+  results with backpressure. Measure p50/p95/p99, throughput, errors, CPU and
+  memory on the same workloads before and after a change. Retain the BR0
+  proxy gate, SSE resume tests and separate real gateway measurements.
+- **Maintainability and safety.** Keep typed routers thin. Reuse domain services
+  and their persistence owners. Require Ruff, mypy, API compatibility tests and
+  Rust fmt, Clippy and tests. Prefer safe Rust and bounded allocation. Document
+  and review invariants at any necessary unsafe boundary.
+
+### MCP integration
+
+FastAPI provides MCP support through its optional `fastapi[mcp]` dependency.
+Use it for future opt-in tool adapters after reviewing the dependency and
+the exposed tool list. Upgrading the API framework alone exposes no tools.
+Keep the existing agent integration and consent checks. Map approved tools
+to the same domain services as HTTP. Carry the caller, active role, session
+and security revision into the governed engine path. Recheck them before
+effects, audit outcomes, propagate cancellation and redact secrets. Test
+revoked access, consent, interruption and cross-user isolation before rollout.
+
+See the [FastAPI baseline](BACKEND_RUST_BASELINE.md) for the original workload
+and the [W5 plan](../architecture/native-engine/W5_CUTOVER_PLAN.md) for release criteria.
+
+## Historical proposal · superseded
+
+The following material preserves the original measurements and source inventory
+for comparison. Its migration instructions are obsolete.
+
+<details>
+<summary>December 2026 BR0–BR5 proposal and inventory</summary>
 
 Status on 2026-12-11: **BR0 built** in #774 (`engine/crates/lakespace-server`, its route manifest and the CI job `backend-performance`). Its exit evidence (paired baseline, SSE resume and cancel parity through the proxy) is not recorded yet. BR1–BR5 have not started; they are multi-week waves (table below), not leftovers of W5.
 
@@ -224,3 +281,5 @@ The final two columns give direct Python import edges, including local imports, 
 | viz | `viz_acl_grants`, `viz_assets`, `viz_comments`, `viz_operations`, `viz_outbox`, `viz_publication_references`, `viz_publications`, `viz_resources`, `viz_revisions` | `agents`, `assistant`, `intelligence` | `agents`, `assistant` |
 | worker | job_queue and outbox_events via common | `agents`, `intelligence`, `llm_functions`, `ml_engine` | – |
 | workspaces | `config_workspace_entries`, `config_workspace_file_versions`, `config_workspace_shares`, `config_workspaces`, `viz_assets` | – | `agents`, `viz` |
+
+</details>

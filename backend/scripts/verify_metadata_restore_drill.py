@@ -57,6 +57,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
 from app.core.exceptions import StorageError
+from app.core.metadata_bootstrap import LOGIN_ROLES
 from app.modules.viz.documents import canonical
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "metadata_migrations"
@@ -79,7 +80,7 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def restore(dump: Path, container: str, user: str, database: str) -> tuple[int, str]:
+def restore(dump: Path, container: str, user: str, database: str) -> int:
     """pg_restore inside the disposable server's container, reading the dump on stdin.
 
     Owners, grants and policies are restored as dumped: the bootstrap has just
@@ -88,9 +89,9 @@ def restore(dump: Path, container: str, user: str, database: str) -> tuple[int, 
         result = subprocess.run(
             ["docker", "exec", "-i", container, "pg_restore", "-U", user, "-d", database,
              "--exit-on-error", "--single-transaction"],
-            stdin=stream, capture_output=True, text=True, timeout=3600)
-    # Errors name objects, never row values; keep only the first lines.
-    return result.returncode, "\n".join(result.stderr.splitlines()[:5])
+            # COPY errors may include row contents even in the first lines.
+            stdin=stream, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+    return result.returncode
 
 
 async def bring_to_current(environment: Any, receipt: dict[str, Any], drill: Drill) -> None:
@@ -268,21 +269,25 @@ async def drill_once(args: argparse.Namespace, drill: Drill, report: dict[str, A
     receipt = json.loads((args.backup_dir / "before.json").read_text())
     backup = json.loads((args.backup_dir / "backup.json").read_text())
     dump = args.backup_dir / args.dump
-    report["backup"] = {"bytes": dump.stat().st_size, "receipt_sha256": backup["sha256"]}
+    digest = sha256_file(dump)
+    report["backup"] = {"bytes": dump.stat().st_size, "dump_sha256": digest}
     if not drill.check("the backup file matches the digest recorded when it was taken",
-                       sha256_file(dump) == backup["sha256"]):
+                       digest == backup["sha256"]):
         raise RuntimeError("backup digest mismatch")
+    report["backup"]["receipt_sha256"] = digest
     async with disposable_environment() as environment:
         result = await environment.bootstrap()
-        drill.check("the bootstrap provisions the deployment's roles on the new server",
-                    result.created and result.login_count == 15, logins=result.login_count)
+        if not drill.check("the bootstrap provisions the deployment's roles on the new server",
+                           result.created and result.login_count == len(LOGIN_ROLES),
+                           logins=result.login_count, expected_logins=len(LOGIN_ROLES)):
+            raise RuntimeError("bootstrap failed")
         parts = conninfo_to_dict(environment.config.dsn)
         started = time.monotonic()
-        code, errors = await asyncio.to_thread(
+        code = await asyncio.to_thread(
             restore, dump, args.target_container, str(parts["user"]), str(parts["dbname"]))
         report["restore_seconds"] = round(time.monotonic() - started, 1)
         if not drill.check("the backup restores in one transaction with its grants and "
-                           "policies", code == 0, errors=errors):
+                           "policies", code == 0, returncode=code):
             raise RuntimeError("restore failed")
         with psycopg.connect(environment.config.dsn, row_factory=dict_row) as conn:
             rows = verify_metadata(conn, drill, receipt)
@@ -305,7 +310,7 @@ def main() -> None:
         asyncio.run(drill_once(args, drill, report))
         report["result"] = "FAIL" if drill.failed else "PASS"
     except BaseException as error:  # noqa: BLE001 - recorded without payloads
-        report["error"] = f"{type(error).__name__}: {str(error)[:160]}"
+        report["error"] = type(error).__name__
         # Where it failed, as file:line only; no values.
         report["error_at"] = [f"{Path(frame.filename).name}:{frame.lineno}"
                               for frame in traceback.extract_tb(error.__traceback__)][-4:]

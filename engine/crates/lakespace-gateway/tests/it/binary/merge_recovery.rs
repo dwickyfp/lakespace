@@ -54,16 +54,18 @@ impl Relay {
         .expect("catalog reached the specified barrier");
     }
 
-    pub(super) fn release(&self) {
+    /// Let later requests pass. Creating the returned file releases the
+    /// requests already waiting at this barrier.
+    pub(super) fn disarm(&self) -> PathBuf {
         let barrier = self.directory.join("barrier");
         let gate = std::fs::read_to_string(&barrier).unwrap();
         std::fs::remove_file(barrier).unwrap();
-        std::fs::write(
-            self.directory.join(gate.split_whitespace().last().unwrap()),
-            [],
-        )
-        .unwrap();
         std::fs::remove_file(self.directory.join("reached")).unwrap();
+        self.directory.join(gate.split_whitespace().last().unwrap())
+    }
+
+    pub(super) fn release(&self) {
+        std::fs::write(self.disarm(), []).unwrap();
     }
 }
 

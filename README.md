@@ -90,9 +90,10 @@ The screenshots use a fictional retail dataset.
 
 ## Architecture
 
-LakeSpace is a hybrid backend: the data plane is Rust, and AI/ML, LakeStudio
-and the notebook runtime are Python services. Both sides share one identity
-and one policy model.
+Python and the latest stable FastAPI own the application API. Rust powers
+the HTTP front door and the engine. All new core components use Rust.
+LakeStudio, AI/ML and notebook execution use Python. Both sides share
+one identity and one policy model.
 
 ```mermaid
 flowchart LR
@@ -108,7 +109,7 @@ flowchart LR
     Redis["Redis<br/>sessions · cache · wakeups"]
     Sandbox["OpenSandbox<br/>notebook and Python execution"]
 
-    Web --> App
+    Web --> Edge["Rust HTTP front door"] --> App
     BI --> Proxy
     Proxy -->|Flight SQL| GW
     Arrow --> GW
@@ -195,9 +196,8 @@ between runs. The
 [performance history](docs/architecture/native-engine/PERFORMANCE_HISTORY.md)
 records each change, its result and the ideas that were dropped.
 
-The target split between Rust and Python, and the order in which HTTP routes
-move to a Rust front door after W5, is in the
-[hybrid backend roadmap](docs/roadmap/BACKEND_RUST.md).
+The [backend roadmap](docs/roadmap/BACKEND_RUST.md) defines the FastAPI and Rust
+boundary, API durability, performance checks and the MCP integration plan.
 
 ## Cutover status (W5)
 

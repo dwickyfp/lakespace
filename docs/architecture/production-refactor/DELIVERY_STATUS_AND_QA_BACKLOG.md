@@ -49,6 +49,38 @@ repositories are not proof that their runtime callers use PostgreSQL.
 
 Since W5 (owner decision 2026-12-07) the Rust gateway is the only engine; the W5 readiness report (`scripts/w5_readiness.py`) has every prerequisite done or cancelled except R14. The delegate accepted the [historical SF1 measurements](../native-engine/BASELINE.md#w5-r14-sign-off) in #907. Operational sign-off remains pending. The M6 acceptance contract requires the hard safety gates, a signed capacity report and demonstrated recovery runbooks. The single-host checks cover individual gates; M6 remains open.
 
+On 30 December 2026 the owner confirmed that a production-representative
+test environment, M6 evidence and operational approval for W5 R14 are
+unavailable. These block P0 acceptance. Keep the original W5 measurements
+separate from the current RustFS catalog drills.
+
+The [gateway and worker tests](../native-engine/DISTRIBUTED_WORKERS.md#tests)
+passed on one host with PostgreSQL 18, Polaris 1.10.0 and RustFS 1.1.0.
+A pool timeout and a client disconnect each freed a busy executor slot.
+The scheduler replacement test kept three executors and the original
+Flight SQL session alive. The gateway served a local read during the
+outage and used an executor again after replacement at the same address.
+Scheduler failover across hosts and interrupted job recovery remain open.
+
+The first local engine recovery attempt stopped at the checkpoint. A
+gateway record from the preceding catalog test still reported a live
+instance. On a separate empty engine database in the same disposable
+catalog stack, all three `lakespace-dr` cases passed in sequence.
+`drill` checked a verified restore and held an unfinished write,
+`independent_copy` recovered the checkpoint and its warehouse objects,
+and `ingestion_replay` resumed from the restored cursor. The independent
+copy stayed on the same machine.
+
+The [30 December PG18 drill](../../reports/production-refactor/metadata-restore-pg18-20261230.json)
+passed all 13 checks on one host. A frozen schema 145 dump restored 241
+tables with 174 rows after bootstrap created 16 logins. The drill checks
+the login count against the bootstrap role list and withholds raw restore
+errors from the report. It verified one published dashboard and two
+Workspace objects served by a temporary local HTTP fixture. The workload
+identity saw both keys and another identity saw none. The 1.8 seconds
+measured only `pg_restore` on this fixture. This run used the current
+schema and did not measure site recovery or test production storage.
+
 The app reaches no StarRocks server except through the external StarRocks catalog connector. The [Engine Port cutover audit](ENGINE_PORT_CUTOVER_AUDIT.md) lists each engine call in the Python app and its state on the LakeSpace gateway.
 
 | Gate | Current evidence | Remaining evidence |
@@ -56,7 +88,7 @@ The app reaches no StarRocks server except through the external StarRocks catalo
 | M6-001 | Gateway identity assertions, planner filters and masks, and table-scoped vended credentials have native integration tests. | Final private deployment and UDF sandbox acceptance. |
 | M6-002 and M6-003 | Gateway restart fencing, interrupted write records, workload pool limits, result cancellation and session-scoped cache reuse run in CI. | Scheduler failover and external writer fencing. Cancellation while a statement waits in a pool queue or plans is built and tested (`flight_sql.rs`: `a_client_that_gives_up_in_the_queue_leaves_it`, `a_queued_statement_stops_when_its_session_closes_or_the_gateway_stops`, `cancel_query_stops_a_statement_while_it_plans`). |
 | M6-004 | Flight SQL query inspection, audit and Prometheus counters run through the native gateway. | End-to-end trace export and an operator dashboard against the deployed topology. |
-| M6-005 | Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG18 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty MinIO instance and reads both snapshots of each table with the source offline. The off-host copy drill copies a verified checkpoint to a separate MinIO server, loses the local checkpoint and objects, then fetches, reloads, restores to `VERIFIED` and reads natively. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
+| M6-005 | Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG18 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty RustFS instance and reads both snapshots of each table with the source offline. The off-host copy drill copies a verified checkpoint to a separate RustFS server, loses the local checkpoint and objects, then fetches, reloads, restores to `VERIFIED` and reads natively. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
 | M6-006 and M6-007 | The benchmark protocol and cutover ADR define the required evidence. M6-006: TPC-H SF1 runs on the gateway in CI (W5 R14, 22 of 22 queries checked against DuckDB, numbers in the native-engine BASELINE.md), accepted for the historical SF1 baseline. [Adaptive engine measurements](../native-engine/PERFORMANCE_HISTORY.md#entries) include SF5 pairs and a separate SF1 cluster track. Run 50222005067 reported Q7’s slowest partition at 45 times the pooled median across multiple scans on one host. Compare complete partition sets per snapshot before adjusting scheduling. Repeated and incomplete sets have no reliable skew estimate. | Signed capacity and benchmark results, an approved migration window, a canary and rehearsed production rollback. |
 | M6-008 | Engine CI runs dependency, license and SBOM checks. The native operator guide covers draining and scratch restore. | Operational and security signoff against the production topology. |
 
@@ -511,18 +543,28 @@ findings. In particular:
   authorization, no table privilege for any login, no verifier in audit,
   revert/reapply; `test_metadata_session_role_changes.py`: user revoke,
   member revoke, hierarchy revoke, drop of an inherited role, lost
-  publication, sign-in racing the change). Still open: a MySQL proxy
-  connection signed in with a password keeps its pinned role until it
-  reconnects (the gateway checks the grant per session, not per statement:
-  engine work). A statement or delegated scheduled run already in flight
-  finishes. Browser and multi-replica acceptance remain open.
+  publication, sign-in racing the change). The MySQL proxy now checks the
+  account and active role in PostgreSQL and both Redis epochs before engine
+  commands and between statements. The PG18 and TLS proxy test
+  `test_open_password_connection_checks_postgres` covers lock, drop and
+  role revocation on an open connection. The committed test uses FakeRedis.
+  On 30 December the same three cases passed with a local Redis server and
+  the rebuilt gateway. An in-flight statement can finish. The extra database
+  transaction and Redis read per command need production latency measurements.
 - [Account locks and removal](../native-engine/USER_STORE.md#account-locks-and-removal)
   now invalidate web sessions through the credential epoch. Five regression
   cases failed before the change. The corrected code passed the account
   lock and user DDL tests, including revision conflicts, unavailable Redis
   and an unconfirmed commit. The PG18 TLS fixture with FakeRedis verified
   the Users and SQL paths across unlock and account recreation
-  (`test_metadata_lakespace_users_admin.py`).
+  (`test_metadata_lakespace_users_admin.py`). The HTTP regression test also
+  checks access and renewal on the application routes. A separate one-host
+  run used Chromium to send 17 HTTP requests to two Uvicorn processes sharing
+  PostgreSQL 18 and Redis. Sessions were provisioned before the run. A
+  non-admin lock returned 403. After an admin lock, old access and renewal
+  returned 401 even after unlock. Recreating the account did not revive old
+  sessions. Fresh and unrelated sessions returned 200. This covered the
+  API across processes. Interactive login and full UI flows remain separate.
 - SQL role definition and internal database drop (12 December 2026,
   metadata 0139, engine 0039,
   [POLICY_STORE.md](../native-engine/POLICY_STORE.md#roles-created-in-sql-0139)):
@@ -601,8 +643,9 @@ findings. In particular:
   and password history: 31 passed). Still open: the window between the
   revoke's commit and the worker's claim (about 1 s; as long as the outbox
   worker is down), during which the app's own checks see cached roles;
-  open MySQL/Flight SQL gateway sessions keep their role until they
-  reconnect or `USE ROLE`; applied events are not pruned; no gateway
+  direct Flight SQL sessions keep their role until reconnect or `USE ROLE`.
+  The MySQL password path now checks PostgreSQL before the next command.
+  Applied events are not pruned. At the time of this review no gateway
   end-to-end run (a SQL `REVOKE ROLE` through a built gateway, then the
   consumer) was made locally: the local release gateway predates
   NSQL-GOV-004 and a rebuild did not fit the disk floor. CI's "Engine policy

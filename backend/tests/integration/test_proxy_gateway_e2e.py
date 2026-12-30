@@ -38,7 +38,7 @@ from tests.integration.test_lakespace_gateway_e2e import (  # noqa: F401
 )
 from tests.integration.test_metadata_bootstrap import environment  # noqa: F401
 from tests.integration.test_metadata_lakespace_users import ADMIN, VERSION, store  # noqa: F401
-from tests.unit.test_proxy_engine_login import _certificate
+from tests.unit.test_proxy_engine_login import _certificate, _error, _open_client
 
 pytestmark = [pytest.mark.gateway, pytest.mark.metadata_pg]
 
@@ -141,8 +141,13 @@ class Proxy:
 
 @pytest_asyncio.fixture
 async def proxy(store, lakespace, audited, monkeypatch, tmp_path):  # noqa: F811
-    from app.core.config import settings
+    import fakeredis.aioredis
 
+    from app.core.config import settings
+    from app.core.redis import session_store
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(session_store, "_redis", redis)
     cert, key = _certificate(tmp_path)
     monkeypatch.setattr(settings, "PROXY_TLS_CERT_FILE", cert)
     monkeypatch.setattr(settings, "PROXY_TLS_KEY_FILE", key)
@@ -159,12 +164,38 @@ async def proxy(store, lakespace, audited, monkeypatch, tmp_path):  # noqa: F811
     finally:
         await server.stop()
         await login.close()
+        await redis.aclose()
 
 
 async def _disable(store, name: str) -> None:  # noqa: F811
     async with store.transaction(ADMIN) as (users, _):
         row = await users.user(name)
         await users.set_locked(name, True, expected_revision=int(row["revision"]))
+
+
+@pytest.mark.parametrize("change", ["lock", "drop", "revoke"])
+async def test_open_password_connection_checks_postgres(proxy, store, change):  # noqa: F811
+    raw = await _open_client(proxy.server, (proxy.ca, ""), "alice", PASSWORD)
+    try:
+        await raw.write(b"\x03SET @x = 1", 0)
+        assert (await raw.read())[1][0] == 0
+        async with store.transaction(ADMIN) as (users, _):
+            if change == "revoke":
+                await users.grant_role("alice", "reader")
+                row = await users.user("alice")
+                await users.set_default_role("alice", "reader", expected_revision=row["revision"])
+                assert await users.revoke_role("alice", "analyst")
+            else:
+                row = await users.user("alice")
+                if change == "lock":
+                    await users.set_locked("alice", True, expected_revision=row["revision"])
+                else:
+                    await users.remove_user("alice", expected_revision=row["revision"])
+        await raw.write(b"\x03SELECT 1", 0)
+        assert _error((await raw.read())[1])[0] == 1045
+        assert await raw.reader.read() == b""
+    finally:
+        raw.writer.close()
 
 
 async def test_the_mysql_cli_reads_through_the_gateway_over_tls(proxy, lakespace) -> None:  # noqa: F811

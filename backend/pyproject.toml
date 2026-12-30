@@ -5,7 +5,7 @@ description = "Enterprise Intelligence OS for governed data, AI agents, decision
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.137.2",
+    "fastapi>=0.170.4",
     "uvicorn[standard]>=0.34.0",
     "asyncmy>=0.2.11",
     "sqlalchemy[asyncio]>=2.0.36",

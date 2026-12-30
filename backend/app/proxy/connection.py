@@ -95,9 +95,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Commands that touch the engine. On a data-token connection each one first
-#: re-checks the LakeSpace session the connection is bound to.
-_TOKEN_CHECKED_COMMANDS = frozenset(
+#: Commands that can reach the engine, including prepared statement metadata.
+_CHECKED_COMMANDS = frozenset(
     {
         COM_QUERY,
         COM_INIT_DB,
@@ -164,6 +163,7 @@ class ConnectionContext:
     #: Set when a sandbox client logged in with a data token: the LakeSpace
     #: session, role and context version the connection is bound to.
     token_binding: data_tokens.TokenBinding | None = None
+    password_epochs: tuple[str, str] | None = None
 
 
 class ProxyConnection:
@@ -192,7 +192,8 @@ class ProxyConnection:
         )
         self._peer_host = self._peer_name(writer).rsplit(":", 1)[0]
         self._sessions = contextlib.AsyncExitStack()
-        self._executor = ProxyQueryExecutor(self._ctx.session)
+        self._refused = False
+        self._executor = ProxyQueryExecutor(self._ctx.session, recheck=self._binding_error)
         self._closing = False
         #: Sequence id the next response starts at: one past the client's
         #: last frame of the current command.
@@ -416,7 +417,13 @@ class ProxyConnection:
             )
             if binding is not None:
                 return await self._token_login_tls(response, binding)
+            epochs = await engine_login.password_epochs(response.username)
             user = await engine_login.sign_in(response.username, password)
+            if epochs != await engine_login.password_epochs(user.name):
+                raise engine_login.LoginRefused(
+                    ER_ACCESS_DENIED_ERROR, "Access changed. Reconnect.",
+                )
+            self._ctx.password_epochs = epochs
             session_id = str(uuid.uuid4())
             self._ctx.connection, identity = await engine_login.open_engine_session(
                 self._sessions,
@@ -583,28 +590,45 @@ class ProxyConnection:
                 security_context_version=binding.security_context_version,
             )
 
-    async def _token_binding_holds(self) -> bool:
-        """For a data-token connection, re-check its LakeSpace session before a command.
-
-        A role switch, logout, expired session or stopped runtime ends the
-        connection: the sandbox reconnects with a fresh token if it may.
-        """
+    async def _binding_error(self) -> str | None:
+        assert self._ctx.user is not None
+        username = self._ctx.user.username
         binding = self._ctx.token_binding
-        if binding is None:
-            return True
+        if binding is not None:
+            try:
+                await data_tokens.verify_binding(binding)
+            except data_tokens.DataTokenError as exc:
+                self._refused = True
+                await self._audit_token_refusal(username, binding, str(exc))
+                return str(exc)
+            return None
+        session = self._ctx.session
         try:
-            await data_tokens.verify_binding(binding)
-        except data_tokens.DataTokenError as exc:
-            assert self._ctx.user is not None
-            await self._audit_token_refusal(self._ctx.user.username, binding, str(exc))
-            await self._write_error(ER_ACCESS_DENIED_ERROR, str(exc))
-            return False
-        return True
+            await engine_login.verify_password_session(
+                username, session.active_role, self._ctx.password_epochs,
+            )
+        except engine_login.LoginRefused as exc:
+            self._refused = True
+            with contextlib.suppress(Exception):
+                await write_audit_log(
+                    event_type="mysql_proxy_session",
+                    user_name=username,
+                    action="MYSQL_PROXY_SESSION",
+                    object_type="SESSION",
+                    object_name=session.active_role or "-",
+                    status="DENIED",
+                    error_message=exc.message,
+                    session_id=self._ctx.session_id,
+                    active_role=session.active_role,
+                    security_context_version=session.security_context_version,
+                )
+            return exc.message
+        return None
 
     # ── Command loop ──────────────────────────────────────────────────────
 
     async def _command_loop(self) -> None:
-        while True:
+        while not self._refused:
             payload = await self._read_packet()
             if not payload:
                 # Zero-length packet outside a terminator position: the client
@@ -614,8 +638,11 @@ class ProxyConnection:
             command = payload[0]
             body = payload[1:]
 
-            if command in _TOKEN_CHECKED_COMMANDS and not await self._token_binding_holds():
-                return
+            if command in _CHECKED_COMMANDS:
+                error = await self._binding_error()
+                if error is not None:
+                    await self._write_error(ER_ACCESS_DENIED_ERROR, error)
+                    return
 
             if command == COM_QUIT:
                 logger.debug("[%s] COM_QUIT", self._ctx.connection_id)

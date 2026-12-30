@@ -207,3 +207,64 @@ async def test_refusals(admin) -> None:
     await admin.create(ADMIN, _create(name="ada", roles=(), default="accountadmin"))
     with pytest.raises(MetadataPermissionDenied):
         await admin.drop(ADMIN, "ada")
+
+
+async def test_http_lock_revokes_access_and_renewal_across_unlock_and_drop(
+    admin, monkeypatch,
+) -> None:
+    import secrets
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.config import settings
+    from app.core.exceptions import register_exception_handlers
+    from app.core.security import create_access_token
+    from app.modules.auth.router import router as auth_router
+    from app.modules.users.router import router as users_router
+
+    monkeypatch.setattr(settings, "SECRET_KEY", secrets.token_urlsafe(32))
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(auth_router, prefix="/api/v1/auth")
+    app.include_router(users_router, prefix="/api/v1/users")
+
+    async def headers(name, role):
+        sid = await session_store.create(
+            name, "", [role], default_role=role, active_role=role,
+            credential_epoch=await session_store.credential_epoch(name),
+        )
+        return {"Authorization": "Bearer " + create_access_token(name, sid)}
+
+    created = await admin.create(ADMIN, _create())
+    operator = await headers(ADMIN.principal, ADMIN.active_role)
+    original = await headers("ana", "analyst")
+    target = "/api/v1/users/ana"
+    sessions = "/api/v1/auth/profile/sessions"
+    renew = "/api/v1/auth/renew"
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        async def expired(auth):
+            assert (await client.get(sessions, headers=auth)).status_code == 401
+            assert (await client.post(renew, headers=auth)).status_code == 401
+
+        assert (await client.get(sessions, headers=original)).status_code == 200
+        issued = await client.post(renew, headers=original)
+        assert issued.status_code == 200
+        renewed = {"Authorization": "Bearer " + issued.json()["access_token"]}
+        change = {"locked": True, "expected_revision": created["lock_revision"]}
+        lock = target + "/account-lock"
+        assert (await client.put(lock, json=change, headers=original)).status_code == 403
+        locked = await client.put(lock, json=change, headers=operator)
+        assert locked.status_code == 200
+        await expired(original)
+        await expired(renewed)
+        unlock = {"locked": False, "expected_revision": locked.json()["lock_revision"]}
+        assert (await client.put(lock, json=unlock, headers=operator)).status_code == 200
+        await expired(original)
+        fresh = await headers("ana", "analyst")
+        assert (await client.get(sessions, headers=fresh)).status_code == 200
+        assert (await client.delete(target, headers=operator)).status_code == 204
+        await expired(fresh)
+        await admin.create(ADMIN, _create())
+        await expired(fresh)
+        assert (await client.get(sessions, headers=operator)).status_code == 200

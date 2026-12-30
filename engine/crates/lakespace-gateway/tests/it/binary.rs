@@ -5054,6 +5054,23 @@ mod iceberg_stack {
                 .is_err()
         );
 
+        // Restore the original field name in the external catalog. The
+        // same gateway session sees the new row through both policies.
+        alter_schema(
+            &c,
+            &table,
+            &[SchemaChange::RenameColumn {
+                from: "quantity".into(),
+                to: "qty".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            query(&mut alice, totals).await,
+            Ok(vec!["51|0|north|north".into()])
+        );
+
         ddl(
             &channel,
             &mut FlightSqlServiceClient::new(channel.clone()),

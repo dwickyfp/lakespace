@@ -9,6 +9,7 @@ import os
 import secrets
 import ssl
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import asyncmy
@@ -177,6 +178,8 @@ async def test_mysql_socket_loss_discards_staged_values(lake, monkeypatch, tmp_p
     monkeypatch.setattr(settings, "PROXY_TLS_CERT_FILE", cert)
     monkeypatch.setattr(settings, "PROXY_TLS_KEY_FILE", key)
     monkeypatch.setattr(engine_login, "sign_in", login.sign_in)
+    monkeypatch.setattr(engine_login, "password_epochs", AsyncMock(return_value=("0", "0")))
+    monkeypatch.setattr(engine_login, "verify_password_session", AsyncMock(return_value=None))
     monkeypatch.setattr(
         engine_login, "open_engine_session", login.recording(engine_login.open_engine_session)
     )

@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.core.exceptions import EngineQueryError
 from app.core.metadata_db import MetadataOutcomeUnknown, MetadataUnavailable
 from app.core.metadata_runtime import metadata_db
+from app.core.redis import session_store
 from app.modules.access_control.role_activation import RoleActivationError
 from app.modules.access_control.security_context import SecurityContext, SecurityContextError
 from app.modules.auth.user_store import LakeSpaceSignIn, RoleNotAssigned, SignInRefused, StoredUser
@@ -116,6 +117,30 @@ def password_from_full_authentication(payload: bytes) -> str:
         raise LoginRefused(
             ER_ACCESS_DENIED_ERROR, "Access denied: unsupported password exchange"
         ) from None
+
+
+async def password_epochs(username: str) -> tuple[str, str]:
+    try:
+        epochs = await session_store.session_epochs(username)
+    except Exception:
+        raise LoginRefused(ER_ACCESS_DENIED_ERROR, UNAVAILABLE) from None
+    if any(epoch.startswith("pending:") for epoch in epochs):
+        raise LoginRefused(ER_ACCESS_DENIED_ERROR, "Account access is changing. Reconnect.")
+    return epochs
+
+
+async def verify_password_session(
+    username: str, role: str | None, epochs: tuple[str, str] | None,
+) -> None:
+    if not role or epochs is None:
+        raise LoginRefused(ER_ACCESS_DENIED_ERROR, "Session access changed. Reconnect.")
+    # SQL revocations can commit before the outbox advances the role epoch.
+    try:
+        valid = await LakeSpaceSignIn(metadata_db()).session_valid(username, role)
+    except Exception:
+        raise LoginRefused(ER_ACCESS_DENIED_ERROR, UNAVAILABLE) from None
+    if not valid or epochs != await password_epochs(username):
+        raise LoginRefused(ER_ACCESS_DENIED_ERROR, "Session access changed. Reconnect.")
 
 
 async def sign_in(username: str, password: str) -> StoredUser:
@@ -216,7 +241,9 @@ __all__ = [
     "is_ssl_request",
     "open_engine_session",
     "open_token_session",
+    "password_epochs",
     "password_from_full_authentication",
     "sign_in",
     "tls_context",
+    "verify_password_session",
 ]
