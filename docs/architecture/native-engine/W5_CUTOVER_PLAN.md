@@ -112,6 +112,21 @@ remaining step, waiting on the owner, or cancelled (a State cell that starts
 with "Cancelled"; it does not block). CI runs it as the non-blocking "W5
 readiness" report.
 
+The coordinator records a separate operational decision for R14. After
+approval, enter `Approved`, the same benchmark run, the approver's name,
+the decision date in YYYY-MM-DD format and the review reference. Use a
+bare HTTPS URL without credentials or query parameters, or the path from
+the repository root to the tracked Markdown decision. Update the R14 state above at the same time. The offline check
+validates the record's structure. The release owner checks the review and
+the approver's authority. Approval of historical numbers alone leaves
+operations pending.
+
+### R14 operational decision
+
+| Decision | SF1 run | Approver | Date | Review |
+|---|---|---|---|---|
+| Pending | 47771873869 | — | — | — |
+
 ### Deployment inputs
 
 What a deployment needs before its first start. Before the owner decision of
@@ -713,6 +728,10 @@ store, and site recovery also needs a host, the stack and its secrets.
   nightly and before a migration, is kept 90 days in a bucket on another host
   or provider, with object lock, written by credentials that can write only
   that bucket.
+
+Use the [recovery objectives command](../../../engine/README.md#measure-recovery-objectives)
+with recorded incident and write-resumption times. Keep the scratch restore
+duration separate from the full recovery time.
 
 **After W5:** R15 is cancelled and a fresh deployment holds no data, so a
 timed restore at production size is not a W5 prerequisite (R13). Once a

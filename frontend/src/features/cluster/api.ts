@@ -5,6 +5,10 @@ export type FeMetrics = {
   query_success?: number
   query_err?: number
   slow_query?: number
+  queries_running?: number
+  queries_queued?: number
+  query_cancelled?: number
+  result_cache_hits?: number
   connection_total?: number
   query_latency_ms?: number
   query_latency_99th_ms?: number
@@ -41,18 +45,19 @@ export function fetchRuntimeHealth() {
   return api.get<RuntimeHealthResponse>('/monitoring/runtime-health')
 }
 
-/** FE metric keys the cluster health view reads, in display order. */
+/** FE metric keys the cluster health view reads. */
 export const FE_METRIC_KEYS: Array<keyof FeMetrics> = [
   'query_total',
   'query_success',
   'query_err',
-  'slow_query',
+  'queries_running',
+  'queries_queued',
+  'query_cancelled',
+  'result_cache_hits',
   'connection_total',
   'query_latency_ms',
   'query_latency_95th_ms',
   'query_latency_99th_ms',
-  'query_begin_failed',
-  'query_internal_error',
 ]
 
 export function hasAnyMetric(metrics: FeMetrics | undefined): boolean {

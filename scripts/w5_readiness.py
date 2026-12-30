@@ -29,7 +29,9 @@ Evidence:
 - R10: every row of the ownership inventory is PG authority or retired,
   each PG target is created by a migration, and the counts match the plan;
 - R12: ``docker compose config`` of the production template passes
-  ``check-compose.py`` (reported as not checked without Docker).
+  ``check-compose.py`` (reported as not checked without Docker);
+- R14: an explicit operational decision for the historical SF1 run. The
+  reviewer verifies the authority and contents of the cited decision.
 
 Usage::
 
@@ -49,10 +51,13 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = "docs/architecture/native-engine/W5_CUTOVER_PLAN.md"
+BASELINE = "docs/architecture/native-engine/BASELINE.md"
 AUDIT = "docs/architecture/production-refactor/ENGINE_PORT_CUTOVER_AUDIT.md"
 OWNERSHIP = "docs/architecture/production-refactor/METADATA_OWNERSHIP.csv"
 CI = ".github/workflows/ci.yml"
@@ -421,6 +426,67 @@ def compose_evidence(row: Prerequisite, root: Path) -> None:
         row.evidence_notes.append("check-compose: passed")
 
 
+def decision_reference(reference: str, repo: Repo) -> bool:
+    if reference in repo.files and reference.endswith(".md"):
+        return (reference not in (PLAN, BASELINE) and not (repo.root / reference).is_symlink()
+                and bool(repo.read(reference).strip()))
+    try:
+        url = urlsplit(reference)
+        return bool(
+            url.scheme == "https" and url.hostname and url.username is None
+            and url.port != 0 and not url.query and url.path.strip("/")
+            and not re.search(r"[\s<>]", reference)
+            and not re.search(r"/(?:pull/907|issues/907|actions/runs|BASELINE\.md|"
+                              r"W5_CUTOVER_PLAN\.md)(?:/|$)", url.path)
+        )
+    except ValueError:
+        return False
+
+
+def operational_evidence(row: Prerequisite, plan: str, repo: Repo) -> None:
+    """Historical acceptance of the measurements cannot authorize operations."""
+    heading = "R14 operational decision"
+    headings = re.findall(rf"^#+ {heading}\b.*$", plan, re.MULTILINE)
+    if not headings:
+        row.owner_steps.append("Record the R14 operational decision in the cutover plan")
+        return
+    table = table_rows(section(plan, heading))
+    if (headings != [f"### {heading}"] or len(table) != 2
+            or table[0] != ["Decision", "SF1 run", "Approver", "Date", "Review"]
+            or len(table[1]) != 5):
+        row.evidence_failures.append("R14 needs one operational decision table with one record")
+        return
+
+    decision, run, approver, day, reference = table[1]
+    baseline = section(repo.read(BASELINE), "W5 R14 sign-off")
+    runs = re.findall(r"/actions/runs/([1-9][0-9]*)/job/[1-9][0-9]*\)", baseline)
+    if runs != [run] or re.findall(r"\bRun ([0-9]+)\b", row.state_text) != [run]:
+        row.evidence_failures.append("R14 run must match the plan and the historical SF1 job")
+    if decision == "Pending" and [approver, day, reference] == ["—"] * 3:
+        if not row.owner_steps:
+            row.owner_steps.append("R14 operational approval is pending")
+        return
+    if decision != "Approved":
+        row.evidence_failures.append("R14 needs a pending record or explicit operational approval")
+        return
+    if row.owner_steps or re.search(r"\b(?:pending|awaiting)\b", plain(row.state_text), re.IGNORECASE):
+        row.evidence_failures.append("R14 approval conflicts with the pending state in Phase 0")
+    if (not any(c.isalpha() for c in approver) or re.search(r"[<>]", approver)
+            or approver.lower().lstrip("@") in {"tbd", "pending", "unknown", "none", "n/a",
+                                                "owner", "coordinator", "todo", "approver"}):
+        row.evidence_failures.append("R14 needs a named operational approver")
+    try:
+        reviewed = date.fromisoformat(day)
+        if reviewed.isoformat() != day or reviewed > date.today():
+            raise ValueError
+    except ValueError:
+        row.evidence_failures.append("R14 needs a valid review date (YYYY-MM-DD)")
+    if not decision_reference(reference, repo):
+        row.evidence_failures.append("R14 needs a separate operational decision reference")
+    if not row.evidence_failures:
+        row.evidence_notes.append(f"Operational approval recorded for SF1 run {run} on {day}")
+
+
 def readiness(root: Path = ROOT, run_compose: bool = True) -> tuple[list[Prerequisite], list[str]]:
     """The prerequisites with their evidence, and repository-wide problems."""
     repo = Repo(root)
@@ -452,6 +518,8 @@ def readiness(root: Path = ROOT, run_compose: bool = True) -> tuple[list[Prerequ
             audit_evidence(row, repo.read(AUDIT))
         if row.id == "R10":
             ownership_evidence(row, repo.read(OWNERSHIP), repo)
+        if row.id == "R14":
+            operational_evidence(row, plan, repo)
         if row.id == "R12" and run_compose:
             compose_evidence(row, root)
     if "R7 task scheduler ownership" not in seen:

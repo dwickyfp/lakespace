@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `8a76353e` dan perubahan pada cabang ini.
+Pemeriksaan terakhir mencakup `main` di `36cf5f84` dan perubahan pada cabang ini.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -58,11 +58,17 @@ skenario yang diuji. W5 tetap NO-GO.
 - [x] Tiga simulasi engine pada satu host lulus. Restore memverifikasi
   checkpoint, menahan hasil dengan penulisan yang belum selesai,
   memulihkan salinan independen dan melanjutkan ingest dari posisi tersimpan.
+- [x] M6-004 (dashboard) — Cluster Monitor menampilkan kueri berjalan, antrean,
+  pembatalan, dan penggunaan cache hasil dengan hak akses yang sama.
+- [x] M6-005 (alat uji) — Periksa perubahan sebelum menerbitkan checkpoint.
+  [Ukur RPO dan RTO](engine/README.md#measure-recovery-objectives) dengan
+  membandingkan waktu checkpoint, insiden dan pembukaan kembali akses tulis.
+- [x] W5 — Periksa catatan keputusan R14 secara terpisah dari laporan SF1.
 - [ ] M6 — Lengkapi [bukti per gerbang](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review),
   termasuk keamanan pada topologi privat, kapasitas bertanda tangan,
   uji pemulihan skala produksi dan rollback.
 - [ ] W5 R14 — Catat persetujuan operasional di
-  [rencana cutover](docs/architecture/native-engine/W5_CUTOVER_PLAN.md)
+  [catatan keputusan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md#r14-operational-decision)
   dan jalankan ulang `python3 scripts/w5_readiness.py --strict`.
 
 ## Isi
@@ -553,7 +559,9 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 - [ ] Retensi off-host 90 hari dengan object lock dikonfigurasi di produksi (keputusan 6 Desember)
 - [ ] Restore site-loss berwaktu pada ukuran produksi
-- [ ] Replay konektor produksi dan DR-006
+- [ ] Replay konektor produksi dan DR-006. Pemeriksaan ulang checkpoint
+  hanya mendeteksi perubahan yang terlihat saat pemeriksaan. Buktikan
+  bahwa penulis lama tidak bisa melakukan commit setelah failover.
 
 ### OPS-8: batas ukuran bundle frontend
 

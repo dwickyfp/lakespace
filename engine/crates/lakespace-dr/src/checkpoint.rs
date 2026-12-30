@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iceberg::Catalog;
 use serde_json::{Value, json};
@@ -153,18 +153,22 @@ pub(crate) async fn migrations(reader: &Reader<'_>) -> Result<Vec<String>> {
 }
 
 pub(crate) async fn engine_state(r: &Reader<'_>, scope: &Scope) -> Result<EngineState> {
-    let one = |rows: Vec<Vec<String>>| -> Vec<String> {
-        rows.into_iter().map(|mut r| r.remove(0)).collect()
-    };
-    let live_instances = one(r
+    let mut state = writer_state(r, scope).await?;
+    state.streams = Streams::read(r).await?;
+    state.counts = row_counts(r).await?;
+    Ok(state)
+}
+
+async fn writer_state(r: &Reader<'_>, scope: &Scope) -> Result<EngineState> {
+    let live_instances = r
         .rows(
             "SELECT count(*) FROM lakespace_engine.gateway_instances
              WHERE state IN ('running', 'draining')",
         )
-        .await?)
-    .first()
-    .and_then(|n| n.parse().ok())
-    .unwrap_or_default();
+        .await?
+        .first()
+        .and_then(|row| row.first()?.parse().ok())
+        .ok_or_else(|| fail("missing gateway count"))?;
     let leased = r
         .rows(
             "SELECT job_id, table_name FROM lakespace_engine.maintenance_jobs
@@ -185,13 +189,72 @@ pub(crate) async fn engine_state(r: &Reader<'_>, scope: &Scope) -> Result<Engine
         .filter(|row| scope.contains(&row[1]))
         .map(|row| (row[0].clone(), row[1].clone(), row[2].clone()))
         .collect();
-    let streams = Streams::read(r).await?;
     Ok(EngineState {
         live_instances,
         leased,
         unresolved,
-        counts: row_counts(r).await?,
-        streams,
+        ..Default::default()
+    })
+}
+
+impl EngineState {
+    fn require_quiescence(&self) -> Result<()> {
+        if self.live_instances > 0 {
+            return Err(fail(format!(
+                "not quiesced: {} gateway instance(s) are live; stop them first",
+                self.live_instances
+            )));
+        }
+        if !self.leased.is_empty() {
+            let jobs: Vec<&str> = self.leased.iter().map(|(j, _)| j.as_str()).collect();
+            return Err(fail(format!(
+                "not quiesced: maintenance jobs in scope hold leases: {}",
+                jobs.join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_writers(
+        &self,
+        current: &Self,
+        progress: &WriteProgress,
+        latest: &WriteProgress,
+    ) -> Result<()> {
+        current.require_quiescence()?;
+        if self.unresolved != current.unresolved || progress != latest {
+            return Err(fail(
+                "not quiesced: scoped write intents changed during checkpoint",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// The coordinator inserts intents and increments their CAS version on every
+// update. Include terminal rows so a write finishing between reads is visible.
+#[derive(Debug, PartialEq, Eq)]
+struct WriteProgress {
+    intents: i64,
+    versions: String,
+}
+
+async fn write_progress(client: &tokio_postgres::Client, scope: &Scope) -> Result<WriteProgress> {
+    let row = client
+        .query_one(
+            "SELECT count(*), coalesce(sum(version), 0)::text
+             FROM lakespace_engine.write_intents
+             WHERE (cardinality($1::text[]) = 0 AND cardinality($2::text[]) = 0)
+                OR table_name = ANY($1)
+                OR EXISTS (SELECT FROM unnest($2::text[]) AS ns(name)
+                           WHERE starts_with(table_name, ns.name || '.'))",
+            &[&scope.tables, &scope.namespaces],
+        )
+        .await
+        .map_err(|_| fail("could not read scoped write progress"))?;
+    Ok(WriteProgress {
+        intents: row.get(0),
+        versions: row.get(1),
     })
 }
 
@@ -217,6 +280,13 @@ fn plain(name: &str) -> Result<&str> {
 }
 
 pub(crate) async fn catalog_state(r: &Reader<'_>, warehouse: &str) -> Result<CatalogState> {
+    Ok(CatalogState {
+        tables: catalog_tables(r, warehouse).await?,
+        counts: row_counts(r).await?,
+    })
+}
+
+async fn catalog_tables(r: &Reader<'_>, warehouse: &str) -> Result<BTreeMap<String, String>> {
     let warehouse = plain(warehouse)?;
     // Polaris entity types: 4 catalog, 6 namespace, 7 table.
     let rows = r
@@ -244,10 +314,21 @@ pub(crate) async fn catalog_state(r: &Reader<'_>, warehouse: &str) -> Result<Cat
         path.reverse();
         tables.insert(path.join("."), row[4].clone());
     }
-    Ok(CatalogState {
-        counts: row_counts(r).await?,
-        tables,
-    })
+    Ok(tables)
+}
+
+fn check_catalog(
+    scope: &Scope,
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Result<()> {
+    let scoped = |(name, _): &(&String, &String)| scope.contains(name);
+    if before.iter().filter(scoped).ne(after.iter().filter(scoped)) {
+        return Err(fail(
+            "not quiesced: scoped catalog tables changed during checkpoint",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -300,19 +381,8 @@ pub async fn checkpoint(stack: &Stack, scope: &Scope, out: &Path) -> Result<Valu
         return Err(fail(lakespace_gateway::schema_version::refusal(&unknown)));
     }
     let state = engine_state(&reader, scope).await?;
-    if state.live_instances > 0 {
-        return Err(fail(format!(
-            "not quiesced: {} gateway instance(s) are live; stop them first",
-            state.live_instances
-        )));
-    }
-    if !state.leased.is_empty() {
-        let jobs: Vec<&str> = state.leased.iter().map(|(j, _)| j.as_str()).collect();
-        return Err(fail(format!(
-            "not quiesced: maintenance jobs in scope hold leases: {}",
-            jobs.join(", ")
-        )));
-    }
+    state.require_quiescence()?;
+    let progress = write_progress(&engine, scope).await?;
     let catalog_db = catalog_state(&Reader::Tcp(&polaris), &warehouse).await?;
     let engine_dump = out.join(ENGINE_DUMP);
     let catalog_dump = out.join(CATALOG_DUMP);
@@ -323,7 +393,9 @@ pub async fn checkpoint(stack: &Stack, scope: &Scope, out: &Path) -> Result<Valu
         .dump(POLARIS_DB, &catalog_snapshot, &catalog_dump)
         .await?;
     for c in [&engine, &polaris] {
-        let _ = c.batch_execute("COMMIT").await;
+        c.batch_execute("COMMIT")
+            .await
+            .map_err(|_| fail("could not close exported snapshot"))?;
     }
     let engine_entries = stack.dump_entries(&engine_dump).await?;
     let catalog_entries = stack.dump_entries(&catalog_dump).await?;
@@ -378,10 +450,9 @@ pub async fn checkpoint(stack: &Stack, scope: &Scope, out: &Path) -> Result<Valu
         "VERIFIED"
     };
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or_default();
-    let manifest = json!({
+    let mut manifest = json!({
         "format": FORMAT,
         "checkpoint_id": uuid::Uuid::now_v7().to_string(),
-        "created_at_ms": now_ms(),
         "recovery_point_ms": recovery_point_ms,
         "keys": stack.key_inventory(),
         "mode": "quiesced",
@@ -419,8 +490,25 @@ pub async fn checkpoint(stack: &Stack, scope: &Scope, out: &Path) -> Result<Valu
         }).collect::<Vec<_>>(),
         "streams": streams.cursors,
         "stream_batches": streams.batches,
-        "elapsed_ms": started.elapsed().as_millis() as u64,
     });
+
+    // Both exported snapshots have closed. Sample again after hashing the
+    // dumps. Writers still need to be fenced throughout capture and copy.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let heads = catalog_tables(&Reader::Tcp(&polaris), &warehouse).await?;
+        check_catalog(scope, &catalog_db.tables, &heads)?;
+        let latest = write_progress(&engine, scope).await?;
+        let current = writer_state(&reader, scope).await?;
+        state.check_writers(&current, &progress, &latest)
+    })
+    .await
+    .map_err(|_| fail("checkpoint quiescence recheck timed out"))??;
+    let created = now_ms();
+    if recovery_point_ms == 0 || created < recovery_point_ms {
+        return Err(fail("invalid clock during checkpoint"));
+    }
+    manifest["created_at_ms"] = json!(created);
+    manifest["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
     let text = serde_json::to_string_pretty(&manifest).map_err(|e| fail(e.to_string()))?;
     tokio::fs::write(out.join(MANIFEST), &text)
         .await
@@ -456,5 +544,64 @@ mod tests {
         assert!(plain("lakespace_lake-1").is_ok());
         assert!(plain("x'; drop").is_err());
         assert!(plain("").is_err());
+    }
+
+    #[test]
+    fn scoped_heads_must_match_in_both_directions() {
+        let scope = Scope {
+            namespaces: vec!["sales".into()],
+            tables: vec!["writes.t1".into()],
+        };
+        let before = BTreeMap::from([
+            ("sales.q1.orders".into(), "v1".into()),
+            ("writes.t1".into(), "v2".into()),
+        ]);
+        let mut after = before.clone();
+        after.insert("salesx.orders".into(), "v3".into());
+        check_catalog(&scope, &before, &after).unwrap();
+        assert!(check_catalog(&Scope::default(), &before, &after).is_err());
+        after.insert("writes.t1".into(), "v4".into());
+        assert!(check_catalog(&scope, &before, &after).is_err());
+        after = before.clone();
+        after.remove("sales.q1.orders");
+        assert!(check_catalog(&scope, &before, &after).is_err());
+        assert!(check_catalog(&scope, &after, &before).is_err());
+    }
+
+    #[test]
+    fn existing_unfinished_writes_can_stay_held_but_writer_drift_refuses_publication() {
+        let before = EngineState {
+            unresolved: vec![("txn".into(), "sales.orders".into(), "OPEN".into())],
+            ..Default::default()
+        };
+        let progress = WriteProgress {
+            intents: 1,
+            versions: "1".into(),
+        };
+        let check = |current: &EngineState| before.check_writers(current, &progress, &progress);
+        check(&before).unwrap();
+        let mut after = before.clone();
+        after.live_instances = 1;
+        assert!(check(&after).is_err());
+        after.live_instances = 0;
+        after.leased.push(("job".into(), "sales.orders".into()));
+        assert!(check(&after).is_err());
+        after.leased.clear();
+        after.unresolved[0].2 = "COMMITTING".into();
+        assert!(check(&after).is_err());
+        after.unresolved.clear();
+        assert!(check(&after).is_err());
+        for latest in [
+            WriteProgress {
+                intents: 1,
+                versions: "2".into(),
+            },
+            WriteProgress {
+                intents: 2,
+                versions: "3".into(),
+            },
+        ] {
+            assert!(before.check_writers(&before, &progress, &latest).is_err());
+        }
     }
 }

@@ -32,6 +32,7 @@ mod stack;
 mod streams;
 
 pub mod checkpoint;
+pub mod objectives;
 pub mod offsite;
 pub mod restore;
 

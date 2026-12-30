@@ -70,6 +70,15 @@ pub(crate) async fn read_manifest(dir: &Path) -> Result<Value> {
     if manifest["format"] != FORMAT && manifest["format"] != "lakespace-dr-checkpoint/1" {
         return Err(fail("the manifest's format is not one this tool reads"));
     }
+    if manifest["format"] == FORMAT {
+        let point = manifest["recovery_point_ms"].as_u64();
+        let created = manifest["created_at_ms"].as_u64();
+        if !matches!((point, created), (Some(p), Some(c)) if p > 0 && p <= c) {
+            return Err(fail(
+                "missing or invalid checkpoint recovery point or creation time",
+            ));
+        }
+    }
     Ok(manifest)
 }
 
@@ -103,13 +112,24 @@ fn count_diff(want: &BTreeMap<String, i64>, got: &BTreeMap<String, i64>) -> Vec<
 /// `VERIFIED`, or `SAFE_HOLD` with what failed. The scratch databases are
 /// kept for inspection; [`discard`] drops them.
 pub async fn restore(stack: &Stack, dir: &Path, name: &str) -> Result<Value> {
-    restore_at(stack, dir, name, checkpoint::now_ms()).await
+    restore_inner(stack, dir, name, None).await
 }
 
 /// Uses the incident time (Unix milliseconds) as the end of the RPO window.
 /// For an ordinary drill, `restore` uses the start of restore as the incident.
 pub async fn restore_at(stack: &Stack, dir: &Path, name: &str, incident_ms: u64) -> Result<Value> {
+    restore_inner(stack, dir, name, Some(incident_ms)).await
+}
+
+async fn restore_inner(
+    stack: &Stack,
+    dir: &Path,
+    name: &str,
+    incident: Option<u64>,
+) -> Result<Value> {
+    let started_ms = checkpoint::now_ms();
     let started = Instant::now();
+    let incident_ms = incident.unwrap_or(started_ms);
     let manifest = read_manifest(dir).await?;
     let (engine_db, catalog_db) = targets(name)?;
     let recovery_point = manifest["recovery_point_ms"].as_u64();
@@ -117,6 +137,16 @@ pub async fn restore_at(stack: &Stack, dir: &Path, name: &str, incident_ms: u64)
         return Err(fail(
             "the incident precedes this checkpoint's recovery point",
         ));
+    }
+    if manifest["format"] == FORMAT
+        && manifest["created_at_ms"]
+            .as_u64()
+            .is_some_and(|created| created > incident_ms)
+    {
+        return Err(fail("the incident precedes checkpoint completion"));
+    }
+    if incident_ms > started_ms {
+        return Err(fail("the incident follows the start of restore"));
     }
     for t in [&engine_db, &catalog_db] {
         safe_target(stack, &manifest, t)?;
@@ -221,12 +251,22 @@ pub async fn restore_at(stack: &Stack, dir: &Path, name: &str, incident_ms: u64)
         .filter(|_| reasons.is_empty())
         .filter_map(|t| Some((t["name"].as_str()?, &t["current_snapshot"])))
         .collect();
+    let rpo = recovery_point
+        .filter(|_| reasons.is_empty())
+        .map(|at| incident_ms - at);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let finished_ms = checkpoint::now_ms();
     let report = json!({
         "format": "lakespace-dr-restore/2",
+        "incident_source": if incident.is_some() { "recorded" } else { "restore_start" },
+        "restore_started_at_ms": started_ms,
+        "restore_finished_at_ms": finished_ms,
         "recovery_point_ms": recovery_point,
         "incident_at_ms": incident_ms,
         "confirmed_snapshots": confirmed,
-        "rpo_ms": recovery_point.filter(|_| reasons.is_empty()).map(|at| incident_ms - at),
+        "rpo_ms": rpo,
+        "rpo_target_ms": crate::objectives::RPO_MS,
+        "rpo_met": rpo.map(|ms| ms <= crate::objectives::RPO_MS),
         "drill": name,
         "checkpoint_id": manifest["checkpoint_id"],
         "databases": {"engine": engine_db, "catalog": catalog_db},
@@ -235,7 +275,7 @@ pub async fn restore_at(stack: &Stack, dir: &Path, name: &str, incident_ms: u64)
         "blocked_tables": blocked,
         "checks": checks,
         "loaded_ms": loaded_ms,
-        "rto_ms": started.elapsed().as_millis() as u64,
+        "rto_ms": elapsed_ms,
     });
     let text = serde_json::to_string_pretty(&report).map_err(|e| fail(e.to_string()))?;
     tokio::fs::write(dir.join(format!("restore-{name}.json")), text)
@@ -472,6 +512,35 @@ pub async fn discard(stack: &Stack, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_v2_manifest_requires_a_valid_recovery_point_even_with_a_matching_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        for point in [
+            None,
+            Some(Value::Null),
+            Some(json!("20")),
+            Some(json!(-1)),
+            Some(json!(0)),
+            Some(json!(2.5)),
+            Some(json!(21)),
+        ] {
+            let mut m = json!({"format": FORMAT, "created_at_ms": 20});
+            if let Some(p) = point {
+                m["recovery_point_ms"] = p;
+            }
+            let bytes = serde_json::to_vec(&m).unwrap();
+            std::fs::write(dir.path().join(MANIFEST_DIGEST), sha256(&bytes)).unwrap();
+            std::fs::write(dir.path().join(MANIFEST), bytes).unwrap();
+            assert!(
+                read_manifest(dir.path())
+                    .await
+                    .unwrap_err()
+                    .0
+                    .contains("recovery point")
+            );
+        }
+    }
 
     #[test]
     fn drill_names_make_scratch_database_names() {

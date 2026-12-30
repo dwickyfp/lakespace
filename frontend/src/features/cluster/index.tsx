@@ -184,7 +184,7 @@ export function ClusterMonitorPage() {
       <section aria-label='Query health' className='flex flex-col gap-3'>
         <SectionHeading
           title='Query health'
-          description='Counters since the query engine last started.'
+          description='Select Refresh to update the query metrics.'
         />
         {metricsQuery.isLoading ? (
           <SkeletonRows rows={1} height={60} label='Loading query health' />
@@ -202,40 +202,41 @@ export function ClusterMonitorPage() {
           </Callout>
         ) : !metricsAvailable ? (
           <Callout tone='info' title='No query counters reported'>
-            The query engine reported no counters. Only the ACCOUNTADMIN role reads them, and a
-            query engine that has not served a query yet has none.
+            Only ACCOUNTADMIN can read query counters. If that role is active, check the
+            query engine above and select Refresh.
           </Callout>
         ) : (
-          <StatsStrip
-            items={[
-              {
-                label: 'Success rate',
-                value: rate == null ? '—' : `${(rate * 100).toFixed(1)}%`,
-                note: `${formatNumber(metricValue(metrics, 'query_success'))} of ${formatNumber(metricValue(metrics, 'query_total'))}`,
-              },
-              {
-                label: 'Failed',
-                value: formatNumber(metricValue(metrics, 'query_err')),
-              },
-              { label: 'Slow', value: formatNumber(metricValue(metrics, 'slow_query')) },
-              {
-                label: 'Average',
-                value: formatDuration(metricValue(metrics, 'query_latency_ms')),
-              },
-              {
-                label: 'p95',
-                value: formatDuration(metricValue(metrics, 'query_latency_95th_ms')),
-              },
-              {
-                label: 'p99',
-                value: formatDuration(metricValue(metrics, 'query_latency_99th_ms')),
-              },
-              {
-                label: 'Connections',
-                value: formatNumber(metricValue(metrics, 'connection_total')),
-              },
-            ]}
-          />
+          <>
+            <SectionHeading as='h3' title='At last refresh' />
+            <StatsStrip
+              items={[
+                { label: 'Running', value: formatNumber(metricValue(metrics, 'queries_running')) },
+                { label: 'Queued', value: formatNumber(metricValue(metrics, 'queries_queued')) },
+                { label: 'Connections', value: formatNumber(metricValue(metrics, 'connection_total')) },
+              ]}
+            />
+            <SectionHeading as='h3' title='Since the query engine started' />
+            <StatsStrip
+              className='[&>div>span]:flex-wrap'
+              items={[
+                {
+                  label: 'Success rate',
+                  value: rate == null ? '—' : `${(rate * 100).toFixed(1)}%`,
+                  note: `${formatNumber(metricValue(metrics, 'query_success'))} of ${formatNumber(metricValue(metrics, 'query_total'))}`,
+                },
+                { label: 'Failed', value: formatNumber(metricValue(metrics, 'query_err')) },
+                { label: 'Cancelled', value: formatNumber(metricValue(metrics, 'query_cancelled')) },
+                { label: 'Result cache hits', value: formatNumber(metricValue(metrics, 'result_cache_hits')) },
+              ]}
+            />
+            <StatsStrip
+              items={[
+                { label: 'Average latency', value: formatDuration(metricValue(metrics, 'query_latency_ms')) },
+                { label: 'p95 latency', value: formatDuration(metricValue(metrics, 'query_latency_95th_ms')) },
+                { label: 'p99 latency', value: formatDuration(metricValue(metrics, 'query_latency_99th_ms')) },
+              ]}
+            />
+          </>
         )}
       </section>
 

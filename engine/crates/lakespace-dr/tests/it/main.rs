@@ -1,5 +1,6 @@
 //! lakespace-dr integration tests.
 
+mod drift;
 mod drill;
 #[cfg(target_os = "linux")]
 mod independent_copy;

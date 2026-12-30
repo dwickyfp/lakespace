@@ -523,6 +523,14 @@ lakespace-dr discard --stack-dir catalog-stack --name d1
   scope) or `BROKEN` (a missing or wrong-size file, or a stream offset that
   is absent from its source’s retained main branch, or a stream range and
   its sink commit disagree).
+- After hashing the dumps, the tool checks again for live gateways, scoped
+  maintenance leases, write intent changes and a different set of scoped
+  catalog heads. A mismatch, read failure or timeout stops publication.
+  A partial directory without a matching manifest and digest is unusable.
+  Preserve it for diagnosis and retry in a fresh directory after resolving
+  the cause. Keep external writers frozen throughout checkpoint and copy.
+  These two observations cannot detect every transient change or prevent
+  a later write.
 - `restore` loads into new databases `lakespace_dr_<name>_engine` and
   `lakespace_dr_<name>_polaris` (names are 1 to 32 of `a-z0-9_`). It refuses a
   live database name or an existing target and checks every digest first. It
@@ -543,7 +551,11 @@ lakespace-dr discard --stack-dir catalog-stack --name d1
   each verified table. `rpo_ms` measures the window from the start of the
   checkpoint snapshots to the incident. A drill uses restore start as the
   incident by default. Pass `--incident-at-ms <Unix milliseconds>` for a
-  recorded incident. A held restore reports a null RPO.
+  recorded incident. Version 2 requires a positive recovery point no later
+  than checkpoint creation. Choose a checkpoint completed by the incident
+  time. A future incident is refused before any scratch database is created.
+  A held restore reports null `rpo_ms` and
+  `rpo_met`. A verified restore can miss the 24-hour target.
 - A changed file digest, lost storage access, a retired reader credential or a
   newer database migration leaves the restore in `SAFE_HOLD`. Version 1
   checkpoints can be inspected in scratch databases and stay held because
@@ -554,6 +566,40 @@ lakespace-dr discard --stack-dir catalog-stack --name d1
 
 Exit status: 0 for `VERIFIED`, 2 for any other result, 1 for a refusal or
 error. The manifest and report hold no credentials. The operator tool verifies objects in place.
+
+### Measure recovery objectives
+
+Record the incident and actual resumption of writes as Unix milliseconds
+from the same clock. Use a new drill name and preserve the original report.
+For example, with `INCIDENT_MS` set to the observed incident time, run
+
+```sh
+lakespace-dr restore --stack-dir catalog-stack --checkpoint /recovery/cp-1 \
+  --name incident1 --incident-at-ms "$INCIDENT_MS"
+```
+
+Verify the restored data, resolve holds and follow the deployment's
+approval procedure. Once writes have resumed, set `RESUMED_MS` from the
+incident log. Run the offline calculation without stack credentials.
+
+```sh
+lakespace-dr objectives --checkpoint /recovery/cp-1 --name incident1 \
+  --loss host --writes-resumed-at-ms "$RESUMED_MS"
+```
+
+Use `host` for a lost host (4 hours) or `service` for a database or store
+loss when the host survives (1 hour). The RPO target is 24 hours in both
+cases. The objectives report measures `rto_ms` from incident to write
+resumption, including provisioning, transfer and verification. Its
+`scratch_restore_ms` is the restore command's original `rto_ms`.
+
+A matching verified checkpoint and restore, a recorded incident and
+consistent timestamps are required. A drill using the default restore
+start cannot establish the full outage. Exit 0 means both targets were
+met, 2 means at least one was missed, and 1 indicates unusable evidence
+or an error. This command never changes the restore, admits writes or
+certifies production readiness. Retain the source timestamps and the
+report alongside the deployment and workload evidence.
 
 ### Keep a copy off the host
 
