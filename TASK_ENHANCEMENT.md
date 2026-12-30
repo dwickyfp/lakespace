@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `723071b` dan pengujian M6 pada cabang ini.
+Pemeriksaan terakhir mencakup `main` di `f575a56` setelah penggabungan #918.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -33,7 +33,7 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 
 ## Prioritas setelah penggabungan PR
 
-1. Lengkapi bukti keamanan, kapasitas dan pemulihan M6 (STAB-8 dan OPS-7).
+1. Lengkapi bukti teknis M6 untuk enam gerbang yang tersisa (STAB-8 dan OPS-7).
 2. Lanjutkan cakupan QA fitur yang masih terbuka di STAB-6. Hasil pengujian P0 tercatat di bawah.
 3. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
 
@@ -68,8 +68,19 @@ berlaku untuk benchmark SF1 pada satu host.
 - [x] W5 R14 — Pemilik repo [menyetujui hasil SF1](docs/architecture/native-engine/W5_R14_APPROVAL.md)
   untuk R14. Pemeriksaan `python3 scripts/w5_readiness.py --strict` lulus.
 - [ ] M6 — Lengkapi [bukti per gerbang](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review),
-  termasuk keamanan pada topologi privat, kapasitas bertanda tangan,
-  uji pemulihan skala produksi dan rollback.
+  termasuk keamanan pada topologi privat, pemulihan lintas host,
+  pelacakan kueri, uji pemulihan skala produksi, canary dan rollback.
+
+## Catatan di luar M6 dan P0
+
+Pemilik repo menunda dua hal berikut untuk dibahas kemudian. Keduanya
+belum selesai dan tidak menghalangi penutupan M6 atau P0.
+
+- **Sebelumnya M6-006** — Benchmark skala produksi dan persetujuan laporan kapasitas.
+- **Sebelumnya M6-008** — Validasi dan persetujuan operasional serta keamanan pada lingkungan produksi.
+
+[Bukti yang sudah tersedia](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#deferred-production-notes)
+tetap tersimpan. Persetujuan W5 R14 hanya mencakup hasil SF1.
 
 ## Isi
 
@@ -517,7 +528,9 @@ authorization 128 dan dependency_failure 735. Pengujian parsial tetap dicatat te
 ### STAB-8: gerbang M6 dan benchmark bertanda tangan W5 R14
 
 - [x] REV-12 — Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Gerbang produksi M6 tetap terbuka.
-- [ ] M6 tetap terbuka: gerbang keamanan, laporan kapasitas bertanda tangan, runbook pemulihan yang didemonstrasikan
+- [ ] M6-001 sampai M6-005 dan M6-007 — Verifikasi isolasi dan akses,
+  pemulihan scheduler, batas beban kerja, observabilitas, pemulihan data,
+  canary dan rollback. Lihat [catatan yang ditunda](#catatan-di-luar-m6-dan-p0).
 
 ### STAB-9: oracle Iceberg Java di CI
 
