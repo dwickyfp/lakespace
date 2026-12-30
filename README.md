@@ -214,8 +214,9 @@ external catalog type that users can add.
   targets and 14 retired entries.
 - **Done (R14).** The owner [approved the historical SF1 benchmark](docs/architecture/native-engine/W5_R14_APPROVAL.md)
   on 30 December 2026. W5 reports GO with 16 prerequisites complete and
-  four cancelled. The [M6 production checks](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review)
-  for capacity, security and recovery remain open.
+  four cancelled. The [six technical M6 gates](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review)
+  remain open. The [deferred production notes](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#deferred-production-notes)
+  cover the capacity benchmark and operational and security signoff.
 
 Each item, its gate and its current state is tracked in the
 [W5 cutover plan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md).
