@@ -569,7 +569,10 @@ so it grants nothing with a model grant. The app's ML API checks them.
   affected. A table with a row access policy or a mask on the same column in
   both the governance script and this store is refused, and a stale store
   refuses every table (`LAKESPACE_STORAGE_UNAVAILABLE`); policies are never
-  skipped.
+  skipped. For DDL, the gateway checks the columns read by policies across
+  all roles in both sources. Even an administrator who sees unmasked rows
+  must detach the policy before renaming, dropping or changing the type of
+  a column it uses. An unrelated column can still be added or renamed.
 - **GRANT and REVOKE of privileges.** A session runs `GRANT <privileges>
   ON <target> TO ROLE r [WITH GRANT OPTION]` and `REVOKE [GRANT OPTION FOR]
   <privileges> ON <target> FROM ROLE r` against the policy store

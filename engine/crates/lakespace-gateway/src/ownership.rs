@@ -469,12 +469,7 @@ impl WithOwners {
         let Some(name) = lakespace_policy::provider::full_name(table) else {
             return Ok(policy);
         };
-        let store = grants.current().ok_or_else(|| {
-            LakeSpaceError::new(
-                ErrorCode::StorageUnavailable,
-                "the row access and masking policies of the policy store are not loaded",
-            )
-        })?;
+        let store = grants.current_for_policies()?;
         let Some(stored) = store.data_policies().on(&name, role)? else {
             return Ok(policy);
         };
@@ -623,7 +618,19 @@ impl PolicyProvider for WithOwners {
     }
 
     fn bound_columns(&self, table: &datafusion::common::TableReference) -> Result<Vec<String>> {
-        self.inner.bound_columns(table)
+        let mut columns = self.inner.bound_columns(table)?;
+        if let Some(grants) = &self.grants
+            && let Some(name) = lakespace_policy::provider::full_name(table)
+        {
+            // DDL affects every role, even when the caller sees unmasked rows.
+            let store = grants.current_for_policies()?;
+            if let Some(policy) = store.data_policies().compiled_for(&name)? {
+                columns.extend(policy.bound_columns(table)?);
+                columns.sort();
+                columns.dedup();
+            }
+        }
+        Ok(columns)
     }
 }
 
@@ -871,6 +878,10 @@ mod tests {
         assert!(wrapped.may_activate("jan", "JANITOR").unwrap());
         let unloaded = wrapped.may_activate("ana", "analyst").unwrap_err();
         assert_eq!(unloaded.code, ErrorCode::StorageUnavailable);
+        assert_eq!(
+            wrapped.bound_columns(&orders()).unwrap_err().code,
+            ErrorCode::StorageUnavailable
+        );
         grants.replace(crate::policy_store::StoredPrivileges {
             revision: 3,
             roles: vec![("analyst".into(), vec![])],
@@ -1070,6 +1081,28 @@ mod tests {
 
     fn orders() -> datafusion::common::TableReference {
         datafusion::common::TableReference::full("lake", "sales", "orders")
+    }
+
+    #[test]
+    fn ddl_checks_store_bindings_across_roles_and_refuses_broken_policies() {
+        on_gateway_stack(|| {
+            Box::pin(async {
+                for store_only in [true, false] {
+                    let (wrapped, _) = over_the_store(vec![], store_only).await;
+                    assert_eq!(
+                        wrapped.bound_columns(&orders()).unwrap(),
+                        ["email", "region"]
+                    );
+                    let other = datafusion::common::TableReference::full("lake", "sales", "other");
+                    assert!(wrapped.bound_columns(&other).unwrap().is_empty());
+                    let gone = datafusion::common::TableReference::full("lake", "sales", "gone");
+                    assert_eq!(
+                        wrapped.bound_columns(&gone).unwrap_err().code,
+                        ErrorCode::PermissionDenied
+                    );
+                }
+            })
+        });
     }
 
     /// `reader` uses database `lake` and schema `lake.sales`; `analyst`,

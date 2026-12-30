@@ -344,8 +344,23 @@ stays.
   connection and the gateway checks the grant when a session opens, not on
   each statement. Proxy connections made with a notebook or task token do
   follow a revoke (below).
-- Removing or locking a user does not end their open web sessions; the
-  gateway refuses their next engine session once it has read the store.
+
+## Account locks and removal
+
+Locking or deleting an account through Users, `ALTER USER … SET DISABLED = TRUE`
+or `DROP USER` revokes all its web sessions. The application advances the
+account's Redis session epoch after PostgreSQL accepts the write and before
+commit. A refused action or revision conflict leaves the epoch unchanged.
+The next session lookup rejects an older epoch, including a sign-in that
+started before the change. Unlocking or recreating the account cannot
+restore the earlier sessions.
+
+If Redis cannot install the pending epoch, the transaction aborts. If commit
+or epoch publication cannot be confirmed, sign-in may stay blocked. Check
+the account state before recovery. An administrator can complete a password
+reset for an existing account to establish a fresh epoch. A request that
+has already started can finish. Password-authenticated MySQL connections
+have their own lifetime.
 
 ## Sessions and role changes
 

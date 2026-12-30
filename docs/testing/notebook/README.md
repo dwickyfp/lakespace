@@ -3,7 +3,7 @@
 Tracker for the Nova Notebook build on `feat/nova-notebook`: one checkpoint per
 phase, with the versions it ran on and the evidence behind each result.
 Design and scope: [spec](../../proposals/nova-notebook-spec.md); current
-architecture: [arch-20](../../arch-20-nova-notebook.md) (written in phase 8).
+architecture: [arch-20](../../arch-20-lakespace-notebook.md) (written in phase 8).
 
 ## Pinned versions
 

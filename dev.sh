@@ -162,7 +162,13 @@ port_pids() {
 }
 
 process_identity() {
-  ps -p "$1" -o lstart= 2>/dev/null
+  # A container's PID 1 may leave an exited log reader unreaped. It can
+  # no longer drain work or handle signals, even though ps lists its PID.
+  local info state started
+  info="$(ps -p "$1" -o stat= -o lstart= 2>/dev/null)" || return 1
+  read -r state started <<< "$info"
+  [[ "$state" != Z* && -n "$started" ]] || return 1
+  printf '%s\n' "$started"
 }
 
 same_process() {

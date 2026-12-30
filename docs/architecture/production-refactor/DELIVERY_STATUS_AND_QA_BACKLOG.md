@@ -31,8 +31,8 @@ production refactor are not ready for release.**
 | Agent runtime | Conversations and fenced run/event journals are ported to PG; approvals bind principal, login, active role and security version, and approval requests are durable in PG (metadata 0133, 12 December 2026): recorded before the card shows, decided by compare-and-swap from pending, consumed once by the holding process, woken across web processes by Redis with a PG poll, expired when the stream or its holder lease ends; secure input and uploads stay in memory and are refused, with the reason recorded, at a process that does not hold the turn. Registry/version/release, research, rule proposals, candidates and sharing callers use PG and pass facade/concurrency fixtures; Quality Lab and owner-scoped usage/session observability use PG and pass facade tests. Artifact/tile readers and BI pointer updates use PG/CAS; shared dashboards use a bounded member projection. Shared conversations use a restricted projection under the viewer identity | Memory, Missions and automation facades now use PG. Durable occurrences, exact MCP delivery intent/receipt, scheduled Quality grants and tombstone/relearning are implemented and tested on PG; read grants, durable human-input questions (still process-local), cross-host or post-restart resumption of a paused turn, standalone interactive agent process and reconnect/restart acceptance remain |
 | Workload processes | API supports `all`, `web`, `query`; eight workload roles now have separate processes and supervised default startup; maintenance owns Search builds, Catalog/News refresh, ML retention, durable AI function registration and Workspace orphan-object reconciliation (schema 60); a starting role now waits up to 180 s for an unavailable engine, Redis or held metrics port instead of exiting and taking every sibling down with it, and supervised roles stop when their launcher exits | Remaining interactive agent separation; per-role admission, dependency readiness, fenced claims, isolation and validated limits across the full deployment |
 | Execution security | Delegated SQL runs on the gateway as the caller | Isolated ML execution/provenance, notebook/Python/MCP credential and network isolation, atomic role changes and revocation boundaries |
-| Native engine policy store | Object ownership is prepared in PG (schema 0066, [POLICY_STORE.md](../native-engine/POLICY_STORE.md)). It is granted to the `nova-object-ownership` service actor on `lakespace_meta_maintenance`, and real-PG tests cover refusals, compare-and-swap, concurrency, audit and revert. The engine side is built: the ownership reconciler (`nova-policy`), and in `lakespace-gateway` the PG client (metadata transaction protocol, verified TLS) and the reconciler started with an optional `policy_store` setting. Real-PG18 tests of the client (grant/page/retire/audit, maintenance, foreign epoch, host-name verification, a reconciler pass) run on a disposable migrated deployment through `engine/scripts/policy-store-pg18.py`, locally and in the CI job "Engine policy store (PostgreSQL 18)". Since #669 the gateway also reads roles, the hierarchy, privileges and users' roles from the store, runs `GRANT`, `REVOKE` and `SHOW GRANTS TO ROLE` on it, and grants the creating role on `CREATE`; the users and roles administration uses it on LakeSpace (W5 R2). The owner decided on 2026-12-07 that the store is active at W5 | On feat/w5-engine-all: the gateway's own `lakespace_meta_engine` login (0080) with the bootstrap's upgrade path and `init-secrets.sh` adding its password, and the store active in the production template (`check-compose.py`); its PG18 tests run in CI. W5 open: row access and masking policies in the store; the remaining `ALL`/`FUTURE` kinds; retiring the governance script's roles and privileges |
-| Native engine workload pools (M6-003) | `lakespace-gateway` admits each statement through its user's workload pool (`pools` setting, built-in `default` otherwise): bounded concurrency and queue with a queue timeout, a per-pool DataFusion memory pool and spill cap, and a statement timeout. Refusals and overruns are structured `LAKESPACE_RESOURCE_EXHAUSTED` / `LAKESPACE_QUERY_CANCELLED`; pool gauges and counters are on the metrics endpoint and the pool is in each audit record. Flight SQL tests cover queueing, queue timeout and full queue, statement timeout, a spilling sort, spill disabled and the spill cap; the gateway binary test covers configured pools, metrics and audit. Cancellation: Flight SQL `CancelFlightInfo` and `CancelQuery` from any session of the same principal, session close and a client going away stop a statement's rows, free its place and are audited `statement`/`cancelled` with a reason; Flight SQL tests cover each path and another principal's refusal. Query records and drain (M6-002): with `coordinator`, each statement is recorded in the engine PG (`gateway_queries`, migration 0018) under the query ID clients see; a start of an instance name fences earlier live instances (epoch), closing their open reads as `failed` and writes as `interrupted` (never replayed); a fenced instance is refused and exits; `GET /ready` reports listening, draining, fencing, record and policy-store reachability; SIGTERM drains up to `drain_secs`, then cancels (`shutdown`) and closes records (`gateway_stopped`). Tests on PG18 (per-branch database) cover restart fencing, concurrent starts, begin racing a fence, stop/purge, schema grants and migration reversal, gateway-recorded outcomes, and the binary's kill-and-restart and fencing of a running instance; binary tests cover drain readiness, refusal, a kept result read during drain and cancellation after `drain_secs`. Query inspector (M6-004): `SHOW QUERIES`, `DESCRIBE QUERY` and `CANCEL QUERY` show a user's own statements and stop them from any of their sessions; `accountadmin` sees and stops any (audited reason `accountadmin`); a statement not visible or not running is `LAKESPACE_OBJECT_NOT_FOUND`; the statements take per-pool control places so they run while the pool is full. nova-sql tests cover visibility, scopes and refusals; Flight SQL tests cover cancel by SQL beside a full pool, `CANCEL QUERY` of a statement still planning (rows and update paths) and a queued statement stopped by session close and drain; a PG test reads records through the gateway; a binary test checks the audit and metric. The native Flight gateway can reuse a fully consumed small result for the same session, identity, policy revision, bound parameters, settings and exact Iceberg snapshots. Each lookup binds and authorizes again. Mutable providers, open transactions and volatile expressions bypass reuse. The pre-W5 gateway runs separately from the product | `SHOW QUERIES` lists a statement only once its pool admits it, so a queued statement's ID is not discoverable there (session close, disconnect and drain still stop it); replicas and cross-host HA are out of scope; DataFusion's final sort merge does not spill, so memory sizing per host partition count is still an operator decision; no load or multi-host evidence |
+| Native engine policy store | Object ownership is prepared in PG (schema 0066, [POLICY_STORE.md](../native-engine/POLICY_STORE.md)). It is granted to the `lakespace-object-ownership` service actor on `lakespace_meta_maintenance`, and real-PG tests cover refusals, compare-and-swap, concurrency, audit and revert. The engine side is built: the ownership reconciler (`lakespace-policy`), and in `lakespace-gateway` the PG client (metadata transaction protocol, verified TLS) and the reconciler started with an optional `policy_store` setting. Real-PG18 tests of the client (grant/page/retire/audit, maintenance, foreign epoch, host-name verification, a reconciler pass) run on a disposable migrated deployment through `engine/scripts/policy-store-pg18.py`, locally and in the CI job "Engine policy store (PostgreSQL 18)". Since #669 the gateway also reads roles, the hierarchy, privileges and users' roles from the store, runs `GRANT`, `REVOKE` and `SHOW GRANTS TO ROLE` on it, and grants the creating role on `CREATE`; the users and roles administration uses it on LakeSpace (W5 R2). The owner decided on 2026-12-07 that the store is active at W5 | The [policy store](../native-engine/POLICY_STORE.md) is active for roles, privileges, row filters and masks. Verify schema changes on governed tables (#385) and complete ownership transfer and schema-wide grants for alerts. |
+| Native engine workload pools (M6-003) | `lakespace-gateway` admits each statement through its user's workload pool (`pools` setting, built-in `default` otherwise): bounded concurrency and queue with a queue timeout, a per-pool DataFusion memory pool and spill cap, and a statement timeout. Refusals and overruns are structured `LAKESPACE_RESOURCE_EXHAUSTED` / `LAKESPACE_QUERY_CANCELLED`; pool gauges and counters are on the metrics endpoint and the pool is in each audit record. Flight SQL tests cover queueing, queue timeout and full queue, statement timeout, a spilling sort, spill disabled and the spill cap; the gateway binary test covers configured pools, metrics and audit. Cancellation: Flight SQL `CancelFlightInfo` and `CancelQuery` from any session of the same principal, session close and a client going away stop a statement's rows, free its place and are audited `statement`/`cancelled` with a reason; Flight SQL tests cover each path and another principal's refusal. Query records and drain (M6-002): with `coordinator`, each statement is recorded in the engine PG (`gateway_queries`, migration 0018) under the query ID clients see; a start of an instance name fences earlier live instances (epoch), closing their open reads as `failed` and writes as `interrupted` (never replayed); a fenced instance is refused and exits; `GET /ready` reports listening, draining, fencing, record and policy-store reachability; SIGTERM drains up to `drain_secs`, then cancels (`shutdown`) and closes records (`gateway_stopped`). Tests on PG18 (per-branch database) cover restart fencing, concurrent starts, begin racing a fence, stop/purge, schema grants and migration reversal, gateway-recorded outcomes, and the binary's kill-and-restart and fencing of a running instance; binary tests cover drain readiness, refusal, a kept result read during drain and cancellation after `drain_secs`. Query inspector (M6-004): `SHOW QUERIES`, `DESCRIBE QUERY` and `CANCEL QUERY` show a user's own statements and stop them from any of their sessions; `accountadmin` sees and stops any (audited reason `accountadmin`); a statement not visible or not running is `LAKESPACE_OBJECT_NOT_FOUND`; the statements take per-pool control places so they run while the pool is full. lakespace-sql tests cover visibility, scopes and refusals; Flight SQL tests cover cancel by SQL beside a full pool, `CANCEL QUERY` of a statement still planning (rows and update paths) and a queued statement stopped by session close and drain; a PG test reads records through the gateway; a binary test checks the audit and metric. The native Flight gateway can reuse a fully consumed small result for the same session, identity, policy revision, bound parameters, settings and exact Iceberg snapshots. Each lookup binds and authorizes again. Mutable providers, open transactions and volatile expressions bypass reuse. The pre-W5 gateway runs separately from the product | `SHOW QUERIES` lists a statement only once its pool admits it, so a queued statement's ID is not discoverable there (session close, disconnect and drain still stop it); replicas and cross-host HA are out of scope; DataFusion's final sort merge does not spill, so memory sizing per host partition count is still an operator decision; no load or multi-host evidence |
 | Native engine recovery drill (M6-005) | The operator tool checkpoints the engine and catalog databases under exported PG snapshots and checks reachable Iceberg objects in place. The gateway refuses unknown engine migrations before startup. Version 2 checkpoints add per-object SHA-256 digests, the recovery point, confirmed table snapshots and a credential-reference inventory. Restore validates both dumps in scratch databases and reports RTO and the verified recovery window. Incompatible migrations, open writes, unreadable objects, changed contents and retired reader credentials result in `SAFE_HOLD`. Version 1 checkpoints lack content hashes and also remain held. DR-004 also verifies live stream revisions and ranges against consuming receipts and sink commit markers. The catalog-stack drill pairs real backups from both sides of a consuming commit and checks for a hold in both directions. `lakespace-dr copy` and `fetch` keep a verified checkpoint and its objects on an S3-compatible store on another host, read every piece back, and bring it back for restore. See [the drill and rollback procedure](../../../engine/README.md#run-a-recovery-drill) | Full site-loss recovery still needs the decided 90-day off-host retention configured in production, a timed restore at production size, historical KMS key recovery where applicable, external writer fencing, production connector replay, and DR-006. The owner decided RPO/RTO on 2026-12-06 (W5 R13) |
 | Production deployment | Existing engine/development/split Compose files remain | One production Compose with all required services active, scoped inline environment anchors, stable private secrets, pinned images, TLS/private management ports and adjustable resources |
 | Recovery | Local PG base backup/WAL and file verification passed. A logical restore drill (`backend/scripts/verify_metadata_restore_drill.py`, 2026-11-18) recovered the development `lakespace_control` dump onto a disposable PG18 server. Roles came from the normal bootstrap; grants, RLS, row counts, FKs, Dataviz digests and Workspace object digests were verified, and the copy was migrated forward. No production recovery acceptance established | Off-host copy, coordinated external recovery manifest, restore/PITR and dependency recovery tests |
@@ -47,7 +47,7 @@ repositories are not proof that their runtime callers use PostgreSQL.
 
 ## Native engine M6 exit review
 
-Since W5 (owner decision 2026-12-07) the Rust gateway is the only engine; the W5 readiness report (`scripts/w5_readiness.py`) has every prerequisite done or cancelled except the signed benchmark (R14), which waits for the owner's delegate. The M6 acceptance contract requires the hard safety gates, a signed capacity report and demonstrated recovery runbooks. The single-host checks cover individual gates; M6 remains open.
+Since W5 (owner decision 2026-12-07) the Rust gateway is the only engine; the W5 readiness report (`scripts/w5_readiness.py`) has every prerequisite done or cancelled except R14. The delegate accepted the [historical SF1 measurements](../native-engine/BASELINE.md#w5-r14-sign-off) in #907. Operational sign-off remains pending. The M6 acceptance contract requires the hard safety gates, a signed capacity report and demonstrated recovery runbooks. The single-host checks cover individual gates; M6 remains open.
 
 The app reaches no StarRocks server except through the external StarRocks catalog connector. The [Engine Port cutover audit](ENGINE_PORT_CUTOVER_AUDIT.md) lists each engine call in the Python app and its state on the LakeSpace gateway.
 
@@ -57,7 +57,7 @@ The app reaches no StarRocks server except through the external StarRocks catalo
 | M6-002 and M6-003 | Gateway restart fencing, interrupted write records, workload pool limits, result cancellation and session-scoped cache reuse run in CI. | Scheduler failover and external writer fencing. Cancellation while a statement waits in a pool queue or plans is built and tested (`flight_sql.rs`: `a_client_that_gives_up_in_the_queue_leaves_it`, `a_queued_statement_stops_when_its_session_closes_or_the_gateway_stops`, `cancel_query_stops_a_statement_while_it_plans`). |
 | M6-004 | Flight SQL query inspection, audit and Prometheus counters run through the native gateway. | End-to-end trace export and an operator dashboard against the deployed topology. |
 | M6-005 | Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG18 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty MinIO instance and reads both snapshots of each table with the source offline. The off-host copy drill copies a verified checkpoint to a separate MinIO server, loses the local checkpoint and objects, then fetches, reloads, restores to `VERIFIED` and reads natively. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
-| M6-006 and M6-007 | The benchmark protocol and cutover ADR define the required evidence. M6-006: TPC-H SF1 runs on the gateway in CI (W5 R14, 22 of 22 queries checked against DuckDB, numbers in the native-engine BASELINE.md), waiting for the coordinator's sign-off. [Adaptive engine measurements](../native-engine/PERFORMANCE_HISTORY.md#entries) include SF5 pairs and a separate SF1 cluster track. Run 50222005067 reported Q7’s slowest partition at 45 times the pooled median across multiple scans on one host. Compare complete partition sets per snapshot before adjusting scheduling. Repeated and incomplete sets have no reliable skew estimate. | Signed capacity and benchmark results, an approved migration window, a canary and rehearsed production rollback. |
+| M6-006 and M6-007 | The benchmark protocol and cutover ADR define the required evidence. M6-006: TPC-H SF1 runs on the gateway in CI (W5 R14, 22 of 22 queries checked against DuckDB, numbers in the native-engine BASELINE.md), accepted for the historical SF1 baseline. [Adaptive engine measurements](../native-engine/PERFORMANCE_HISTORY.md#entries) include SF5 pairs and a separate SF1 cluster track. Run 50222005067 reported Q7’s slowest partition at 45 times the pooled median across multiple scans on one host. Compare complete partition sets per snapshot before adjusting scheduling. Repeated and incomplete sets have no reliable skew estimate. | Signed capacity and benchmark results, an approved migration window, a canary and rehearsed production rollback. |
 | M6-008 | Engine CI runs dependency, license and SBOM checks. The native operator guide covers draining and scratch restore. | Operational and security signoff against the production topology. |
 
 ## Native SQL dialect delivery order
@@ -110,7 +110,7 @@ open.
 The session also binds single-table `UPDATE` and `DELETE` (no `FROM`, `USING`
 or subqueries) as row functions over the bound table version, with the same
 unfiltered-target rule, durable query receipt and `DESCRIBE QUERY`
-verification as `MERGE`. The nova-sql suite covers privileges, policy
+verification as `MERGE`. The lakespace-sql suite covers privileges, policy
 refusals, NULL conditions, casts, `DEFAULT` and NOT NULL; the gateway
 catalog-stack test (`binary/row_change.rs`) covers Flight counts, an empty
 match, a filtered role and an unknown commit verified by query ID.
@@ -121,7 +121,7 @@ rows apply at once, changes to pinned base rows are kept as ordered row
 functions that reads apply, and `COMMIT` reapplies the same functions to the
 pinned version as one copy-on-write or merge-on-read snapshot with the staged
 rows appended. Volatile functions and a stream combined with row changes are
-refused. The nova-sql suite covers ordering over staged and base rows,
+refused. The lakespace-sql suite covers ordering over staged and base rows,
 rollback, per-privilege commit checks, masked/filtered refusals, NOT NULL,
 `RANDOM()` and a moved base; the writer stack test covers one-snapshot CoW and
 MoR commits and a stale base; the gateway catalog-stack test
@@ -161,7 +161,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   branches and env files. Open: the `/docs` error example for dynamic-table
   time travel runs only on the gateway, which reaches the product path at W5;
   scratch databases restored under the old LakeSpace prefix are no longer
-  discarded by `nova-dr` and need a manual drop on local stacks.
+  discarded by `lakespace-dr` and need a manual drop on local stacks.
 - R7a: the control-metadata schema and its roles are `lakespace_meta` and
   `lakespace_meta_*` (`scripts/rebrand/r7a-metadata-schema.py`). Applied
   revisions keep their bytes and are installed with their earlier prefix read
@@ -193,7 +193,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   `role/lakespace-lake` (`scripts/rebrand/r7c-polaris-names.py`). The realm
   is the setting `LAKESPACE_POLARIS_REALM` (a Compose anchor in production,
   rendered by prod-local from its state) and the lake catalog is found by the
-  engine bootstrap; both are `lakespace` on a new install and keep `nova` on
+  engine bootstrap; both are `lakespace` on a new install and keep their original names on
   an existing one, since Polaris renames neither. The engine and catalog-stack
   bootstraps grant the current principals every catalog role the earlier ones
   held, in every catalog, then remove the earlier principals and their
@@ -208,27 +208,23 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
 - R7d: the notebook kernel attaches LakeSpace's own tables as `lakespace`
   (`lakespace.<database>.<table>`, `mysql_query('lakespace', ...)`, the
   database search path and the default for two-part names in `con.write`).
-  The earlier name `nova` stays attached read-only from the same credential,
+  The earlier alias stays attached read-only from the same credential,
   so notebooks saved before still read their tables; `con.write` and
   `con.merge_into` refuse it with the new name, and **Add to Dataviz** maps
   either name to `default_catalog`. The notebook docs, the notebook skill and
   tool text, exported notebooks and the tour notebook use `lakespace`. The
-  allowlist keeps the read-only name until R8 decides its removal. R7 is done:
+  allowlist preserves that read-only alias for saved notebooks. R7 is done:
   test and example connection strings name `lakespace_control`, and lines that
   describe a deployment's kept `nova_control` carry `rebrand-r7: keep`. The
   kernel tests in the notebook runtime image cover both names. Open: the dev
   profile's default bucket keeps the earlier name; prod-local has not been
   upgraded.
-- R8a: the names the backend's tests own lose nova and neva
+- R8a: the backend tests use LakeSpace and Astro names
   (`scripts/rebrand/r8a-backend-tests.py`): 14 test modules move
   (`test_lakespace_gateway_e2e.py` and the rest, with CI and the architecture
   docs that cite them), and test functions, fixtures, helpers and test data
-  follow. A name the tests share with the application, the engine, Docker or
-  the frontend, or one the code builds from a prefix (`nova_q{i}`,
-  `__nova_`), moves with its owner in R8b to R8f; service principals follow
-  the application's `nova_*` convention (R8b); the metadata store's tables
-  are R8f; StarRocks names stay until W5 B2; ticket IDs stay. The guard's
-  phase R8a blocks `test_nova_*` names under `backend/tests`. Backend unit and
+  follow. Shared names moved with their owners in R8b through R8f.
+  The guard checks the test names under `backend/tests`. Backend unit and
   eval suites pass locally; integration suites run in CI.
 - R8f: the policy store's objects in `lakespace_meta` are `lakespace_*`
   (migration 0130, `scripts/rebrand/r8f-metadata-tables.py`): the user store
@@ -246,8 +242,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   The second and third runs passed setup; eight tests that migrate to an
   earlier revision (0065, 0066, 0068, 0069, 0079, 0080, 0118, 0120) and
   revert it had been renamed to the new names, which exist only from 0130 on. They now name the objects as
-  they are at that revision. Open: the `nova.*` session settings the store's
-  functions read and the `nova.*` preference keys are R8f2.
+  they are at that revision. R8f2 moved session settings and preference keys.
 - R8f2: the names the metadata store keeps are `lakespace*` (migration 0132,
   `scripts/rebrand/r8f2-persisted-names.py`): the session settings
   (`lakespace.principal` and the rest) and preference keys, the service actors
@@ -285,8 +280,7 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   measured counts as a blocking baseline (10 December, on main at `f7ed4b531`:
   backend 1772, docker 383, docs 875, engine 518, frontend 86, other 73,
   paths 24); each area may then only go down, so other pull requests are not
-  blocked by names they do not add. Open: R8a to R8f lower the counts; the
-  guard reaches zero only when R8 is done.
+  blocked by names they do not add.
 - R8c (engine workspace, `scripts/rebrand/r8c-engine.py`): the Iceberg table
   properties and snapshot summary keys the engine writes are `lakespace.*`
   (`lakespace.txn-id`, `lakespace.declared-types`, `lakespace.change-tracking`
@@ -301,20 +295,21 @@ whole repository; the rules are in the root `AGENTS.md` ("Naming: LakeSpace").
   engine settings is gone. ADR-002 is `ADR-002-lakespace-sql-dialect.md`.
   Tested locally: workspace `cargo check` and `clippy -D warnings`, the
   compat unit tests and the rebrand guard; the engine suites run in CI.
-  Open: the backend still writes `nova://` connection references (R8b), and
-  the policy store's session settings and actor names wait for R8f2.
+  R8b moved the backend connection references to `lakespace://`.
+  R8f2 moved the policy store settings and actor names.
 - R8e part 1 (`scripts/rebrand/r8e1-docs-frontend.py`, guard phase R8e1):
   the prose of the current docs names LakeSpace and Astro;
   `arch-20-lakespace-notebook.md`, `sql_docs/13-lakespace-streams.md`,
   `arch-09-astro-application-assistant.md` and the support asset are
   renamed with their links; example hosts, buckets and secrets say
   lakespace; the frontend's table drag MIME constant, attach action id,
-  connection placeholder and test fixtures lose nova, and the session token
+  connection placeholder and test fixtures use LakeSpace, and the session token
   cookie is `lakespace_access_token` (a signed-in browser signs in once
   more). Tested: lint, typecheck and the affected frontend tests, the guard.
-  Open (part 2, in one pull request with R8f2): doc references to backend
-  modules, settings, tests, Compose paths, PG tables, API fields and the
-  notebook format, and the shared frontend fields R8b renames.
+  R8e part 2 and R8f2 landed in #768.
+- R8 is complete. After #908, 35 documentation lines remained. The guard
+  now enforces zero in every area. The [rebrand record](../../roadmap/REBRAND.md)
+  lists the historical identifiers and saved-notebook compatibility rules.
 
 ## Implementation order from this checkpoint
 
@@ -357,13 +352,12 @@ remains distinct from the bounded chat/tool smoke tests.
 
 ## Whole-feature QA still outstanding
 
-The [759-row feature matrix](FEATURE_QA.csv) remains the detailed worklist.
+The [750-row feature matrix](FEATURE_QA.csv) remains the detailed worklist.
 Its current results are separate from unit-test counts:
 
-The matrix records 33 bounded cutover smoke entries and the retained Agent
-deletion failure separately. These partial results cover only their listed
+The matrix records 34 partial cutover smoke results for the happy path. These partial results cover only their listed
 fixtures; they are not full feature passes. The remaining NOT_RUN counts are
-happy_path 697, invalid_input 752, authorization 129, dependency_failure 752.
+happy_path 688, invalid_input 743, authorization 128, dependency_failure 743.
 Anonymous-route refusal does not establish cross-user or role isolation.
 
 | QA area | Required remaining evidence |
@@ -520,9 +514,15 @@ findings. In particular:
   publication, sign-in racing the change). Still open: a MySQL proxy
   connection signed in with a password keeps its pinned role until it
   reconnects (the gateway checks the grant per session, not per statement:
-  engine work); dropping or locking a user does not end their open web
-  sessions; a statement or delegated scheduled run already in flight
-  finishes; no live browser or multi-replica acceptance was run.
+  engine work). A statement or delegated scheduled run already in flight
+  finishes. Browser and multi-replica acceptance remain open.
+- [Account locks and removal](../native-engine/USER_STORE.md#account-locks-and-removal)
+  now invalidate web sessions through the credential epoch. Five regression
+  cases failed before the change. The corrected code passed the account
+  lock and user DDL tests, including revision conflicts, unavailable Redis
+  and an unconfirmed commit. The PG18 TLS fixture with FakeRedis verified
+  the Users and SQL paths across unlock and account recreation
+  (`test_metadata_lakespace_users_admin.py`).
 - SQL role definition and internal database drop (12 December 2026,
   metadata 0139, engine 0039,
   [POLICY_STORE.md](../native-engine/POLICY_STORE.md#roles-created-in-sql-0139)):

@@ -1,10 +1,9 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Daftar ini mengumpulkan semua pekerjaan LakeSpace yang belum selesai, yang
-ditunda, dan yang perlu direview atau diputuskan Wave. Status per
-**29 Desember 2026**, dibaca dari `main` di `d88ebaa`, pull request dan issue
-yang terbuka di GitHub, dokumen arsitektur di repo, serta catatan kerja tiap
-thread LakeSpace.
+Pemeriksaan terakhir mencakup `main` di `78b31a03` dan perubahan pada cabang ini.
+Dua issue masih terbuka, [#349](https://github.com/dwickyfp/lakespace/issues/349)
+untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
+perubahan skema tabel yang memiliki kebijakan akses.
 
 Cara membaca:
 
@@ -24,27 +23,19 @@ lebih rinci tetap pemiliknya:
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
 dan [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv).
 
-## Pekerjaan dilanjutkan 30 Desember 2026
+## Prioritas setelah penggabungan PR
 
-Pekerjaan dilanjutkan setelah jeda 29 Desember pukul 19.49 WIB.
-Tabel ini mencatat posisi ketika pekerjaan dihentikan. Lihat PR masing-masing
-untuk hasil terbaru.
-
-| Pekerjaan | Berhenti di | Langkah berikutnya saat dilanjutkan |
-|---|---|---|
-| [#882](https://github.com/dwickyfp/lakespace/pull/882) stabilitas inti lanjutan | Draft, head fb77f04. Tes `vended::executors_load_their_own_vended_credentials` sempat gagal (2 pemuatan kredensial untuk 4 file); sebabnya tabel tertinggal di cache proses, tes dan jalur iceberg-rust sudah diperbaiki dan main (termasuk #875) sudah digabung. CI di head ini belum selesai saat ditahan (stack gates dan TPC-H SF1 masih berjalan) | Cek hasil CI di fb77f04; merge kalau semua hijau. Perubahan io_cache (drop_blocks, forget, EXPIRE tidak mengosongkan cache) siap di lokal sesi stabilitas, belum di-push; PR baru setelah #882 merge |
-| [#893](https://github.com/dwickyfp/lakespace/pull/893) read path fase 1 | Draft, head b8fff1d, CI hijau untuk planning lebih murah, filter di bentuk ringkas dan cache plan. Belum digabung dengan main sejak #875 merge | Merge main; kerjakan request cold digabung sampai 8 MiB plus prefetch; dokumen; satu benchmark fase (SF1 A/B, SF5 TPC-H dan SSB, warm dan cold) |
-| [#901](https://github.com/dwickyfp/lakespace/pull/901) isi ulang cache setelah compaction | Draft, head 82e99ee. Cek lokal lolos (fmt, clippy, tes lib). CI: 9 lolos, TPC-H SF1 masih berjalan saat ditahan. Belum diukur: TPC-H dan SSB tidak menjalankan compaction, dan belum ada tes stack dengan disk tier aktif | Cek hasil CI; merge kalau hijau; tambahkan tes stack compaction dengan disk tier |
-| [#904](https://github.com/dwickyfp/lakespace/pull/904) SLA kesegaran data | Target per tabel, pemeriksaan terjadwal, notifikasi dan migrasi 0046 | Periksa hasil CI dan tes regresi FEAT-1 |
-| Benchmark akhir | Selesai dan dirangkum: SF1 run 52476868434, SF5 run 52501400143 (lihat PERF-1) | Benchmark berikutnya di atas main dengan #875, lalu setelah #893 |
-
-Sudah di main hari ini: #875 (disk tier), #897 (SHOW PIPELINE EVENTS),
-#899 (tes Monaco dan docs AI_EMBED), #900 (antrean benchmark), #902.
+1. W5 masih NO-GO pada R14. [Pemeriksaan W5](scripts/w5_readiness.py) mencatat
+   15 prasyarat selesai, 4 dibatalkan, dan satu menunggu persetujuan operasional.
+   R10 selesai. Penerimaan laporan SF1 historis di #907 terbatas pada hasil pengukuran.
+2. Lengkapi bukti keamanan, kapasitas dan pemulihan M6 (STAB-8 dan OPS-7).
+3. Uji perubahan akses, pembatalan kueri terdistribusi dan alur QA (LIM-4 dan STAB-2/6).
+4. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
 
 ## Isi
 
 1. [Keputusan teknis 30 Desember 2026](#1-keputusan-teknis-30-desember-2026)
-2. [Pull request yang masih terbuka](#2-pull-request-yang-masih-terbuka)
+2. [Hasil pull request](#2-hasil-pull-request)
 3. [Performa](#3-performa)
 4. [Fitur, menurut tahap riset](#4-fitur-menurut-tahap-riset)
 5. [Batas fitur yang sudah ada](#5-batas-fitur-yang-sudah-ada)
@@ -78,18 +69,18 @@ Tujuannya menjaga kebenaran hasil dan batas akses saat mempercepat kueri.
 
 ---
 
-## 2. Pull request yang masih terbuka
+## 2. Hasil pull request
 
-Status awal dari 29 Desember 2026. Periksa run pada commit terakhir sebelum merge.
+Semua PR di tabel ini sudah digabung ke `main`.
 
-| PR | Judul | Status |
+| PR | Hasil | Tindak lanjut |
 |---|---|---|
-| [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS (riset I10) | Di-merge ke main 29 Desember |
-| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 | Perubahan cold dan laporan rasio SF5 di 110dd399. Run 52583138196 dan 52583138238 |
-| [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas inti lanjutan | Draft; sinkron dengan main, CI di fb77f04 belum selesai saat ditahan |
-| [#901](https://github.com/dwickyfp/lakespace/pull/901) | Isi ulang cache setelah compaction | Draft; CI belum selesai saat ditahan |
-| [#904](https://github.com/dwickyfp/lakespace/pull/904) | SLA kesegaran data | Tes lokal SQL dan katalog PostgreSQL 18 lulus. Cek CI sebelum merge |
-| [#875](https://github.com/dwickyfp/lakespace/pull/875) | Disk tier foyer aktif secara default | Di-merge ke main 29 Desember (51edcddd3) |
+| [#897](https://github.com/dwickyfp/lakespace/pull/897) | SHOW PIPELINE EVENTS | DOC-2 |
+| [#893](https://github.com/dwickyfp/lakespace/pull/893) | Read path fase 1 dan benchmark | PERF-2 sampai PERF-5 |
+| [#882](https://github.com/dwickyfp/lakespace/pull/882) | Stabilitas dan tes pembatalan Ballista | STAB-2 |
+| [#901](https://github.com/dwickyfp/lakespace/pull/901) | Pengisian cache setelah compaction dan tes stack | PERF-6 |
+| [#904](https://github.com/dwickyfp/lakespace/pull/904) | SLA kesegaran dan notifikasi berulang | FEAT-2 |
+| [#875](https://github.com/dwickyfp/lakespace/pull/875) | Cache disk aktif secara default | OPS-6 |
 
 ### PR-1: #897 SHOW PIPELINE EVENTS
 
@@ -99,7 +90,6 @@ table dan stream pipeline, pengiriman notifikasi) lewat
 
 - [x] Job Frontend: penyebab timeout diperbaiki di #899, main digabung ke branch
 - [x] Semua pemeriksaan hijau, di-merge ke main
-- [ ] Perbarui baris I10 di dokumen riset fitur
 
 ### PR-2: #893 read path fase 1
 
@@ -112,9 +102,9 @@ cache plan 333 → 227 ms planning per pass, jawaban 22/22 sama.
 - [x] REV-1 — Review kunci dan aturan akses selesai untuk #893. Otorisasi tetap berjalan pada setiap statement.
 - [x] #893 menggabungkan blok cold sampai 8 MiB dan membaca satu rentang berikutnya secara paralel. Prefetch row group tetap aktif.
 - [ ] Ukur ulang throughput RustFS per ukuran request (sudah RustFS 1.1.0) sebelum memilih ukuran gabungan
-- [ ] Satu benchmark di akhir fase: SF1 A/B di run yang sama, SF5 TPC-H dan SSB, warm dan cold, tabel per query dan ringkasan
-- [x] Entri desain fase 1 di PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN pada #893. Catat hasil setelah benchmark.
-- [ ] Merge saat CI hijau
+- [x] #893 mengukur SF1 A/B, SF5 TPC-H dan SSB. Hasil akhir tercatat di PERFORMANCE_HISTORY.
+- [x] Entri desain fase 1 di PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN pada #893. Hasil terbaru ada di PERF-1.
+- [x] #893 sudah digabung.
 
 ### PR-3: #882 stabilitas inti lanjutan
 
@@ -124,10 +114,9 @@ executor (TTL 24 jam, tiap 1 jam), CHANGES tidak disimpan dua kali di memori,
 dan pembacaan by-name menolak file yang field id-nya berbeda.
 
 - [x] Sinkron dengan main dan perbaiki tes kredensial per file (fb77f04)
-- [ ] Tunggu CI di fb77f04
-- [ ] Tambah tes yang membatalkan statement terdistribusi pada cluster Ballista hidup (sekarang hanya dicek lewat kompilasi dan review)
-- [ ] Merge saat semua hijau
-- [ ] Setelah #875 merge: invalidasi cache di bawah mutex indeks global dan EXPIRE yang mengusir seluruh tabel (lihat [STAB-1](#stab-1-sisa-temuan-audit-stabilitas))
+- [x] Sepuluh pemeriksaan aktif lulus pada revisi akhir #882.
+- [x] #882 menguji pembatalan pada scheduler Ballista. Skenario gateway tersisa di STAB-2.
+- [x] #882 sudah digabung.
 
 ### PR-4: #875 disk tier foyer aktif secara default
 
@@ -147,8 +136,7 @@ Parquet 7,83 dtk.
 
 ## 3. Performa
 
-Posisi terakhir yang terukur, dari run final #870 di host cloud 4 vCPU
-(commit 870d4e1) dan run #875:
+Pengukuran awal sebelum #893, dari #870 dan #875. Lihat [hasil akhir fase 1](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#read-path-phase-1-893) untuk perbandingan terbaru.
 
 | Ukuran | SF1 | SF5 |
 |---|---:|---:|
@@ -174,8 +162,8 @@ run 52501400143.
 - [x] Cari tahu kenapa run SF5 dibatalkan, lalu jalankan ulang (run 52501400143)
 - [x] Grup concurrency `bench.yml` dibedakan per event dan input, supaya run terjadwal tidak menggantikan dispatch yang antre
 - [x] Rangkum SF5 (run 52501400143, main b9868ff, sebelum #875): cache on 6,11/5,93/5,77 dtk vs native 5,07/6,21/5,36 dtk, geomean 0,862/0,989/0,951; cold 11,8–12,4 vs 7,3–8,6 dtk; SSB SF5 cache 9,63 dtk vs DuckDB Parquet 2,65 dtk
-- [ ] Benchmark SF1 dan SF5 berikutnya di atas main dengan #875 (disk tier) dan #893
-- [ ] Entri PERFORMANCE_HISTORY untuk benchmark akhir upgrade
+- [x] #893 mengukur SF1 dan SF5 setelah #875. Ulangi pada main setelah perubahan berikutnya.
+- [x] Hasil akhir upgrade dan pengukuran fase 1 tercatat di PERFORMANCE_HISTORY.
 - [x] REV-13 — Syarat klaim SF5 pada dua run terpisah dengan 22/22 jawaban benar di setiap run. Rasio native dibagi LakeSpace harus memiliki geomean warm di atas 1,5×. Geomean cold dan rasio total cold minimal 1×.
 
 ### PERF-2: read path fase 2
@@ -208,21 +196,21 @@ Dari run final #870, SF5 cache on, satu pass warm:
 | Q19 | 181 vs 171 ms | OR tiga cabang lintas kolom setelah pelebaran |
 | Q21 | 775 vs 616 ms | Lineitem tiga kali, 93,7 juta baris keluar scan, tanpa filter dinamis semi/anti |
 
-- [ ] Ukur ulang keenam query setelah fase 1 (#893) dan #875
+- [x] #893 mengukur ulang Q1–Q22. Q7, Q9, Q12, Q19 dan Q20 kalah dari native di enam percobaan SF5.
 - [ ] Q18: [issue #349](https://github.com/dwickyfp/lakespace/issues/349), sekitar 1,6× referensi Parquet di SF1; cari penyebab dominan dengan bukti plan (urutan join, sisi build, repartition), lalu perbaiki atau catat sebagai diterima, dan tutup issue-nya
 - [ ] Q12 dan Q17 di SF1 (selisih 2–11 ms) dicek ulang setelah cache plan
 
 ### PERF-5: cold read, cache off dan margin SF5
 
-- [ ] Cold total SF5 masih kalah (12,26 vs 9,71 dtk di #870; 19–27 vs 12–13 dtk di run #875): diserang oleh request cold yang digabung (PR-2) dan disk tier (PR-4)
+- [ ] Percepat cold read SF5. Pada tiga percobaan akhir #893, LakeSpace membutuhkan 11,23–12,16 detik dan native 7,09–8,25 detik.
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
-- [ ] Margin SF5 tipis dan berisik (geomean 0,97–1,22× di run yang berbeda); butuh margin di atas noise host 25%
-- [ ] SSB: DuckDB 2.0.1 jauh lebih cepat (Parquet 2,65 dtk di SF5) dibanding cache on kita 9,63 dtk tanpa #875 dan 7,43 dtk dengan #875 (run PR #875, waktu itu DuckDB 7,83 dtk); ini jarak terbesar sekarang
+- [ ] Penuhi REV-13. Belum ada dari enam percobaan #893 yang mencapai kedua sasaran. Geomean warm pada tiga percobaan akhir 1,011–1,061×.
+- [ ] Perkecil selisih SSB SF5 warm. Pada #893 semua 13 hasil benar, cache gateway 5,58 detik dan DuckDB Parquet 2,55 detik.
 - [ ] Skala lebih besar dan beban lain: TPC-H di atas SF5, TPC-DS penuh (sekarang subset SF1 Q3, Q52, Q55, Q96), ClickBench
 
 ### PERF-6: lanjutan cache foyer
 
-- [ ] Isi ulang cache setelah OPTIMIZE dan compaction: PR [#901](https://github.com/dwickyfp/lakespace/pull/901) (draft, CI belum selesai)
+- [x] #901 mengisi ulang cache sesudah OPTIMIZE dan compaction. Tes stack `compaction_refills_the_disk_tier` memeriksa pembacaan ulang dan lineage.
 - [ ] Pertimbangkan rate limit tulis disk seperti RisingWave (sekarang tanpa batas, sama dengan default RisingWave)
 
 ### PERF-7: sisa review mesin adaptif
@@ -276,7 +264,7 @@ terlambat lagi dengan tenggat yang sama. Tes itu gagal juga di PostgreSQL
 - [x] Pengaturan dengan ALTER, visibilitas dengan SELECT atau ALTER
 - [x] Keterlambatan aktif terlihat di `SHOW PIPELINE EVENTS` dan information_schema
 - [x] Tes lokal SQL dan katalog PostgreSQL, dokumentasi SQL dan halaman /docs
-- [ ] Konfirmasi CI stack lengkap dan merge
+- [x] [CI 52584467180](https://github.com/dwickyfp/lakespace/actions/runs/52584467180) lulus dan #904 sudah digabung.
 
 #### FEAT-2: notifikasi email lewat SMTP
 
@@ -409,17 +397,16 @@ Dari #871 dan #888.
 
 - [ ] Stage eksternal yang ditulis tool lain tetap di-poll sesuai jadwal pipe (tanpa notifikasi file dari storage)
 - [x] REV-8 — Gunakan `CLEAN_SOURCE` hanya dengan persetujuan eksplisit untuk folder eksklusif. Biarkan nonaktif pada sumber bersama karena semua pembaca terkena dampaknya.
-- [ ] Baca Avro dan ORC (lihat FEAT-29)
 
 ### LIM-3: perawatan tabel otomatis
 
 - [x] REV-9 — Pertahankan retensi otomatis dari tabel, lalu schema, lalu satu hari. Lindungi pin dan konsumen. Pembersihan orphan tetap manual.
-- [ ] Hapus orphan file dan TTL baris tetap manual (keputusan Wave); catat kalau berubah
+Pembersihan orphan dan TTL baris tetap manual sesuai keputusan Wave.
 
 ### LIM-4: governance
 
 - [ ] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385): tabel dengan row filter atau masking ditolak setelah perubahan skema sampai gateway restart; kompilasi ulang kebijakan saat skema berubah, dengan tes stack yang mengganti nama kolom bermasker
-- [ ] W5: row access dan masking policy di policy store, jenis grant ALL/FUTURE yang tersisa, pensiun role dan privilege dari skrip governance lama (DELIVERY_STATUS)
+- [ ] Tinjau cakupan grant yang tersisa, terutama ALERT (FEAT-3). R2 selesai. Policy store PG sudah menerapkan row access dan masking.
 - [ ] `SHOW QUERIES` baru menampilkan statement setelah diterima pool; statement yang mengantre belum bisa ditemukan ID-nya
 
 ---
@@ -429,24 +416,23 @@ Dari #871 dan #888.
 ### STAB-1: sisa temuan audit stabilitas
 
 Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
-Belum diperbaiki:
 
-- [ ] Invalidasi cache yang berjalan di bawah mutex indeks global (setelah #875)
-- [ ] EXPIRE yang mengusir seluruh tabel dari cache (`evict_location`), bukan file yang kedaluwarsa saja (setelah #875)
+- [x] #906 membagi indeks menjadi 64 bagian untuk mengurangi perebutan mutex global.
+- [x] #906 mempertahankan file yang masih dipakai saat EXPIRE. Jika inventaris gagal dibaca, seluruh lokasi masih dapat dikeluarkan.
 - [ ] Single-flight decode menunggu paling lama 1 detik lalu membaca sendiri
 - [ ] Cache file hidup di planner (64 snapshot) dicek ulang terhadap commit baru
 - [ ] Lease batch konsumsi 6 jam untuk batch milik proses yang mati
-- [ ] Compaction yang gagal membuat change run kelaparan
+- [x] #910 mengizinkan perubahan yang menunggu setelah compaction gagal.
 - [ ] Requeue yang berjalan serial
 
 ### STAB-2: pembatalan job Ballista
 
-- [ ] Tes yang membatalkan statement terdistribusi (cancel, timeout, client putus) pada cluster Ballista hidup dan memastikan slot executor bebas
-- [ ] Tes sapuan file shuffle setelah job hilang
+- [ ] Uji timeout dan putus koneksi melalui gateway pada slot executor Ballista yang sudah terisi. Pastikan kueri berikutnya bisa memakai slot itu.
+- [x] #882 menguji pembersihan direktori shuffle lama dan mempertahankan file baru.
 
 ### STAB-3: kebenaran setelah upgrade
 
-- [ ] Hasil benchmark akhir (PERF-1) dicek 22/22 lawan DuckDB di setiap track setelah DataFusion 56.1, Arrow 60.3, Rust 1.100.1
+- [x] #893 dan #882 mencatat 22/22 di semua jalur SF1 yang diuji. #893 juga memverifikasi 22/22 di SF5.
 - [ ] Ballista masih 56.0.0 (versi terbaru) sementara DataFusion 56.1; naikkan saat Ballista 56.1 keluar
 
 ### STAB-4: bug upstream yang memengaruhi kita
@@ -461,21 +447,23 @@ Belum diperbaiki:
 
 ### STAB-6: QA fitur menyeluruh
 
-[FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv) punya
-759 baris; yang masih NOT_RUN: happy_path 697, invalid_input 752,
-authorization 129, dependency_failure 752 (DELIVERY_STATUS).
+[FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv) memiliki
+750 baris. Jumlah sel NOT_RUN untuk happy_path 688, invalid_input 743,
+authorization 128 dan dependency_failure 743. Pengujian parsial tetap dicatat terpisah.
 
 - [ ] Identitas dan governance: login/logout, perubahan role bersamaan, masking/filter, audit, akses lintas user
 - [ ] Data/SQL: Explorer, DDL/DML, view, stage, katalog, Pipes, proxy MySQL, termasuk kasus izin dan kegagalan dependensi
 - [ ] Tasks/Streams: jadwal, DAG, overlap, cancel/retry, offset, pemulihan crash
 - [ ] Workspace/Notebook, Studio/Dataviz, AI/ML, Operasi, UI/docs, Konkurensi/fault, Sandbox/keamanan (daftar lengkap di DELIVERY_STATUS)
-- [ ] Alur runtime tahan lama: giliran yang dijeda belum bertahan saat restart; menghapus atau mengunci user belum mengakhiri sesi web yang terbuka
+- [x] Penguncian dan penghapusan akun lewat Users dan SQL membatalkan sesi web lama. Tes PG18 dengan FakeRedis memeriksa buka kunci dan pembuatan ulang akun.
+- [ ] Uji pencabutan sesi di browser dan beberapa replika, serta masa berlaku role pada koneksi MySQL yang masuk dengan kata sandi.
+- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang.
 
 ### STAB-7: tes yang tidak stabil
 
 - [x] Tes editor notebook frontend timeout di CI #897: tokenisasi Monaco lebih lama dari batas default `expect.poll` (1 detik) di runner sibuk; batasnya jadi 5 detik, asersi tidak diubah
-- [ ] Tes CTAS menghitung semua tabel di namespace bersama (flake lama, dicatat thread stream pipeline)
-- [ ] Gate proxy BR0 pernah mendapat 502 sekali di #878
+- [x] #906 membatasi pemeriksaan CTAS pada nama tabel milik tes.
+- [x] #909 menangani 502 saat upstream menutup koneksi sebelum header pada pembacaan tanpa body.
 
 ### STAB-8: gerbang M6 dan benchmark bertanda tangan W5 R14
 
@@ -515,11 +503,10 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 - [ ] iceberg-rust ke versi terbaru dari main (ada perubahan katalog dan cache yang breaking, #3784 dan #3870)
 - [ ] DuckDB di runtime notebook masih 2.0.0 (lock dengan hash), benchmark sudah 2.0.1
-- [ ] Ballista 56.1 saat rilis (STAB-3)
 
 ### OPS-5: frontend setelah upgrade besar
 
-- [ ] Dialog Radix: pin 1.3.1 dicabut; masalah buka-ulang ditangani `useOpening` di `components/ui/dialog.tsx` dan `alert-dialog.tsx`; cek manual buka-tutup dialog di browser
+- [ ] Periksa manual alur Dialog biasa setelah upgrade. #911 sudah menguji pembukaan ulang AlertDialog di Chromium.
 - [ ] `@hookform/resolvers` ditahan di 7.0.35 karena `minimumReleaseAge` pnpm; naikkan saat sudah cukup umur
 
 ### OPS-6: ukuran disk cache data per host
@@ -543,18 +530,14 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### DOC-1: tindak lanjut setelah #875 merge
 
-Thread docs menunda ini karena #875 menyentuh file yang sama.
-
-- [ ] `engine/README.md` baris sekitar 181: blok data 1 MiB, padahal sekarang 256 KiB
-- [ ] `DATA_CACHE_DESIGN.md`: "Fixed 1 MiB aligned blocks" dan status "plan"
-- [ ] `deploy/production/README.md`: "up to 512 MiB" (sekarang tumbuh mengikuti pool) dan catatan upgrade RustFS 1.1.0 tanpa downgrade
-- [ ] README: disk tier aktif secara default
-- [ ] PERFORMANCE_HISTORY "Open risks": angka 1.659 dan "nine SF5 queries" sudah usang (final #870: 1.554 dan enam); bagian "Planned" masih menyebut roadmap round 7
+- [x] README, engine/README dan DATA_CACHE_DESIGN mencatat blok 256 KiB dan konfigurasi disk.
+- [x] Panduan produksi menjelaskan ukuran cache sesuai pool dan backup sebelum upgrade RustFS 1.1.0.
+- [x] Bagian Open risks dan Planned di PERFORMANCE_HISTORY sudah mengacu ke hasil #870 dan langkah berikutnya.
 
 ### DOC-2: dokumentasi fitur yang sedang jalan
 
-- [ ] #893: entri PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN setelah benchmark fase
-- [ ] #897: halaman Tasks dan referensi SQL ikut PR-nya; cek setelah merge
+- [x] #893 dan hasil akhir benchmark masuk dalam PERFORMANCE_HISTORY. Desain ada di DATA_CACHE_DESIGN.
+- [x] #897 tercantum di panduan Tasks dan referensi SQL.
 - [ ] Pengetahuan Astro untuk alert, notifikasi dan pipeline events
 - [x] Perbaiki `AI_EMBED` di halaman AI providers (FEAT-35)
 - [ ] Dokumen riset fitur: baris I10 dan I9 diperbarui setelah merge
@@ -569,13 +552,6 @@ Thread docs menunda ini karena #875 menyentuh file yang sama.
 
 ### REB-1: fase R8 (guard akhir)
 
-Di `.github/rebrand-guard/phases.toml` semua fase sudah `done = true` kecuali
-R8. Guard di `main` (29 Desember) menghitung baris nama lama di luar
-allowlist: docs 441, semua area lain 0. Pada 30 Desember, 406 baris
-rujukan historis diberi pengecualian per token dan file. Inventaris sumber
-dan bukti QA tetap utuh. Guard tetap memeriksa nama lain di baris yang sama,
-serta token yang sama di file lain.
-
-- [ ] Tinjau 35 baris tersisa di area docs: ganti nama, atau masukkan ke allowlist dengan alasan kalau memang riwayat (migrasi, laporan, ID tiket)
-- [ ] Tandai R8 selesai dan jalankan guard dengan `--update`
-- [ ] Perbarui bagian rebrand di DELIVERY_STATUS_AND_QA_BACKLOG, yang masih menyebut R8b terbuka padahal `phases.toml` sudah menandainya selesai
+- [x] #908 mempertahankan 406 rujukan historis. Tinjauan 35 baris berikutnya memperbarui nama yang aktif dan membatasi pengecualian historis per file.
+- [x] R8 selesai. Guard aktif dengan batas nol di semua area. Alias baca notebook lama tetap didukung.
+- [x] Perbarui [catatan rebrand](docs/roadmap/REBRAND.md) dan status R8b di DELIVERY_STATUS_AND_QA_BACKLOG.

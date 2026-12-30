@@ -27,6 +27,7 @@ from app.core.config import settings
 from app.core.exceptions import ForbiddenSQLError, LakeSpaceException
 from app.core.metadata_db import MetadataOutcomeUnknown
 from app.core.metadata_scope import actor_for, metadata_transaction
+from app.core.redis import session_store
 from app.core.role_gates import require_active_role
 from app.modules.access_control.security_context import SecurityContext
 from app.modules.access_control.service import AccessControlError
@@ -154,7 +155,10 @@ def _stored_identity(row: dict) -> dict:
 @router.put("/{username}/account-lock")
 async def set_account_lock(username: str, body: UserLockChange, user: dict = require_admin):
     actor = actor_for(user)
-    async with metadata_transaction(actor) as scope:
+    async with (
+        session_store.account_change(username) as revoke,
+        metadata_transaction(actor) as scope,
+    ):
         repo = LakeSpaceUserRepository(scope.connection, actor)
         row = await repo.user(username)
         if row is None:
@@ -166,6 +170,8 @@ async def set_account_lock(username: str, body: UserLockChange, user: dict = req
             body.locked,
             expected_revision=body.expected_revision,
         )
+        if body.locked:
+            await revoke()
     return {"locked": body.locked, "lock_revision": revision}
 
 

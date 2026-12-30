@@ -179,8 +179,24 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(rows["R1"].status, w5.OPEN)
         self.assertEqual(rows["R1"].evidence_failures, [
             "audit: Streams is Port, refused: The journal must commit with the data"])
-        self.assertIn("the plan has no row for R5, R6, R7, R8, R9, R11, R14, R15, R16, R17, R18",
+        self.assertIn("the plan has no row for R5, R6, R7, R8, R9, R11, R14, R15, R16, R17, R18, R19",
                       general)
+
+    def test_duplicate_and_empty_states_cannot_pass(self):
+        extra = (
+            "| R3 | Member roles | Lane C | Report | Done |\n"
+            "| R14 | Signed benchmark | Lane A | Approval |   |\n"
+            "| R19 | Administration | Lane B | Audit | Done |\n"
+        )
+        plan = PLAN.replace("### Owner inputs", extra + "### Owner inputs")
+        rows, general = w5.readiness(make_repo(self.root, plan), run_compose=False)
+        self.assertIn("duplicate prerequisite R3", general)
+        self.assertEqual(by_id(rows)["R14"].status, w5.OPEN)
+        self.assertEqual(by_id(rows)["R19"].status, w5.DONE)
+
+    def test_a_missing_scheduler_row_blocks_the_report(self):
+        _, general = w5.readiness(make_repo(self.root), run_compose=False)
+        self.assertIn("the plan has no row for R7 task scheduler ownership", general)
 
     def test_a_cancelled_row_does_not_block_and_needs_no_evidence(self):
         plan = PLAN.replace(

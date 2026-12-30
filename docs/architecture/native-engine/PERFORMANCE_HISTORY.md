@@ -175,6 +175,39 @@ with 6.00 s warm for the cache track and 2.84 s for DuckDB on Parquet.
 The four TPC-DS store-sales queries at SF1 matched, with both warm totals
 rounding to 0.06 s. The full TPC-DS workload remains unmeasured.
 
+#### Final paired measurements at b476b6f0
+
+[SF1](https://github.com/dwickyfp/lakespace/actions/runs/52597658449/job/162756977610)
+matched 22/22 on all ten tracks. The paired candidate/base time ratio was
+0.886. Cold and warm totals were 3.43 s and 1.51 s for the product cache,
+against 4.29 s and 3.35 s for native.
+
+[SF5](https://github.com/dwickyfp/lakespace/actions/runs/52597658395)
+matched all 22 answers on each of three hosts. The first two ratios use
+native time divided by LakeSpace time. The last compares the candidate
+with the base under a fixed cache budget.
+
+| Trial | Warm geomean | Cold geomean | Cold seconds, LakeSpace / native | Candidate / base |
+|---|---:|---:|---:|---:|
+| 1 | 1.011 | 0.751 | 11.41 / 7.09 | 1.042 |
+| 2 | 1.061 | 0.766 | 11.23 / 7.20 | 0.977 |
+| 3 | 1.024 | 0.747 | 12.16 / 8.25 | 0.920 |
+
+Across both runs in [#893](https://github.com/dwickyfp/lakespace/pull/893),
+none of six trials met the combined target. Q7, Q9, Q12, Q19 and Q20
+trailed native on every host. SSB matched 13/13 with warm totals of 5.58 s
+for the gateway cache and 2.55 s for DuckDB Parquet. The TPC-DS subset
+matched 4/4. The RustFS request-size sweep remains open.
+
+#### Earlier dependency upgrade runs
+
+Before #875, [SF1](https://github.com/dwickyfp/lakespace/actions/runs/52476868434)
+matched 22/22 with warm cache totals of 1.71, 1.36 and 1.28 s.
+The proposed base lacked migrations 0043 and 0044, so this run gives no
+paired comparison with that base. The [SF5 rerun](https://github.com/dwickyfp/lakespace/actions/runs/52501400143)
+at b9868ff recorded warm cache totals of 6.11, 5.93 and 5.77 s against
+5.07, 6.21 and 5.36 s for native.
+
 ### Refill of compaction output to the disk tier (2026-12-29)
 
 The last step of the foyer design ([DATA_CACHE_DESIGN.md](DATA_CACHE_DESIGN.md)

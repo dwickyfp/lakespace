@@ -29,6 +29,7 @@ from app.modules.access_control.security_context import SecurityContext
 from app.modules.access_control.service import AccessControlError, AccessControlService
 from app.modules.catalog import visibility
 from app.modules.intelligence.newsroom_cache import proof_cache
+from app.modules.pipes.gateway import GatewayPipeError
 from app.modules.users import lakespace_roles
 from app.sql_frontend.engine import selection
 from app.sql_frontend.engine.gateway import GatewayClient
@@ -130,6 +131,21 @@ async def test_access_control_grants_filters_and_masks_through_the_gateway(
             column="email", mask_type="MASK_NULL", roles=[role]))
         assert mask["status"] == "ACTIVE"
         await _until(lambda: reads([(1, None)]), "the mask applied")
+
+        # Even an unmasked administrator cannot move a policy's inputs.
+        await run(f"ALTER TABLE {table} ADD COLUMN note VARCHAR")
+        assert await read() == [(1, None)]
+        for change in (
+            "RENAME COLUMN email TO moved",
+            "RENAME COLUMN region_id TO moved",
+            "DROP COLUMN email",
+            "ALTER COLUMN region_id SET DATA TYPE VARCHAR",
+        ):
+            with pytest.raises(GatewayPipeError, match="read by a row access or masking policy"):
+                await run(f"ALTER TABLE {table} {change}")
+            assert await read() == [(1, None)]
+        await run(f"ALTER TABLE {table} RENAME COLUMN note TO memo")
+        assert await read() == [(1, None)]
 
         # The administrator is in neither rule and still reads everything.
         assert await read(run) == everything

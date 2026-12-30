@@ -1,5 +1,8 @@
 # Stream control metadata port
 
+This document records the design at revision 0017. The [W5 cutover plan](../native-engine/W5_CUTOVER_PLAN.md)
+records the subsequent retirement of Ranger and the control metadata cutover.
+
 Revision 0017 prepares the eight LakeSpace Stream control tables in `lakespace_meta`:
 `CONFIG_STREAMS`, `CONFIG_STREAM_DEFINITIONS`, `CONFIG_STREAM_SOURCES`,
 `AUDIT_STREAM_CLAIMS`, `AUDIT_STREAM_NAMESPACE_OPERATIONS`,

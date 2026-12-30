@@ -130,7 +130,7 @@ the shared workspaces they own or that are shared with one of their roles.
   every attached catalog's schemas when it lists any, so one broken catalog
   would otherwise break them all. LakeSpace's tables are also attached
   read-only as `nova`, the name before R7d, so saved notebooks that read <!-- rebrand-r8: keep (the read-only earlier name old notebooks read) -->
-  `nova.<database>.<table>` keep running; R8 decides when that name goes.
+  through that alias keep running. New notebooks use `lakespace`.
 - **LakeSpace tables.** Plain DuckDB SQL writes through the attach
   (`INSERT INTO lakespace.db.t …`, `CREATE TABLE lakespace.db.t AS …`). `con.write` and
   `con.merge_into` hand larger data to the worker, which writes it as the user

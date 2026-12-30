@@ -1,20 +1,19 @@
 # LakeSpace rebrand
 
-## Remaining work on main
+## Final guard
 
-Phases R0 to R7 have landed. The final guard (R8) is active and blocking: `.github/scripts/rebrand_guard.py` counts every old-name line outside the allowlist, per area, and each count may only go down until it reaches zero. Phase R8 is done when every area is at zero apart from the docs records the owner keeps (decided 2026-12-11, [decisions](DECISIONS_2026-12-11.md)): the guard's baseline holds docs at or below its count, and every other area at zero. R9, the repository rename, landed on 11 December 2026.
+R8 is complete. Run `python3 .github/scripts/rebrand_guard.py` at the root.
+The blocking baseline is zero in every area. The earlier review in #908
+reduced the outstanding count to 35 documentation lines. Current service
+names and test references now match the source. File-specific exceptions
+preserve dated inventory entries, the retired journal policy, the original
+export format and the read-only alias used by saved notebooks. Each exception
+names its reason in the [allowlist](../../.github/rebrand-guard/allowlist.toml).
+A different identifier on the same line still counts.
 
-On 11 December 2026, after #768, the pass over the docs in use and the rewrite of the guides for the earlier engine, the guard counted on `main`: docs 470 and 0 everywhere else. What is left, by owner:
-
-| Work | Where | Owner and state |
-| --- | --- | --- |
-| R8f2, R8e part 2 and the earlier engine names | backend, docker, engine, the backend's tests, root files | Done in #768. |
-| Docs | 470 lines. 437 are dated records in `docs/architecture/production-refactor/` (inventory, ownership CSVs, reviews); the rest are in records and plans (`W5_CUTOVER_PLAN.md` and others), and in links and filenames that keep their old names on purpose. | The owner keeps the records as they are (11 December 2026). The guides that described the earlier engine and Ranger setup were rewritten for the LakeSpace engine on 11 December 2026. |
-| Frontend | none left outside the allowlist | Done in #768. |
-| The design package | Done in the repo copy (`docs/design/lakespace/AGENTS.md`, `RULES.md` and `source/**`) | These are copies of the owner's FigCraft folder, which `source/handoff.py` writes. The owner makes the same edits in FigCraft before the next handoff, so it does not bring the old names back. |
-| Persona spelling | none left outside the allowlist | Done in R4. |
-
-Run `python3 .github/scripts/rebrand_guard.py` from the repository root for the current counts. `scripts/rebrand/inventory.py` still sorts every occurrence, allowlisted ones included, into the original review queues.
+The [owner's decision](DECISIONS_2026-12-11.md) keeps the historical records.
+The repository copy of the design package comes from FigCraft. Preserve the
+LakeSpace names there before generating the next handoff.
 
 ## R9: repository rename
 

@@ -1,7 +1,8 @@
 """Redis-backed session store. Stores encrypted DB passwords per session."""
 
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -134,6 +135,23 @@ class SessionStore:
         value = await self._redis.get(f"lakespace:session_epoch:{username}")
         return value.decode() if isinstance(value, bytes) else value or "0"
 
+    @asynccontextmanager
+    async def account_change(self, username: str) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        """Revoke sessions after the store accepts a lock or drop, before commit.
+
+        Enter this scope outside the metadata transaction. A failed write never
+        calls revoke. An uncertain commit leaves sign-in fenced, as for a reset.
+        """
+        token: str | None = None
+
+        async def revoke() -> None:
+            nonlocal token
+            token = await self.begin_password_reset(username)
+
+        yield revoke
+        if token is not None:
+            await self.finish_password_reset(username, token)
+
     async def begin_password_reset(self, username: str) -> str:
         if self._redis is None:
             raise RuntimeError("Session store is unavailable")
@@ -150,7 +168,7 @@ class SessionStore:
             1, f"lakespace:session_epoch:{username}", f"pending:{token}", token,
         )
         if not result:
-            raise RuntimeError("A newer password reset has started")
+            raise RuntimeError("A newer credential change has started")
 
     async def role_epoch(self, username: str) -> str:
         """The change to ``username``'s roles open sessions must have taken."""

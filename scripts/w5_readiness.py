@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """W5 go/no-go readiness report.
 
-Reads the Phase 0 table of the W5 cutover plan (R1 to R18), the Engine Port
-cutover audit, the metadata ownership inventory and the evidence each row
+Reads the Phase 0 table of the W5 cutover plan (R1 to R19, including the R7 scheduler row),
+the Engine Port cutover audit, the metadata ownership inventory and the evidence each row
 names, and prints every prerequisite as one of:
 
 - ``done``: the row records no remaining step and its evidence holds;
@@ -434,7 +434,13 @@ def readiness(root: Path = ROOT, run_compose: bool = True) -> tuple[list[Prerequ
     lines = {cells[0]: line for line in section(plan, "Phase 0").splitlines()
              if (cells := [c.strip() for c in line.strip().strip("|").split(" | ")])}
     rows = prerequisites(plan)
+    seen = set()
     for row in rows:
+        if row.id in seen:
+            general.append(f"duplicate prerequisite {row.id}")
+        seen.add(row.id)
+        if not row.state_text:
+            row.evidence_failures.append("missing prerequisite state")
         if row.cancelled:
             # A cancelled row names files that may be gone; nothing to prove.
             continue
@@ -448,8 +454,10 @@ def readiness(root: Path = ROOT, run_compose: bool = True) -> tuple[list[Prerequ
             ownership_evidence(row, repo.read(OWNERSHIP), repo)
         if row.id == "R12" and run_compose:
             compose_evidence(row, root)
-    expected = {f"R{n}" for n in range(1, 19)}
-    missing = sorted(expected - {r.id for r in rows}, key=lambda r: int(r[1:]))
+    if "R7 task scheduler ownership" not in seen:
+        general.append("the plan has no row for R7 task scheduler ownership")
+    expected = {f"R{n}" for n in range(1, 20)}
+    missing = sorted(expected - seen, key=lambda r: int(r[1:]))
     if missing:
         general.append("the plan has no row for " + ", ".join(missing))
     return rows, general
