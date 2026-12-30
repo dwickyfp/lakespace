@@ -9,6 +9,7 @@ import base64
 import json
 import time
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from argon2 import PasswordHasher
@@ -236,6 +237,16 @@ def repository(monkeypatch):
     FakeRepository.recorded, FakeRepository.audited = [], []
     monkeypatch.setattr(user_store, "LakeSpaceUserRepository", FakeRepository)
     return FakeRepository
+
+
+@pytest.mark.parametrize("role", ["ACCOUNTADMIN", "accountadmin"])
+async def test_proxy_session_rechecks_the_stored_role_read_only(monkeypatch, role):
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(LakeSpaceUserRepository, "password_session_valid", check)
+    database = FakeDatabase()
+    assert await LakeSpaceSignIn(database).session_valid("alice", role)
+    assert database.transactions == [(SIGN_IN_ACTOR, True, "")]
+    check.assert_awaited_once_with("alice", "accountadmin")
 
 
 async def test_sign_in_reads_verifies_outside_a_transaction_then_records(repository):

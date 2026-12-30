@@ -94,8 +94,10 @@ web sessions since metadata 0137 (12 December 2026): `change_role_grant`
 records the users in its transaction and the outbox worker applies the
 session-store fence with a receipt. Between the commit and the worker's
 claim (about a second) the web session keeps its cached roles; gateway data
-access follows the store at its next read. An open MySQL or Flight SQL
-session keeps its role until it reconnects or runs `USE ROLE`
+access follows the store at its next read. The MySQL proxy checks
+password sessions against PostgreSQL and Redis before each engine command
+and between statements. A revoked active role ends the connection at that
+check. Direct Flight SQL sessions keep their role until reconnect or `USE ROLE`
 ([POLICY_STORE.md](POLICY_STORE.md#roles-granted-in-sql-0136)).
 
 

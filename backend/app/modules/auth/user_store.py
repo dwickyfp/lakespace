@@ -436,6 +436,16 @@ class LakeSpaceUserRepository:
             "FROM lakespace_meta.user_sign_in_credential(%s)", (name,),
         )
 
+    async def password_session_valid(self, name: str, role: str) -> bool:
+        """Check a pinned login without returning a hash or recording a sign-in."""
+        await self._bound()
+        row = await self._one(
+            "SELECT password_hash IS NOT NULL AND NOT locked AND NOT must_change_password "
+            "AND %s = ANY(roles) AS valid FROM lakespace_meta.user_sign_in_credential(%s)",
+            (role, name),
+        )
+        return row is not None and row["valid"] is True
+
     async def record_sign_in(
         self, name: str, *, revision: int, succeeded: bool, rehash: str | None,
     ) -> Outcome:
@@ -472,6 +482,11 @@ class LakeSpaceSignIn:
 
     def __init__(self, database: MetadataDatabase) -> None:
         self._database = database
+
+    async def session_valid(self, name: str, role: str) -> bool:
+        async with self._database.transaction(SIGN_IN_ACTOR, read_only=True) as connection:
+            repository = LakeSpaceUserRepository(connection, SIGN_IN_ACTOR)
+            return await repository.password_session_valid(name, fold_role(role))
 
     async def authenticate(self, name: str, password: str, *, request_id: str = "") -> StoredUser:
         async with self._database.transaction(

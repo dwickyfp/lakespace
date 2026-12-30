@@ -94,6 +94,12 @@ connector.
 
 ## Architecture contracts
 
+The [backend decision](docs/roadmap/BACKEND_RUST.md) keeps application APIs
+on Python and the latest stable FastAPI. Build core components in safe Rust.
+Preserve the Rust HTTP front door and the governed gateway boundary. Keep
+adapters thin, measure latency and throughput, and verify durable effects
+across retries and restarts. Agent tools follow the same application contracts.
+
 ### Identity and governed data
 
 - LakeSpace runs on one engine, the Rust LakeSpace engine. The PG user store in

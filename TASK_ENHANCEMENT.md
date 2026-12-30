@@ -1,7 +1,7 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `78b31a03` dan perubahan pada cabang ini.
-Dua issue masih terbuka, [#349](https://github.com/dwickyfp/lakespace/issues/349)
+Pemeriksaan terakhir mencakup `main` di `8a76353e` dan perubahan pada cabang ini.
+Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
 
@@ -23,14 +23,47 @@ lebih rinci tetap pemiliknya:
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
 dan [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv).
 
+## Keputusan arsitektur backend · 30 Desember 2026
+
+API aplikasi tetap memakai Python dan FastAPI stabil terbaru. Core dibangun
+dengan Rust. Rencana BR1–BR5 untuk memindahkan handler HTTP ke Rust dibatalkan.
+[Keputusan backend](docs/roadmap/BACKEND_RUST.md) mengatur ketahanan API,
+pengukuran performa, pemisahan tanggung jawab, dan integrasi MCP dengan
+identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
+
 ## Prioritas setelah penggabungan PR
 
 1. W5 masih NO-GO pada R14. [Pemeriksaan W5](scripts/w5_readiness.py) mencatat
    15 prasyarat selesai, 4 dibatalkan, dan satu menunggu persetujuan operasional.
    R10 selesai. Penerimaan laporan SF1 historis di #907 terbatas pada hasil pengukuran.
 2. Lengkapi bukti keamanan, kapasitas dan pemulihan M6 (STAB-8 dan OPS-7).
-3. Uji perubahan akses, pembatalan kueri terdistribusi dan alur QA (LIM-4 dan STAB-2/6).
+3. Lanjutkan cakupan QA fitur yang masih terbuka di STAB-6. Hasil pengujian P0 tercatat di bawah.
 4. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
+
+## Status P0 · 30 Desember 2026
+
+**Terhambat.** Lingkungan uji yang mewakili produksi dan bukti penerimaan
+M6 belum tersedia. Persetujuan operasional W5 R14 juga belum tersedia.
+Hasil satu host dan penerimaan angka SF1 di #907 hanya berlaku untuk
+skenario yang diuji. W5 tetap NO-GO.
+
+- [x] LIM-4 (#385) — Verifikasi pergantian nama dan pemulihan kolom bermasker
+  tanpa memulai ulang gateway di PostgreSQL 18 dan katalog Iceberg.
+- [x] STAB-2 — Timeout dan putus koneksi membebaskan slot executor Ballista.
+- [x] STAB-6 (akses) — Tolak sesi lama pada dua proses API dan periksa ulang
+  akses koneksi MySQL sebelum perintah berikutnya.
+- [x] Pemulihan metadata PG18 pada satu host lulus
+  [13 pemeriksaan](docs/reports/production-refactor/metadata-restore-pg18-20261230.json)
+  untuk skema 145, termasuk digest dan pembatasan akses setelah pemulihan.
+- [x] Tiga simulasi engine pada satu host lulus. Restore memverifikasi
+  checkpoint, menahan hasil dengan penulisan yang belum selesai,
+  memulihkan salinan independen dan melanjutkan ingest dari posisi tersimpan.
+- [ ] M6 — Lengkapi [bukti per gerbang](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review),
+  termasuk keamanan pada topologi privat, kapasitas bertanda tangan,
+  uji pemulihan skala produksi dan rollback.
+- [ ] W5 R14 — Catat persetujuan operasional di
+  [rencana cutover](docs/architecture/native-engine/W5_CUTOVER_PLAN.md)
+  dan jalankan ulang `python3 scripts/w5_readiness.py --strict`.
 
 ## Isi
 
@@ -115,7 +148,7 @@ dan pembacaan by-name menolak file yang field id-nya berbeda.
 
 - [x] Sinkron dengan main dan perbaiki tes kredensial per file (fb77f04)
 - [x] Sepuluh pemeriksaan aktif lulus pada revisi akhir #882.
-- [x] #882 menguji pembatalan pada scheduler Ballista. Skenario gateway tersisa di STAB-2.
+- [x] #882 menguji pembatalan pada scheduler Ballista. Bukti pengujian gateway ada di STAB-2.
 - [x] #882 sudah digabung.
 
 ### PR-4: #875 disk tier foyer aktif secara default
@@ -405,7 +438,7 @@ Pembersihan orphan dan TTL baris tetap manual sesuai keputusan Wave.
 
 ### LIM-4: governance
 
-- [ ] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385): tabel dengan row filter atau masking ditolak setelah perubahan skema sampai gateway restart; kompilasi ulang kebijakan saat skema berubah, dengan tes stack yang mengganti nama kolom bermasker
+- [x] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385) — Gateway memeriksa skema pada pembaruan policy store walaupun revisi PostgreSQL tetap. Kompilasi lama tidak dapat menimpa hasil yang lebih baru. Uji Iceberg menolak akses setelah nama kolom bermasker berubah dan kembali memberi hasil bermasker setelah nama dipulihkan, tanpa restart. Lihat [policy store](docs/architecture/native-engine/POLICY_STORE.md).
 - [ ] Tinjau cakupan grant yang tersisa, terutama ALERT (FEAT-3). R2 selesai. Policy store PG sudah menerapkan row access dan masking.
 - [ ] `SHOW QUERIES` baru menampilkan statement setelah diterima pool; statement yang mengantre belum bisa ditemukan ID-nya
 
@@ -427,7 +460,8 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 
 ### STAB-2: pembatalan job Ballista
 
-- [ ] Uji timeout dan putus koneksi melalui gateway pada slot executor Ballista yang sudah terisi. Pastikan kueri berikutnya bisa memakai slot itu.
+- [x] Uji timeout dan putus koneksi melalui Flight SQL pada satu-satunya slot executor Ballista. Kueri berikutnya selesai di executor yang sama saat respons katalog pertama masih ditahan. Lihat [pengujian worker](docs/architecture/native-engine/DISTRIBUTED_WORKERS.md#tests).
+- [x] Saat scheduler berhenti, gateway membaca secara lokal. Setelah scheduler pengganti aktif di alamat yang sama, sesi Flight SQL yang sama kembali memakai executor. Ketiga executor tetap hidup di satu host.
 - [x] #882 menguji pembersihan direktori shuffle lama dan mempertahankan file baru.
 
 ### STAB-3: kebenaran setelah upgrade
@@ -456,7 +490,8 @@ authorization 128 dan dependency_failure 743. Pengujian parsial tetap dicatat te
 - [ ] Tasks/Streams: jadwal, DAG, overlap, cancel/retry, offset, pemulihan crash
 - [ ] Workspace/Notebook, Studio/Dataviz, AI/ML, Operasi, UI/docs, Konkurensi/fault, Sandbox/keamanan (daftar lengkap di DELIVERY_STATUS)
 - [x] Penguncian dan penghapusan akun lewat Users dan SQL membatalkan sesi web lama. Tes PG18 dengan FakeRedis memeriksa buka kunci dan pembuatan ulang akun.
-- [ ] Uji pencabutan sesi di browser dan beberapa replika, serta masa berlaku role pada koneksi MySQL yang masuk dengan kata sandi.
+- [x] Chromium mengirim permintaan HTTP ke dua proses FastAPI dengan PG18 dan Redis bersama pada satu host. Sesi lama ditolak setelah akun dibuka atau dibuat ulang. Sesi baru dan akun lain tetap berfungsi.
+- [x] Uji MySQL lewat TLS pada koneksi aktif setelah akun dikunci, dihapus atau role dicabut. Perintah berikutnya ditolak. Statement yang sedang berjalan boleh selesai.
 - [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang.
 
 ### STAB-7: tes yang tidak stabil

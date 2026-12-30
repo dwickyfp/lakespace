@@ -17,6 +17,7 @@ LakeSpace's own statements all work the same.
 ## Before you start
 
 - A LakeSpace username and password.
+- A client that supports TLS and `caching_sha2_password`. Enable TLS in the client.
 - The host and port. Press ⌘K (Ctrl K on Windows and Linux), choose
   **Connection details**, and open the **Connection** tab. It shows **Host**,
   **Port**, and **Username**, and whether **SQL connection** is **Enabled**.
@@ -57,12 +58,6 @@ order_id  amount
 104       310.25
 ```
 
-Switch the active role for the rest of the connection:
-
-```sql no-run
-USE ROLE analyst;
-```
-
 Group changes in a transaction and undo them:
 
 ```sql
@@ -81,7 +76,7 @@ The count is `0`: `ROLLBACK` dropped the insert.
 | --- | --- |
 | Confirmation | There is no **Run destructive query?** dialog. `UPDATE`, `DELETE`, `DROP`, and similar statements run as soon as you send them. |
 | Row limit | The worksheet's 500-row limit does not apply. |
-| Transactions | `BEGIN`, `COMMIT`, and `ROLLBACK` work, and a transaction can stay open across the statements you send. In the worksheet a transaction must end in the same run. Run `USE ROLE` outside a transaction. Inside `START TRANSACTION READ ONLY`, a statement that changes data fails with `Cannot execute statement in a READ ONLY transaction.` |
+| Transactions | `BEGIN`, `COMMIT`, and `ROLLBACK` work, and a transaction can stay open across the statements you send. In the worksheet a transaction must end in the same run. Inside `START TRANSACTION READ ONLY`, a statement that changes data fails with `Cannot execute statement in a READ ONLY transaction.` |
 | Database | Many tools send `USE <database>` when they connect; it selects that database for the connection. In your own SQL, write `USE DATABASE` or `USE SCHEMA` as in the worksheet, or use full names such as `lake.sql_demo.orders`. |
 | Refused statements | The same statements are refused, with the same messages as in the worksheet. See [LakeSpace SQL reference](/docs/sql/lakespace-sql-reference). |
 | Unloading to a stage | Refused with `Writing to a stage is not allowed here.` `COPY INTO @stage` needs the worksheet's confirmation: run it there; see [Unload data to a stage](/docs/sql/unload-data-to-stages). |
@@ -92,10 +87,11 @@ The count is `0`: `ROLLBACK` dropped the insert.
 
 ## Limits and errors
 
-- After `USE ROLE`, a statement on a database the new role cannot use fails
-  as for that role in the worksheet. Select a database the role can read, or
-  switch back with `USE ROLE <your previous role>`.
-- The client must use the `mysql_native_password` sign-in method, which is the
-  default for the `mysql` command line and most libraries.
+- Each connection uses one role. To change roles, reconnect. LakeSpace uses
+  your default role unless you set the `lakespace_role` connection attribute
+  to another role assigned to you.
+- If your account is locked or removed, or you lose access to a role, LakeSpace
+  can close the connection with error `1045` before the next statement. A
+  statement already running can finish. Check your access before reconnecting.
 - If the **Connection** tab says **SQL connection: Disabled**, your
   administrator has turned MySQL client access off for this LakeSpace instance.

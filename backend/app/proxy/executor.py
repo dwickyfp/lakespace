@@ -28,7 +28,7 @@ import logging
 import math
 import re
 from ast import literal_eval
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -414,8 +414,11 @@ class CollectingSink:
 class ProxyQueryExecutor:
     """Executes client SQL through the LakeSpace query pipeline."""
 
-    def __init__(self, session: SessionState) -> None:
+    def __init__(
+        self, session: SessionState, *, recheck: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> None:
         self._session = session
+        self._recheck = recheck
 
     async def execute(
         self,
@@ -500,6 +503,12 @@ class ProxyQueryExecutor:
                 return
         last = len(statements) - 1
         for index, statement in enumerate(statements):
+            # A script may outlive its authorization during preflight or a prior statement.
+            if last and self._recheck is not None:
+                error = await self._recheck()
+                if error is not None:
+                    await sink.emit(WireResult(error=error, error_code=1045), more=False)
+                    return
             ok = await self._run_statement(
                 statement,
                 sink,

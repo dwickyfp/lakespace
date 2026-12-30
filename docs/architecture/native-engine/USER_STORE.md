@@ -195,6 +195,20 @@ gateway session.
   role named by the `lakespace_role` connection attribute. The role is fixed for
   the connection: `SET ROLE` to another role is refused with a request to
   reconnect.
+- Password connections bind to the user's credential and role epochs before
+  password verification. A pending or changed epoch prevents login. Before
+  each command that can reach the engine, and before each statement in a
+  script, the proxy checks the pinned role and account status in a short
+  read-only sign-in transaction and compares both epochs in Redis. The
+  PostgreSQL projection returns only a boolean. It catches a direct role
+  revoke even before the SQL outbox publishes its fence. A changed or
+  pending epoch, a missing or locked account, a missing password, a forced
+  password change, a revoked role or an unavailable store refuses the
+  command with 1045 and closes the pinned session. A role fence applies to
+  all the user's pinned connections, including other roles. The gateway
+  identity cannot take a new context version in place. The proxy attempts to
+  audit the refusal as `MYSQL_PROXY_SESSION` without the SQL. A statement
+  already running can finish.
 - The gateway has no MySQL system variables, so the proxy answers a `SELECT`
   of only `@@` variables (what drivers read while connecting) from fixed
   values in `backend/app/proxy/system_variables.py`, and accepts a `SET` of
@@ -339,18 +353,14 @@ stays.
 - Administrative reads through `current_engine().admin(...)` use service
   credentials, not the caller's, and are tracked in
   `ENGINE_PORT_CUTOVER_AUDIT.md`.
-- A MySQL proxy connection signed in with a password keeps the role it
-  connected with until it reconnects: the proxy pins the role for the
-  connection and the gateway checks the grant when a session opens, not on
-  each statement. Proxy connections made with a notebook or task token do
-  follow a revoke (below).
 
 ## Account locks and removal
 
 Locking or deleting an account through Users, `ALTER USER … SET DISABLED = TRUE`
-or `DROP USER` revokes all its web sessions. The application advances the
-account's Redis session epoch after PostgreSQL accepts the write and before
-commit. A refused action or revision conflict leaves the epoch unchanged.
+or `DROP USER` revokes its web sessions and password-based MySQL connections.
+The application advances the account's Redis session epoch after PostgreSQL
+accepts the write and before commit. A refused action or revision conflict
+leaves the epoch unchanged.
 The next session lookup rejects an older epoch, including a sign-in that
 started before the change. Unlocking or recreating the account cannot
 restore the earlier sessions.
@@ -359,8 +369,8 @@ If Redis cannot install the pending epoch, the transaction aborts. If commit
 or epoch publication cannot be confirmed, sign-in may stay blocked. Check
 the account state before recovery. An administrator can complete a password
 reset for an existing account to establish a fresh epoch. A request that
-has already started can finish. Password-authenticated MySQL connections
-have their own lifetime.
+has already started can finish. An idle MySQL client receives the refusal
+when it next sends a command that can reach the engine.
 
 ## Sessions and role changes
 
@@ -376,7 +386,7 @@ inherit:
    at any depth. Dropping a role a user holds directly is refused by the
    store (0068), so it affects no session directly.
 2. After the transaction, whatever its outcome, the epoch is released and
-   every open session of those users takes the roles the store now holds.
+   every open web session of those users takes the roles the store now holds.
    Its security context version advances. An active role that is no longer
    granted is cleared, with the worksheet state that belonged to it: the
    session has no active role and must choose one (role switch). A session on
@@ -404,8 +414,9 @@ worker claims each event with a lease and fencing token, sets those users'
 role epoch to a token derived from the event
 (`SessionStore.fence_role_change`, which leaves a pending app-side change's
 mark in place) and records a receipt (`auth/session_role_fences.py`). Their
-sessions then take step 3: no active role until the next request re-reads
-the store as the user. Redelivery sets the same epoch and changes nothing.
+web sessions then take step 3. The next request re-reads the store as the
+user. Password connections follow [MySQL proxy sign-in](#mysql-proxy-sign-in).
+Redelivery sets the same epoch and changes nothing.
 Until the worker applies the event (about a second; longer while the outbox
 worker is down) the web session keeps its cached roles; the gateway refuses
 the revoked role once it has read the store

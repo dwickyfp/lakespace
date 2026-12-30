@@ -156,7 +156,8 @@ shown by these numbers. Raw output of both runs (each test prints one JSON line)
 | `lakespace-gateway` `config::tests::a_cluster_names_its_scheduler_and_configured_databases` | Configuration checks |
 | `lakespace-worker` unit tests | Worker configuration: profiles, refused static keys, no credential in output |
 | `lakespace-worker` `cluster::executors_join_a_running_cluster` (catalog stack) | Separate scheduler and executor processes; an executor added during a query takes tasks |
-| `lakespace-gateway` `binary::distributed::reads_run_on_a_cluster_of_worker_processes` (catalog stack) | Flight SQL through the gateway to worker processes: rows, row filter and mask, executor evidence, a new executor used by later queries without restarts, fallback to the gateway with the scheduler stopped |
+| `lakespace-gateway` `binary::distributed::reads_run_on_a_cluster_of_worker_processes` (catalog stack) | Flight SQL through the gateway to worker processes: rows, row filter and mask, executor evidence, a new executor used by later queries without restarts, local fallback during scheduler loss and a fresh executor scan on the same session after same-address scheduler replacement |
+| `lakespace-gateway` `binary::distributed::timeout_and_disconnect_each_free_the_only_running_executor_slot` (catalog stack) | A blocked catalog response holds the only executor slot. After disconnect or pool timeout, a second scan must return the expected rows on that executor before the response is released. |
 | `backend/tests/unit/test_lakespace_engine_bootstrap.py` | Bootstrap: executor principal, worker files, `distributed` only with a scheduler |
 
 Run the catalog-stack tests with the stack from `engine/catalog-stack`:
@@ -172,5 +173,5 @@ cargo test --release -p lakespace-worker --test it -- --ignored --nocapture
 
 - Multi-host runs and TLS between gateway, scheduler and executors (gRPC and
   Flight inside the Compose network are plain; the network has no host port).
-- Executor loss, drain and scale-down behaviour.
+- Recovery of lost shuffle output, executor drain and scale-down. Replacing a scheduler process on one host does not establish failover or recovery of in-flight jobs.
 - Writes on the cluster (`INSERT ... SELECT`, MERGE) stay on the gateway.

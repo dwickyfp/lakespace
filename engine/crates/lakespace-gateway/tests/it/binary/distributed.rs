@@ -12,8 +12,11 @@
 //!   in well under the 200 ms before the executor starts, so joining in the
 //!   middle of one is covered by `lakespace-iceberg-write`'s
 //!   `ballista_scaling`, not here);
-//! - with the scheduler stopped, the same query runs on the gateway and
-//!   returns the same rows;
+//! - with the scheduler stopped, the same query runs on the gateway. The
+//!   original executors resume serving the same Flight SQL session when a
+//!   replacement scheduler takes over the address;
+//! - a disconnected client and a statement timeout each free the only
+//!   executor slot while a catalog read is still blocked;
 //! - timings against a gateway without `distributed`, same table and host.
 //!
 //! Build the worker first: `cargo build --release -p lakespace-worker`, then
@@ -34,6 +37,7 @@ use lakespace_iceberg_write::txn::Coordinator;
 use lakespace_testkit::catalog_stack::{CatalogStack, EXECUTOR, PLANNER, WRITER};
 use lakespace_testkit::write_support::{WRITE_NS, fresh_table, orders};
 use serde_json::json;
+use tokio::time::timeout;
 
 const FILES: i64 = 32;
 const ROWS: i64 = 8_000_000;
@@ -170,10 +174,9 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
-async fn reads_run_on_a_cluster_of_worker_processes() {
-    let stack = CatalogStack::load();
+async fn write_fixture(
+    stack: &CatalogStack,
+) -> (Arc<iceberg_catalog_rest::RestCatalog>, Coordinator) {
     let writer = lakespace_iceberg::catalog::connect(&stack.catalog_config(WRITER))
         .await
         .unwrap();
@@ -184,9 +187,6 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
             .await
             .unwrap();
     }
-    let suffix = uuid::Uuid::now_v7().simple();
-    let name = format!("distributed_{suffix}");
-    fresh_table(&writer, &name, FormatVersion::V2).await;
     let c = Coordinator {
         port: Arc::new(
             RestCommitPort::connect(&stack.catalog_config(WRITER))
@@ -200,6 +200,163 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
             .with_profile("lake_write", stack.vended_profile(WRITER, None)),
         profile: "lake_write".into(),
     };
+    (writer, c)
+}
+
+fn profile(stack: &CatalogStack, db: &str, principal: &str) -> serde_json::Value {
+    let rest = stack.catalog_config(principal);
+    json!({ format!("lake.{db}"): {
+        "uri": rest.uri, "warehouse": rest.warehouse, "credential": rest.credential,
+        "scope": rest.scope, "lake_root": stack.lake_root(),
+        "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
+    }})
+}
+
+fn start_scheduler(dir: &Path, stack: &CatalogStack, db: &str) -> (Workers, u16) {
+    let scheduler_port = free_port();
+    let scheduler_config = dir.join("scheduler.json");
+    write_private(
+        &scheduler_config,
+        &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
+                "port": scheduler_port, "profiles": profile(stack, db, PLANNER)})
+        .to_string(),
+    );
+    let workers = Workers(vec![(
+        "scheduler".into(),
+        spawn_worker("scheduler", &scheduler_config, &dir.join("scheduler.log")),
+    )]);
+    (workers, scheduler_port)
+}
+
+fn start_executor(
+    workers: &mut Workers,
+    dir: &Path,
+    scheduler_port: u16,
+    profiles: serde_json::Value,
+    i: usize,
+    vcores: usize,
+) {
+    let path = dir.join(format!("exec-{i}.json"));
+    let work = dir.join(format!("work-{i}"));
+    std::fs::create_dir_all(&work).unwrap();
+    write_private(
+        &path,
+        &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
+                "port": free_port(), "grpc_port": free_port(),
+                "scheduler": format!("127.0.0.1:{scheduler_port}"),
+                "executor_id": format!("exec-{i}"), "vcores": vcores, "work_dir": work,
+                "evidence_file": dir.join("evidence").join(format!("exec-{i}.jsonl")),
+                "profiles": profiles})
+        .to_string(),
+    );
+    let child = spawn_worker("executor", &path, &dir.join(format!("exec-{i}.log")));
+    workers.0.push((format!("exec-{i}"), child));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
+    use super::merge_recovery::Relay;
+
+    let stack = CatalogStack::load();
+    let (writer, coordinator) = write_fixture(&stack).await;
+    let suffix = uuid::Uuid::now_v7().simple();
+    let db = format!("dist_{suffix}");
+    // Each case needs a cold executor credential cache.
+    let names = [format!("disconnect_{suffix}"), format!("timeout_{suffix}")];
+    for name in &names {
+        fresh_table(&writer, name, FormatVersion::V2).await;
+        super::iceberg_stack::append(&coordinator, &format!("{WRITE_NS}.{name}"), 0..10).await;
+    }
+
+    let dir = dir();
+    let evidence = dir.join("evidence");
+    std::fs::create_dir_all(&evidence).unwrap();
+    let (mut workers, port) = start_scheduler(&dir, &stack, &db);
+    // Only the executor uses this relay. Reaching its barrier means the
+    // scheduler dispatched a real scan and the only slot is occupied.
+    let relay = Relay::new(&stack.catalog_config(EXECUTOR).uri, &dir);
+    let mut executor = profile(&stack, &db, EXECUTOR);
+    executor[format!("lake.{db}")]["uri"] = json!(relay.uri);
+    start_executor(&mut workers, &dir, port, executor, 0, 1);
+
+    let path = dir.join("gateway.json");
+    let tables = names.map(|name| format!("{db}.{WRITE_NS}.{name}"));
+    let planner = profile(&stack, &db, PLANNER);
+    let settings = json!({
+        "listen": "127.0.0.1:0",
+        "distributed": {"scheduler": format!("127.0.0.1:{port}"), "partitions": 1, "databases": [db]},
+        "databases": [{"name": db, "iceberg": planner[format!("lake.{db}")]}],
+        "pools": [
+            {"name": "default", "max_concurrent": 2, "memory_bytes": 268435456},
+            {"name": "timed", "max_concurrent": 1, "memory_bytes": 268435456, "statement_timeout_ms": 7000}
+        ],
+        "users": [
+            {"name":"reader", "salt":"0a0b", "password_sha256":password_hash("0a0b","pw"),
+             "roles":["analyst"], "default_role":"analyst"},
+            {"name":"limited", "salt":"0a0c", "password_sha256":password_hash("0a0c","pw"),
+             "roles":["analyst"], "default_role":"analyst", "pool":"timed"}
+        ],
+        "roles": [{"name":"analyst", "grants":[{"table":tables[0]}, {"table":tables[1]}]}]
+    });
+    write_private(&path, &settings.to_string());
+    let (_gateway, address) = start(&path);
+    let mut probe = client(&address).await;
+    probe.handshake("reader", "pw").await.unwrap();
+
+    for (user, table) in ["reader", "limited"].into_iter().zip(tables) {
+        clear_evidence(&evidence);
+        let mut c = client(&address).await;
+        c.handshake(user, "pw").await.unwrap();
+        relay.arm("GET", table.rsplit('.').next().unwrap());
+        let sql = format!("SELECT SUM(id) FROM {table}");
+        let call = tokio::spawn(async move { c.execute(sql, None).await });
+        relay.reached().await;
+        if user == "reader" {
+            call.abort();
+            assert!(call.await.unwrap_err().is_cancelled());
+        } else {
+            let result = timeout(Duration::from_secs(15), call)
+                .await
+                .expect("the workload pool did not stop the query")
+                .unwrap();
+            let Err(arrow_flight::error::FlightError::Tonic(status)) = result else {
+                panic!("expected a statement timeout");
+            };
+            assert_eq!(
+                status.metadata().get("lakespace-code").unwrap(),
+                "LAKESPACE_QUERY_CANCELLED"
+            );
+        }
+
+        // Keep the first response blocked. The next scan of this same
+        // table needs both the slot and the per-table credential lock.
+        let held = relay.disarm();
+        let next = format!("SELECT SUM(id) FROM {table} WHERE id >= 2");
+        let result = timeout(Duration::from_secs(12), query(&mut probe, &next)).await;
+        assert_eq!(
+            result.expect("the only executor slot stayed busy").unwrap(),
+            ["44"]
+        );
+        assert!(
+            executors_in(&evidence).contains("exec-0"),
+            "the probe must execute on the worker"
+        );
+        assert!(workers.running("exec-0"));
+        std::fs::write(held, []).unwrap();
+    }
+    drop(workers);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+async fn reads_run_on_a_cluster_of_worker_processes() {
+    let stack = CatalogStack::load();
+    let (writer, c) = write_fixture(&stack).await;
+    let suffix = uuid::Uuid::now_v7().simple();
+    let name = format!("distributed_{suffix}");
+    fresh_table(&writer, &name, FormatVersion::V2).await;
     let ident = format!("{WRITE_NS}.{name}");
     let mut txn = c.begin(&ident, "append").await.unwrap();
     let mut files = Vec::new();
@@ -235,42 +392,16 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
     let dir = dir();
     let evidence = dir.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
-    let profile = |principal: &str| {
-        let rest = stack.catalog_config(principal);
-        json!({ format!("lake.{db}"): {
-            "uri": rest.uri, "warehouse": rest.warehouse, "credential": rest.credential,
-            "scope": rest.scope, "lake_root": stack.lake_root(),
-            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
-        }})
-    };
-    let scheduler_port = free_port();
-    let scheduler_config = dir.join("scheduler.json");
-    write_private(
-        &scheduler_config,
-        &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-                "port": scheduler_port, "profiles": profile(PLANNER)})
-        .to_string(),
-    );
-    let mut workers = Workers(vec![(
-        "scheduler".into(),
-        spawn_worker("scheduler", &scheduler_config, &dir.join("scheduler.log")),
-    )]);
+    let (mut workers, scheduler_port) = start_scheduler(&dir, &stack, &db);
     let start_executor = |workers: &mut Workers, i: usize| {
-        let path = dir.join(format!("exec-{i}.json"));
-        let work = dir.join(format!("work-{i}"));
-        std::fs::create_dir_all(&work).unwrap();
-        write_private(
-            &path,
-            &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-                    "port": free_port(), "grpc_port": free_port(),
-                    "scheduler": format!("127.0.0.1:{scheduler_port}"),
-                    "executor_id": format!("exec-{i}"), "vcores": 2, "work_dir": work,
-                    "evidence_file": evidence.join(format!("exec-{i}.jsonl")),
-                    "profiles": profile(EXECUTOR)})
-            .to_string(),
+        start_executor(
+            workers,
+            &dir,
+            scheduler_port,
+            profile(&stack, &db, EXECUTOR),
+            i,
+            2,
         );
-        let child = spawn_worker("executor", &path, &dir.join(format!("exec-{i}.log")));
-        workers.0.push((format!("exec-{i}"), child));
     };
     start_executor(&mut workers, 0);
     start_executor(&mut workers, 1);
@@ -431,11 +562,45 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
     // Without the scheduler the gateway runs the read itself.
     workers.stop("scheduler");
     clear_evidence(&evidence);
-    assert_eq!(query(&mut full, &sql()).await.unwrap(), all);
+    let fallback = timeout(Duration::from_secs(15), query(&mut full, &sql())).await;
+    assert_eq!(
+        fallback.expect("scheduler loss stalled a read").unwrap(),
+        all
+    );
     assert!(
         executors_in(&evidence).is_empty(),
         "no executor ran it after the scheduler stopped"
     );
+
+    // Ballista re-registers surviving executors on their next heartbeat.
+    // The scheduler starts empty. Keep the gateway and Flight SQL session
+    // open and require a new scan, so continued local fallback cannot pass.
+    workers.0.push((
+        "replacement".into(),
+        spawn_worker(
+            "scheduler",
+            &dir.join("scheduler.json"),
+            &dir.join("replacement.log"),
+        ),
+    ));
+    timeout(Duration::from_secs(45), async {
+        loop {
+            assert!(workers.running("replacement"));
+            assert_eq!(query(&mut full, &sql()).await.unwrap(), all);
+            if !executors_in(&evidence).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("the gateway and executors did not rejoin the replacement scheduler");
+    for name in ["exec-0", "exec-1", "exec-2"] {
+        assert!(
+            workers.running(name),
+            "{name} survived scheduler replacement"
+        );
+    }
 
     println!(
         "{}",

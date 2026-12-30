@@ -573,6 +573,24 @@ so it grants nothing with a model grant. The app's ML API checks them.
   all roles in both sources. Even an administrator who sees unmasked rows
   must detach the policy before renaming, dropping or changing the type of
   a column it uses. An unrelated column can still be added or renamed.
+- **Schema changes outside the gateway (#385).** A scan checks the names
+  and Iceberg field IDs bound by the active filter and masks. If a required
+  column no longer matches, the scan fails closed. An in-flight plan keeps
+  its bindings. A historical snapshot can still match the original names
+  and IDs. The gateway rechecks the live schemas on every store refresh,
+  including when the PostgreSQL revision has not changed. It publishes
+  the compiled policies and table refusals together. For the same revision,
+  a compilation that started earlier cannot replace one that started later.
+  Compilation time counts against the 30-second freshness limit.
+  A table with an invalid policy remains unavailable until a refresh can
+  compile it again. Restoring a renamed field lets the gateway resume
+  masked reads without a restart. Logs record a reason without quoting
+  compiler output or policy SQL.
+  The PostgreSQL test `grants_and_policies_in_the_store_govern_reads`
+  exercises a schema change at a fixed store revision. The catalog test
+  `the_gateway_reads_iceberg_tables_with_vended_credentials` checks an
+  external Iceberg rename, a new commit, time travel and recovery under
+  the same gateway session with a static policy.
 - **GRANT and REVOKE of privileges.** A session runs `GRANT <privileges>
   ON <target> TO ROLE r [WITH GRANT OPTION]` and `REVOKE [GRANT OPTION FOR]
   <privileges> ON <target> FROM ROLE r` against the policy store
@@ -743,9 +761,10 @@ quoted).
     worker is down the events wait in the table and apply when it returns;
     the window lasts that long. A per-request store read in the web was
     not added: it would put a PG read on every request.
-  - Still open: an open gateway session (a MySQL client or a Flight SQL
-    connection) keeps the role it signed in with until it closes or runs
-    `USE ROLE`; applied events are not yet pruned.
+  - The MySQL proxy checks the active role of a password session against
+    PostgreSQL before engine commands and between statements. It also checks
+    both Redis epochs. Direct Flight SQL sessions keep their role until
+    reconnect or `USE ROLE`. Applied events are not yet pruned.
   - `GRANT OWNERSHIP ... DROP CURRENT GRANTS` changes privileges, not
     roles, so it writes no event: the gateway and the app read privileges
     from the store per statement or request.

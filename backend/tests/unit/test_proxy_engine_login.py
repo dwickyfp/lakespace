@@ -3,7 +3,7 @@
 The proxy listens on loopback with a certificate generated for the test. The
 user store and the gateway are replaced at their boundaries (``LakeSpaceSignIn``
 and the engine's ``connect_as_caller``); the real store and gateway are
-exercised by ``tests/integration/test_lakespace_proxy_e2e.py``.
+exercised by ``tests/integration/test_proxy_gateway_e2e.py``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ import logging
 import ssl
 import struct
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
+import fakeredis.aioredis
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -23,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from app.core.metadata_db import MetadataUnavailable
+from app.core.redis import session_store
 from app.modules.access_control.role_activation import RoleActivationError, RoleAssignments
 from app.modules.auth.user_store import SignInRefused, StoredUser
 from app.proxy import engine_login
@@ -94,6 +97,11 @@ class Store:
 
     def __call__(self, _database):
         return self
+
+    async def session_valid(self, name: str, role: str) -> bool:
+        if self.down:
+            raise MetadataUnavailable()
+        return name in self.users and name not in self.locked and role in self.users[name][1].roles
 
     async def authenticate(self, name: str, password: str, *, request_id: str = "") -> StoredUser:
         if self.down:
@@ -180,12 +188,16 @@ async def proxy(monkeypatch, certificate, store, engine):
 
     monkeypatch.setattr(settings, "PROXY_TLS_CERT_FILE", certificate[0])
     monkeypatch.setattr(settings, "PROXY_TLS_KEY_FILE", certificate[1])
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    if session_store._redis is None:
+        monkeypatch.setattr(session_store, "_redis", redis)
     server = MySQLProxyServer(host="127.0.0.1", port=0, read_timeout=5.0)
     await server.start()
     try:
         yield server
     finally:
         await server.stop()
+        await redis.aclose()
 
 
 def _client_tls(certificate) -> ssl.SSLContext:
@@ -251,8 +263,8 @@ def _error(payload: bytes) -> tuple[int, str]:
     return code, payload[9:].decode()
 
 
-async def _connect(proxy, certificate, user: str, password: str) -> None:
-    """Sign in as a ``caching_sha2_password`` client over TLS, then quit.
+async def _open_client(proxy, certificate, user: str, password: str) -> Raw:
+    """Sign in as a ``caching_sha2_password`` client over TLS, leaving the socket open.
 
     Raises ``Refused`` with the server's error. (asyncmy cannot be used: it
     never marks a TLS connection secure and asks for the RSA key instead.)
@@ -269,6 +281,15 @@ async def _connect(proxy, certificate, user: str, password: str) -> None:
         if answer[0] == 0xFF:
             raise Refused(*_error(answer))
         assert answer[0] == 0x00, answer
+        return raw
+    except BaseException:
+        raw.writer.close()
+        raise
+
+
+async def _connect(proxy, certificate, user: str, password: str) -> None:
+    raw = await _open_client(proxy, certificate, user, password)
+    try:
         await raw.write(b"\x01", 0)  # COM_QUIT
     finally:
         raw.writer.close()
@@ -288,6 +309,99 @@ async def test_a_user_signs_in_over_tls_with_the_default_role(proxy, certificate
             break
         await asyncio.sleep(0.01)
     assert engine.sessions[0].closed
+
+
+async def test_a_change_during_password_verification_refuses_login(
+    proxy, certificate, store, engine, monkeypatch,
+):
+    authenticate = store.authenticate
+
+    async def changing(*args, **kwargs):
+        user = await authenticate(*args, **kwargs)
+        await session_store.begin_password_reset(user.name)
+        return user
+
+    monkeypatch.setattr(store, "authenticate", changing)
+    with pytest.raises(Refused) as refused:
+        await _connect(proxy, certificate, "alice", PASSWORD)
+    assert refused.value.code == 1045 and not engine.opened
+
+
+@pytest.mark.parametrize(("change", "command"), [
+    ("role", b"\x03SELECT 1"),
+    ("lock", b"\x02lake"),
+    ("drop", b"\x04items"),
+    ("unavailable", b"\x16SELECT 1"),
+    ("credential_epoch", b"\x17"),
+    ("role_epoch", b"\x03COMMIT"),
+    ("pending", b"\x03SELECT 1"),
+    ("redis_down", b"\x03SELECT 1"),
+])
+async def test_password_session_ends_before_dispatch(
+    proxy, certificate, store, engine, monkeypatch, change, command,
+):
+    audit = AsyncMock()
+    monkeypatch.setattr("app.proxy.connection.write_audit_log", audit)
+    raw = await _open_client(proxy, certificate, "alice", PASSWORD)
+    try:
+        await raw.write(b"\x03SET @x = 1", 0)
+        assert (await raw.read())[1][0] == 0
+        if change == "role":
+            store.users["alice"] = (PASSWORD, StoredUser("alice", frozenset({"reader"}),
+                                                        "reader", False))
+        elif change == "lock":
+            store.locked.add("alice")
+        elif change == "drop":
+            del store.users["alice"]
+        elif change == "unavailable":
+            store.down = True
+        elif change == "credential_epoch":
+            token = await session_store.begin_password_reset("alice")
+            await session_store.finish_password_reset("alice", token)
+        elif change == "role_epoch":
+            token = await session_store.begin_role_change(["alice"])
+            await session_store.finish_role_change("alice", token)
+        elif change == "pending":
+            await session_store.begin_role_change(["alice"])
+        else:
+            monkeypatch.setattr(session_store, "_redis", None)
+        await raw.write(command, 0)
+        sequence, answer = await raw.read()
+        assert sequence == 1 and _error(answer)[0] == 1045
+        assert await raw.reader.read() == b""
+        assert engine.sessions[0].closed
+        assert store.attempts == [("alice", True)]
+        event = audit.await_args.kwargs
+        assert event["status"] == "DENIED" and event["active_role"] == "analyst"
+        assert event["session_id"] == engine.opened[0][2]
+        assert PASSWORD not in repr(event)
+    finally:
+        raw.writer.close()
+
+
+async def test_password_session_rechecked_between_statements(
+    proxy, certificate, store, engine, monkeypatch,
+):
+    run = ProxyQueryExecutor._run_statement
+    ran = []
+
+    async def lock_after_statement(self, statement, *args, **kwargs):
+        ran.append(statement)
+        result = await run(self, statement, *args, **kwargs)
+        store.locked.add("alice")
+        return result
+
+    monkeypatch.setattr(ProxyQueryExecutor, "_run_statement", lock_after_statement)
+    monkeypatch.setattr("app.proxy.connection.write_audit_log", AsyncMock())
+    raw = await _open_client(proxy, certificate, "alice", PASSWORD)
+    try:
+        await raw.write(b"\x03SET @x = 1; SET @x = 2", 0)
+        assert _error((await raw.read())[1])[0] == 1045
+        assert ran == ["SET @x = 1"]
+        assert await raw.reader.read() == b""
+        assert engine.sessions[0].closed
+    finally:
+        raw.writer.close()
 
 
 async def test_the_handshake_offers_tls_and_caching_sha2_only(proxy, certificate):

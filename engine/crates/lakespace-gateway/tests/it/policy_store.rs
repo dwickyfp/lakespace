@@ -1056,12 +1056,19 @@ impl lakespace_gateway::store_grants::PolicySchemas for Schemas {
 /// A table of `dept`, `salary`, `name` and `hired` (a `DATE` written
 /// `YYYY-MM-DD`) with `rows`.
 fn mem_table(rows: &[(&str, i32, &str, &str)]) -> Arc<datafusion::datasource::MemTable> {
+    mem_table_named(rows, "name")
+}
+
+fn mem_table_named(
+    rows: &[(&str, i32, &str, &str)],
+    name_column: &str,
+) -> Arc<datafusion::datasource::MemTable> {
     use datafusion::arrow::array::{ArrayRef, Date32Array, Int32Array, StringArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     let schema = Arc::new(Schema::new(vec![
         Field::new("dept", DataType::Utf8, false),
         Field::new("salary", DataType::Int32, false),
-        Field::new("name", DataType::Utf8, false),
+        Field::new(name_column, DataType::Utf8, false),
         Field::new("hired", DataType::Date32, false),
     ]));
     let day = |d: &str| {
@@ -1233,13 +1240,15 @@ async fn grants_and_policies_scenario() {
             ("hr", 50, "di", "2018-03-03"),
         ]),
     ));
-    tables.0.lock().unwrap().push((
-        pay.clone(),
-        mem_table(&[
-            ("eng", 300, "ana", "2021-06-15"),
-            ("eng", 200, "bo", "2019-02-01"),
-        ]),
-    ));
+    let payroll = [
+        ("eng", 300, "ana", "2021-06-15"),
+        ("eng", 200, "bo", "2019-02-01"),
+    ];
+    tables
+        .0
+        .lock()
+        .unwrap()
+        .push((pay.clone(), mem_table(&payroll)));
     let table = |name: &str| Securable::Table(TableReference::full("lakespace", "public", name));
     let catalog = Arc::new(Live::default());
     catalog.create(&Securable::Schema {
@@ -1482,6 +1491,32 @@ async fn grants_and_policies_scenario() {
     for (role, rows) in expected {
         assert_eq!(read(role, masked.clone()).await.unwrap(), rows, "{role}");
     }
+
+    // An external rename changes the catalog while PostgreSQL keeps the
+    // same policy revision. Both the old plan's binding and the next
+    // compilation must refuse the renamed table. Other tables stay usable.
+    let rename = |column: &str| {
+        let mut tables = tables.0.lock().unwrap();
+        let (_, table) = tables.iter_mut().find(|(name, _)| name == &pay).unwrap();
+        *table = mem_table_named(&payroll, column);
+    };
+    let revision = grants.current().unwrap().revision();
+    rename("employee_name");
+    let renamed = format!("SELECT employee_name FROM {pay}");
+    refused(read(&null, renamed.clone()).await);
+    grants.load(writer.read().await.unwrap()).await;
+    assert_eq!(grants.current().unwrap().revision(), revision);
+    refused(read(&null, renamed.clone()).await);
+    refused(read(&full, renamed).await);
+    assert_eq!(read(&eng, names.clone()).await.unwrap(), ["ana", "bo"]);
+
+    rename("name");
+    grants.load(writer.read().await.unwrap()).await;
+    assert_eq!(grants.current().unwrap().revision(), revision);
+    assert_eq!(
+        read(&null, masked.clone()).await.unwrap(),
+        ["NULL|2021-01-01", "NULL|2019-01-01"]
+    );
 
     // POL-009: a VARCHAR mask on an INT column is refused; nothing attached.
     let e = run_as(

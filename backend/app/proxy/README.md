@@ -43,7 +43,11 @@ Environment variables (all optional; defaults match the `proxy:` block in
 | `PROXY_MAX_ROWS` | `0` | Largest result set returned for one statement; `0` means no limit. Results stream, so the limit is a policy choice, not a memory bound. A larger result is refused with error 1235, never truncated |
 
 The proxy signs clients in against the user store and runs their statements
-on the gateway, as the rest of the backend does.
+on the gateway. Password connections pin one role. Before a command can
+reach the gateway, the proxy checks that the account can still sign in,
+still holds that role and has unchanged credential and role epochs. The
+same check runs between statements in a script. A failed check closes the
+connection with error 1045. See [MySQL proxy sign-in](../../../docs/architecture/native-engine/USER_STORE.md#mysql-proxy-sign-in).
 
 ## What it does
 
@@ -61,7 +65,7 @@ on the gateway, as the rest of the backend does.
 | `SET NAMES utf8mb4 [COLLATE utf8mb4_*]` | Acknowledged; the proxy always speaks UTF-8. Other character sets are refused |
 | `KILL [QUERY] <id>` | Forwarded. The handshake announces the engine's connection id, so `CONNECTION_ID()` and the id the mysql CLI kills on Ctrl+C name the session that runs this client's statements |
 | `SET @var = value` | Tracked in the proxy's session; later `@var` references are substituted before the statement reaches the engine. Never sent to the engine as a `SET` |
-| `SET ROLE <role>` | Tracked in the proxy's session and applied to each subsequent query. Refused inside a transaction |
+| `SET ROLE <role>` | Reconnect to choose a different role. Refused inside a transaction |
 | `PREPARE` / `EXECUTE ... USING` / `DEALLOCATE PREPARE` | Kept in the proxy's session; `EXECUTE` binds the values as literals and runs the statement through the same path as a typed one |
 | `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` | Binary prepared-statement protocol; see [Prepared statements](#prepared-statements) |
 | `COM_FIELD_LIST` | Answered from `SHOW COLUMNS`, for clients that still list columns this way |

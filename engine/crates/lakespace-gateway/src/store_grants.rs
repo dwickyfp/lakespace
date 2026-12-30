@@ -91,8 +91,8 @@ pub struct StorePolicy {
 #[derive(Default)]
 pub struct DataPolicies {
     compiled: Option<LakeSpacePolicy>,
-    /// Tables whose policies are attached but did not compile, with why.
-    failed: BTreeMap<TableName, String>,
+    /// Diagnostics can reach the log. Compiler errors can quote policy SQL.
+    failed: BTreeMap<TableName, &'static str>,
 }
 
 impl std::fmt::Debug for DataPolicies {
@@ -119,7 +119,7 @@ impl DataPolicies {
             failed: read
                 .attachments
                 .iter()
-                .map(|a| (a.table.clone(), "the policies are not compiled".to_owned()))
+                .map(|a| (a.table.clone(), "the policies are not compiled"))
                 .collect(),
         }
     }
@@ -134,7 +134,7 @@ impl DataPolicies {
         if let Err(e) = governance.add_policies(&read.policy_statements()) {
             // The store holds what the gateway checked; a definition this
             // gateway cannot load refuses every table with a policy.
-            log::warn!("policy store policies do not load: {}", e.message);
+            log::warn!("policy store policies do not load: {:?}", e.code);
             return DataPolicies::uncompiled(read);
         }
         let mut found = BTreeMap::new();
@@ -145,26 +145,30 @@ impl DataPolicies {
                     found.insert(table, schema);
                 }
                 Ok(None) => {
-                    failed.insert(table, "the table does not exist".to_owned());
+                    failed.insert(table, "the table does not exist");
                 }
-                Err(e) => {
-                    failed.insert(table, e.message);
+                Err(_) => {
+                    failed.insert(table, "the schema is unavailable");
                 }
             }
         }
-        let (compiled, mut refused) = LakeSpacePolicy::compile_each(governance, &found).await;
-        for (table, why) in &refused {
+        let (compiled, refused) = LakeSpacePolicy::compile_each(governance, &found).await;
+        for table in refused.into_keys() {
+            failed
+                .entry(table)
+                .or_insert("the policy does not compile against the current schema");
+        }
+        for (table, why) in &failed {
             log::warn!(
-                "policy store policies on {}.{}.{} do not compile: {why}",
+                "policy store refused {}.{}.{}: {why}",
                 table.0,
                 table.1,
                 table.2
             );
         }
-        refused.extend(failed);
         DataPolicies {
             compiled: Some(compiled),
-            failed: refused,
+            failed,
         }
     }
 
@@ -587,31 +591,34 @@ impl StoreGrants {
     /// Replaces the grants and policies with `read`, read now, compiling
     /// its policies first.
     pub async fn load(&self, read: StoredPrivileges) {
+        let started = Instant::now();
         let data = match &self.schemas {
             Some(schemas) => DataPolicies::compile(&read, schemas.as_ref()).await,
             None => DataPolicies::uncompiled(&read),
         };
-        self.install(read, data);
+        self.install(read, data, started);
     }
 
     /// Installs `read` unless the grants installed already come from a later
     /// store revision. The periodic refresh may have read the store before a
     /// `GRANT` through this gateway committed and finish after that grant's
     /// own read: installing it then would take the grant away until the
-    /// next refresh. The store's revision only grows.
-    fn install(&self, read: StoredPrivileges, data: DataPolicies) {
+    /// next refresh. Iceberg schema changes do not advance the store revision.
+    /// At equal revisions a slow compilation must not undo a newer refresh
+    /// or extend the lifetime of the snapshot by its compilation time.
+    fn install(&self, read: StoredPrivileges, data: DataPolicies, started: Instant) {
         let mut policy = StorePolicy::new(read);
         policy.data = data;
         if let Ok(mut loaded) = self.loaded.write() {
             if loaded
                 .as_ref()
-                .is_some_and(|l| l.policy.revision() > policy.revision())
+                .is_some_and(|l| (l.policy.revision(), l.at) > (policy.revision(), started))
             {
                 return;
             }
             *loaded = Some(Loaded {
                 policy: Arc::new(policy),
-                at: Instant::now(),
+                at: started,
             });
         }
     }
@@ -657,8 +664,9 @@ impl StoreGrants {
     ///
     /// [`load`]: Self::load
     pub fn replace(&self, read: StoredPrivileges) {
+        let started = Instant::now();
         let data = DataPolicies::uncompiled(&read);
-        self.install(read, data);
+        self.install(read, data, started);
     }
 
     /// The grants, while they are fresh.
@@ -2220,6 +2228,46 @@ pub(crate) mod tests {
         let gone = ("lake".to_owned(), "sales".to_owned(), "gone".to_owned());
         let refused = data.on(&gone, "reader").unwrap_err();
         assert_eq!(refused.code, ErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn a_late_compilation_cannot_undo_a_schema_refresh_at_the_same_revision() {
+        let grants = StoreGrants::new(Arc::new(NoObjects), MAX_AGE);
+        let read = with_policies();
+        let orders = ("lake".to_owned(), "sales".to_owned(), "orders".to_owned());
+        let current = || grants.current_for_policies().unwrap();
+        let earlier = Instant::now();
+        let valid = compiled(read.clone());
+        let started = Instant::now();
+
+        // The schema was unavailable to the second refresh. The successful
+        // compilation for the old schema finishes after that refusal.
+        grants.install(read.clone(), DataPolicies::uncompiled(&read), started);
+        let refused = current();
+        grants.install(read.clone(), valid, earlier);
+        assert!(Arc::ptr_eq(&refused, &current()));
+        assert_eq!(
+            current()
+                .data_policies()
+                .on(&orders, "analyst")
+                .unwrap_err()
+                .code,
+            ErrorCode::PermissionDenied
+        );
+
+        // A repaired schema can be served without a change to the grants.
+        grants.install(read.clone(), compiled(read.clone()), Instant::now());
+        let repaired = current();
+        let applied = repaired
+            .data_policies()
+            .on(&orders, "analyst")
+            .unwrap()
+            .unwrap();
+        assert!(applied.row_filter.is_some());
+        assert_eq!(applied.column_masks[0].0, "email");
+        grants.install(read.clone(), DataPolicies::uncompiled(&read), earlier);
+        assert!(Arc::ptr_eq(&repaired, &current()));
+        assert!(refused.data_policies().on(&orders, "analyst").is_err());
     }
 
     #[test]

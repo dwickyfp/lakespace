@@ -129,6 +129,15 @@ class SessionStore:
             await self._redis.aclose()
             self._redis = None
 
+    async def session_epochs(self, username: str) -> tuple[str, str]:
+        """Read a user's credential and role fences in one Redis snapshot."""
+        if self._redis is None:
+            raise RuntimeError("Session store is unavailable")
+        credential, roles = await self._redis.mget(
+            f"lakespace:session_epoch:{username}", f"{ROLE_EPOCH_PREFIX}{username}",
+        )
+        return _text(credential) or "0", _text(roles) or "0"
+
     async def credential_epoch(self, username: str) -> str:
         if self._redis is None:
             raise RuntimeError("Session store is unavailable")
@@ -330,13 +339,9 @@ class SessionStore:
         }
         if not data.get("username"):
             return None
-        credential, roles_epoch = await self._redis.mget(
-            f"lakespace:session_epoch:{data['username']}",
-            f"{ROLE_EPOCH_PREFIX}{data['username']}",
-        )
-        if data.get("credential_epoch", "0") != (_text(credential) or "0"):
+        credential, current = await self.session_epochs(data["username"])
+        if data.get("credential_epoch", "0") != credential:
             return None
-        current = _text(roles_epoch) or "0"
         # A session that has not taken the latest change to the user's roles
         # has no active role until it re-reads them (fail closed).
         data["roles_confirmed"] = (
