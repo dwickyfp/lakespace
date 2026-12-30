@@ -45,9 +45,15 @@ _COLUMNS = (
     "consent_id::text AS consent_id, tool_call_id, thread_id, run_id, principal, tool_name, "
     "classification, secure_fields, upload_required, chat_scope_offered, state, "
     "decision_scope, always_allow_read_only, refusal_reason, revision, "
-    "(state='pending' AND clock_timestamp()<expires_at AND clock_timestamp()<holder_until) "
-    "AS live, clock_timestamp()<expires_at AS unexpired"
+    "clock_timestamp()<LEAST(expires_at, holder_until) AS live"
 )
+# Lock the holder's row before checking the deadline. A wait on another
+# transaction can outlast the lease, even when the row itself never changes.
+_LOCK_HELD = (
+    f"consent_id=(SELECT consent_id FROM {_TABLE} "
+    "WHERE consent_id=%s AND holder=%s FOR UPDATE)"
+)
+_LAPSED = "state IN ('pending','approved') AND clock_timestamp()>=LEAST(expires_at, holder_until)"
 
 
 class ConsentLedgerConflict(RuntimeError):
@@ -90,14 +96,11 @@ class ConsentRecord:
     refusal_reason: str | None
     revision: int
     live: bool
-    unexpired: bool
 
     @property
     def effective_state(self) -> str:
         """The state a reader sees: a lapsed pending or unclaimed approval is expired."""
-        if self.state == PENDING and not self.live:
-            return EXPIRED
-        if self.state == APPROVED and not self.unexpired:
+        if self.state in (PENDING, APPROVED) and not self.live:
             return EXPIRED
         return self.state
 
@@ -120,7 +123,6 @@ class ConsentRecord:
             refusal_reason=row["refusal_reason"],
             revision=int(row["revision"]),
             live=bool(row["live"]),
-            unexpired=bool(row["unexpired"]),
         )
 
 
@@ -147,9 +149,7 @@ class ConsentLedgerRepository:
         """Close this login's lapsed requests for ``tool_call_id`` (a reused id after restart)."""
         await self._connection.execute(
             f"UPDATE {_TABLE} SET state='expired' WHERE tool_call_id=%s "
-            "AND state IN ('pending','approved') "
-            "AND (clock_timestamp()>=expires_at OR "
-            "(state='pending' AND clock_timestamp()>=holder_until))",
+            f"AND {_LAPSED}",
             (tool_call_id,),
         )
 
@@ -180,14 +180,23 @@ class ConsentLedgerRepository:
             f"SELECT {_COLUMNS} FROM {_TABLE} WHERE consent_id=%s", (consent_id,),
         )
 
-    async def renew(self, consent_id: str, *, lease_seconds: float) -> ConsentRecord | None:
+    async def held(self, consent_id: str, holder: str) -> ConsentRecord | None:
+        return await self._one(
+            f"SELECT {_COLUMNS} FROM {_TABLE} WHERE consent_id=%s AND holder=%s",
+            (consent_id, holder),
+        )
+
+    async def renew(
+        self, consent_id: str, *, holder: str, lease_seconds: float,
+    ) -> ConsentRecord | None:
         renewed = await self._one(
             f"UPDATE {_TABLE} SET holder_until=clock_timestamp()+make_interval(secs=>%s) "
-            "WHERE consent_id=%s AND state='pending' AND clock_timestamp()<expires_at "
+            f"WHERE {_LOCK_HELD} AND state='pending' "
+            "AND clock_timestamp()<LEAST(expires_at, holder_until) "
             f"RETURNING {_COLUMNS}",
-            (lease_seconds, consent_id),
+            (lease_seconds, consent_id, holder),
         )
-        return renewed or await self.get(consent_id)
+        return renewed or await self.held(consent_id, holder)
 
     async def decide(
         self,
@@ -217,10 +226,7 @@ class ConsentLedgerRepository:
     async def close_if_lapsed(self, consent_id: str) -> ConsentRecord | None:
         return await self._one(
             f"UPDATE {_TABLE} SET state='expired' WHERE consent_id=%s "
-            "AND ((state='pending' AND (clock_timestamp()>=expires_at "
-            "OR clock_timestamp()>=holder_until)) "
-            "OR (state='approved' AND clock_timestamp()>=expires_at)) "
-            f"RETURNING {_COLUMNS}",
+            f"AND {_LAPSED} RETURNING {_COLUMNS}",
             (consent_id,),
         )
 
@@ -231,20 +237,20 @@ class ConsentLedgerRepository:
             (reason, consent_id),
         )
 
-    async def claim(self, consent_id: str) -> bool:
+    async def claim(self, consent_id: str, *, holder: str) -> bool:
         cursor = await self._connection.execute(
-            f"UPDATE {_TABLE} SET state='consumed' WHERE consent_id=%s "
-            "AND clock_timestamp()<expires_at AND (state='approved' OR "
-            "(state='pending' AND clock_timestamp()<holder_until)) RETURNING consent_id",
-            (consent_id,),
+            f"UPDATE {_TABLE} SET state='consumed' WHERE {_LOCK_HELD} "
+            "AND state IN ('pending','approved') "
+            "AND clock_timestamp()<LEAST(expires_at, holder_until) RETURNING consent_id",
+            (consent_id, holder),
         )
         return await cursor.fetchone() is not None
 
-    async def expire(self, consent_id: str) -> None:
+    async def expire(self, consent_id: str, *, holder: str) -> None:
         await self._connection.execute(
-            f"UPDATE {_TABLE} SET state='expired' WHERE consent_id=%s "
+            f"UPDATE {_TABLE} SET state='expired' WHERE consent_id=%s AND holder=%s "
             "AND state IN ('pending','approved')",
-            (consent_id,),
+            (consent_id, holder),
         )
 
 
@@ -270,14 +276,16 @@ class ConsentLedger:
             return await ConsentLedgerRepository(connection).latest(tool_call_id)
 
     async def observe(
-        self, consent_id: str, *, actor: SecurityContext, renew: bool,
+        self, consent_id: str, *, actor: SecurityContext, holder: str, renew: bool,
     ) -> ConsentRecord | None:
         """The holder's view of its request, renewing its lease when asked."""
         async with metadata_transaction(actor, read_only=not renew) as (connection, _):
             repository = ConsentLedgerRepository(connection)
             if renew:
-                return await repository.renew(consent_id, lease_seconds=self.lease_seconds)
-            return await repository.get(consent_id)
+                return await repository.renew(
+                    consent_id, holder=holder, lease_seconds=self.lease_seconds,
+                )
+            return await repository.held(consent_id, holder)
 
     async def decide(
         self,
@@ -323,11 +331,11 @@ class ConsentLedger:
                 return current
             return await repository.refuse(current.consent_id, reason=reason) or current
 
-    async def claim(self, consent_id: str, *, actor: SecurityContext) -> bool:
+    async def claim(self, consent_id: str, *, actor: SecurityContext, holder: str) -> bool:
         """Mark the approval consumed; ``True`` only for the one caller that may run it."""
         async with metadata_transaction(actor) as (connection, _):
-            return await ConsentLedgerRepository(connection).claim(consent_id)
+            return await ConsentLedgerRepository(connection).claim(consent_id, holder=holder)
 
-    async def expire(self, consent_id: str, *, actor: SecurityContext) -> None:
+    async def expire(self, consent_id: str, *, actor: SecurityContext, holder: str) -> None:
         async with metadata_transaction(actor) as (connection, _):
-            await ConsentLedgerRepository(connection).expire(consent_id)
+            await ConsentLedgerRepository(connection).expire(consent_id, holder=holder)

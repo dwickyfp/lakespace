@@ -26,6 +26,7 @@ from app.modules.assistant.consent import (
     ConsentExpiredError,
     ConsentHeldElsewhereError,
     settled_result,
+    wait_for_registration,
 )
 from app.modules.assistant.consent_ledger import (
     APPROVED,
@@ -82,7 +83,7 @@ class LedgerDouble:
             chat_scope_offered=request.chat_scope_offered, state=row["state"],
             decision_scope=row["scope"], always_allow_read_only=row["always"],
             refusal_reason=row["refusal"], revision=row["revision"],
-            live=row["state"] == PENDING and row["live"], unexpired=row["live"],
+            live=row["live"],
         )
 
     def lapse(self, consent_id: str) -> None:
@@ -115,9 +116,9 @@ class LedgerDouble:
         row = self._latest(tool_call_id, actor)
         return self._record(row) if row else None
 
-    async def observe(self, consent_id, *, actor, renew):
+    async def observe(self, consent_id, *, actor, holder, renew):
         row = self.rows.get(consent_id)
-        if row is None or row["stamp"] != _stamp(actor):
+        if row is None or row["request"].holder != holder or row["stamp"] != _stamp(actor):
             return None
         return self._record(row)
 
@@ -150,19 +151,22 @@ class LedgerDouble:
             row["refusal"] = reason
         return self._record(row)
 
-    async def claim(self, consent_id, *, actor):
+    async def claim(self, consent_id, *, actor, holder):
         self.claims += 1
         row = self.rows.get(consent_id)
-        if row is None or row["stamp"] != _stamp(actor) or not row["live"]:
+        if (
+            row is None or row["request"].holder != holder
+            or row["stamp"] != _stamp(actor) or not row["live"]
+        ):
             return False
         if row["state"] in (APPROVED, PENDING):
             self._set(row, CONSUMED)
             return True
         return False
 
-    async def expire(self, consent_id, *, actor):
+    async def expire(self, consent_id, *, actor, holder):
         row = self.rows.get(consent_id)
-        if row is None or row["stamp"] != _stamp(actor):
+        if row is None or row["request"].holder != holder or row["stamp"] != _stamp(actor):
             return
         if row["state"] in (PENDING, APPROVED):
             self._set(row, EXPIRED)
@@ -430,10 +434,26 @@ async def test_an_approval_that_cannot_be_claimed_never_runs() -> None:
 
 
 @pytest.mark.asyncio
+async def test_lost_ownership_releases_the_local_waiter() -> None:
+    ledger, _, holder, _ = _brokers(poll=0.01)
+    future = _open(holder)
+    assert await wait_for_registration(future)
+    ledger.rows.clear()
+    assert await asyncio.wait_for(future, 1) is None
+    assert holder.owner_of("call-1", user=_user()) is None
+    assert ledger.claims == 0
+    replacement = _open(holder)
+    assert await wait_for_registration(replacement)
+    holder.cancel_all()
+    assert await replacement is None
+
+
+@pytest.mark.asyncio
 async def test_a_request_that_cannot_be_recorded_is_refused() -> None:
     ledger, _, holder, _ = _brokers()
     ledger.fail_record = True
     future = _open(holder)
+    assert not await wait_for_registration(future)
     assert await future is None
     assert await holder.decide("call-1", True, user=_user()) is None
 
@@ -468,3 +488,142 @@ def test_the_record_never_carries_arguments_or_values() -> None:
         classification="write", summary="write call to provision_user", holder="h",
         timeout_seconds=300, secure_fields=("password",),
     )
+
+
+class DelayedDecisionLedger(LedgerDouble):
+    """Hold the decision response after its commit becomes visible to the holder."""
+
+    def __init__(self):
+        super().__init__()
+        self.committed = asyncio.Event()
+        self.observed = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def decide(self, *args, **kwargs):
+        outcome = await super().decide(*args, **kwargs)
+        if outcome.applied:
+            self.committed.set()
+            await self.release.wait()
+        return outcome
+
+    async def observe(self, *args, **kwargs):
+        record = await super().observe(*args, **kwargs)
+        if record and record.state == APPROVED:
+            self.observed.set()
+        return record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload", [False, True])
+async def test_polling_cannot_replace_local_input_with_a_boolean(upload):
+    ledger = DelayedDecisionLedger()
+    holder = ConsentBroker(ledger, poll_seconds=0.01)
+    if upload:
+        approval = ConsentApproval(upload=("report.csv", io.BytesIO(SECRET.encode()), "text/csv"))
+        future = _open(holder, upload_required=True)
+    else:
+        approval = ConsentApproval({"password": SECRET})
+        future = _open(holder, secure_fields=("password",))
+    assert await wait_for_registration(future)
+    response = asyncio.create_task(holder.decide("call-1", approval, user=_user()))
+    await asyncio.wait_for(ledger.observed.wait(), 1)
+    assert not future.done() and ledger.claims == 0
+    ledger.release.set()
+    assert (await response).status == "approved"
+    assert await asyncio.wait_for(future, 1) is approval
+    assert ledger.claims == 1 and SECRET not in repr(ledger.rows)
+    if approval.upload:
+        assert not approval.upload[1].closed
+        approval.upload[1].close()
+
+
+@pytest.mark.asyncio
+async def test_late_local_delivery_cannot_resolve_a_reused_tool_call_id():
+    ledger = DelayedDecisionLedger()
+    holder = ConsentBroker(ledger, poll_seconds=0.01)
+    first = _open(holder, secure_fields=("password",))
+    assert await wait_for_registration(first)
+    response = asyncio.create_task(holder.decide(
+        "call-1", ConsentApproval({"password": SECRET}), user=_user(),
+    ))
+    await asyncio.wait_for(ledger.committed.wait(), 1)
+    assert holder.resolve("call-1", None, user=_user())
+    assert await first is None
+    second = _open(holder)
+    assert await wait_for_registration(second)
+    ledger.release.set()
+    assert (await response).status == "cancelled"
+    assert holder.resolve("call-1", None, user=_user())
+    assert await second is None and ledger.claims == 0
+
+
+@pytest.mark.asyncio
+async def test_polling_before_local_delivery_grants_once_after_claim():
+    ledger = DelayedDecisionLedger()
+    holder = ConsentBroker(ledger, poll_seconds=0.01)
+    grants = []
+    future = _open(
+        holder, chat_scopes=frozenset({"sales"}),
+        on_grant=lambda scope, always: grants.append((scope, always, ledger.claims)),
+    )
+    assert await wait_for_registration(future)
+    response = asyncio.create_task(holder.decide(
+        "call-1", True, user=_user(), scope="chat", always_allow_read_only=True,
+    ))
+    await asyncio.wait_for(ledger.observed.wait(), 1)
+    assert await asyncio.wait_for(future, 1) is True
+    ledger.release.set()
+    assert (await response).status == "approved"
+    assert grants == [("chat", True, 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("unknown", [False, True])
+async def test_failed_or_unknown_claim_never_grants_chat_permissions(monkeypatch, remote, unknown):
+    ledger, _, holder, other = _brokers()
+    grants = []
+
+    async def failed_claim(*args, **kwargs):
+        ledger.claims += 1
+        if unknown:
+            raise RuntimeError("claim outcome unknown")
+        return False
+
+    monkeypatch.setattr(ledger, "claim", failed_claim)
+    future = _open(
+        holder, chat_scopes=frozenset({"sales"}),
+        on_grant=lambda scope, always: grants.append((scope, always)),
+    )
+    assert await wait_for_registration(future)
+    await (other if remote else holder).decide(
+        "call-1", True, user=_user(), scope="chat", always_allow_read_only=True,
+    )
+    assert await asyncio.wait_for(future, 1) is None
+    assert grants == [] and ledger.claims == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_claim_closes_upload_without_granting(monkeypatch):
+    ledger, _, holder, _ = _brokers()
+    claiming = asyncio.Event()
+    grants = []
+
+    async def blocked_claim(consent_id, *, actor, holder):
+        claiming.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ledger, "claim", blocked_claim)
+    future = _open(
+        holder, upload_required=True,
+        on_grant=lambda scope, always: grants.append((scope, always)),
+    )
+    assert await wait_for_registration(future)
+    upload = io.BytesIO(SECRET.encode())
+    decision = ConsentApproval(upload=("report.csv", upload, "text/csv"))
+    await holder.decide("call-1", decision, user=_user(), always_allow_read_only=True)
+    await asyncio.wait_for(claiming.wait(), 1)
+    future.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await future
+    assert upload.closed and grants == []

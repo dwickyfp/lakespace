@@ -44,7 +44,7 @@ from app.modules.assistant.business_observation import (
     BusinessResultHookResult,
     provider_history_content,
 )
-from app.modules.assistant.consent import ConsentApproval, Decision
+from app.modules.assistant.consent import ConsentApproval, Decision, wait_for_registration
 from app.modules.assistant.context import (
     SUMMARY_INSTRUCTIONS,
     ContextManager,
@@ -828,6 +828,13 @@ class AssistantLoop:
         before_final: Callable[[], Awaitable[list[str]]] | None = None,
     ) -> AsyncGenerator[str, None]:
         from app.modules.assistant.provider import provider_retry_scope
+
+        if resume_state is not None and resume_state.get("safe_to_resume", True) is not True:
+            yield events.error(
+                "unsafe_resume", "Check the previous action's outcome before continuing."
+            )
+            yield events.done(str(uuid4()), finish_reason="error")
+            return
 
         context.execution_now = context.execution_now or _now()
         repairs = RepairBudget((resume_state or {}).get("repairs"))
@@ -2670,14 +2677,7 @@ class AssistantLoop:
                 )
                 continue
 
-            # Register consent before publishing the card: a stream consumer can
-            # await journal I/O before advancing this generator again.
             view.status = "pending" if needs_prompt else "running"
-            consent_started = _budget_time()
-            pending_consent = (
-                asyncio.ensure_future(resolve_consent(invocation, classification))
-                if needs_prompt else None
-            )
             approval: dict[str, Any] | None = None
             if needs_prompt:
                 approval = human_input.approval_request(
@@ -2693,12 +2693,31 @@ class AssistantLoop:
                 ):
                     approval["chat_sources"] = source_names(scopes)
                     view.chat_sources = approval["chat_sources"]
+            consent_started = _budget_time()
+            consent_deadline = consent_started + CONSENT_TIMEOUT_SECONDS
+            pending_consent = (
+                asyncio.ensure_future(resolve_consent(invocation, classification))
+                if needs_prompt else None
+            )
             try:
+                # Either card can trigger an immediate decision on another web process.
+                if pending_consent is not None:
+                    try:
+                        async with asyncio.timeout(CONSENT_TIMEOUT_SECONDS):
+                            registered = await wait_for_registration(pending_consent)
+                    except TimeoutError:
+                        registered = False
+                    if not registered:
+                        yield events.error(
+                            "consent_unavailable", "The approval request is unavailable."
+                        )
+                        yield events.done(str(uuid4()), finish_reason="error")
+                        return
                 yield events.tool_call(view)
                 if approval is not None:
                     yield events.input_required(
                         invocation.tool_call_id, approval,
-                        expires_at=_expires_at(CONSENT_TIMEOUT_SECONDS),
+                        expires_at=_expires_at(max(0, consent_deadline - _budget_time())),
                         tool_call_id=invocation.tool_call_id,
                     )
                 activity = _dashboard_activity(tool, invocation, context)
@@ -2718,7 +2737,7 @@ class AssistantLoop:
                             policy=tool_policy,
                             shared_agent=shared_agent,
                         ),
-                        timeout=CONSENT_TIMEOUT_SECONDS,
+                        timeout=max(0, consent_deadline - _budget_time()),
                     )
             except TimeoutError:
                 yield events.input_resolved(

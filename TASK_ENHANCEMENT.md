@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `e231c4a` dan persetujuan W5 R14.
+Pemeriksaan terakhir mencakup `main` di `1f72e5b` dan pengujian STAB-6 pada cabang ini.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -483,8 +483,8 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 ### STAB-6: QA fitur menyeluruh
 
 [FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv) memiliki
-750 baris. Jumlah sel NOT_RUN untuk happy_path 688, invalid_input 743,
-authorization 128 dan dependency_failure 743. Pengujian parsial tetap dicatat terpisah.
+750 baris. Jumlah sel NOT_RUN untuk happy_path 680, invalid_input 736,
+authorization 128 dan dependency_failure 735. Pengujian parsial tetap dicatat terpisah.
 
 - [ ] Identitas dan governance: login/logout, perubahan role bersamaan, masking/filter, audit, akses lintas user
 - [ ] Data/SQL: Explorer, DDL/DML, view, stage, katalog, Pipes, proxy MySQL, termasuk kasus izin dan kegagalan dependensi
@@ -493,7 +493,15 @@ authorization 128 dan dependency_failure 743. Pengujian parsial tetap dicatat te
 - [x] Penguncian dan penghapusan akun lewat Users dan SQL membatalkan sesi web lama. Tes PG18 dengan FakeRedis memeriksa buka kunci dan pembuatan ulang akun.
 - [x] Chromium mengirim permintaan HTTP ke dua proses FastAPI dengan PG18 dan Redis bersama pada satu host. Sesi lama ditolak setelah akun dibuka atau dibuat ulang. Sesi baru dan akun lain tetap berfungsi.
 - [x] Uji MySQL lewat TLS pada koneksi aktif setelah akun dikunci, dihapus atau role dicabut. Perintah berikutnya ditolak. Statement yang sedang berjalan boleh selesai.
-- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang.
+- [x] Delapan endpoint pengelolaan role diuji lewat FastAPI dengan PG18 dan FakeRedis.
+  Tes memeriksa perubahan anggota, audit, pencabutan role aktif, penolakan saat
+  role admin tidak aktif, dan respons 503 saat epoch metadata berubah.
+- [x] Agen menunggu PostgreSQL mencatat permintaan sebelum menampilkan kartu.
+  Izin percakapan berlaku setelah proses pemilik berhasil mengambil persetujuan.
+  Proses lain atau proses yang masa sewanya habis tidak bisa mengambilnya.
+- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang. Saat ini
+  persetujuan kedaluwarsa saat masa sewa habis. Agen menolak melanjutkan
+  tindakan yang ditandai tidak aman untuk diulang.
 
 ### STAB-7: tes yang tidak stabil
 

@@ -116,12 +116,12 @@ async def test_a_decision_is_recorded_once_and_claimed_once(store):
         assert not again.applied and again.record.state == APPROVED
 
         claims = await asyncio.gather(*(
-            ledger.claim(request.consent_id, actor=actor) for _ in range(8)
+            ledger.claim(request.consent_id, actor=actor, holder=request.holder) for _ in range(8)
         ))
         assert claims.count(True) == 1
         record = await ledger.find("call-1", actor=actor)
         assert (record.state, record.revision) == (CONSUMED, 3)
-        assert not await ledger.claim(request.consent_id, actor=actor)
+        assert not await ledger.claim(request.consent_id, actor=actor, holder=request.holder)
         # The same id may be asked again once the earlier request is settled.
         await ledger.record(_request(), actor=actor)
 
@@ -166,7 +166,7 @@ async def test_another_login_role_or_version_sees_and_changes_nothing(store, oth
         assert outcome.record is None and not outcome.applied
         assert await ledger.refuse("call-1", actor=stranger, reason=SECURE_INPUT_ELSEWHERE) is None
         [row] = await store.admin(f"SELECT consent_id::text FROM {TABLE}")
-        assert not await ledger.claim(row["consent_id"], actor=stranger)
+        assert not await ledger.claim(row["consent_id"], actor=stranger, holder="holder-a")
     [row] = await store.admin(f"SELECT state, refusal_reason FROM {TABLE}")
     assert (row["state"], row["refusal_reason"]) == (PENDING, None)
 
@@ -225,24 +225,63 @@ async def test_settled_requests_reject_further_transitions(store):
     assert row["state"] == DENIED
 
 
-async def test_a_lapsed_holder_lease_expires_the_request(store):
-    actor = _actor()
-    ledger = ConsentLedger()
-    request = _request()
+async def test_a_different_process_cannot_take_over_the_holders_request(store):
+    ledger, actor, request = ConsentLedger(), _actor(), _request()
     async with store.installed():
         await ledger.record(request, actor=actor)
-        # The process that held the conversation restarted: no lease renewal.
-        await store.admin(
-            f"ALTER TABLE {TABLE} DISABLE TRIGGER assistant_tool_consents_validate")
-        await store.admin(f"UPDATE {TABLE} SET holder_until=created_at+interval '1 millisecond'")
-        await store.admin(
-            f"ALTER TABLE {TABLE} ENABLE TRIGGER assistant_tool_consents_validate")
+        cid = request.consent_id
+        assert await ledger.observe(cid, actor=actor, holder="other", renew=True) is None
+        assert not await ledger.claim(cid, actor=actor, holder="other")
+        await ledger.expire(cid, actor=actor, holder="other")
+        held = await ledger.observe(cid, actor=actor, holder=request.holder, renew=True)
+        assert held.effective_state == PENDING
+        assert (await ledger.decide("call-1", actor=actor, approve=True)).applied
+        assert await ledger.observe(cid, actor=actor, holder="other", renew=False) is None
+        assert not await ledger.claim(cid, actor=actor, holder="other")
+        await ledger.expire(cid, actor=actor, holder="other")
+        assert await ledger.claim(cid, actor=actor, holder=request.holder)
+
+
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_lapsed_holder_lease_expires_the_request(store, approved):
+    ledger = ConsentLedger(lease_seconds=1.5)
+    actor, request = _actor(), _request()
+    async with store.installed():
+        await ledger.record(request, actor=actor)
+        if approved:
+            assert (await ledger.decide("call-1", actor=actor, approve=True)).applied
+
+        # The holder starts its claim or renewal while the row is locked.
+        # PostgreSQL must check the deadline after the wait, even if the
+        # transaction holding the lock has not changed the row.
+        cid = request.consent_id
+        async with asyncio.TaskGroup() as tasks, store.environment.admin.transaction():
+            await store.admin(f"SELECT consent_id FROM {TABLE} FOR UPDATE")
+            if approved:
+                claim = tasks.create_task(ledger.claim(cid, actor=actor, holder=request.holder))
+            else:
+                renewal = tasks.create_task(ledger.observe(
+                    cid, actor=actor, holder=request.holder, renew=True,
+                ))
+            await store.admin(
+                f"SELECT pg_sleep(GREATEST(0, extract(epoch FROM holder_until "
+                f"- clock_timestamp())) + 0.01) FROM {TABLE}"
+            )
+        if approved:
+            assert not claim.result()
+        else:
+            assert renewal.result().effective_state == EXPIRED
+        assert (await ledger.find("call-1", actor=actor)).effective_state == EXPIRED
+        late = await ledger.observe(cid, actor=actor, holder=request.holder, renew=True)
+        assert late.effective_state == EXPIRED
+        assert not await ledger.claim(cid, actor=actor, holder=request.holder)
         outcome = await ledger.decide("call-1", actor=actor, approve=True)
         assert not outcome.applied and outcome.record.state == EXPIRED
-        assert not await ledger.claim(request.consent_id, actor=actor)
-        assert (await ledger.find("call-1", actor=actor)).effective_state == EXPIRED
-        # A reused id after the restart is accepted.
-        await ledger.record(_request(), actor=actor)
+        replacement = _request(holder="holder-b")
+        await ledger.record(replacement, actor=actor)
+        await ledger.expire(cid, actor=actor, holder=request.holder)
+        current = await ledger.find("call-1", actor=actor)
+        assert current.consent_id == replacement.consent_id and current.effective_state == PENDING
 
 
 async def test_two_brokers_sharing_the_store_run_an_approval_once_and_keep_secrets(store):

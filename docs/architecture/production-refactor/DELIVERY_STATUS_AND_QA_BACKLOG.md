@@ -392,8 +392,19 @@ Its current results are separate from unit-test counts:
 
 The matrix records 34 partial cutover smoke results for the happy path. These partial results cover only their listed
 fixtures; they are not full feature passes. The remaining NOT_RUN counts are
-happy_path 688, invalid_input 743, authorization 128, dependency_failure 743.
+happy_path 680, invalid_input 736, authorization 128, dependency_failure 735.
 Anonymous-route refusal does not establish cross-user or role isolation.
+
+On 30 December 2026 the [role administration HTTP tests](../../../backend/tests/integration/test_metadata_lakespace_roles_admin.py)
+exercised eight FastAPI routes against a disposable PostgreSQL 18 database.
+The tests use signed fixture sessions and FakeRedis. They verify role hierarchy
+changes, the audit actor and action order, and removal of a user's active
+role after revocation. All eight routes returned 403 with an assigned but
+inactive administrator role and 503 on a metadata epoch mismatch. Neither
+case changed the policy revision. Seven routes also rejected invalid input.
+The role list takes no input. The matrix records partial results. Live Redis,
+interactive login, concurrent role switching and broader cross-user checks
+remain separate.
 
 | QA area | Required remaining evidence |
 | --- | --- |
@@ -505,8 +516,9 @@ findings. In particular:
   that lets the call run, so it runs at most once; a decision taken in another
   web process wakes the holder through the Redis stream
   `lakespace:assistant:consent:wakeup`, with a 2 s PG poll as fallback; the
-  holder renews a 30 s lease, so after a restart a pending request reads as
-  expired and `GET /api/v1/assistant/tool-calls/{id}` reports its state. Secure
+  holder renews a 30 s lease. Pending and approved but unclaimed requests
+  expire when the lease lapses. `GET /api/v1/assistant/tool-calls/{id}`
+  reports the resulting state. Secure
   input and uploads are never persisted: such a decision reaching a process
   without the turn is refused (409) and `refusal_reason` is recorded.
   Tested: unit (`test_assistant_durable_consent.py`, ledger double: CAS,
@@ -517,12 +529,19 @@ findings. In particular:
   by principal/role/version/session, direct-SQL grant refusal for web and
   other logins, transition guards, lapsed lease, two brokers sharing PG,
   audit without values, revert/reapply), run locally on a disposable PG18
-  fixture. Still open: a paused turn does not survive a restart of its own
-  process (it expires; the person asks again), human-input questions stay
-  process-local, mid-turn remote revocation, retention of settled rows,
-  the panel does not yet read the state endpoint on reconnect, a decision
-  sent in the few milliseconds before the request is committed answers 404
-  on another process, and no multi-replica or live AI acceptance was run.
+  fixture.
+  The [scripted trajectories](../../../backend/tests/eval/test_durable_consent_trajectory.py)
+  verify that the loop waits for durable registration before publishing a
+  card. A failed or timed-out registration stops the call. A checkpoint
+  marked unsafe stops the loop before the provider runs. The broker applies
+  chat grants only after a successful claim and waits for local delivery of
+  secure input or uploads even when polling sees approval first.
+  The [PG18 consent tests](../../../backend/tests/integration/test_metadata_assistant_tool_consents.py)
+  check the original holder and reject late renewal or consumption after
+  waiting for a row lock. A restart still loses the paused turn. The user
+  must ask again. Human-input questions stay process-local. Mid-turn remote
+  revocation, retention, panel reconnect, multi-replica and live AI acceptance
+  remain open.
 - User store follow-ups (12 December 2026, metadata 0134,
   [USER_STORE.md](../native-engine/USER_STORE.md)): implemented and active.
   Password history: a new password may not be one of the user's last three

@@ -26,7 +26,7 @@ import logging
 import threading
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
+from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, cast
 from uuid import uuid4
 
 from app.core.exceptions import InvalidCredentialsError
@@ -69,6 +69,22 @@ class ConsentApproval:
 Decision: TypeAlias = "bool | None | ConsentApproval | HumanAnswer"
 
 
+class _RegisteredDecision(Protocol):
+    _consent_registration: asyncio.Task[None]
+
+
+async def wait_for_registration(future: asyncio.Future[Decision]) -> bool:
+    """Wait until the ledger accepts a durable request before publishing its card."""
+    recorded = getattr(future, "_consent_registration", None)
+    if recorded is None:
+        return True
+    try:
+        await asyncio.shield(recorded)
+    except Exception:  # noqa: BLE001 - settlement reports the recording failure
+        return False
+    return True
+
+
 def stamp(user: dict[str, Any]) -> dict[str, Any] | None:
     """The login a pending request belongs to: principal, role, version, session.
 
@@ -103,7 +119,7 @@ class ConsentLedgerPort(Protocol):
     ) -> ConsentRecord | None: ...
 
     async def observe(
-        self, consent_id: str, *, actor: SecurityContext, renew: bool,
+        self, consent_id: str, *, actor: SecurityContext, holder: str, renew: bool,
     ) -> ConsentRecord | None: ...
 
     async def decide(
@@ -121,9 +137,9 @@ class ConsentLedgerPort(Protocol):
         self, tool_call_id: str, *, actor: SecurityContext, reason: str,
     ) -> ConsentRecord | None: ...
 
-    async def claim(self, consent_id: str, *, actor: SecurityContext) -> bool: ...
+    async def claim(self, consent_id: str, *, actor: SecurityContext, holder: str) -> bool: ...
 
-    async def expire(self, consent_id: str, *, actor: SecurityContext) -> None: ...
+    async def expire(self, consent_id: str, *, actor: SecurityContext, holder: str) -> None: ...
 
 
 class ConsentWakeupPort(Protocol):
@@ -237,6 +253,7 @@ class _PendingConsent:
     consent_id: str | None = None
     actor: SecurityContext | None = None
     recorded: asyncio.Task[None] | None = None
+    accepted: ConsentRecord | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     on_grant: GrantHook | None = None
 
@@ -371,6 +388,16 @@ class ConsentBroker:
             actor=entry.actor,
         ))
         settled = loop.create_task(self._settle(tool_call_id, entry))
+        cast(_RegisteredDecision, settled)._consent_registration = entry.recorded
+
+        def cancelled(task: asyncio.Future[Decision]) -> None:
+            # Cancellation can precede the first instruction of _settle.
+            if task.cancelled():
+                self._drop(tool_call_id, entry)
+                _close_upload(_outcome(entry.future))
+                self._spawn(self._expire_quietly(entry))
+
+        settled.add_done_callback(cancelled)
         self._ensure_listener(loop)
         return settled
 
@@ -380,20 +407,15 @@ class ConsentBroker:
         assert self._ledger is not None and entry.recorded is not None
         assert entry.consent_id is not None and entry.actor is not None
         try:
-            try:
-                await asyncio.shield(entry.recorded)
-            except ConsentLedgerConflict:
-                self._drop(tool_call_id, entry)
-                raise ConsentConflictError(tool_call_id) from None
-            except Exception:  # noqa: BLE001 - fail closed, never run unrecorded
-                logger.warning("A tool approval request could not be recorded; it is refused")
-                self._drop(tool_call_id, entry)
-                return None
-            decision = await self._await_decision(entry)
-        except asyncio.CancelledError:
+            await asyncio.shield(entry.recorded)
+        except ConsentLedgerConflict:
             self._drop(tool_call_id, entry)
-            self._spawn(self._expire_quietly(entry))
-            raise
+            raise ConsentConflictError(tool_call_id) from None
+        except Exception:  # noqa: BLE001 - fail closed, never run unrecorded
+            logger.warning("A tool approval request could not be recorded; it is refused")
+            self._drop(tool_call_id, entry)
+            return None
+        decision = await self._await_decision(tool_call_id, entry)
         if decision is None:
             await self._expire_quietly(entry)
             return None
@@ -406,19 +428,23 @@ class ConsentBroker:
             return False
         if decision is True or isinstance(decision, ConsentApproval):
             try:
-                claimed = await self._ledger.claim(entry.consent_id, actor=entry.actor)
+                claimed = await self._ledger.claim(
+                    entry.consent_id, actor=entry.actor, holder=self.holder,
+                )
             except Exception:  # noqa: BLE001 - an unknown claim never runs the tool
                 logger.warning("A tool approval could not be claimed; the call is cancelled")
                 claimed = False
             if not claimed:
-                if isinstance(decision, ConsentApproval) and decision.upload is not None:
-                    with contextlib.suppress(Exception):
-                        decision.upload[1].close()
+                _close_upload(decision)
                 return None
+            if entry.on_grant is not None and entry.accepted is not None:
+                entry.on_grant(
+                    entry.accepted.decision_scope or "once", entry.accepted.always_allow_read_only,
+                )
             return decision
         return decision
 
-    async def _await_decision(self, entry: _PendingConsent) -> Decision:
+    async def _await_decision(self, tool_call_id: str, entry: _PendingConsent) -> Decision:
         """The local future's answer, or a decision another process recorded."""
         assert self._ledger is not None and entry.consent_id is not None
         assert entry.actor is not None
@@ -443,7 +469,7 @@ class ConsentBroker:
             renew = loop.time() - renewed_at >= renew_every
             try:
                 record = await self._ledger.observe(
-                    entry.consent_id, actor=entry.actor, renew=renew,
+                    entry.consent_id, actor=entry.actor, holder=self.holder, renew=renew,
                 )
             except Exception:  # noqa: BLE001 - keep waiting; the loop bounds the wait
                 logger.debug("consent request unreadable; retrying")
@@ -453,19 +479,22 @@ class ConsentBroker:
             if entry.future.done():
                 return _outcome(entry.future)
             if record is None:
+                self._drop(tool_call_id, entry)
                 return None
             state = record.effective_state
             if state == APPROVED:
-                if entry.on_grant is not None:
-                    entry.on_grant(record.decision_scope or "once", record.always_allow_read_only)
-                self._resolve_entry(entry, True)
-                return True
-            if state == DENIED:
-                self._resolve_entry(entry, False)
-                return False
-            if state in (EXPIRED, CONSUMED):
-                self._resolve_entry(entry, None)
-                return None
+                # The commit can become visible before decide returns with the
+                # holder's secure input or file. Polling cannot supply either.
+                if entry.secure_fields or entry.upload_required:
+                    continue
+                self._resolve_entry(tool_call_id, entry, True, record)
+            elif state == DENIED:
+                self._resolve_entry(tool_call_id, entry, False, record)
+            elif state in (EXPIRED, CONSUMED):
+                self._resolve_entry(tool_call_id, entry, None, record)
+            else:
+                continue
+            return await entry.future
 
     async def _expire_quietly(self, entry: _PendingConsent) -> None:
         if self._ledger is None or entry.recorded is None:
@@ -476,7 +505,7 @@ class ConsentBroker:
             return
         assert entry.consent_id is not None and entry.actor is not None
         try:
-            await self._ledger.expire(entry.consent_id, actor=entry.actor)
+            await self._ledger.expire(entry.consent_id, actor=entry.actor, holder=self.holder)
         except Exception:  # noqa: BLE001 - it lapses with its lease anyway
             logger.debug("consent request not closed; its lease will lapse")
 
@@ -487,13 +516,17 @@ class ConsentBroker:
         if not entry.future.done():
             entry.future.cancel()
 
-    def _resolve_entry(self, entry: _PendingConsent, value: Decision) -> None:
+    def _resolve_entry(
+        self, tool_call_id: str, entry: _PendingConsent, value: Decision, record: ConsentRecord,
+    ) -> bool:
         with self._lock:
-            for key, pending in list(self._pending.items()):
-                if pending is entry:
-                    self._pending.pop(key)
-        if not entry.future.done():
-            entry.loop.call_soon_threadsafe(_set_future, entry.future, value)
+            if self._pending.get(tool_call_id) is not entry:
+                # The poller may have delivered the same decision already.
+                return entry.accepted is not None and entry.accepted.state == record.state
+            self._pending.pop(tool_call_id)
+            entry.accepted = record
+        entry.loop.call_soon_threadsafe(_set_future, entry.future, value)
+        return True
 
     def _spawn(self, coroutine: Coroutine[Any, Any, None]) -> None:
         task = asyncio.ensure_future(coroutine)
@@ -654,9 +687,7 @@ class ConsentBroker:
         if not outcome.applied:
             return settled_result(outcome.record.effective_state, approve=approve)
         if local is not None:
-            if approve and local.on_grant is not None:
-                local.on_grant(scope or "once", always)
-            if not self.resolve(tool_call_id, decision, user=user):
+            if not self._resolve_entry(tool_call_id, local, decision, outcome.record):
                 # The turn stopped meanwhile; the holder closes the request.
                 return DecisionResult("cancelled", applied=True)
         elif self._wakeups is not None:
@@ -789,9 +820,17 @@ def _outcome(future: asyncio.Future[Decision]) -> Decision:
     return future.result()
 
 
+def _close_upload(decision: Decision) -> None:
+    if isinstance(decision, ConsentApproval) and decision.upload is not None:
+        with contextlib.suppress(Exception):
+            decision.upload[1].close()
+
+
 def _set_future(future: asyncio.Future[Decision], value: Decision) -> None:
     if not future.done():
         future.set_result(value)
+    elif future.cancelled():
+        _close_upload(value)
 
 
 def _durable_broker() -> ConsentBroker:
