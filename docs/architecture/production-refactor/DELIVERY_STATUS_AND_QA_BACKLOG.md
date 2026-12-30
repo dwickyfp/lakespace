@@ -1,7 +1,7 @@
 # Migration, scaling and remaining QA
 
-Updated 2026-11-13 (Asia/Jakarta), through the stopped-worktree integration
-and importer/Agent repair work ([current evidence](../../reports/production-refactor/importer-agent-cutover/README.md)).
+The 2026-11-13 checkpoint (Asia/Jakarta) covers the stopped-worktree integration
+and importer/Agent repair work ([checkpoint evidence](../../reports/production-refactor/importer-agent-cutover/README.md)).
 The owner requested this checkpoint before further work: finish migration and
 application scaling first, then resume the remaining whole-feature QA. Tests
 needed to validate an architecture change still run with that change.
@@ -52,11 +52,31 @@ The delegate accepted the [historical SF1 measurements](../native-engine/BASELIN
 in #907. On 2026-12-30 the owner separately [approved W5 R14](../native-engine/W5_R14_APPROVAL.md).
 The strict W5 report now returns GO with 16 prerequisites done and four cancelled.
 
-Six technical gates remain in M6 and still block P0. The team lacks a
-production-representative environment for the remaining checks. The owner
-moved the capacity benchmark and operational and security signoff to
-[deferred production notes](#deferred-production-notes). The technical
-security checks in M6-001 still apply.
+**P0 engineering complete on 2026-12-30.** The owner accepted real
+isolated tests for M6-001 through M6-005 and M6-007. The last column
+tracks [production validation](../../../TASK_ENHANCEMENT.md#validasi-produksi-di-luar-p0)
+separately. Production readiness remains unverified.
+The owner moved capacity and operational signoff to
+[deferred production notes](#deferred-production-notes).
+
+### Isolated deployment checks on 2026-12-30
+
+The owner authorized hosted CI for checks unavailable locally. The
+[Compose run](https://github.com/dwickyfp/lakespace/actions/runs/52722166630)
+passed all six applicable jobs. The
+[engine run](https://github.com/dwickyfp/lakespace/actions/runs/52722297752)
+at `8332bac` passed all ten applicable jobs, including the PG18 policy
+store, the Rust workspace and the catalog stack. Counts exclude skipped jobs.
+
+[PR #920](https://github.com/dwickyfp/lakespace/pull/920) ran
+[`check-full-stack.sh`](../../../deploy/production/check-full-stack.sh) with
+both production templates, disposable secrets, schema 145 and a synthetic
+epoch. The [first run](https://github.com/dwickyfp/lakespace/actions/runs/52721337384)
+reached the private-network check but both login probes returned HTTP 401.
+The fixture now creates both users before the gateway reads its initial grants.
+The [single-node](https://github.com/dwickyfp/lakespace/actions/runs/52722166630/job/163170552760)
+and [two-executor](https://github.com/dwickyfp/lakespace/actions/runs/52722166630/job/163170552612)
+jobs passed at `88094ea`. Each ran on one GitHub-hosted runner.
 
 The [gateway and worker tests](../native-engine/DISTRIBUTED_WORKERS.md#tests)
 passed on one host with PostgreSQL 18, Polaris 1.10.0 and RustFS 1.1.0.
@@ -85,15 +105,32 @@ identity saw both keys and another identity saw none. The 1.8 seconds
 measured only `pg_restore` on this fixture. This run used the current
 schema and did not measure site recovery or test production storage.
 
+[PR #921](https://github.com/dwickyfp/lakespace/pull/921) tested a writer
+handoff on Polaris 1.10.0. An initial local attempt to remove the grant
+returned HTTP 405. The fixture now detaches the temporary catalog role
+from its principal role. The original writer updated a table property
+before handoff. After the replacement advanced the metadata, Polaris
+refused the delayed update with HTTP 403. The replacement property and
+metadata location stayed intact. All 33 checks passed locally and in
+[catalog acceptance](https://github.com/dwickyfp/lakespace/actions/runs/52722297752/job/163170962137).
+This covers a request submitted after revocation. A commit already inside
+the catalog still needs a drain or reconciliation check.
+
+The [PG18 service-loss drill](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13)
+kept the original database and catalog offline through a committed append
+and fresh reads at both snapshots. The service recovery met both time
+targets on the isolated fixture.
+
 The app reaches no StarRocks server except through the external StarRocks catalog connector. The [Engine Port cutover audit](ENGINE_PORT_CUTOVER_AUDIT.md) lists each engine call in the Python app and its state on the LakeSpace gateway.
 
-| Gate | Current evidence | Remaining evidence |
+| Gate | Completed engineering checks | Production validation outside P0 |
 | --- | --- | --- |
-| M6-001 | Gateway identity assertions, planner filters and masks, and table-scoped vended credentials have native integration tests. | Final private deployment and UDF sandbox acceptance. |
-| M6-002 and M6-003 | Gateway restart fencing, interrupted write records, workload pool limits, result cancellation and session-scoped cache reuse run in CI. The single-host drill interrupts a scan before the first batch and requires a fresh executor scan after scheduler replacement. | Cross-host scheduler failover and external writer fencing. Cancellation while a statement waits in a pool queue or plans is built and tested (`flight_sql.rs`: `a_client_that_gives_up_in_the_queue_leaves_it`, `a_queued_statement_stops_when_its_session_closes_or_the_gateway_stops`, `cancel_query_stops_a_statement_while_it_plans`). |
-| M6-004 | Flight SQL query inspection, audit and Prometheus counters run through the native gateway. Cluster Monitor shows running and queued queries, active sessions, cancellations, cache hits and latency from the existing administrator metrics endpoint. [FastAPI spans](../../../engine/README.md#trace-a-fastapi-query) link sampled HTTP and SQL requests to Flight SQL statement audits. | Verify collector delivery, trace correlation and the dashboard on the deployed topology. |
-| M6-005 | Checkpoint publication rechecks active gateways, scoped leases, write intents and catalog heads. Scratch restore checks checkpoint digests, schema compatibility, credential revocation and consuming stream outcomes. [Recovery objectives](../../../engine/README.md#measure-recovery-objectives) compare the checkpoint gap and full outage with the approved thresholds. The ingestion fixture replays an interrupted sink commit. The independent-copy drill removes the original checkpoint and one table’s inventoried objects, checks a damaged transfer, then reads the repaired snapshot with native SQL on the same CI host. A separate CI drill stops PostgreSQL and Polaris, restores both databases into a new PG18 cluster, and checks a native read through the restored catalog. The warehouse drill restores the full two-table prefix from runner disk into a new empty RustFS instance and reads both snapshots of each table with the source offline. The off-host drill requires a shared 90-day lock window on a second RustFS server, rejects an unlocked control and measures loss through a native read after restore. Measured times and proposed targets are in the [W5 R13 record](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | RPO 24 h, RTO 4 h after host loss and 1 h when the host survives, and 90-day object-locked off-host retention, decided by the owner on 2026-12-06. Still open after W5, once production holds data: a timed site-loss restore at production size, retention configured in production, and production connector replay (the rehearsal window, R15, is cancelled). |
-| M6-007 | The cutover ADR defines the rollout evidence. W5 R15 was cancelled. | Run a canary and rehearse production rollback. |
+| M6-001 | Native tests cover identity assertions, masks, filters and table-scoped credentials. Both running stacks kept state services on internal networks, published only the edge on loopback, hid internal routes and refused Python UDF creation. | Inspect the final deployment. Python execution remains deferred under K1–K5. Refusal does not establish sandbox safety. |
+| M6-002 | The gateway served the same four-row aggregate locally while the scheduler was down. The original two executors scanned the same snapshot before and after restart. The gateway and both executors kept their original start times. | Fail over across hosts, verify interrupted jobs and fence in-flight external writes. |
+| M6-003 | [Flight SQL tests](../../../engine/crates/lakespace-gateway/tests/it/flight_sql.rs) cover pool limits, queue refusal, memory and spill caps, and cancellation in the queue, during planning and during execution. Timeout and disconnect release executor slots. | The pool tests pass on one host. Cross-host recovery is tracked under M6-002. |
+| M6-004 | Through the TLS edge, a reader ran `SELECT 42` and received HTTP 403 on Cluster Monitor metrics. The administrator saw the success counter advance. An isolated OpenTelemetry Collector 0.140.0 exported both [FastAPI spans](../../../engine/README.md#trace-a-fastapi-query) matched to the gateway audit. | Validate the production collector path and dashboard. CI used the metrics API and a local file exporter. |
+| M6-005 | Checkpoint checks cover leases, gateway state, write intents and catalog heads. Recovery drills cover damaged copies, a verified append after PG18 replacement, a fresh RustFS warehouse, ingestion replay, and a 90-day lock on a second server. See [W5 R13](../native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13). | Time a production-size site restore, verify off-host retention and replay production connectors. Targets remain 24 h RPO, 4 h host-loss RTO and 1 h service-loss RTO. |
+| M6-007 | Both TLS probes sent nine requests to the stable front door and one to a candidate at the same build and epoch. Stopping the candidate produced HTTP 504 only for its cohort. After the routing rollback all ten requests reached the stable server and anonymous access still returned 401. | Rehearse the production release and rollback across versions. W5 R15 stays cancelled. |
 
 ## Deferred production notes
 
@@ -117,9 +154,8 @@ still requires owner approval of production readiness before leaving `0.x`.
 
 ## Native SQL dialect delivery order
 
-Item 45 covers the Rust engine under ADR-002. Of the five candidates reviewed
-on December 2, governed SQL `MERGE` needs the most implementation work.
-The four read features already have native implementations.
+Item 45 covers the Rust engine under ADR-002. The December 2 review
+covered governed SQL `MERGE` and four native read features.
 The [dialect research and acceptance cases](../native-engine/analytical-sql.md)
 identify the source revision, relevant PRs, example rows and error codes.
 
@@ -140,8 +176,8 @@ NSQL-TT-004/008 have Flight SQL and Iceberg snapshot evidence.
 
 | Priority and integration window | Work and prerequisite | Delivery owner and exit |
 |---|---|---|
-| P0, v1, W4/W5 | Close session `MERGE` (NSQL-DML-008/009/010 and TT-008). Start with authorization, source and target snapshots, duplicate matches and one atomic commit. General predicates, ordered actions, by-name defaults and explicit transactions need separate coverage. | A owns binding and session dispatch, B owns write actions, intent and reconciliation, C owns policy and client evidence. Close each registry case only when SQL through the gateway produces its specified rows or error and durable state. |
-| P1, v1, W4/W5 | TT-004 resolves a visible query ID to its recorded read or write snapshot. Complete TT-008 for pinned `MERGE` sources. Reuse snapshot reads and authorize historical data under the current role. | A owns query-ID resolution, B owns retained history, C verifies role isolation. Expired history must fail without a newer result. |
+| P0, v1, complete | The [registry](../../../engine/crates/lakespace-sql/conformance/registry.tsv) records `pass` for governed equality-key `MERGE` (NSQL-DML-008/009/010 and NSQL-TT-008). | Keep the [Flight SQL cases](../../../engine/crates/lakespace-gateway/tests/it/binary.rs) and writer recovery checks as regression gates. |
+| P1, v1, W4/W5 | TT-004 resolves a visible query ID to its recorded read or write snapshot. TT-008 covers pinned `MERGE` sources. Reuse snapshot reads and authorize historical data under the current role. | A owns query-ID resolution, B owns retained history, C verifies role isolation. Expired history must fail without a newer result. |
 | P1, v1, W5 conformance | Retain `QUALIFY`, `TRY_CAST`, star projection and both `FLATTEN` forms. Focus remaining work on role-aware window results, set-quantifier admission, distributed policy parity and the scope of `FLATTEN.SEQ`. | A owns session and Ballista parity, C owns role and client checks. Reuse the existing registry and PR evidence before adding tests. |
 | Existing M5 work, v1.x | Deliver `CHANGES` against the change reader and full refresh at a recorded source snapshot vector. Consider incremental refresh per proven operator only after full-refresh equivalence. | A owns SQL and refresh planning, B owns change ranges and sink commits, C owns caller and recovery checks. Track under M5-001 through M5-008. |
 | Deferred, outside W5 | Strict `UNION ALL BY NAME` would change the accepted missing-column result. Keep the existing null-filling operator. | A can revisit strict schema checking after a concrete workload and a separate ADR decision. No syntax or registry reservation. |
@@ -158,9 +194,11 @@ suite (`dml/merge_values.rs`, `row_change.rs`) covers such values, NOT NULL,
 casts, subquery and volatile refusals; the writer stack test covers a computed
 update with a wider source; `binary.rs` covers an expression and a failing
 cast through Flight, and `binary/transaction_rows.rs` restores
-`SET qty = s.qty + 1` inside `BEGIN`. Conditional actions, general
-predicates, omitted INSERT values, `ALL BY NAME` and consuming streams remain
-open.
+`SET qty = s.qty + 1` inside `BEGIN`. In autocommit the first matching action wins. `ALL BY NAME` preserves
+unmentioned update columns. Inserts can fill omitted non-key columns with
+supported defaults or nullable NULLs. General `ON` predicates, consuming
+streams and conditional actions inside explicit transactions remain
+outside this scope.
 
 The session also binds single-table `UPDATE` and `DELETE` (no `FROM`, `USING`
 or subqueries) as row functions over the bound table version, with the same
