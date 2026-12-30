@@ -62,7 +62,8 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::audit::AuditRecord;
 use crate::flight::{
-    Chosen, FlightSqlGateway, Pending, active_role, held, in_pool, session_record, statement_done,
+    Chosen, FlightSqlGateway, Pending, StatementContext, active_role, held, in_pool,
+    session_record, statement_done,
 };
 use crate::sessions::GatewaySession;
 use crate::status::status;
@@ -352,13 +353,10 @@ async fn run(
     plan_digest: &str,
 ) -> Result<(String, arrow::datatypes::SchemaRef, RowStream), Status> {
     let started = Instant::now();
-    let (output, query_id, cancel, role) = {
+    let (output, query_id, cancel, context) = {
         let mut lakespace = session.sql_session(None, "").await?;
-        let role = lakespace
-            .role()
-            .unwrap_or(&session.principal.role)
-            .to_owned();
-        let mut pending = Pending::new(&flight.metrics, session, &role);
+        let context = StatementContext::new(session, &lakespace, None);
+        let mut pending = Pending::new(&flight.metrics, session, &context);
         let mut chosen = Chosen::read(&lakespace);
         let work = async {
             let output = lakespace
@@ -375,7 +373,7 @@ async fn run(
             session,
             &flight.coordinator,
             &mut chosen,
-            &role,
+            &context,
             work,
         )
         .await;
@@ -384,7 +382,7 @@ async fn run(
         statement_done(
             &flight.metrics,
             session,
-            &role,
+            &context,
             Some(&query_id),
             started,
             output.as_ref().err(),
@@ -401,11 +399,12 @@ async fn run(
                 "spark_operation",
                 if output.is_ok() { "ok" } else { "error" },
                 session,
-                &role,
+                &context.role,
             )
         }
         .emit();
-        (output, query_id, chosen.cancel, role.clone())
+        drop(pending);
+        (output, query_id, chosen.cancel, context)
     };
     let (output, admission, deadline, open) = output.map_err(|e| spark_status(&e))?;
     match output {
@@ -414,7 +413,7 @@ async fn run(
                 &flight.metrics,
                 session,
                 &query_id,
-                role,
+                context,
                 stream,
                 cancel,
                 admission,

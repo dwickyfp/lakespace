@@ -2,11 +2,12 @@
 //! separate S3-compatible store, lose the local checkpoint and the table's
 //! objects, then fetch the copy back, reload the objects, restore and read
 //! the table. The CI harness (`scripts/offhost-copy.sh`) starts that store
-//! as its own MinIO server with its own credentials and records the
+//! as its own RustFS server with its own credentials and records the
 //! measured times.
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use iceberg::Catalog;
@@ -15,10 +16,19 @@ use lakespace_testkit::catalog_stack::CatalogStack;
 use serde_json::{Value, json};
 
 fn dr(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_lakespace-dr"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lakespace-dr"))
         .args(args)
         .output()
+        .unwrap();
+    assert_no_copy_secrets(&out);
+    out
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .unwrap()
+        .as_millis() as u64
 }
 
 fn verified(out: &Output) -> Value {
@@ -39,16 +49,16 @@ fn refused(out: &Output, why: &str) {
 }
 
 /// No output names the copy target's credentials.
-fn assert_no_copy_secrets(outputs: &[&Output]) {
+fn assert_no_copy_secrets(out: &Output) {
     for name in [
         "LAKESPACE_DR_COPY_ACCESS_KEY_ID",
         "LAKESPACE_DR_COPY_SECRET_ACCESS_KEY",
     ] {
         let secret = env::var(name).expect("run the CI off-host copy harness");
-        for out in outputs {
-            for text in [&out.stdout, &out.stderr] {
-                assert!(!String::from_utf8_lossy(text).contains(&secret), "{name}");
-            }
+        for text in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(text);
+            assert!(!text.contains(&secret), "{name}");
+            assert!(!text.to_ascii_lowercase().contains("x-amz-signature="));
         }
     }
 }
@@ -118,6 +128,12 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     assert_eq!(copy["target"], format!("{target}/{id}/"));
     assert_eq!(copy["objects"], manifest["catalog"]["files"]);
     assert!(local.join(format!("copy-{id}.json")).exists());
+    // A verified copy alone does not prove Object Lock.
+    let retention = dr(&["retention", "--checkpoint", path(&local), "--from", &target]);
+    refused(
+        &retention,
+        "missing or ambiguous object lock evidence: x-amz-object-lock-mode",
+    );
     // A complete copy is never written over.
     let again = dr(&[
         "copy",
@@ -130,12 +146,45 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     ]);
     refused(&again, "never written over");
 
+    // Only the unlocked control will be damaged. Recover from the protected copy.
+    let locked_bucket = env::var("LAKESPACE_DR_LOCKED_BUCKET").unwrap();
+    let locked = format!("s3://{locked_bucket}/checkpoints");
+    let copy = verified(&dr(&[
+        "copy",
+        "--stack-dir",
+        &stack_dir,
+        "--checkpoint",
+        path(&local),
+        "--to",
+        &locked,
+    ]));
+    let retention = verified(&dr(&[
+        "retention",
+        "--checkpoint",
+        path(&local),
+        "--from",
+        &locked,
+    ]));
+    assert_eq!(retention["checkpoint_id"], id.as_str());
+    assert_eq!(retention["target"], copy["target"]);
+    assert_eq!(
+        retention["versions_checked"],
+        copy["distinct_objects"].as_u64().unwrap() + 5
+    );
+    assert_eq!(
+        retention["compliance_versions"],
+        retention["versions_checked"]
+    );
+    assert_eq!(retention["required_days"], 90);
+
     // Lose the host's checkpoint and the table's objects.
     let inventory = fs::read_to_string(local.join("inventory.tsv")).unwrap();
     let objects: Vec<String> = inventory
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap().to_owned())
         .collect();
+    let incident_ms = now_ms();
+    let loss_started = Instant::now();
     fs::remove_dir_all(&local).unwrap();
     for p in &objects {
         io.delete(p).await.unwrap();
@@ -147,11 +196,11 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     // Fetch the copy, reload the objects, restore and read.
     let back = work.path().join("back");
     let loaded = work.path().join("objects");
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let fetched = dr(&[
         "fetch",
         "--from",
-        &target,
+        &locked,
         "--checkpoint-id",
         &id,
         "--out",
@@ -161,7 +210,7 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     ]);
     let fetch = verified(&fetched);
     assert_eq!(fetch["objects"], copy["objects"]);
-    let reload_started = std::time::Instant::now();
+    let reload_started = Instant::now();
     for p in &objects {
         let file = loaded.join(p.split_once("://").unwrap().1);
         io.new_output(p)
@@ -179,15 +228,36 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
         path(&back),
         "--name",
         &run,
+        "--incident-at-ms",
+        &incident_ms.to_string(),
     ]);
     let report = verified(&restored);
     let recovered_ms = started.elapsed().as_millis() as u64;
     assert_eq!(report["checkpoint_id"], id.as_str());
+    let recovery_point = manifest["recovery_point_ms"].as_u64().unwrap();
+    let copied_at = copy["copied_at_ms"].as_u64().unwrap();
+    let restore_start = report["restore_started_at_ms"].as_u64().unwrap();
+    let restore_end = report["restore_finished_at_ms"].as_u64().unwrap();
+    assert!(recovery_point <= copied_at && copied_at <= incident_ms);
+    assert!(
+        incident_ms <= restore_start && restore_start <= restore_end && restore_end <= now_ms()
+    );
+    assert_eq!(report["incident_source"], "recorded");
+    assert_eq!(report["incident_at_ms"], incident_ms);
+    assert_eq!(report["recovery_point_ms"], recovery_point);
+    assert_eq!(report["rpo_ms"], incident_ms - recovery_point);
+    assert_eq!(report["rpo_target_ms"], 86_400_000);
+    assert_eq!(report["rpo_met"], true);
+    let scratch_ms = report["rto_ms"].as_u64().unwrap();
+    assert!(scratch_ms <= restore_end - restore_start + 1);
+    assert!(fetch["elapsed_ms"].as_u64().unwrap() + reload_ms + scratch_ms <= recovered_ms);
     assert_eq!(
         report["confirmed_snapshots"][&table],
         pinned["current_snapshot"]
     );
     super::service_loss::assert_native_orders(&pinned, None, 0..80).await;
+    let loss_to_read_ms = loss_started.elapsed().as_millis() as u64;
+    assert!(recovered_ms <= loss_to_read_ms);
     lakespace_dr::discard(&dr_stack, &run).await.unwrap();
 
     // A damaged copy is refused, never restored from.
@@ -226,7 +296,6 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
         path(&work.path().join("objects3")),
     ]);
     refused(&missing, "holds no complete copy");
-    assert_no_copy_secrets(&[&copied, &again, &fetched, &restored, &damaged, &missing]);
 
     // The measured times, for the W5 R13 record.
     if let Some(dir) = env::var_os("LAKESPACE_DR_EVIDENCE_DIR") {
@@ -237,13 +306,21 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
             "bytes_copied": copy["bytes"],
             "checkpoint_ms": manifest["elapsed_ms"],
             "copy_ms": copy["elapsed_ms"],
-            "recovery_point_age_at_copy_ms":
-                copy["copied_at_ms"].as_u64().unwrap() - manifest["recovery_point_ms"].as_u64().unwrap(),
+            "unlocked_bucket_refused": true,
+            "retention": retention,
+            "recovery_point_age_at_copy_ms": copied_at - recovery_point,
+            "recovery_point_ms": recovery_point,
+            "incident_source": report["incident_source"],
+            "incident_at_ms": incident_ms,
+            "rpo_ms": report["rpo_ms"],
+            "rpo_target_ms": report["rpo_target_ms"],
+            "rpo_met": report["rpo_met"],
             "fetch_ms": fetch["elapsed_ms"],
             "object_reload_ms": reload_ms,
             "restore_rto_ms": report["rto_ms"],
             "restore_loaded_ms": report["loaded_ms"],
             "recovery_from_copy_ms": recovered_ms,
+            "loss_to_native_read_ms": loss_to_read_ms,
         });
         fs::write(
             Path::new(&dir).join("offhost-copy.json"),

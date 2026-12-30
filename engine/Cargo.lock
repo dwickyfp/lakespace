@@ -3371,15 +3371,18 @@ dependencies = [
 name = "lakespace-dr"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "datafusion",
  "futures",
  "hex",
+ "http",
  "iceberg",
  "lakespace-gateway",
  "lakespace-iceberg",
  "lakespace-iceberg-write",
  "lakespace-testkit",
  "opendal",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

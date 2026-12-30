@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `1f72e5b` dan pengujian STAB-6 pada cabang ini.
+Pemeriksaan terakhir mencakup `main` di `723071b` dan pengujian M6 pada cabang ini.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -55,8 +55,13 @@ berlaku untuk benchmark SF1 pada satu host.
 - [x] Tiga simulasi engine pada satu host lulus. Restore memverifikasi
   checkpoint, menahan hasil dengan penulisan yang belum selesai,
   memulihkan salinan independen dan melanjutkan ingest dari posisi tersimpan.
+- [x] M6-002 dan M6-003 (satu host) — Uji kegagalan scheduler saat executor
+  menunggu katalog sebelum batch pertama. Periksa hasil kueri dan eksekusi
+  pada tabel lain setelah scheduler diganti.
 - [x] M6-004 (dashboard) — Cluster Monitor menampilkan kueri berjalan, antrean,
   pembatalan, dan penggunaan cache hasil dengan hak akses yang sama.
+- [x] M6-004 (pelacakan) — Hubungkan [span HTTP dan SQL](engine/README.md#trace-a-fastapi-query)
+  dengan audit gateway melalui ID yang dibuat API.
 - [x] M6-005 (alat uji) — Periksa perubahan sebelum menerbitkan checkpoint.
   [Ukur RPO dan RTO](engine/README.md#measure-recovery-objectives) dengan
   membandingkan waktu checkpoint, insiden dan pembukaan kembali akses tulis.
@@ -560,6 +565,9 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### OPS-7: pemulihan bencana
 
+- [x] [Periksa Object Lock](engine/README.md#keep-a-copy-off-the-host)
+  untuk setiap versi berkas dan objek unik. Verifikasi digest dan pastikan
+  semua versi terlindungi bersama selama 90 hari sejak unggahan terakhir.
 - [ ] Retensi off-host 90 hari dengan object lock dikonfigurasi di produksi (keputusan 6 Desember)
 - [ ] Restore site-loss berwaktu pada ukuran produksi
 - [ ] Replay konektor produksi dan DR-006. Pemeriksaan ulang checkpoint

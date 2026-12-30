@@ -38,6 +38,7 @@ from app.modules.query.sql_pipeline import (
 )
 from app.modules.stages.access import check_stage_access
 from app.observability.metrics import SQL_QUERIES, SQL_QUERY_DURATION, SQL_SOURCE
+from app.observability.traces import begin_sql, finish_sql
 from app.sql_frontend.analysis.effects import Analysis, confirmation_policy
 from app.sql_frontend.errors import (
     ConfirmationRequiredError,
@@ -74,6 +75,7 @@ def _observe_sql_execution(
         source = SQL_SOURCE.get()
         identity = ExecutionIdentity()
         parent = EXECUTION.get()
+        trace_token = begin_sql() if parent is None else None
         token = EXECUTION.set(identity if parent is None else parent)
         result = None
         try:
@@ -128,6 +130,7 @@ def _observe_sql_execution(
                         )
         finally:
             EXECUTION.reset(token)
+            finish_sql(trace_token, status, identity.query_ids)
             SQL_QUERIES.labels(source=source, status=status).inc()
             SQL_QUERY_DURATION.labels(source=source, status=status).observe(
                 time.perf_counter() - started

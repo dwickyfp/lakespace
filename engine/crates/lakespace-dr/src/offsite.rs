@@ -25,6 +25,9 @@
 //! `LAKESPACE_DR_COPY_ENDPOINT` and `LAKESPACE_DR_COPY_REGION`) and never
 //! reach a report or an error.
 
+mod retention;
+pub use retention::verify_retention;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
@@ -71,7 +74,11 @@ impl Target {
             .strip_prefix("s3://")
             .ok_or_else(|| fail("the copy target must be an s3:// URL"))?;
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        if bucket.is_empty() || prefix.split('/').any(|p| p == "..") {
+        if bucket.is_empty()
+            || rest.contains(['@', '?', '#'])
+            || rest.chars().any(char::is_control)
+            || prefix.split('/').any(|p| p == "..")
+        {
             return Err(fail("the copy target names no bucket"));
         }
         let key = env("LAKESPACE_DR_COPY_ACCESS_KEY_ID")
@@ -81,6 +88,8 @@ impl Target {
         let prefix = prefix.trim_matches('/');
         let mut b = opendal::services::S3::default()
             .disable_config_load()
+            // S3 requires an upload checksum for buckets with default retention.
+            .checksum_algorithm("crc32c")
             .bucket(bucket)
             .root(&format!("/{prefix}"))
             .region(&env("LAKESPACE_DR_COPY_REGION").unwrap_or_else(|| "us-east-1".to_owned()))
@@ -389,7 +398,11 @@ pub async fn copy(stack: &Stack, dir: &Path, target: &Target) -> Result<Value> {
     let manifest_digest = tokio::fs::read(dir.join(MANIFEST_DIGEST))
         .await
         .map_err(|e| fail(format!("{MANIFEST_DIGEST}: {e}")))?;
+    let marker_hash = sha256(&manifest_digest);
     target.put(&marker, manifest_digest).await?;
+    if target.digest(&marker, None).await?.0 != marker_hash {
+        return Err(fail("the completion marker does not read back as sent"));
+    }
 
     let report = json!({
         "format": COPY_FORMAT,

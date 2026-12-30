@@ -92,7 +92,7 @@ use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
 use crate::assertion::{AUTOMATION_WORK, AssertedIdentity, AssertionVerifier, FEATURE_VIEW_WORK};
-use crate::audit::AuditRecord;
+use crate::audit::{AuditRecord, StatementTrace};
 use crate::auth::{Authenticator, Principal};
 use crate::cancel::{self, Cancel};
 use crate::coordinator::{Coordinator, Open};
@@ -150,22 +150,46 @@ pub(crate) fn session_record<'a>(
     }
 }
 
-/// Counts and audits one statement of `session`, run under `role`, with
+/// Statement-scoped audit information, including while a result is held.
+/// Never attach a caller's trace to a reusable connection or prepared handle.
+pub(crate) struct StatementContext {
+    pub(crate) role: String,
+    trace: Option<StatementTrace>,
+}
+
+impl StatementContext {
+    pub(crate) fn new(
+        session: &GatewaySession,
+        lakespace: &LakeSpaceSession,
+        trace: Option<StatementTrace>,
+    ) -> Self {
+        Self {
+            role: lakespace
+                .role()
+                .unwrap_or(&session.principal.role)
+                .to_owned(),
+            trace,
+        }
+    }
+}
+
+/// Counts and audits one statement of `session`, run under `context.role`, with
 /// the literal-free form of its `text` when the audit shows it.
 pub(crate) fn statement_done(
     metrics: &Metrics,
     session: &GatewaySession,
-    role: &str,
+    context: &StatementContext,
     query_id: Option<&str>,
     started: Instant,
     error: Option<&LakeSpaceError>,
     text: Option<&str>,
 ) {
     let elapsed = started.elapsed();
-    metrics.statement(role, elapsed, error.map(|e| e.code.as_str()));
+    metrics.statement(&context.role, elapsed, error.map(|e| e.code.as_str()));
     let shown = text.and_then(lakespace_sql::audit_text::literal_free);
     AuditRecord {
         query_id,
+        trace: context.trace.as_ref(),
         statement_text: shown.as_deref(),
         code: error.map(|e| e.code.as_str()),
         sqlstate: error.map(|e| e.sqlstate()),
@@ -174,7 +198,7 @@ pub(crate) fn statement_done(
             "statement",
             if error.is_some() { "error" } else { "ok" },
             session,
-            role,
+            &context.role,
         )
     }
     .emit();
@@ -202,7 +226,7 @@ pub(crate) async fn in_pool<T>(
     session: &GatewaySession,
     coordinator: &Arc<Coordinator>,
     statement: &mut Chosen,
-    role: &str,
+    context: &StatementContext,
     work: impl std::future::Future<Output = Result<T, LakeSpaceError>>,
 ) -> Result<(T, Admission, Option<tokio::time::Instant>, Open), LakeSpaceError> {
     let tagged = |e: LakeSpaceError| {
@@ -225,7 +249,7 @@ pub(crate) async fn in_pool<T>(
     let admission = tokio::select! {
         biased;
         reason = cancel.stopped() => {
-            cancelled(metrics, session, role, Some(&id), reason);
+            cancelled(metrics, session, context, Some(&id), reason);
             return Err(tagged(cancel::cancelled()));
         }
         admitted = admit => admitted.map_err(tagged)?,
@@ -235,7 +259,7 @@ pub(crate) async fn in_pool<T>(
             query_id: statement.id,
             session_id: &session.id,
             principal: &session.principal.user,
-            role,
+            role: &context.role,
             pool: &session.pool.name,
             kind: statement.kind,
         })
@@ -270,7 +294,7 @@ pub(crate) async fn in_pool<T>(
             let (error, reason) = match stopped {
                 Stopped::Timeout => (admission.timed_out(), cancel::TIMEOUT),
                 Stopped::Cancelled(reason) => {
-                    cancelled(metrics, session, role, Some(&id), reason);
+                    cancelled(metrics, session, context, Some(&id), reason);
                     (cancel::cancelled(), reason)
                 }
             };
@@ -769,15 +793,16 @@ type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'stati
 pub(crate) fn cancelled(
     metrics: &Metrics,
     session: &GatewaySession,
-    role: &str,
+    context: &StatementContext,
     query_id: Option<&str>,
     reason: &'static str,
 ) {
     metrics.cancelled(reason);
     AuditRecord {
         query_id,
+        trace: context.trace.as_ref(),
         reason: Some(reason),
-        ..session_record("statement", "cancelled", session, role)
+        ..session_record("statement", "cancelled", session, &context.role)
     }
     .emit();
 }
@@ -787,16 +812,20 @@ pub(crate) fn cancelled(
 pub(crate) struct Pending<'a> {
     metrics: &'a Metrics,
     session: &'a GatewaySession,
-    role: &'a str,
+    context: &'a StatementContext,
     done: bool,
 }
 
 impl<'a> Pending<'a> {
-    pub(crate) fn new(metrics: &'a Metrics, session: &'a GatewaySession, role: &'a str) -> Self {
+    pub(crate) fn new(
+        metrics: &'a Metrics,
+        session: &'a GatewaySession,
+        context: &'a StatementContext,
+    ) -> Self {
         Pending {
             metrics,
             session,
-            role,
+            context,
             done: false,
         }
     }
@@ -813,7 +842,7 @@ impl Drop for Pending<'_> {
             cancelled(
                 self.metrics,
                 self.session,
-                self.role,
+                self.context,
                 None,
                 cancel::DISCONNECTED,
             );
@@ -828,11 +857,13 @@ async fn run(
     session: &Arc<GatewaySession>,
     sql: &str,
     parameters: &Parameters,
-    descriptor: FlightDescriptor,
-    connection: Option<crate::connection::Connection>,
+    request: Request<FlightDescriptor>,
 ) -> Result<FlightInfo, Status> {
+    let connection = crate::connection::Connection::from_request(&request);
+    let trace = StatementTrace::from_metadata(request.metadata());
+    let descriptor = request.into_inner();
     let started = Instant::now();
-    let (output, query_id, cancel, notice, role, owner) = {
+    let (output, query_id, cancel, notice, context, owner) = {
         // Parsed once here for the transaction check, the statement's kind
         // and its run. Text that does not parse runs as text, so its error
         // is the one the engine reports.
@@ -843,11 +874,8 @@ async fn run(
             })
             .await?;
         crate::stages::session_ready(started);
-        let role = lakespace
-            .role()
-            .unwrap_or(&session.principal.role)
-            .to_owned();
-        let mut pending = Pending::new(metrics, session, &role);
+        let context = StatementContext::new(session, &lakespace, trace);
+        let mut pending = Pending::new(metrics, session, &context);
         let mut chosen = Chosen::parsed(&lakespace, parsed.as_ref());
         let engine = &mut *lakespace;
         let work = async move {
@@ -856,25 +884,26 @@ async fn run(
                 None => engine.execute_stream_with(sql, parameters).await,
             }
         };
-        let output = in_pool(metrics, session, coordinator, &mut chosen, &role, work).await;
+        let output = in_pool(metrics, session, coordinator, &mut chosen, &context, work).await;
         pending.done();
         crate::stages::prepared(started);
         let query_id = chosen.id.to_string();
         statement_done(
             metrics,
             session,
-            &role,
+            &context,
             Some(&query_id),
             started,
             output.as_ref().err(),
             Some(sql),
         );
+        drop(pending);
         (
             output.map_err(|e| status(&e))?,
             query_id,
             chosen.cancel,
             lakespace.notice(),
-            role.clone(),
+            context,
             connection
                 .as_ref()
                 .map(|c| c.id())
@@ -888,7 +917,7 @@ async fn run(
         Output::Rows { schema, stream } => (
             schema,
             Box::pin(crate::stages::Timed::new(held(
-                metrics, session, &query_id, role, stream, cancel, admission, deadline, open,
+                metrics, session, &query_id, context, stream, cancel, admission, deadline, open,
             ))),
         ),
         // A statement without rows carries its notice, if any, as a
@@ -931,7 +960,7 @@ pub(crate) fn held(
     metrics: &Arc<Metrics>,
     session: &Arc<GatewaySession>,
     query_id: &str,
-    role: String,
+    context: StatementContext,
     stream: RowStream,
     cancel: Arc<Cancel>,
     admission: Admission,
@@ -947,7 +976,7 @@ pub(crate) fn held(
                 End::Done => Outcome::Succeeded,
                 End::Failed(code) => Outcome::Failed(code),
                 End::Stopped(reason) => {
-                    cancelled(&metrics, &session, &role, Some(&query_id), reason);
+                    cancelled(&metrics, &session, &context, Some(&query_id), reason);
                     Outcome::Cancelled(reason)
                 }
             };
@@ -1168,15 +1197,13 @@ impl FlightSqlService for FlightSqlGateway {
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
         let session = self.session(request.metadata())?;
-        let connection = crate::connection::Connection::from_request(&request);
         let info = run(
             &self.metrics,
             &self.coordinator,
             &session,
             &query.query,
             &Parameters::default(),
-            request.into_inner(),
-            connection,
+            request,
         )
         .await?;
         Ok(Response::new(info))
@@ -1189,15 +1216,13 @@ impl FlightSqlService for FlightSqlGateway {
     ) -> Result<Response<FlightInfo>, Status> {
         let session = self.session(request.metadata())?;
         let prepared = prepared(&session, &query.prepared_statement_handle)?;
-        let connection = crate::connection::Connection::from_request(&request);
         let info = run(
             &self.metrics,
             &self.coordinator,
             &session,
             &prepared.sql,
             &prepared.parameters,
-            request.into_inner(),
-            connection,
+            request,
         )
         .await?;
         Ok(Response::new(info))
@@ -1295,11 +1320,12 @@ impl FlightSqlService for FlightSqlGateway {
         let mut lakespace = session
             .sql_session(connection.as_ref(), &prepared.sql)
             .await?;
-        let role = lakespace
-            .role()
-            .unwrap_or(&session.principal.role)
-            .to_owned();
-        let mut pending = Pending::new(&self.metrics, &session, &role);
+        let context = StatementContext::new(
+            &session,
+            &lakespace,
+            StatementTrace::from_metadata(request.metadata()),
+        );
+        let mut pending = Pending::new(&self.metrics, &session, &context);
         let mut chosen = Chosen::new(&lakespace, &prepared.sql);
         let values = bound_values(request.into_inner()).await?;
         if !values.values.is_empty() {
@@ -1311,7 +1337,7 @@ impl FlightSqlService for FlightSqlGateway {
             &session,
             &self.coordinator,
             &mut chosen,
-            &role,
+            &context,
             work,
         )
         .await
@@ -1324,7 +1350,7 @@ impl FlightSqlService for FlightSqlGateway {
         statement_done(
             &self.metrics,
             &session,
-            &role,
+            &context,
             Some(&query_id),
             started,
             result.as_ref().err(),
@@ -1385,10 +1411,11 @@ impl FlightSqlService for FlightSqlGateway {
         let mut lakespace = session
             .sql_session(connection.as_ref(), &update.query)
             .await?;
-        let role = lakespace
-            .role()
-            .unwrap_or(&session.principal.role)
-            .to_owned();
+        let context = StatementContext::new(
+            &session,
+            &lakespace,
+            StatementTrace::from_metadata(request.metadata()),
+        );
         // `PUT` sends its file after the statement; anything else sends none.
         let limit = lakespace
             .stage_get()
@@ -1400,7 +1427,7 @@ impl FlightSqlService for FlightSqlGateway {
                 statement_done(
                     &self.metrics,
                     &session,
-                    &role,
+                    &context,
                     None,
                     started,
                     Some(&refused),
@@ -1409,7 +1436,7 @@ impl FlightSqlService for FlightSqlGateway {
                 return Err(status(&refused));
             }
         }
-        let mut pending = Pending::new(&self.metrics, &session, &role);
+        let mut pending = Pending::new(&self.metrics, &session, &context);
         let mut chosen = Chosen::new(&lakespace, &update.query);
         let work = lakespace.execute(&update.query);
         let result = in_pool(
@@ -1417,7 +1444,7 @@ impl FlightSqlService for FlightSqlGateway {
             &session,
             &self.coordinator,
             &mut chosen,
-            &role,
+            &context,
             work,
         )
         .await
@@ -1432,7 +1459,7 @@ impl FlightSqlService for FlightSqlGateway {
         statement_done(
             &self.metrics,
             &session,
-            &role,
+            &context,
             Some(&query_id),
             started,
             result.as_ref().err(),

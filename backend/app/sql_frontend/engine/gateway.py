@@ -42,6 +42,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.flight as flight
 
+from app.observability.traces import statement_traceparent
 from app.sql_frontend.engine.analysis import (
     ACTION as ANALYZE_ACTION,
 )
@@ -440,7 +441,10 @@ class GatewaySession:
         return self._client._options(self._headers())
 
     def _statement_options(self) -> flight.FlightCallOptions:
-        return self._client._statement_options(self._headers())
+        headers = self._headers()
+        if traceparent := statement_traceparent():
+            headers.append((b"traceparent", traceparent))
+        return self._client._statement_options(headers)
 
     def query(self, sql: str) -> GatewayResult:
         """Run a statement with rows and stream its batches."""
