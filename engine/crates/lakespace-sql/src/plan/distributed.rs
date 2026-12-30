@@ -49,8 +49,7 @@ static SHIPPABLE_NAMES: LazyLock<HashSet<String>> =
     LazyLock::new(|| shippable().iter().map(|f| f.name().to_owned()).collect());
 
 /// Every LakeSpace function a plan can carry that has no parameters beyond its
-/// name. Built afresh for each decode: a function with per-plan state
-/// (FLATTEN's sequence) starts clean.
+/// name.
 fn shippable() -> Vec<ScalarUDF> {
     let mut out: Vec<ScalarUDF> = variant::udfs()
         .into_iter()
@@ -361,6 +360,11 @@ mod tests {
             .find(|f| f.name() == "greatest")
             .unwrap();
         assert!(semantics::is_null_strict(&greatest));
+    }
+
+    #[test]
+    fn reject_legacy_flatten_with_task_local_seq() {
+        assert!(decode("lakespace$flatten", super::MAGIC).unwrap().is_err());
     }
 
     #[test]

@@ -5,17 +5,17 @@
 //! plans `FLATTEN` in two steps:
 //!
 //! 1. [`lower`] replaces each call with a lateral marker subquery,
-//!    `LATERAL (SELECT "lakespace$row"['seq'] AS "seq", ... FROM (SELECT
+//!    `LATERAL (SELECT CAST(NULL AS BIGINT) AS "seq", ... FROM (SELECT
 //!    lakespace$flatten_row(input, ...) AS "lakespace$row") AS "lakespace$flatten$N") AS f`.
 //!    DataFusion binds the input against the relations to its left (as outer
 //!    references) and gives `f` the six output columns.
-//! 2. [`apply`] replaces the join with the marker by a projection of the left
-//!    columns and `lakespace$flatten(input, ...)`, an unnest of that list, and the
-//!    six fields under `f`'s qualifier. A marker with no outer reference (a
-//!    constant input) becomes the same pipeline over one row.
+//! 2. [`apply`] replaces the join with the marker by numbering the left
+//!    rows before unnesting `lakespace$flatten_v2(input, ...)`, then projects the
+//!    sequence and five element fields under `f`'s qualifier. A constant input
+//!    uses the same pipeline over one row.
 //!
 //! `seq` numbers the input rows of one call, starting at 1; it is unique
-//! within the statement but not ordered. `key` is the object key, `index` the
+//! per call across the statement but not ordered. `key` is the object key, `index` the
 //! array position, `path` the element's path from the input, `value` the
 //! element and `this` the value that was expanded. A scalar has no elements.
 //! With `OUTER => TRUE` an input without elements gives one row whose `key`,
@@ -23,14 +23,15 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use arrow::array::{Array, ArrayRef, Int64Builder, ListArray, StringBuilder, StructArray};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, FieldRef, Fields};
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{Column, Result as DfResult, ScalarValue, TableReference};
+use datafusion::functions_window::row_number::row_number;
 use datafusion::logical_expr::expr::ScalarFunction;
+use datafusion::logical_expr::expr_fn::try_cast;
 use datafusion::logical_expr::{
     ColumnarValue, EmptyRelation, Expr, JoinType, LogicalPlan, LogicalPlanBuilder, ReturnFieldArgs,
     ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
@@ -54,11 +55,12 @@ const ALIAS: &str = "lakespace$flatten$";
 /// The typing-only call inside a marker.
 const ROW: &str = "lakespace$flatten_row";
 /// The call that produces the rows.
-const ROWS: &str = "lakespace$flatten";
+// The old wire type included SEQ. Reject mixed worker versions at decode.
+const ROWS: &str = "lakespace$flatten_v2";
 /// The unnested column between the two projections.
 const ROWS_COLUMN: &str = "lakespace$rows";
-/// The output columns, in order.
-const COLUMNS: [&str; 6] = ["seq", "key", "path", "index", "value", "this"];
+/// The element columns, following SEQ.
+const COLUMNS: [&str; 5] = ["key", "path", "index", "value", "this"];
 
 /// Which containers `MODE` expands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -324,7 +326,7 @@ fn quote_string(s: &str) -> String {
 /// The marker subquery for call `n`.
 fn marker(n: usize, c: Call) -> Result<Query> {
     let columns = if c.split {
-        "\"lakespace$row\"['seq'] AS \"seq\", \"lakespace$row\"['index'] + 1 AS \"index\", \
+        "\"lakespace$row\"['index'] + 1 AS \"index\", \
          CAST(\"lakespace$row\"['value'] AS VARCHAR) AS \"value\""
             .to_string()
     } else {
@@ -335,7 +337,7 @@ fn marker(n: usize, c: Call) -> Result<Query> {
             .join(", ")
     };
     let sql = format!(
-        "SELECT {columns} FROM (SELECT {ROW}(\"lakespace$input\", {}, {}, {}, '{}') AS \"lakespace$row\") AS \"{ALIAS}{n}\"",
+        "SELECT CAST(NULL AS BIGINT) AS \"seq\", {columns} FROM (SELECT {ROW}(\"lakespace$input\", {}, {}, {}, '{}') AS \"lakespace$row\") AS \"{ALIAS}{n}\"",
         quote_string(&c.path),
         if c.outer { "TRUE" } else { "FALSE" },
         if c.recursive { "TRUE" } else { "FALSE" },
@@ -570,11 +572,20 @@ fn expand(input: LogicalPlan, marker: Marker) -> DfResult<LogicalPlan> {
             .map(|t| t.data)
         })
         .collect::<DfResult<Vec<_>>>()?;
+    let hidden = |base: &str| {
+        let mut name = base.to_owned();
+        while input.schema().fields().iter().any(|f| f.name() == &name) {
+            name.push('$');
+        }
+        Column::from_name(name)
+    };
+    let seq = hidden("lakespace$seq");
+    let elements = hidden(ROWS_COLUMN);
     let rows = Expr::ScalarFunction(ScalarFunction::new_udf(
         Arc::new(ScalarUDF::new_from_impl(Flatten::rows())),
         args,
     ))
-    .alias(ROWS_COLUMN);
+    .alias(&elements.name);
     let kept: Vec<Expr> = input
         .schema()
         .columns()
@@ -582,19 +593,28 @@ fn expand(input: LogicalPlan, marker: Marker) -> DfResult<LogicalPlan> {
         .map(Expr::Column)
         .collect();
     let mut first = kept.clone();
+    first.push(Expr::Column(seq.clone()));
     first.push(rows);
     let unnested = LogicalPlanBuilder::from(input)
+        // An unpartitioned window numbers parents across tasks. Projection pruning
+        // removes it when no consumer needs SEQ.
+        .window([row_number().alias(&seq.name)])?
         .project(first)?
-        .unnest_column(Column::from_name(ROWS_COLUMN))?
+        .unnest_column(elements.clone())?
         .build()?;
     let mut last = kept;
-    for ((qualifier, field), column) in marker.fields.iter().zip(marker.columns) {
+    let (qualifier, field) = &marker.fields[0];
+    last.push(
+        try_cast(Expr::Column(seq), DataType::Int64)
+            .alias_qualified(qualifier.clone(), field.name()),
+    );
+    for ((qualifier, field), column) in marker.fields.iter().zip(marker.columns).skip(1) {
         let get = column
             .unalias()
             .transform(|e| match e {
-                Expr::Column(c) if c.name == "lakespace$row" => Ok(Transformed::yes(Expr::Column(
-                    Column::from_name(ROWS_COLUMN),
-                ))),
+                Expr::Column(c) if c.name == "lakespace$row" => {
+                    Ok(Transformed::yes(Expr::Column(elements.clone())))
+                }
                 e => Ok(Transformed::no(e)),
             })?
             .data;
@@ -638,7 +658,6 @@ pub(crate) fn apply(plan: LogicalPlan, count: usize) -> DfResult<LogicalPlan> {
 /// The struct each output row is built from.
 fn row_fields() -> Fields {
     Fields::from(vec![
-        Field::new("seq", DataType::Int64, true),
         Field::new("key", DataType::Utf8, true),
         Field::new("path", DataType::Utf8, true),
         Field::new("index", DataType::Int64, true),
@@ -655,6 +674,20 @@ fn rows_type() -> DataType {
     )))
 }
 
+/// Only the single list of FLATTEN elements uses this cluster path.
+pub(super) fn shippable_unnest(node: &datafusion::logical_expr::Unnest) -> bool {
+    let [column] = node.exec_columns.as_slice() else {
+        return false;
+    };
+    column.name.trim_end_matches('$') == ROWS_COLUMN
+        && node.options == Default::default()
+        && node
+            .input
+            .schema()
+            .field_with_name(column.relation.as_ref(), &column.name)
+            .is_ok_and(|field| field.data_type() == &rows_type())
+}
+
 /// The registered UDFs: the typing-only marker call.
 pub(crate) fn udfs() -> Vec<ScalarUDF> {
     vec![ScalarUDF::new_from_impl(Flatten::row())]
@@ -666,28 +699,11 @@ pub(crate) fn internal() -> Vec<ScalarUDF> {
 }
 
 /// `lakespace$flatten_row` (the marker's struct, for typing only) and
-/// `lakespace$flatten` (the list of rows).
-#[derive(Debug)]
+/// `lakespace$flatten_v2` (the list of rows).
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct Flatten {
     rows: bool,
     signature: Signature,
-    /// The next `seq`, shared by the batches of one call.
-    seq: Arc<AtomicI64>,
-}
-
-impl PartialEq for Flatten {
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows && Arc::ptr_eq(&self.seq, &other.seq)
-    }
-}
-
-impl Eq for Flatten {}
-
-impl std::hash::Hash for Flatten {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.rows.hash(state);
-        Arc::as_ptr(&self.seq).hash(state);
-    }
 }
 
 impl Flatten {
@@ -695,15 +711,13 @@ impl Flatten {
         Flatten {
             rows: false,
             signature: Signature::any(5, Volatility::Immutable),
-            seq: Arc::new(AtomicI64::new(1)),
         }
     }
 
     fn rows() -> Self {
         Flatten {
             rows: true,
-            signature: Signature::any(5, Volatility::Volatile),
-            seq: Arc::new(AtomicI64::new(1)),
+            signature: Signature::any(5, Volatility::Immutable),
         }
     }
 }
@@ -797,11 +811,10 @@ impl ScalarUDFImpl for Flatten {
         };
         let mut out = Rows::new(n);
         for r in 0..n {
-            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             let value = variants
                 .as_ref()
                 .and_then(|v| (!v.is_null(r)).then(|| v.value(r)));
-            out.row(seq, value, &options);
+            out.row(value, &options);
         }
         Ok(ColumnarValue::Array(out.finish()?))
     }
@@ -818,7 +831,6 @@ struct Options {
 /// The rows of a batch, as the columns of the struct under the list.
 struct Rows {
     offsets: Vec<i32>,
-    seq: Int64Builder,
     key: StringBuilder,
     path: StringBuilder,
     index: Int64Builder,
@@ -850,7 +862,6 @@ impl Rows {
         offsets.push(0);
         Rows {
             offsets,
-            seq: Int64Builder::new(),
             key: StringBuilder::new(),
             path: StringBuilder::new(),
             index: Int64Builder::new(),
@@ -860,19 +871,17 @@ impl Rows {
     }
 
     fn len(&self) -> i32 {
-        self.seq.values_slice().len() as i32
+        self.index.values_slice().len() as i32
     }
 
     fn push(
         &mut self,
-        seq: i64,
         key: Option<&str>,
         path: Option<&str>,
         index: Option<i64>,
         value: Option<Variant>,
         this: Option<Variant>,
     ) {
-        self.seq.append_value(seq);
         self.key.append_option(key);
         self.path.append_option(path);
         self.index.append_option(index);
@@ -887,21 +896,14 @@ impl Rows {
     }
 
     /// The elements of `v`, and with `recursive` theirs.
-    fn elements(&mut self, seq: i64, v: &Variant, prefix: &str, o: &Options) {
+    fn elements(&mut self, v: &Variant, prefix: &str, o: &Options) {
         match v {
             Variant::Object(obj) if o.mode.expands(v) => {
                 for (k, e) in obj.iter() {
                     let p = key_path(prefix, k);
-                    self.push(
-                        seq,
-                        Some(k),
-                        Some(&p),
-                        None,
-                        Some(e.clone()),
-                        Some(v.clone()),
-                    );
+                    self.push(Some(k), Some(&p), None, Some(e.clone()), Some(v.clone()));
                     if o.recursive {
-                        self.elements(seq, &e, &p, o);
+                        self.elements(&e, &p, o);
                     }
                 }
             }
@@ -909,7 +911,6 @@ impl Rows {
                 for (i, e) in list.iter().enumerate() {
                     let p = format!("{prefix}[{i}]");
                     self.push(
-                        seq,
                         None,
                         Some(&p),
                         Some(i as i64),
@@ -917,7 +918,7 @@ impl Rows {
                         Some(v.clone()),
                     );
                     if o.recursive {
-                        self.elements(seq, &e, &p, o);
+                        self.elements(&e, &p, o);
                     }
                 }
             }
@@ -925,7 +926,7 @@ impl Rows {
         }
     }
 
-    fn row(&mut self, seq: i64, input: Option<Variant>, o: &Options) {
+    fn row(&mut self, input: Option<Variant>, o: &Options) {
         let target = input.and_then(|v| {
             o.path.iter().try_fold(v, |v, step| match (step, v) {
                 (Step::Key(k), Variant::Object(obj)) => obj.get(k),
@@ -935,17 +936,16 @@ impl Rows {
         });
         let before = self.len();
         if let Some(t) = &target {
-            self.elements(seq, t, &o.prefix, o);
+            self.elements(t, &o.prefix, o);
         }
         if self.len() == before && o.outer {
-            self.push(seq, None, None, None, None, target);
+            self.push(None, None, None, None, target);
         }
         self.offsets.push(self.len());
     }
 
     fn finish(mut self) -> DfResult<ArrayRef> {
         let columns: Vec<ArrayRef> = vec![
-            Arc::new(self.seq.finish()),
             Arc::new(self.key.finish()),
             Arc::new(self.path.finish()),
             Arc::new(self.index.finish()),

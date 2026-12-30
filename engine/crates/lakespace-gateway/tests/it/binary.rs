@@ -5653,7 +5653,7 @@ mod iceberg_stack {
                 "engine_db": stack.engine_db_config()}}],
             "users": [
                 {"name": "alice", "salt": "0a0b", "password_sha256": password_hash("0a0b", "alice-pw"),
-                 "default_role": "analyst", "roles": ["analyst", "masked_merger"]},
+                 "default_role": "analyst", "roles": ["analyst", "masked_merger", "filtered_writer", "target_writer"]},
                 {"name": "bob", "salt": "0c0d", "password_sha256": password_hash("0c0d", "bob-pw"),
                  "default_role": "reader", "roles": ["reader"]},
                 {"name": "cy", "salt": "0e0f", "password_sha256": password_hash("0e0f", "cy-pw"),
@@ -5667,6 +5667,11 @@ mod iceberg_stack {
                 {"name": "masked_merger", "grants": [{"table": src, "masks": {"id": "9"}}, {"table": dst}, {"table": published}],
                  "privileges": [{"privilege": "update", "on": dst},
                                 {"kind": "dynamic_table", "privilege": "select", "on": published}]},
+                {"name": "filtered_writer", "grants": [{"table": balances},
+                    {"table": delta, "row_filter": "v = 10", "masks": {"v": "77"}}],
+                 "privileges": [{"privilege": "update", "on": balances}]},
+                {"name": "target_writer", "grants": [{"table": balances}],
+                 "privileges": [{"privilege": "update", "on": balances}]},
                 {"name": "reader", "grants": [{"table": dst}]},
                 {"name": "builder", "grants": [{"table": src}, {"table": dst}, {"table": feed}, {"table": history}, {"table": restored}, {"table": published},
                                                {"table": balances}, {"table": delta}],
@@ -5683,6 +5688,7 @@ mod iceberg_stack {
                                 {"privilege": "delete", "on": balances},
                                 {"privilege": "ownership", "on": delta},
                                 {"privilege": "insert", "on": delta},
+                                {"privilege": "update", "on": delta},
                                 {"privilege": "create dynamic table", "on": format!("{database}.{WRITE_NS}")},
                                 {"kind": "dynamic_table", "privilege": "ownership", "on": published},
                                 {"kind": "dynamic_table", "privilege": "select", "on": published},
@@ -6076,6 +6082,7 @@ mod iceberg_stack {
         verify_restored_query_history(&mut cy, &stack, &c, &src, &history, &restored).await;
         conditional_merge_clauses(&mut cy, &balances, &delta).await;
         merge_all_by_name(&mut cy, &mut alice, &balances, &delta).await;
+        historical_merge(&mut cy, &mut alice, &stack, &c, &writer, &balances, &delta).await;
 
         child.kill().ok();
         child.wait().ok();
@@ -6208,6 +6215,170 @@ mod iceberg_stack {
                 .unwrap();
         }
     }
+
+    /// NSQL-TT-004/008. The receipt fixes the source version. The role
+    /// executing MERGE determines which values can reach the target.
+    async fn historical_merge(
+        builder: &mut FlightSqlServiceClient<Channel>,
+        actor: &mut FlightSqlServiceClient<Channel>,
+        stack: &CatalogStack,
+        coordinator: &Coordinator,
+        catalog: &iceberg_catalog_rest::RestCatalog,
+        target: &str,
+        source: &str,
+    ) {
+        let head = async |table: &str| {
+            let ident = ::iceberg::TableIdent::from_strs(table.split('.').skip(1)).unwrap();
+            catalog
+                .load_table(&ident)
+                .await
+                .unwrap()
+                .metadata()
+                .current_snapshot_id()
+                .unwrap()
+        };
+        for table in [target, source] {
+            query(builder, &format!("create table {table} (k BIGINT, v INT)"))
+                .await
+                .unwrap();
+        }
+        query(
+            builder,
+            &format!("insert into {target} values (1, 0), (2, 0)"),
+        )
+        .await
+        .unwrap();
+        let (write_id, _) = recorded(
+            builder,
+            &format!("insert into {source} values (1, 10), (2, 20)"),
+        )
+        .await;
+        let old = head(source).await;
+        query(actor, "use role analyst").await.unwrap();
+        let read = format!("select k, v from {source}");
+        let (read_id, rows) = recorded(actor, &format!("{read} order by k")).await;
+        assert_eq!(rows, ["1|10", "2|20"]);
+        let (update_id, _) =
+            recorded(builder, &format!("update {source} set v = 11 where k = 1")).await;
+        let current = head(source).await;
+        assert_ne!(current, old);
+        assert_eq!(
+            query(builder, &format!("{read} order by k")).await.unwrap(),
+            ["1|11", "2|20"]
+        );
+        let before = format!("before (snapshot => {current})");
+        // Prove both receipts resolve before expiry. A missing snapshot
+        // receipt must not make the later expiry checks pass accidentally.
+        for point in [
+            before.clone(),
+            format!("at (query => '{write_id}')"),
+            format!("before (query => '{update_id}')"),
+        ] {
+            assert_eq!(
+                query(builder, &format!("{read} {point} order by k"))
+                    .await
+                    .unwrap(),
+                ["1|10", "2|20"]
+            );
+        }
+
+        let merge = |point: &str| {
+            format!(
+                "merge into {target} t using {source} {point} s on t.k = s.k when matched then update set v = s.v"
+            )
+        };
+        let all = format!("select k, v from {target} order by k");
+        let pinned = merge(&format!("at (snapshot => {old})"));
+        assert_eq!(
+            builder.execute_update(pinned.clone(), None).await.unwrap(),
+            2
+        );
+        assert_eq!(query(builder, &all).await.unwrap(), ["1|10", "2|20"]);
+
+        query(builder, &format!("update {target} set v = 0 where k = 2"))
+            .await
+            .unwrap();
+        query(actor, "use role filtered_writer").await.unwrap();
+        let own = merge(&format!("at (query => '{read_id}')"));
+        assert_eq!(actor.execute_update(own.clone(), None).await.unwrap(), 1);
+        let expected = ["1|77", "2|0"];
+        let committed = head(target).await;
+        assert_eq!(query(builder, &all).await.unwrap(), expected);
+
+        let foreign = merge(&format!("at (query => '{write_id}')"));
+        let unknown = merge(&format!("at (query => '{}')", uuid::Uuid::now_v7()));
+        for sql in [&foreign, &unknown] {
+            assert_eq!(
+                lakespace_code(actor, sql).await,
+                "LAKESPACE_OBJECT_NOT_FOUND",
+                "{sql}"
+            );
+            assert_eq!(head(target).await, committed);
+            assert_eq!(query(builder, &all).await.unwrap(), expected);
+        }
+
+        expire_all_but_current(stack, coordinator, source).await;
+        assert_eq!(head(source).await, current);
+        query(actor, "use role target_writer").await.unwrap();
+        for sql in [&own, &foreign, &unknown, &pinned] {
+            assert_eq!(
+                lakespace_code(actor, sql).await,
+                "LAKESPACE_PERMISSION_DENIED",
+                "{sql}"
+            );
+            assert_eq!(head(target).await, committed);
+            assert_eq!(query(builder, &all).await.unwrap(), expected);
+        }
+        for sql in [
+            pinned,
+            foreign,
+            merge(&before),
+            merge(&format!("before (query => '{update_id}')")),
+        ] {
+            assert_eq!(
+                lakespace_code(builder, &sql).await,
+                "LAKESPACE_SNAPSHOT_EXPIRED",
+                "{sql}"
+            );
+            assert_eq!(head(target).await, committed);
+            assert_eq!(query(builder, &all).await.unwrap(), expected);
+        }
+        for table in [target, source] {
+            query(builder, &format!("drop table {table}"))
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn expire_all_but_current(stack: &CatalogStack, writer: &Coordinator, table: &str) {
+        use lakespace_iceberg_write::expire::{ExpireOptions, expire_snapshots};
+
+        let maintenance = Coordinator {
+            port: Arc::new(
+                RestCommitPort::connect(&stack.catalog_config(MAINTENANCE))
+                    .await
+                    .unwrap(),
+            ),
+            store: writer.store.clone(),
+            profiles: writer.profiles.clone(),
+            profile: writer.profile.clone(),
+        };
+        let ident = table.split_once('.').unwrap().1;
+        let pins = writer.store.snapshot_pins().unwrap();
+        expire_snapshots(
+            &maintenance,
+            &pins,
+            ident,
+            &ExpireOptions {
+                older_than_ms: Some(i64::MAX),
+                retain_last: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     async fn verify_restored_query_history(
         client: &mut FlightSqlServiceClient<Channel>,
         stack: &CatalogStack,
@@ -6216,8 +6387,6 @@ mod iceberg_stack {
         history: &str,
         restored: &str,
     ) {
-        use lakespace_iceberg_write::expire::{ExpireOptions, expire_snapshots};
-
         let create = format!("create table {history} (region VARCHAR)");
         query(client, &create).await.unwrap();
         let (write_id, _) =
@@ -6259,30 +6428,7 @@ mod iceberg_stack {
             assert_eq!(query(client, &read(restored, id)).await.unwrap(), ["north"]);
         }
 
-        let maintenance = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(MAINTENANCE))
-                    .await
-                    .unwrap(),
-            ),
-            store: writer.store.clone(),
-            profiles: writer.profiles.clone(),
-            profile: writer.profile.clone(),
-        };
-        let ident = restored.split_once('.').unwrap().1;
-        let pins = writer.store.snapshot_pins().unwrap();
-        expire_snapshots(
-            &maintenance,
-            &pins,
-            ident,
-            &ExpireOptions {
-                older_than_ms: Some(i64::MAX),
-                retain_last: Some(1),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        expire_all_but_current(stack, writer, restored).await;
         assert_eq!(
             query(client, &format!("select count(*) from {restored}"))
                 .await

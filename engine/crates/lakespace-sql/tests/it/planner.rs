@@ -1279,6 +1279,45 @@ fn nsql_qry_010_lateral_flatten() {
     );
 }
 
+#[test]
+fn flatten_seq_is_shared_by_siblings_and_unique_per_parent() {
+    assert_eq!(
+        rows(&format!(
+            "select count(distinct f.seq), count(f.seq), count(*) from {DOCS}, \
+             lateral flatten(input => t.v, recursive => true, outer => true) f"
+        )),
+        ["5|11|11"]
+    );
+    // Each second-level input is a separate parent even when the values match.
+    assert_eq!(
+        rows(
+            "select count(distinct a.seq), count(distinct b.seq), count(*) from \
+             table(flatten(input => parse_json('[[1,2],[1,2]]'))) a, \
+             lateral flatten(input => a.value) b"
+        ),
+        ["1|2|4"]
+    );
+    for function in ["split_to_table", "strtok_split_to_table"] {
+        let sql = format!(
+            r#"select t."lakespace$seq", t."lakespace$rows", s.seq, s.index
+               from (select 9 as "lakespace$seq", 8 as "lakespace$rows", dept from emp) t,
+               lateral {function}(t.dept || ',end', ',') s"#
+        );
+        let batches = execute(&sql).unwrap();
+        let schema = batches[0].schema();
+        assert_eq!(schema.fields().len(), 4);
+        assert_eq!(schema.field(2).data_type(), &DataType::Int64);
+        assert!(schema.field(2).is_nullable());
+        assert_eq!(
+            rows(&format!(
+                r#"select min("lakespace$seq"), min("lakespace$rows"), count(distinct seq),
+                   count(seq), min(index), max(index) from ({sql}) x"#
+            )),
+            ["9|8|5|10|1|2"]
+        );
+    }
+}
+
 /// NSQL-QRY-011: `TABLE(FLATTEN(...))` returns the same rows as the lateral
 /// form, and over a constant needs no other relation.
 #[test]

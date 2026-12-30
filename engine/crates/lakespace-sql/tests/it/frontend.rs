@@ -376,6 +376,34 @@ fn nsql_qry_query_forms_are_admitted() {
     ok("select a, b, sum(c) from t group by grouping sets ((a), (b), ())");
 }
 
+#[test]
+fn set_quantifiers_follow_the_operator_grammar_before_binding() {
+    for op in ["union", "intersect", "except"] {
+        ok(&format!("select 1 as a {op} select 2 as a"));
+        for quantifier in [
+            "all",
+            "by name",
+            "all by name",
+            "distinct",
+            "distinct by name",
+        ] {
+            let sql = format!("select 1 as a {op} {quantifier} select 2 as a");
+            if op == "union" && !quantifier.starts_with("distinct") {
+                ok(&sql);
+            } else {
+                rejects(&sql, ErrorCode::SyntaxError);
+            }
+        }
+    }
+    for sql in [
+        "with x as (select 1 intersect all by name select 2) select * from x",
+        "select 1 union all (select 1 except all select 2)",
+        "(select 1 intersect all select 2) union all select 3",
+    ] {
+        rejects(sql, ErrorCode::SyntaxError);
+    }
+}
+
 /// NSQL-QRY-004: `* ILIKE ... EXCLUDE` is a syntax error.
 #[test]
 fn nsql_qry_004_ilike_with_exclude() {

@@ -118,23 +118,25 @@ fn shippable_expr(expr: &Expr) -> bool {
 }
 
 fn shippable_node(node: &LogicalPlan) -> bool {
-    matches!(
-        node,
+    let supported = match node {
+        LogicalPlan::Unnest(unnest) => super::flatten::shippable_unnest(unnest),
         LogicalPlan::Projection(_)
-            | LogicalPlan::Filter(_)
-            | LogicalPlan::Window(_)
-            | LogicalPlan::Aggregate(_)
-            | LogicalPlan::Sort(_)
-            | LogicalPlan::Join(_)
-            | LogicalPlan::Repartition(_)
-            | LogicalPlan::Union(_)
-            | LogicalPlan::TableScan(_)
-            | LogicalPlan::EmptyRelation(_)
-            | LogicalPlan::SubqueryAlias(_)
-            | LogicalPlan::Limit(_)
-            | LogicalPlan::Distinct(_)
-            | LogicalPlan::Values(_)
-    ) && node.expressions().iter().all(shippable_expr)
+        | LogicalPlan::Filter(_)
+        | LogicalPlan::Window(_)
+        | LogicalPlan::Aggregate(_)
+        | LogicalPlan::Sort(_)
+        | LogicalPlan::Join(_)
+        | LogicalPlan::Repartition(_)
+        | LogicalPlan::Union(_)
+        | LogicalPlan::TableScan(_)
+        | LogicalPlan::EmptyRelation(_)
+        | LogicalPlan::SubqueryAlias(_)
+        | LogicalPlan::Limit(_)
+        | LogicalPlan::Distinct(_)
+        | LogicalPlan::Values(_) => true,
+        _ => false,
+    };
+    supported && node.expressions().iter().all(shippable_expr)
 }
 
 impl LakeSpaceSession {
@@ -256,6 +258,51 @@ mod tests {
             eligible("SELECT greatest(id, 3) FROM t").await,
             "LakeSpace's own GREATEST"
         );
+    }
+
+    #[test]
+    fn flatten_ships_with_a_global_window_only_when_seq_is_used() {
+        // As in the planner suite, unoptimized DataFusion plans need a
+        // larger stack than the default Rust test thread.
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(check_flatten_plan())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_flatten_plan() {
+        let (s, cluster) = session().await;
+        for (output, needs_window) in [("f.value", false), ("f.seq", true)] {
+            let sql = format!(
+                "select {output} from t, lateral flatten(input => array_construct(t.id)) f"
+            );
+            let stmt = crate::LakeSpaceParser::new().parse_one(&sql).unwrap();
+            let plan = s.plan(&stmt).await.unwrap();
+            let pinned = s.for_cluster(cluster.as_ref(), &plan).unwrap();
+            let mut windows = 0;
+            let mut unnests = 0;
+            pinned
+                .apply(|node| {
+                    match node {
+                        LogicalPlan::Window(_) => windows += 1,
+                        LogicalPlan::Unnest(_) => unnests += 1,
+                        _ => {}
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })
+                .unwrap();
+            assert_eq!(unnests, 1, "{sql}");
+            assert_eq!(windows, usize::from(needs_window), "{sql}");
+        }
+        assert!(!eligible("SELECT unnest([id]) FROM t").await);
     }
 
     #[tokio::test]

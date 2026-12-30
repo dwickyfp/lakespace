@@ -28,8 +28,8 @@ and [planner tests](../../../engine/crates/lakespace-sql/tests/it/planner.rs) di
 |---|---|
 | Adopt window filtering. NSQL-QRY-001 passes for a window in the predicate and for a projected alias. | Given `rev(id,n)` with rows (4,1), (4,3), (6,2), `SELECT id,n FROM rev QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY n DESC)=1 ORDER BY id` yields (4,3), (6,2). A role that can see only n≤2 gets (4,1), (6,2). The filter and mask feed the window. [PR #450](https://github.com/dwickyfp/lakespace/pull/450) covers ranking masked values after a role switch. |
 | Adapt tolerant casts. Snowflake restricts the input to strings and limits targets. Databricks distinguishes invalid type pairs from bad values. Google's `SAFE_CAST` still rejects statically impossible casts. [Snowflake](https://docs.snowflake.com/en/sql-reference/functions/try_cast), [Databricks](https://docs.databricks.com/aws/en/sql/language-manual/functions/try_cast), [BigQuery](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/conversion_functions#safe_cast) | NSQL-EXPR-002/003 pass. `SELECT TRY_CAST('17' AS INT), TRY_CAST('x' AS INT), TRY_CAST(70000 AS SMALLINT)` yields (17,NULL,NULL). `SELECT TRY_CAST(raw AS INT) FROM feed` must propagate `LAKESPACE_PERMISSION_DENIED` for denied access or `LAKESPACE_STORAGE_UNAVAILABLE` for an unreadable backing file. Preserve type checking and the canonical `TRY_CAST` hint for `SAFE_CAST`. [Policy test](../../../engine/crates/lakespace-sql/tests/it/policy.rs), [storage test](../../../engine/crates/lakespace-sql/tests/it/try_cast_errors.rs) |
-| Adapt nested expansion. NSQL-QRY-010/011 cover lateral and table forms. LakeSpace lowers them to projection and unnest. | Give `events(id,v)` the VARIANT arrays (4,[8,9]), (6,[]) and (7,[null]). `SELECT id,f.index,TO_JSON(f.value) FROM events,LATERAL FLATTEN(INPUT=>v,OUTER=>TRUE) f ORDER BY id,f.index` yields (4,0,'8'), (4,1,'9'), (6,NULL,NULL), (7,0,'null'). Keep the parent ID. The outer fixture retains the empty array in `this`. Recheck with a masked input on two executors. The ADR records that `seq` restarts per executor task. Its statement-wide uniqueness target needs a cross-task test. [Lowering](../../../engine/crates/lakespace-sql/src/plan/flatten.rs), [distributed tests](../../../engine/crates/lakespace-sql/tests/it/distributed.rs), [ADR-002 §6](ADR-002-lakespace-sql-dialect.md#6-implementation-design) |
-| Retain name alignment and typed NULL padding (NSQL-QRY-005). Snowflake pads missing fields. GoogleSQL's full outer form pads, while its bare form requires equal name sets. Databricks SQL documents positional operators with equal arity. Defer strict schema checking as a separate design question. [Snowflake set operators](https://docs.snowflake.com/en/sql-reference/operators-query), [GoogleSQL set operations](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#by_name_or_corresponding), [Databricks set operators](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-setops) | `SELECT 4 AS id,7 AS qty UNION ALL BY NAME SELECT 9 AS qty,3 AS tax` produces columns (id,qty,tax) and rows (4,7,NULL), (NULL,9,3) in either order. Compare the same projection over governed sources locally and on two executors, including filtered rows, masked values and refusal on a denied branch. As a negative admission case, `SELECT 1 AS a INTERSECT ALL BY NAME SELECT 1 AS a` must fail before planning. The validator currently visits both inputs but ignores the quantifier. [Admission](../../../engine/crates/lakespace-sql/src/validate.rs) |
+| Adapt nested expansion. NSQL-QRY-010/011 cover lateral and table forms. LakeSpace lowers them to projection and unnest. | Give `events(id,v)` the VARIANT arrays (4,[8,9]), (6,[]) and (7,[null]). `SELECT id,f.index,TO_JSON(f.value) FROM events,LATERAL FLATTEN(INPUT=>v,OUTER=>TRUE) f ORDER BY id,f.index` yields (4,0,'8'), (4,1,'9'), (6,NULL,NULL), (7,0,'null'). Keep the parent ID. The outer fixture retains the empty array in `this`. The two-executor test expands a masked input with both spellings. It checks one `SEQ` per parent within the call across all tasks. Siblings share that number. [Lowering](../../../engine/crates/lakespace-sql/src/plan/flatten.rs), [distributed tests](../../../engine/crates/lakespace-sql/tests/it/distributed/governed.rs), [ADR-002 §6](ADR-002-lakespace-sql-dialect.md#6-implementation-design) |
+| Retain name alignment and typed NULL padding (NSQL-QRY-005). Snowflake pads missing fields. GoogleSQL's full outer form pads, while its bare form requires equal name sets. Databricks SQL documents positional operators with equal arity. Defer strict schema checking as a separate design question. [Snowflake set operators](https://docs.snowflake.com/en/sql-reference/operators-query), [GoogleSQL set operations](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#by_name_or_corresponding), [Databricks set operators](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-setops) | `SELECT 4 AS id,7 AS qty UNION ALL BY NAME SELECT 9 AS qty,3 AS tax` produces columns (id,qty,tax) and rows (4,7,NULL), (NULL,9,3) in either order. The [governed cases](../../../engine/crates/lakespace-sql/tests/it/distributed/governed.rs) compare column order, types and rows locally and on two executors, including filtered rows, masked values and refusal on a denied branch. As a negative admission case, `SELECT 1 AS a INTERSECT ALL BY NAME SELECT 1 AS a` must fail before planning. The validator admits plain `INTERSECT` and `EXCEPT`. Only `UNION` accepts `ALL`, `BY NAME` or both. [Admission](../../../engine/crates/lakespace-sql/src/validate.rs) |
 | Retain star projection. NSQL-QRY-003/004 already cover modifier order and exclusions. | For `rev(id,n)` above, `SELECT * EXCLUDE (n) FROM rev ORDER BY id` yields one column and rows 4,4,6. Keep LakeSpace's `EXCLUDE` spelling. [Lowering](../../../engine/crates/lakespace-sql/src/plan/lower.rs) |
 
 ## Governed writes
@@ -84,8 +84,12 @@ retained snapshots 81 and 82 holding v=10 and v=11, respectively,
 is its parent. For an expired point expect `LAKESPACE_SNAPSHOT_EXPIRED` and for
 a denied table expect `LAKESPACE_PERMISSION_DENIED` before history lookup. Query-ID
 travel uses the recorded Iceberg snapshot of a successful, visible query
-(TT-004). TT-008 must prove that a `MERGE`
-with `USING prices AT (SNAPSHOT=>81)` consumes 10 even after 82 lands.
+(TT-004). The [TT-008 Flight case](../../../engine/crates/lakespace-gateway/tests/it/binary.rs)
+pins a `MERGE` source before an update from 10 to 11. The unrestricted
+writer reads 10. A second writer uses its earlier query ID with a new
+role that permits only rows where the original value is 10 and masks that
+value to 77. The test checks the target rows and snapshot ID after each
+denied, invisible or expired request.
 [Travel implementation](../../../engine/crates/lakespace-sql/src/plan/travel.rs), [travel tests](../../../engine/crates/lakespace-sql/tests/it/travel.rs),
 [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/at-before), [Databricks](https://docs.databricks.com/aws/en/tables/history), [BigQuery](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#for_system_time_as_of)
 
@@ -109,3 +113,56 @@ omitted columns still needs its own write-default test. Apply the
 [registry gate](../../../engine/crates/lakespace-sql/tests/it/conformance_registry.rs)
 per ID and verify results and error codes locally and over Ballista before
 advertising support under [ADR-002](ADR-002-lakespace-sql-dialect.md).
+
+## P1 local verification
+
+The 30 December 2026 run used `feat/p1-sql-correctness` based on `15390af`,
+Rust 1.100.1 and the locked engine dependencies. The local gateway and
+Ballista worker processes shared one isolated host with Polaris and RustFS.
+The policy store ran on a disposable PostgreSQL 18 TLS instance. Production
+validation and the remaining P2 case NSQL-QRY-019 stay separate.
+
+- Engine checks included `cargo fmt --all --check`, `scripts/check-test-layout.sh`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked` and `cargo deny check`. The standard run
+  passed 1,082 tests with zero failures. Its 188 ignored cases are excluded
+  from the pass count. The relevant stack runs are reported separately.
+- The [three governed query tests](../../../engine/crates/lakespace-sql/tests/it/distributed/governed.rs)
+  passed three consecutive runs with two in-process executors. The registry
+  remained at 224 pass, nine frontend and one pending.
+- The Flight tests in `binary::iceberg_stack` for vended credentials and
+  write privileges and `binary::distributed::reads_run_on_a_cluster_of_worker_processes`
+  passed three consecutive runs on the local stack. The worker case requires
+  scans by both executors across 32 files with eight million rows, checks
+  the masked children of 32 visible parents, then tests executor join and
+  scheduler replacement.
+- `engine/scripts/policy-store-pg18.py` passed 11 tests. Fourteen metadata
+  role cases and 11 sign-in, application and privilege tests passed. Six
+  gateway tests included the SQL documentation scripts, worksheet and
+  function cases. Both documentation test files passed all 15 tests.
+- Backend unit and eval suites passed 12,152 and 400 tests respectively
+  without the gateway (eight expected unit failures). The gateway subsets
+  passed 458 and 44. The 90 expected caller-session failures matched P0
+  by test name. Another 23 marked for expected failure passed.
+  The agent scorecard passed 190 checks in 54 scenarios. Its offline
+  metadata-audit warnings also occurred on P0. Application mypy passed.
+
+The initial planner test exhausted its default thread stack. It now uses
+the same 16 MiB stack as the other debug planner tests. Two runs with separate
+processes reproduced a Flight failure after the in-process suite passed. Flight
+rejected a `UNION ALL BY NAME` batch with a different schema, and the
+executor could not decode `make_array`. The worker now uses DataFusion's
+default session registry. The cluster client checks column names and types
+and reuses the Arrow arrays under the advertised schema, with null checks.
+The Flight regression checks worker scan evidence and detects local retry.
+
+For a local cost check, one Arrow batch held 8,192 consecutive INT values
+from zero. The same session alternated `SUM(f.index)` and `SUM(f.seq)` over
+`LATERAL FLATTEN(input => ARRAY_CONSTRUCT(b.x, b.x + 1)) f`. Each of three
+runs discarded one warm-up per query and timed nine calls to `collect` per
+query. Median times across 27 samples were 112.4 ms (72,887 parents/s)
+and 115.9 ms (70,655 parents/s), respectively. The harness checked the
+sums after switching from an incorrect fixed INT64 downcast to Arrow
+value formatting. These debug-build timings include planning and execution
+on a single host. They do not measure distributed shuffle cost or predict
+production throughput.
