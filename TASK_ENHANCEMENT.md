@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `f575a56` setelah penggabungan #918.
+Pemeriksaan terakhir mencakup `main` di `3a46202` setelah penggabungan #921.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -33,14 +33,17 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 
 ## Prioritas setelah penggabungan PR
 
-1. Lengkapi bukti teknis M6 untuk enam gerbang yang tersisa (STAB-8 dan OPS-7).
-2. Lanjutkan cakupan QA fitur yang masih terbuka di STAB-6. Hasil pengujian P0 tercatat di bawah.
-3. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
+1. Lanjutkan QA fitur yang masih terbuka di STAB-6.
+2. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
+3. Saat lingkungan produksi tersedia, jalankan [validasi produksi](#validasi-produksi-di-luar-p0).
 
 ## Status P0 · 30 Desember 2026
 
-**Terhambat.** Lingkungan uji yang mewakili produksi dan bukti penerimaan
-M6 belum tersedia. [Pemeriksaan W5](scripts/w5_readiness.py) menghasilkan
+**P0 rekayasa selesai.** Pemilik repo menyetujui penutupan berdasarkan
+hasil uji nyata di lingkungan terisolasi untuk enam gerbang teknis M6.
+Validasi produksi dicatat terpisah. Belum ada keputusan untuk deployment.
+
+[Pemeriksaan W5](scripts/w5_readiness.py) menghasilkan
 **GO** dengan 16 prasyarat selesai dan 4 dibatalkan. Persetujuan R14 hanya
 berlaku untuk benchmark SF1 pada satu host.
 
@@ -67,9 +70,33 @@ berlaku untuk benchmark SF1 pada satu host.
   membandingkan waktu checkpoint, insiden dan pembukaan kembali akses tulis.
 - [x] W5 R14 — Pemilik repo [menyetujui hasil SF1](docs/architecture/native-engine/W5_R14_APPROVAL.md)
   untuk R14. Pemeriksaan `python3 scripts/w5_readiness.py --strict` lulus.
-- [ ] M6 — Lengkapi [bukti per gerbang](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review),
-  termasuk keamanan pada topologi privat, pemulihan lintas host,
-  pelacakan kueri, uji pemulihan skala produksi, canary dan rollback.
+- [x] SQL `MERGE` — Empat kasus P0 di [registri](engine/crates/lakespace-sql/conformance/registry.tsv)
+  lulus untuk NSQL-DML-008/009/010 dan NSQL-TT-008.
+- [x] [#920](https://github.com/dwickyfp/lakespace/pull/920) — Kedua konfigurasi
+  Compose lulus uji jaringan privat, hak akses metrik, korelasi trace dan
+  rollback rute canary. Pada konfigurasi dua executor, kueri tetap berhasil
+  selama scheduler mati dan kedua executor kembali bekerja setelah restart.
+- [x] [#921](https://github.com/dwickyfp/lakespace/pull/921) — Polaris menolak
+  pembaruan dari penulis lama setelah pencabutan peran. Saat kedua layanan
+  sumber mati, engine berhasil menulis ke hasil pemulihan dan membaca 81
+  baris di snapshot baru serta 80 di snapshot sebelumnya.
+- [x] M6 — Keenam [gerbang rekayasa](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review)
+  lulus sesuai cakupan yang disetujui. Simulasi PG18 mencatat selisih
+  checkpoint 552 ms dan waktu pemulihan layanan 20,294 detik pada satu host.
+
+## Validasi produksi di luar P0
+
+Lingkungan yang mewakili produksi belum tersedia. Semua pemeriksaan berikut
+masih terbuka dan perlu bukti dari lingkungan tersebut.
+
+- [ ] Verifikasi jaringan privat, pembatasan akses, pengiriman trace ke
+  collector produksi serta tampilan Cluster Monitor.
+- [ ] Uji perpindahan scheduler antarhost fisik, pekerjaan yang terputus
+  dan kendali penulis saat transaksi sedang berjalan.
+- [ ] Jalankan [OPS-7](#ops-7-pemulihan-bencana) pada data skala produksi,
+  termasuk kehilangan host, retensi off-host dan replay konektor.
+- [ ] Jalankan canary dan rollback antarversi di produksi. Uji #920 memakai
+  dua proses dengan build dan epoch yang sama.
 
 ## Catatan di luar M6 dan P0
 
@@ -114,7 +141,7 @@ Tujuannya menjaga kebenaran hasil dan batas akses saat mempercepat kueri.
 | REV-9 | Pertahankan retensi otomatis dari tabel, lalu schema, lalu satu hari. Lindungi pin dan konsumen. Pembersihan orphan tetap manual. | [LIM-3](#lim-3-perawatan-tabel-otomatis) |
 | REV-10 | Pertahankan Java di CI sebagai pembaca pembanding Iceberg. Engine produksi tetap Rust. | [STAB-9](#stab-9-oracle-iceberg-java-di-ci) |
 | REV-11 | Terima batas 4,2 MB untuk versi dependensi #886. Pertahankan pemeriksaan CI dan ukur setiap kenaikan. | [OPS-8](#ops-8-batas-ukuran-bundle-frontend) |
-| REV-12 | Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Gerbang produksi M6 tetap terbuka. | [STAB-8](#stab-8-gerbang-m6-dan-benchmark-bertanda-tangan-w5-r14) |
+| REV-12 | Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Validasi produksi tercatat terpisah. | [STAB-8](#stab-8-gerbang-m6-dan-benchmark-bertanda-tangan-w5-r14) |
 | REV-13 | Syarat klaim SF5 pada dua run terpisah dengan 22/22 jawaban benar di setiap run. Rasio native dibagi LakeSpace harus memiliki geomean warm di atas 1,5×. Geomean cold dan rasio total cold minimal 1×. | [PERF-1](#perf-1-benchmark-akhir-sf1-dan-sf5) |
 
 ---
@@ -527,10 +554,14 @@ authorization 128 dan dependency_failure 735. Pengujian parsial tetap dicatat te
 
 ### STAB-8: gerbang M6 dan benchmark bertanda tangan W5 R14
 
-- [x] REV-12 — Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Gerbang produksi M6 tetap terbuka.
-- [ ] M6-001 sampai M6-005 dan M6-007 — Verifikasi isolasi dan akses,
-  pemulihan scheduler, batas beban kerja, observabilitas, pemulihan data,
-  canary dan rollback. Lihat [catatan yang ditunda](#catatan-di-luar-m6-dan-p0).
+- [x] REV-12 — Terima [laporan SF1 historis W5 R14](docs/architecture/native-engine/BASELINE.md#w5-r14-sign-off) setelah verifikasi log asli. Validasi produksi tercatat terpisah.
+- [x] M6-001 sampai M6-005 dan M6-007 — Uji terisolasi untuk jaringan dan
+  akses, pemulihan scheduler, batas beban kerja, observabilitas,
+  pemulihan data serta pengalihan dan pemulihan rute canary.
+
+Lihat [validasi produksi](#validasi-produksi-di-luar-p0) untuk tindak lanjut
+di luar P0 dan [catatan yang ditunda](#catatan-di-luar-m6-dan-p0) untuk dua
+keputusan yang ditangguhkan.
 
 ### STAB-9: oracle Iceberg Java di CI
 
@@ -581,11 +612,13 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 - [x] [Periksa Object Lock](engine/README.md#keep-a-copy-off-the-host)
   untuk setiap versi berkas dan objek unik. Verifikasi digest dan pastikan
   semua versi terlindungi bersama selama 90 hari sejak unggahan terakhir.
+- [x] [Uji kehilangan layanan PG18](docs/architecture/native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13)
+  hingga transaksi baru tercatat dan kedua snapshot terbaca.
 - [ ] Retensi off-host 90 hari dengan object lock dikonfigurasi di produksi (keputusan 6 Desember)
 - [ ] Restore site-loss berwaktu pada ukuran produksi
-- [ ] Replay konektor produksi dan DR-006. Pemeriksaan ulang checkpoint
-  hanya mendeteksi perubahan yang terlihat saat pemeriksaan. Buktikan
-  bahwa penulis lama tidak bisa melakukan commit setelah failover.
+- [ ] Replay konektor produksi dan DR-006. Uji #921 mencakup permintaan
+  setelah peran dicabut. Periksa juga transaksi yang sudah diterima
+  katalog ketika kendali beralih ke penulis pengganti.
 
 ### OPS-8: batas ukuran bundle frontend
 

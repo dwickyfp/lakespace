@@ -712,6 +712,25 @@ These show that the procedure works end to end. They are not production
 figures: times grow with dump size, object count and the network to the copy
 store, and site recovery also needs a host, the stack and its secrets.
 
+**PG18 service loss on 30 December 2026.** The
+[engine-stack job](https://github.com/dwickyfp/lakespace/actions/runs/52722297752/job/163170962353)
+in [#921](https://github.com/dwickyfp/lakespace/pull/921) ran
+[`postgres-service-loss.sh`](../../../engine/scripts/postgres-service-loss.sh)
+on one disposable host with PostgreSQL 18, Polaris 1.10.0 and RustFS 1.1.0.
+The original PostgreSQL and Polaris stayed down. The first restore held
+while the catalog was unavailable. Once the second restore passed,
+Polaris and the writer used the verified databases. A third commit
+advanced the table from 80 to 81 orders. The previous snapshot still
+returned the original 80.
+
+| Service recovery measure | Observed | Target |
+| --- | ---: | ---: |
+| Checkpoint recovery point to incident (RPO) | 552 ms | 24 h |
+| Incident to confirmed write and snapshot checks (RTO) | 20.294 s | 1 h |
+
+The runner retained its object store, configuration and credentials.
+A full host-loss exercise at production size remains open.
+
 **Targets.** Decided by the owner on 6 December 2026:
 
 - **RPO 24 hours** for the engine database, Polaris metadata and the
