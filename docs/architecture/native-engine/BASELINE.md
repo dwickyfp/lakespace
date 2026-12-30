@@ -116,8 +116,10 @@ exactly once, each marked as matching DuckDB. Summing the logged warm p50
 values gives 16.0635 s on Iceberg and 3.4412 s on Parquet. The corresponding
 geometric means round to 646.7 ms and 142.7 ms.
 
-This review covers only the M6-006 baseline. Production capacity, recovery
-and cutover still require separate evidence. Use new paired runs to judge SF5.
+This review covers only the M6-006 baseline. The owner separately
+[approved the benchmark for W5 R14](W5_R14_APPROVAL.md) on 2026-12-30.
+Production capacity, recovery and cutover still require separate evidence.
+Use new paired runs to judge SF5.
 
 ## Read-performance roadmap (2026-12-14)
 

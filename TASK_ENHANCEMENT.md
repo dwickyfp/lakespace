@@ -1,6 +1,6 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `36cf5f84` dan perubahan pada cabang ini.
+Pemeriksaan terakhir mencakup `main` di `e231c4a` dan persetujuan W5 R14.
 Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
 untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
 perubahan skema tabel yang memiliki kebijakan akses.
@@ -33,19 +33,16 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 
 ## Prioritas setelah penggabungan PR
 
-1. W5 masih NO-GO pada R14. [Pemeriksaan W5](scripts/w5_readiness.py) mencatat
-   15 prasyarat selesai, 4 dibatalkan, dan satu menunggu persetujuan operasional.
-   R10 selesai. Penerimaan laporan SF1 historis di #907 terbatas pada hasil pengukuran.
-2. Lengkapi bukti keamanan, kapasitas dan pemulihan M6 (STAB-8 dan OPS-7).
-3. Lanjutkan cakupan QA fitur yang masih terbuka di STAB-6. Hasil pengujian P0 tercatat di bawah.
-4. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
+1. Lengkapi bukti keamanan, kapasitas dan pemulihan M6 (STAB-8 dan OPS-7).
+2. Lanjutkan cakupan QA fitur yang masih terbuka di STAB-6. Hasil pengujian P0 tercatat di bawah.
+3. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
 
 ## Status P0 · 30 Desember 2026
 
 **Terhambat.** Lingkungan uji yang mewakili produksi dan bukti penerimaan
-M6 belum tersedia. Persetujuan operasional W5 R14 juga belum tersedia.
-Hasil satu host dan penerimaan angka SF1 di #907 hanya berlaku untuk
-skenario yang diuji. W5 tetap NO-GO.
+M6 belum tersedia. [Pemeriksaan W5](scripts/w5_readiness.py) menghasilkan
+**GO** dengan 16 prasyarat selesai dan 4 dibatalkan. Persetujuan R14 hanya
+berlaku untuk benchmark SF1 pada satu host.
 
 - [x] LIM-4 (#385) — Verifikasi pergantian nama dan pemulihan kolom bermasker
   tanpa memulai ulang gateway di PostgreSQL 18 dan katalog Iceberg.
@@ -63,13 +60,11 @@ skenario yang diuji. W5 tetap NO-GO.
 - [x] M6-005 (alat uji) — Periksa perubahan sebelum menerbitkan checkpoint.
   [Ukur RPO dan RTO](engine/README.md#measure-recovery-objectives) dengan
   membandingkan waktu checkpoint, insiden dan pembukaan kembali akses tulis.
-- [x] W5 — Periksa catatan keputusan R14 secara terpisah dari laporan SF1.
+- [x] W5 R14 — Pemilik repo [menyetujui hasil SF1](docs/architecture/native-engine/W5_R14_APPROVAL.md)
+  untuk R14. Pemeriksaan `python3 scripts/w5_readiness.py --strict` lulus.
 - [ ] M6 — Lengkapi [bukti per gerbang](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-engine-m6-exit-review),
   termasuk keamanan pada topologi privat, kapasitas bertanda tangan,
   uji pemulihan skala produksi dan rollback.
-- [ ] W5 R14 — Catat persetujuan operasional di
-  [catatan keputusan](docs/architecture/native-engine/W5_CUTOVER_PLAN.md#r14-operational-decision)
-  dan jalankan ulang `python3 scripts/w5_readiness.py --strict`.
 
 ## Isi
 
