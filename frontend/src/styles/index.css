@@ -9,7 +9,13 @@
    `tablet-tap:` is a touch screen at Medium (640-1023 px). A Medium window with
    a mouse keeps the tablet layout but the desktop control sizes (RULES.md 6).
    Layout (rail, hidden or stacked parts) stays on the width variants. */
-@custom-variant tap (@media (width < 40rem), (width < 64rem) and (pointer: coarse));
+/* Keep the comma inside a media rule. In the shorthand variant the
+   second condition is parsed as a selector and lost on touch tablets. */
+@custom-variant tap {
+  @media (width < 40rem), (width < 64rem) and (pointer: coarse) {
+    @slot;
+  }
+}
 @custom-variant tablet-tap (@media (40rem <= width < 64rem) and (pointer: coarse));
 
 /*
