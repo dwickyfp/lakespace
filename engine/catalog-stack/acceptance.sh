@@ -142,6 +142,72 @@ check("maintenance reads the table's applicable policies", s == 200 and names ==
 s, _ = call("DELETE", f"{P}/namespaces/{ns}/policies/expiry?detach-all=true", token=padmin)
 check("policy admin drops it", s == 204, f"HTTP {s}")
 
+# DR-006: use a separate actor and table-scoped role. The control write
+# proves the same request was admissible before the catalog cutover.
+def writer_handoff():
+    name = "handoff_" + uuid.uuid4().hex
+    management = "/api/management/v1"
+    roles = f"{management}/catalogs/{cat}/catalog-roles"
+    users = f"{management}/principals"
+    assignments = f"{management}/principal-roles"
+    table = f"{C}/namespaces/{ns}/tables/t"
+    grant = {"grant": {"type": "table", "namespace": [ns], "tableName": "t",
+                       "privilege": "TABLE_WRITE_PROPERTIES"}}
+
+    def manage(method, path, body=None):
+        status, result = call(method, path, token=root, body=body)
+        if status not in (200, 201, 204):
+            raise SystemExit(f"handoff setup: {method} {path} HTTP {status}")
+        return result
+
+    def read_head():
+        status, result = call("GET", table, token=planner)
+        if status != 200:
+            raise SystemExit(f"handoff table read: HTTP {status}")
+        return result["metadata-location"], result["metadata"]["properties"].get("ci.owner")
+
+    def change(value):
+        return {"identifier": {"namespace": [ns], "name": "t"}, "requirements": [],
+                "updates": [{"action": "set-properties", "updates": {"ci.owner": value}}]}
+
+    cleanup = []
+    try:
+        manage("POST", roles, {"catalogRole": {"name": name}})
+        cleanup.append(f"{roles}/{name}")
+        manage("POST", assignments, {"principalRole": {"name": name}})
+        cleanup.append(f"{assignments}/{name}")
+        manage("PUT", f"{roles}/{name}/grants", grant)
+        manage("PUT", f"{assignments}/{name}/catalog-roles/{cat}", {"catalogRole": {"name": name}})
+        created = manage("POST", users, {"principal": {"name": name}, "credentialRotationRequired": False})
+        cleanup.append(f"{users}/{name}")
+        manage("PUT", f"{users}/{name}/principal-roles", {"principalRole": {"name": name}})
+        creds = created["credentials"]
+        previous = token(creds["clientId"], creds["clientSecret"])
+        if not previous:
+            raise SystemExit("handoff fixture sign-in failed")
+        status, _ = call("POST", table, token=previous, body=change("before"))
+        old, value = read_head()
+        check("original writer commits before handoff", status == 200 and value == "before", f"HTTP {status}")
+
+        pending = change("late")
+        manage("DELETE", f"{assignments}/{name}/catalog-roles/{cat}/{name}")
+        status, _ = call("POST", table, token=writer, body=change("after"))
+        current, value = read_head()
+        check("replacement writer advances the catalog head",
+              status == 200 and old != current and value == "after", f"HTTP {status}")
+        # No snapshot precondition could reject this update. Only the
+        # authority change should prevent the delayed property write.
+        status, _ = call("POST", table, token=previous, body=pending)
+        check("catalog fences the delayed commit after handoff", status == 403, f"HTTP {status}")
+        check("the replacement metadata location and property survive", read_head() == (current, "after"))
+    finally:
+        for path in reversed(cleanup):
+            status, _ = call("DELETE", path, token=root)
+            if status not in (200, 204):
+                check("handoff fixture cleanup", False, f"HTTP {status}")
+
+writer_handoff()
+
 # ---- Vended credentials ----
 s, wc, t_loc = vended(writer, ns, "t")
 _, _, u_loc = vended(writer, ns, "u")

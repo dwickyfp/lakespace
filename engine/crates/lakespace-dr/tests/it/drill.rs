@@ -82,38 +82,45 @@ pub(super) async fn seeded_orders(
     }
     let ident = fresh_table(&writer, name, FormatVersion::V2).await;
     let table = format!("{WRITE_NS}.{name}");
-    let c = Coordinator {
+    let c = order_writer(stack, &stack.engine_db_config()).await;
+    for start in [first_id, first_id + 40] {
+        append_orders(&c, &table, start..start + 40).await;
+    }
+    (c, ident)
+}
+
+pub(super) async fn order_writer(stack: &CatalogStack, config: &str) -> Coordinator {
+    Coordinator {
         port: Arc::new(
             RestCommitPort::connect(&stack.catalog_config(WRITER))
                 .await
                 .unwrap(),
         ),
-        store: IntentStore::postgres(&stack.engine_db_config())
-            .await
-            .unwrap(),
+        store: IntentStore::postgres(config).await.unwrap(),
         profiles: StorageProfiles::new()
             .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
         profile: LAKE_WRITE.into(),
-    };
-    for start in [first_id, first_id + 40] {
-        let mut txn = c.begin(&table, "append").await.unwrap();
-        let files = c
-            .write_local(&txn, "a", false, vec![orders(start..start + 40)])
-            .await
-            .unwrap();
-        let r = c
-            .commit(
-                &mut txn,
-                Change {
-                    added_data: files,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.state, TxnState::Done);
     }
-    (c, ident)
+}
+
+pub(super) async fn append_orders(c: &Coordinator, table: &str, ids: std::ops::Range<i64>) -> i64 {
+    let mut txn = c.begin(table, "append").await.unwrap();
+    let files = c
+        .write_local(&txn, "a", false, vec![orders(ids)])
+        .await
+        .unwrap();
+    let r = c
+        .commit(
+            &mut txn,
+            Change {
+                added_data: files,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, TxnState::Done);
+    r.snapshot_id.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
