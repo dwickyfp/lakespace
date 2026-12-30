@@ -85,7 +85,7 @@ table_ref    ::= object_name [ time_travel | changes_clause ] [ sample_clause ] 
                | TABLE '(' table_function_call ')' [ alias ]
                | TABLE '(' model_function ')' [ alias ]                   -- §2.6
                | stage_ref [ '(' FORMAT '=>' format_spec ')' ] [ alias ]  -- pipelines.md
-               | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- [P2]
+               | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- §3.4
 alias        ::= [ AS ] identifier [ '(' list(identifier) ')' ]
 
 table_function_call ::= identifier '(' [ list(named_arg) ] ')'
@@ -436,11 +436,27 @@ path_key     ::= unquoted_identifier | quoted_identifier
   Typed literals (`DATE '2026-11-30'`) or explicit casts are required.
   Implicit widening between numeric types follows the type contract.
 
-### 3.4 Semantic view query `[P2]`
+### 3.4 Semantic view query
 
 ```ebnf
 semantic_view_query ::= object_name
-                        [ DIMENSIONS list(identifier) ]
-                        [ METRICS list(identifier) ]
-                        [ WHERE expr ]
+                        [ DIMENSIONS list(member) ]
+                        [ METRICS list(member) ]
+                        [ WHERE dimension_predicate ]
+member              ::= [ identifier '.' ] identifier
 ```
+
+Supply at least one dimension or metric. Qualify a member with its dataset
+to resolve ambiguity. Output names are the unqualified member names and
+must be unique. Dimensions alone return distinct tuples. Metrics alone
+aggregate the matching rows. Together they group by the selected dimensions.
+
+Inside the parentheses, compare a dimension to a literal or a bound value
+with `=`, `<>`, `<`, `<=`, `>` or `>=`, or use `IS [NOT] NULL`, `[NOT] IN` or
+`[NOT] BETWEEN`. Combine these tests with parentheses, `AND`, `OR` and `NOT`.
+The predicate applies before grouping. Apply a predicate on a metric in the
+outer query. `FACTS`, wildcards and expressions in member lists are refused.
+
+The session resolves the active published version once per view per statement.
+[Model binding and access](../analytical-sql.md#semantic-view-resolution)
+describe the allowed definitions and source checks.

@@ -1,6 +1,6 @@
 ---
 title: Semantic views from Ossie YAML
-description: Create a semantic view from an Apache Ossie YAML model, check it first, and read any view back as Ossie YAML.
+description: Check and publish an Apache Ossie model, query its metrics in SQL, and export the view as YAML.
 ---
 
 ## What it is
@@ -30,8 +30,10 @@ To create a view, your active role needs:
   ownership of that schema), and **USAGE** on its database and schema;
 - read access to every table the model names as a `source`.
 
-Your role becomes the owner of the view. Reading a view back needs only
-access to the view and to its tables.
+To query an existing view, you need access to its live version. Your active
+role needs **USAGE** on the database and schema and **SELECT** on every source
+the model names, even if your query uses only one metric. Row access policies
+and column masks apply before LakeSpace groups rows and calculates totals.
 
 An administrator grants the privilege like this:
 
@@ -205,10 +207,47 @@ status
 Semantic view retail.public.store_revenue was successfully created from Ossie YAML.
 ```
 
-On the view's **Overview**, **Explore the numbers** with **total_amount**
-broken down by **region** shows north 40.00 and south 40.50.
+## Query a semantic view
 
-Read the view back as Ossie YAML:
+Use `SEMANTIC_VIEW` in the `FROM` clause of a `SELECT`. This query groups
+orders by the store's region and calculates the published `total_amount`
+metric for each group. The model supplies the join and the formula.
+
+```sql
+SELECT region, total_amount
+FROM SEMANTIC_VIEW(
+  retail.public.store_revenue
+  DIMENSIONS stores.region
+  METRICS total_amount
+)
+ORDER BY region;
+```
+
+| region | total_amount |
+| --- | ---: |
+| north | 40.00 |
+| south | 40.50 |
+
+The SQL worksheet and Arrow Flight SQL use the live version. On the
+view's **Overview**, you can check the same result in **Explore the numbers**
+by breaking down **total_amount** by **region**.
+
+- Use `METRICS` alone for totals or `DIMENSIONS` alone for distinct combinations.
+  List several names with commas. Qualify a name with its dataset when it
+  could refer to more than one field.
+- A `WHERE` inside the parentheses filters dimensions before aggregation.
+  A `WHERE` outside filters the result, so it can test a calculated total.
+- Choose public, additive metrics from one base dataset. SQL supports
+  `SUM`, `COUNT`, `MIN`, `MAX`, `AVG` and arithmetic. Metrics with built-in
+  filters, dependencies on other metrics or a preferred join path are
+  unavailable in this form.
+- Each dimension must have one unambiguous path from the base dataset
+  through many-to-one or one-to-one relationships. Use the model's
+  declared dimensions and metrics. Raw columns and `FACTS` are unavailable.
+- A view can have up to 256 datasets for this SQL query. Each source must
+  be a LakeSpace table or view that LakeSpace can identify at publication.
+
+## Read the view back as Ossie YAML
 
 ```sql
 CALL SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('retail.public.store_revenue');
@@ -292,7 +331,16 @@ on the schema`. A schema that does not exist, or that your role cannot see,
 gets: `The schema retail.missing does not exist, or the active role cannot see
 it`.
 
-A client connected straight to the engine over Arrow Flight SQL gets
-`LAKESPACE_FEATURE_UNSUPPORTED` for the procedures; run them in the SQL
-worksheet, a notebook or a MySQL client. `SELECT ... FROM SEMANTIC_VIEW(...)` is not available yet;
-query a view from its page, in LakeStudio or through an agent.
+Arrow Flight SQL supports the `SELECT` above. It returns
+`LAKESPACE_FEATURE_UNSUPPORTED` for the two `CALL` procedures. Run those in
+the SQL worksheet, a notebook or a MySQL client.
+
+## When a source changes
+
+Publishing records which tables the view uses. SQL follows a renamed table.
+Dropping that table and creating another with the same name leaves the
+published version unable to query the replacement.
+
+Older versions that recorded only table names also cannot run through
+`SEMANTIC_VIEW`. Ask the owner to review the sources and
+[publish a new version](/docs/ai-ml/semantic-views#check-and-publish).

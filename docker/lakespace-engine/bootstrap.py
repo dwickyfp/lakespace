@@ -744,6 +744,7 @@ def gateway_config(principals: dict[str, str], engine_db: str, catalog: str) -> 
     if ai_endpoint:
         app_api = {"endpoint": ai_endpoint, "token": {"file": env("LAKESPACE_AI_TOKEN_FILE")}}
         ai = {"ai_functions": {**app_api, **limits(AI_LIMITS)},
+              "semantic_views": app_api,
               "ml_functions": {**app_api, **limits(ML_LIMITS)}}
     return {
         **ai,

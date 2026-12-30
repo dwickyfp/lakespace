@@ -92,6 +92,10 @@ async def test_semantic_publish_requires_acknowledgement_for_regression(
     import app.modules.intelligence.semantic_views as module
 
     service = module.SemanticViewService()
+    definition = {"name": "sales", "datasets": [{"name": "orders", "source": "public.orders"}]}
+    fingerprint = SemanticModelIR.from_ossie(definition).fingerprint
+    bindings = {"sales_db.public.orders": "id-1"}
+    monkeypatch.setattr(module, "publication_bindings", AsyncMock(return_value=bindings))
     monkeypatch.setattr(
         service,
         "_owned",
@@ -111,10 +115,12 @@ async def test_semantic_publish_requires_acknowledgement_for_regression(
                 "status": "VALIDATED",
                 "validation": {
                     "valid": True,
+                    "fingerprint": fingerprint,
                     "regression": {"changed": 1},
                     "baseline_version": 1,
                 },
-                "definition": {},
+                "definition": definition,
+                "fingerprint": fingerprint,
             }
         ),
     )
@@ -161,7 +167,9 @@ async def test_semantic_publish_requires_acknowledgement_for_regression(
     result = await service.publish("view-id", 2, user, acknowledge_regressions=True)
     drift.assert_awaited_once_with("view-id", user)
     assert result["active_version"] == 2
-    store.publish.assert_awaited_once_with("view-id", 2, expected_revision=4, expected_active=1)
+    store.publish.assert_awaited_once_with(
+        "view-id", 2, expected_revision=4, expected_active=1, source_bindings=bindings,
+    )
     assert "bi_datasets" not in result
     identity_check.assert_awaited_once_with(
         sql="SELECT 1",

@@ -1168,6 +1168,32 @@ impl IcebergDdl {
             })
     }
 
+    /// Follow renames by immutable ID. Never substitute a new table at the old name.
+    pub(crate) async fn semantic_source(
+        &self,
+        original: &TableReference,
+        id: &str,
+    ) -> LakeSpaceResult<String> {
+        let (writer, _) = self.writer(original)?;
+        let missing =
+            || LakeSpaceError::new(ErrorCode::ObjectNotFound, "semantic source is unavailable");
+        let object = writer
+            .objects
+            .by_id(id)
+            .await?
+            .filter(|o| {
+                o.dropped_at.is_none()
+                    && o.invalid_reason.is_none()
+                    && matches!(o.kind, Kind::Table | Kind::View)
+                    && Some(o.name.database.as_str()) == original.catalog()
+            })
+            .ok_or_else(missing)?;
+        let n = object.name;
+        let current = format!("{}.{}.{}", n.database, n.schema, n.name);
+        crate::semantic::source(&current).ok_or_else(missing)?;
+        Ok(current)
+    }
+
     fn writer(&self, table: &TableReference) -> LakeSpaceResult<(Arc<Writer>, TableIdent)> {
         let (Some(database), Some(schema)) = (table.catalog(), table.schema()) else {
             return Err(LakeSpaceError::new(

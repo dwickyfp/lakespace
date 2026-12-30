@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.core.metadata_db import MetadataConflict
 from app.core.metadata_scope import current_scope
+from app.modules.agents.semantic.ir import SemanticModelIR
 from app.modules.intelligence import semantic_views
 from app.modules.intelligence.metadata_repository import IntelligenceMetadataRepository
 
@@ -36,11 +37,14 @@ def publication(monkeypatch, fake_metadata_db):
         "owner_name": "owner",
         "metadata_revision": 4,
     }
+    definition = {"name": "sales", "datasets": [{"name": "orders", "source": "public.orders"}]}
+    fingerprint = SemanticModelIR.from_ossie(definition).fingerprint
     version = {
         "status": "VALIDATED",
-        "fingerprint": "candidate",
-        "definition": {},
-        "validation": {"valid": True, "baseline_version": 1, "regression": {"changed": 0}},
+        "fingerprint": fingerprint,
+        "definition": definition,
+        "validation": {"valid": True, "baseline_version": 1, "regression": {"changed": 0},
+                       "fingerprint": fingerprint},
     }
     inside = False
     source_checked = False
@@ -81,6 +85,8 @@ def publication(monkeypatch, fake_metadata_db):
     monkeypatch.setattr(service, "_owned", AsyncMock(side_effect=lambda *_: deepcopy(view)))
     monkeypatch.setattr(service, "_version", AsyncMock(side_effect=lambda *_: deepcopy(version)))
     monkeypatch.setattr(service, "_source_access", probe)
+    monkeypatch.setattr(semantic_views, "publication_bindings",
+                        AsyncMock(return_value={"sales_db.public.orders": "id-1"}))
     monkeypatch.setattr(service, "describe", AsyncMock(return_value={"active_version": 2}))
     monkeypatch.setattr(service, "_audit", AsyncMock(side_effect=audit))
     monkeypatch.setattr(semantic_views, "_relink", AsyncMock(side_effect=after_commit))
@@ -104,7 +110,10 @@ def publication(monkeypatch, fake_metadata_db):
 async def test_probes_precede_the_transaction(publication):
     p = publication
     assert await p.service.publish("view", 2, USER) == {"active_version": 2}
-    p.repo.publish.assert_awaited_once_with("view", 2, expected_revision=4, expected_active=1)
+    p.repo.publish.assert_awaited_once_with(
+        "view", 2, expected_revision=4, expected_active=1,
+        source_bindings={"sales_db.public.orders": "id-1"},
+    )
     p.service._audit.assert_awaited_once_with("PUBLISH", "sales", USER)
     p.checkpoint.assert_awaited_once_with(
         sql="SELECT 1",
@@ -117,6 +126,18 @@ async def test_probes_precede_the_transaction(publication):
         max_rows=0,
     )
     assert [tx.outcome for tx in p.database.transactions] == ["committed"]
+
+
+async def test_restore_refuses_replacement_source(publication):
+    p = publication
+    p.version["restored_from"] = 1
+    p.repo.get_version.side_effect = [
+        p.version,
+        {**p.version, "source_bindings": {"sales_db.public.orders": "old-id"}},
+    ]
+    with pytest.raises(HTTPException, match="Restored semantic sources have changed"):
+        await p.service.publish("view", 2, USER)
+    p.repo.publish.assert_not_awaited()
 
 
 @pytest.mark.parametrize("changed", ["definition", "fingerprint", "validation", "baseline"])

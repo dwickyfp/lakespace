@@ -717,10 +717,20 @@ pub async fn build(config: &GatewayConfig, text: &str) -> Result<Built, String> 
         )),
         None => None,
     };
+    let semantic = match (&config.semantic_views, &ddl) {
+        (Some(c), Some(catalog)) => Some(Arc::new(crate::semantic::AppSemanticResolver::open(
+            c,
+            catalog.clone(),
+        )?)),
+        _ => None,
+    };
     let open: Arc<dyn Fn() -> LakeSpaceSession + Send + Sync> = Arc::new(move || {
         let mut session = LakeSpaceSession::new();
         if let Some((provider, limits)) = &ai_functions {
             session.set_ai_functions(provider.clone(), *limits);
+        }
+        if let Some(resolver) = &semantic {
+            session.set_semantic_resolver(resolver.clone());
         }
         if let Some((provider, limits)) = &ml_functions {
             session.set_ml_functions(provider.clone(), *limits);

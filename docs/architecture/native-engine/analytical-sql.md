@@ -120,7 +120,7 @@ The 30 December 2026 run used `feat/p1-sql-correctness` based on `15390af`,
 Rust 1.100.1 and the locked engine dependencies. The local gateway and
 Ballista worker processes shared one isolated host with Polaris and RustFS.
 The policy store ran on a disposable PostgreSQL 18 TLS instance. Production
-validation and the remaining P2 case NSQL-QRY-019 stay separate.
+validation and NSQL-QRY-019 were outside that run.
 
 - Engine checks included `cargo fmt --all --check`, `scripts/check-test-layout.sh`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
@@ -166,3 +166,106 @@ sums after switching from an incorrect fixed INT64 downcast to Arrow
 value formatting. These debug-build timings include planning and execution
 on a single host. They do not measure distributed shuffle cost or predict
 production throughput.
+
+
+## Semantic view resolution
+
+NSQL-QRY-019 uses the [SQL grammar](grammar/query.md#34-semantic-view-query)
+and the existing publication workflow. Apply metadata migration 0146 before
+rolling out the application. Configure the gateway's `semantic_views.endpoint`
+with the private web base URL and `semantic_views.token` with an environment
+or file reference. The deployment bootstrap supplies the existing internal
+application endpoint and token. Managed catalogs need the engine object store
+and writer configuration for stable IDs.
+
+1. Publication calls the Flight action `BindSemanticSources` in the publisher's
+   session. The gateway checks SELECT for all sources and returns their object
+   IDs. PostgreSQL stores the map on the version as it becomes active. The
+   import function uses the same transition. A restored bound version must
+   retain its source IDs. Legacy versions have no reliable identity evidence.
+   Review and publish a new version to enable SQL for them. Rolling back 0146
+   removes bindings, so retain a backup and revert the application first.
+2. The gateway calls the private FastAPI route
+   `POST /api/v1/internal/semantic-views/resolve` with the signed-in user,
+   active role and qualified name. The app checks visibility, entity metadata,
+   active version, validation fingerprint and binding completeness under the
+   caller's metadata scope. An absent, hidden or unbound model has the same
+   unavailable result. A timeout or invalid response stops planning.
+3. The gateway follows each live ID through renames and checks the IDs of the
+   current names again under the reader's policy. A new table at an old name
+   cannot take over. Every source needs access, even when its columns do not
+   appear in the result. The [Rust planner](../../../engine/crates/lakespace-sql/src/plan/semantic.rs)
+   expands the model into a derived relation before ordinary view expansion,
+   row filters, masks, optimization and worker dispatch. The resolver receives
+   no SQL text or data rows. Each new statement resolves again. Explore and
+   agent execution still compile the original source names. They check
+   bound versions for changed identities and require review and republication
+   when those names now identify other objects.
+4. Public additive metrics share a single base dataset. The planner accepts
+   column arithmetic and SUM, COUNT, MIN, MAX and AVG. Each dimension needs
+   an unambiguous forward many-to-one or one-to-one path, with equality on
+   all declared key expressions. Unknown cardinality cannot establish a
+   safe path. The planner uses left joins and shares path prefixes. It rejects
+   unsupported metric definitions, incompatible dimensions and ambiguous
+   names or paths. Model owners must validate the declared grain against
+   their data.
+
+### P2 local verification
+
+The 30 December 2026 run used `feat/p2-semantic-view-sql` from `b3045d4`,
+Rust 1.100.1 and locked dependencies on one isolated host with Polaris,
+RustFS, Ballista processes and disposable PostgreSQL 18 over TLS. No
+deployment, cross-host benchmark or production validation is implied.
+
+- `cargo test --workspace --locked --offline -- --test-threads=2` passed
+  1,090 tests and ignored 188. The [registry](../../../engine/crates/lakespace-sql/conformance/registry.tsv)
+  now records 225 pass, nine frontend and zero pending. Formatting, test layout,
+  Clippy with warnings denied, dependency checks and Compose validation passed.
+  The Compose check used an ephemeral sandbox key after the local environment
+  lacked one. Clippy initially flagged a redundant unit expression and validator
+  helper placement. Both were fixed before rebuilding the workspace.
+- The [two-executor test](../../../engine/crates/lakespace-gateway/tests/it/binary/distributed.rs)
+  supplied model metadata over a loopback HTTP fixture. The gateway bound real
+  source IDs. Both executors scanned the governed source in the 32-file,
+  eight-million-row workload. The role saw only its region and the masked
+  quantity total. The test checked the worker trace for local fallback.
+- The [Ossie example](../../../backend/tests/integration/test_docs_examples_stack.py)
+  ran with the real FastAPI route and the gateway policy store. Flight,
+  worksheet and a notebook token on the TLS MySQL proxy returned north 40.00
+  and south 40.50. A second role saw one masked group totaling 55.50 after
+  the policies took effect. The test also checked schema denial, SELECT
+  revocation, rename, old-name replacement and deletion of the original.
+- PostgreSQL tests passed 61 intelligence/import cases, nine reference and
+  seven workspace/author cases. The reference suite initially refused to
+  share an occupied fixture. The serial rerun passed. The gateway also
+  passed 11 policy store and 11 role, listing and ownership cases.
+- The standalone agent scorecard passed 190 checks in 54 scenarios with
+  the existing offline audit warnings. The eval suite passed 400 cases.
+  With the gateway, 458 unit and 44 eval cases passed. All 90 expected
+  failures matched the P1 list by name and another 23 marked cases passed.
+  Changed-file Ruff, application mypy, adapter checks and the generated
+  grammar check passed. The first unit run caught a stale assistant grammar.
+  It was regenerated from the amended grammar and checked again.
+- The 15 documentation tests passed. A local headless Chromium run
+  verified both the example and its accompanying text on the Ossie page.
+
+The full backend rerun passed 12,167 tests with eight expected failures
+and 73% combined line and branch coverage. It deselected 555 gateway
+cases, accounted for separately above. The two additional Iceberg stack
+tests passed for vended credentials and single-snapshot writes. The broader
+gateway run passed 36 integration cases, including the SQL, stage, Iceberg
+and task examples and MySQL transaction cleanup. The one deselected
+metadata-dependent Ossie example passed separately on the final build.
+The dedicated PostgreSQL fixture and its volume were removed after testing.
+
+The [logical planning measurement](../../../engine/crates/lakespace-sql/tests/it/semantic.rs)
+used a debug build, an in-memory resolver and an equivalent explicit
+left join with grouping. Each of three runs timed 50 plans per form after
+five warm-ups. The median of each run was 2.05–2.13 ms for SEMANTIC_VIEW
+and 1.36–1.41 ms for the explicit join. Their p95 ranges were 2.56–2.92 ms
+and 1.61–1.77 ms respectively. During a separate run under compiler load,
+p95 reached 27.46 ms and 5.68 ms. These timings exclude HTTP, catalog I/O
+and query execution. The single-host cluster test verifies work placement.
+Its ordinary aggregate took a median 3.34 s on the gateway alone and
+3.92 s on two workers under concurrent test load. It provides no evidence
+of a throughput gain.

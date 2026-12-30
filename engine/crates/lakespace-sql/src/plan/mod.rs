@@ -75,6 +75,7 @@ mod sample;
 mod sandbox;
 pub mod schedule;
 pub mod schemas;
+pub mod semantic;
 mod semantic_verification;
 mod semantics;
 mod semi_joins;
@@ -165,6 +166,7 @@ pub struct LakeSpaceSession {
     /// The Feature View a scheduled build session is bound to, as its table key.
     feature_view: Option<String>,
     policy: Option<Arc<dyn policy::PolicyProvider>>,
+    semantic_resolver: Option<Arc<dyn semantic::SemanticResolver>>,
     /// Session parameters set by `ALTER SESSION SET`, by upper-case key.
     parameters: BTreeMap<String, PropertyValue>,
     /// Account and user defaults, below the session's own values.
@@ -320,6 +322,7 @@ impl LakeSpaceSession {
             stream_trigger_check: false,
             feature_view: None,
             policy: None,
+            semantic_resolver: None,
             parameters: BTreeMap::new(),
             account_parameters: BTreeMap::new(),
             user_parameters: BTreeMap::new(),
@@ -820,6 +823,9 @@ impl LakeSpaceSession {
         params: &Parameters,
     ) -> Result<(LogicalPlan, Vec<streams::ConsumedStream>)> {
         params::bind_text(&mut query, params).map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+        self.expand_semantic_views(&mut query)
+            .await
+            .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
         self.expand_views(&mut query)
             .await
             .map_err(|e| e.at_if_unset(Some(stmt.position)))?;

@@ -64,7 +64,7 @@ features! {
     "query.pivot", V1, "PIVOT", None;
     "query.unpivot", V1, "UNPIVOT", None;
     "query.asof_join", V1, "ASOF JOIN", None;
-    "query.semantic_view", P2, "SEMANTIC_VIEW(...)", None;
+    "query.semantic_view", V1, "SEMANTIC_VIEW(...)", None;
     "query.match_recognize", P3, "MATCH_RECOGNIZE", None;
     // DML (dml.md)
     "dml.insert_multi_table", P2, "INSERT ALL / INSERT FIRST", Some("write one INSERT per table");

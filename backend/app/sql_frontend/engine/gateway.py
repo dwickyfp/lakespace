@@ -674,6 +674,22 @@ class GatewaySession:
 
         self._client._call(ask, first=True)
 
+    def bind_semantic_sources(self, sources: list[str]) -> dict[str, str]:
+        action = flight.Action("BindSemanticSources", json.dumps(sources).encode())
+        results = self._client._call(
+            lambda: list(self._client._flight.do_action(action, self._options())), first=True
+        )
+        if len(results) != 1:
+            raise ValueError("Missing semantic source bindings")
+        result = json.loads(results[0].body.to_pybytes())
+        if (
+            not isinstance(result, dict)
+            or set(result) != set(sources)
+            or not all(isinstance(value, str) and value.strip() for value in result.values())
+        ):
+            raise ValueError("Invalid semantic source bindings")
+        return result
+
     def authorize_create_semantic_view(self) -> None:
         """Ask whether the active role may create a semantic view in the current schema.
 

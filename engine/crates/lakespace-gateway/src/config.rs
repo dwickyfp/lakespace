@@ -116,6 +116,9 @@ pub struct GatewayConfig {
     /// spend. Without it, a call is an unknown function.
     #[serde(default)]
     pub ai_functions: Option<AiFunctionsConfig>,
+    /// Optional app metadata provider for SEMANTIC_VIEW.
+    #[serde(default)]
+    pub semantic_views: Option<SemanticViewsConfig>,
     /// `FORECAST` and `PREDICT`: the app's internal ML function API that
     /// answers them, and what one statement may send. Without it, both are
     /// refused.
@@ -207,6 +210,14 @@ impl AiFunctionsConfig {
             max_tokens: self.max_tokens,
         }
     }
+}
+
+/// Private application endpoint for semantic model metadata.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticViewsConfig {
+    pub endpoint: String,
+    pub token: SecretSource,
 }
 
 /// The app's internal ML function API (grammar/query.md §2.5).
@@ -982,6 +993,9 @@ impl GatewayConfig {
                 .check()
                 .map_err(|e| format!("ai_functions: {e}"))?;
         }
+        if let Some(sv) = &self.semantic_views {
+            check_app_api("semantic_views", &sv.endpoint, &sv.token)?;
+        }
         if let Some(ml) = &self.ml_functions {
             check_app_api("ml_functions", &ml.endpoint, &ml.token)?;
             ml.limits()
@@ -1169,8 +1183,12 @@ impl GatewayConfig {
                         }
                         "create database" | "create connection" => p.on == "account",
                         "usage" => {
-                            (self.postgres_reader.is_some() || self.internal_catalog.is_some())
-                                && parts == 1
+                            ((self.postgres_reader.is_some() || self.internal_catalog.is_some())
+                                && parts == 1)
+                                || (self.semantic_views.is_some()
+                                    && in_database
+                                    && matches!(parts, 1 | 2)
+                                    && p.on.split('.').all(|part| !part.is_empty()))
                         }
                         "create" => (parts == 1 || parts == 2) && in_database,
                         "drop" | "ownership" => {
@@ -1367,6 +1385,24 @@ mod tests {
             r#", "ai_functions": {"endpoint": "http://app", "token": {"env": "T"}, "max_tokens": 0}"#,
         ] {
             assert!(with(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn semantic_views_require_a_private_token_source_and_valid_endpoint() {
+        let with = |extra: &str| GatewayConfig::parse(&config("127.0.0.1:0", extra));
+        assert!(with("").unwrap().semantic_views.is_none());
+        assert!(
+            with(
+                r#", "semantic_views":{"endpoint":"http://app:8000","token":{"env":"APP_TOKEN"}}"#
+            )
+            .is_ok()
+        );
+        for bad in [
+            r#", "semantic_views":{"endpoint":"http://app:8000","token":"inline"}"#,
+            r#", "semantic_views":{"endpoint":"http://user:pw@app","token":{"env":"APP_TOKEN"}}"#,
+        ] {
+            assert!(with(bad).is_err());
         }
     }
 

@@ -43,6 +43,7 @@ from app.modules.functions.router import router as functions_router
 from app.modules.home.router import router as home_router
 from app.modules.intelligence.autopilot import router as semantic_autopilot_router
 from app.modules.intelligence.business_events_router import router as business_events_router
+from app.modules.intelligence.engine_api import router as semantic_engine_router
 from app.modules.intelligence.engine_router import router as intelligence_engine_router
 from app.modules.intelligence.entities import router as entities_router
 from app.modules.intelligence.feature_runs import router as feature_runs_router
@@ -293,6 +294,9 @@ def create_app() -> FastAPI:
     # Called by the LakeSpace gateway for FORECAST and PREDICT, with the
     # caller's identity; checked like every internal endpoint.
     app.include_router(ml_engine_api_router, prefix=f"{prefix}/internal/ml", tags=["internal"])
+    app.include_router(
+        semantic_engine_router, prefix=f"{prefix}/internal/semantic-views", tags=["internal"],
+    )
     app.include_router(workspaces_router, prefix=f"{prefix}/workspaces", tags=["workspaces"])
     app.include_router(native_viz_router, prefix=f"{prefix}/viz", tags=["native-dataviz"])
     app.include_router(native_viz_assets_router, prefix=f"{prefix}/viz", tags=["native-dataviz"])

@@ -190,9 +190,93 @@ async def test_publication_needs_a_validated_version_and_the_revision_read(iq):
     assert [a["action"] for a in audits] == ["CREATE", "UPDATE", "UPDATE"]
 
 
+async def test_source_ids_publish_with_the_version_and_survive_retirement(iq):
+    definition = {**DEFINITION, "datasets": [{"source": "shop.orders"}]}
+    view_id = str(uuid4())
+    first = {"shop.shop.orders": str(uuid4())}
+    second = {"shop.shop.orders": str(uuid4())}
+    report = {**PASSING, "fingerprint": "f" * 64}
+    async with iq.transaction() as (repo, _):
+        await repo.create_view(catalog="default_catalog", database="shop", schema="",
+                               name="Sales", view_id=view_id, definition=definition,
+                               fingerprint=report["fingerprint"], visibility="PRIVATE")
+        await repo.record_validation(view_id, 1, report)
+        assert await repo.resolve_active_view("shop", "public", "sales") is None
+    with pytest.raises(MetadataConflict):
+        async with iq.transaction() as (repo, _):
+            await repo.publish(view_id, 1, expected_revision=2, expected_active=None,
+                               source_bindings=second)
+    async with iq.transaction() as (repo, _):
+        assert (await repo.get_version(view_id, 1))["source_bindings"] is None
+        await repo.publish(view_id, 1, expected_revision=1, expected_active=None,
+                           source_bindings=first)
+        await repo.add_version(view_id, definition, report["fingerprint"], expected_latest=1)
+        await repo.record_validation(view_id, 2, report)
+        await repo.publish(view_id, 2, expected_revision=2, expected_active=1,
+                           source_bindings=second)
+        await repo.add_version(view_id, definition, report["fingerprint"], expected_latest=2,
+                               restored_from=1)
+        await repo.record_validation(view_id, 3, report)
+    async with iq.transaction("query", name="bob", read_only=True) as (repo, _):
+        assert await repo.resolve_active_view("shop", "public", "sales") is None
+    async with iq.transaction("query", read_only=True) as (repo, _):
+        row = await repo.resolve_active_view("SHOP", "PUBLIC", "sales")
+        assert (row["active_version"], row["source_bindings"]) == (2, second)
+        assert (await repo.get_version(view_id, 1))["source_bindings"] == first
+    for version in (1, 2, 3):
+        with pytest.raises(MetadataIntegrityViolation):
+            async with iq.transaction() as (_, conn):
+                await conn.execute(
+                    "UPDATE lakespace_meta.config_semantic_view_versions "
+                    "SET source_bindings=%s WHERE view_id=%s AND version=%s",
+                    (Jsonb(first) if version == 3 else None, view_id, version),
+                )
+    with pytest.raises(MetadataIntegrityViolation):
+        async with iq.transaction() as (repo, _):
+            await repo.publish(view_id, 3, expected_revision=3, expected_active=2,
+                               source_bindings=second)
+    async with iq.transaction() as (repo, _):
+        await repo.publish(view_id, 3, expected_revision=3, expected_active=2,
+                           source_bindings=first)
+        row = await repo.resolve_active_view("shop", "", "Sales")
+        assert (row["active_version"], row["source_bindings"]) == (3, first)
+
+
+async def test_query_import_binds_only_the_checked_definition_and_rejects_ambiguity(iq):
+    bindings = {"shop.public.orders": str(uuid4())}
+    report = {**PASSING, "fingerprint": "a" * 64}
+
+    async def create(name, sources, validation=report):
+        async with iq.transaction("query") as (repo, _):
+            return await repo.create_from_import(
+                database="shop", schema="public", name=name, view_id=str(uuid4()),
+                definition={**DEFINITION, "datasets": [{"source": "public.orders"}]},
+                fingerprint=report["fingerprint"], validation=validation, source_bindings=sources,
+            )
+
+    with pytest.raises(MetadataIntegrityViolation):
+        await create("Sales", bindings, {**report, "fingerprint": "b" * 64})
+    for bad in ({}, {"shop.public.orders": " "}, {"shop.public.orders": 123}):
+        with pytest.raises(MetadataIntegrityViolation):
+            await create("Sales", bad)
+    assert await create("Sales", bindings) == "ACTIVE"
+    async with iq.transaction("query", read_only=True) as (repo, _):
+        row = await repo.resolve_active_view("shop", "public", "sales")
+        assert row["source_bindings"] == bindings
+        assert row["fingerprint"] == row["validation"]["fingerprint"] == report["fingerprint"]
+    with pytest.raises(MetadataPermissionDenied):
+        async with iq.transaction("query") as (_, conn):
+            await conn.execute("UPDATE lakespace_meta.config_semantic_view_versions "
+                               "SET source_bindings=NULL WHERE view_id=%s", (row["id"],))
+    assert await create("SALES", bindings) == "ACTIVE"
+    async with iq.transaction("query", read_only=True) as (repo, _):
+        assert await repo.resolve_active_view("shop", "public", "sales") is None
+
+
 async def test_published_versions_are_immutable(iq):
     view = await published_view(iq)
-    for change, refusal in (("validation='{}'::jsonb", MetadataIntegrityViolation),
+    for change, refusal in (("source_bindings='{}'::jsonb", MetadataIntegrityViolation),
+                            ("validation='{}'::jsonb", MetadataIntegrityViolation),
                             ("status='VALIDATED'", MetadataIntegrityViolation),
                             ("status='DRAFT'", MetadataIntegrityViolation),
                             ("definition='{}'::jsonb", MetadataPermissionDenied),
@@ -575,6 +659,7 @@ async def test_import_is_maintenance_only_and_keeps_legacy_rows(iq):
         await iq.admin("UPDATE lakespace_meta.deployment_state SET maintenance=false")
     async with iq.transaction() as (repo, _):
         legacy = await repo.get_view("legacy-view")
+        assert (await repo.get_version("legacy-view", 1))["source_bindings"] is None
         assert (legacy["provenance"], legacy["visibility"], legacy["metadata_revision"]) == (
             "imported", None, 1)
         with pytest.raises(MetadataConflict):

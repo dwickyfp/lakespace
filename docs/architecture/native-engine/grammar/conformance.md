@@ -2,9 +2,9 @@
 
 Each ID names one conformance case for the dialect in
 [ADR-002](../ADR-002-lakespace-sql-dialect.md). IDs are stable: a case can be
-retired but its ID is never reused. The cases do not exist yet; the Rust SQL
-frontend adds them with the feature they cover, and a feature is listed in
-the feature registry as supported only when its cases pass.
+retired but its ID is never reused. The [registry](../../../../engine/crates/lakespace-sql/conformance/registry.tsv)
+records execution evidence separately from frontend coverage. A feature is
+listed as supported only when its cases pass.
 
 Each case states the SQL, the expected AST or plan, and the expected rows or
 the expected error code, SQLSTATE and position. A rejection case passes only
@@ -113,7 +113,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-QRY-016 | v1 | Single-node `ASOF JOIN` matches a reference result for all four operators under the active role's policies and memory limit |
 | NSQL-QRY-017 | v1 | `PIVOT` with a value list, `ANY ORDER BY` and a subquery; `UNPIVOT [INCLUDE NULLS]`; the role's policies apply to the source and to the values `ANY` finds |
 | NSQL-QRY-018 | v1 | Distributed execution rejects `ASOF JOIN` with `LAKESPACE_FEATURE_UNSUPPORTED` before submission |
-| NSQL-QRY-019 | P2 | `SEMANTIC_VIEW(...)` returns the declared dimensions and metrics |
+| NSQL-QRY-019 | P2 | `SEMANTIC_VIEW(...)` returns declared dimensions and metrics under the active role. Check aggregation, filters, safe joins, visibility and source identity in [session tests](../../../../engine/crates/lakespace-sql/tests/it/semantic.rs) and [Flight](../../../../backend/tests/integration/test_docs_examples_stack.py) |
 
 ## TT: time travel and changes (LANG-005)
 

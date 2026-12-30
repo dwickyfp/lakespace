@@ -37,6 +37,29 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 2. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
 3. Saat lingkungan produksi tersedia, jalankan [validasi produksi](#validasi-produksi-di-luar-p0).
 
+## Status P2 SQL · 30 Desember 2026
+
+**NSQL-QRY-019 selesai di `feat/p2-semantic-view-sql`.** Basis
+branch `b3045d4`. Kueri `SEMANTIC_VIEW` memakai versi aktif yang diterbitkan
+dari UI atau Ossie. FastAPI memeriksa visibilitas dan versi. Rust memeriksa
+akses, menyusun join, menerapkan filter dan mask, lalu menghitung metrik.
+
+- [x] Tes lokal mencakup Flight SQL, worksheet, MySQL TLS dengan token
+  notebook dan dua worker Ballista. Seluruh 19 kasus kueri lulus. Registri
+  SQL mencatat 225 lulus, 9 baru teruji di parser dan validator, 0 tertunda.
+  [Bukti pengujian](docs/architecture/native-engine/analytical-sql.md#p2-local-verification)
+  mencantumkan pengecualian dan pengukuran waktu perencanaan.
+- Jalankan migrasi 0146 sebelum memperbarui aplikasi. Publikasikan versi
+  baru untuk model lama yang belum memiliki ID sumber terverifikasi.
+- Pilih metrik aditif publik dari satu dataset dasar. Setiap dimensi harus
+  dapat dicapai lewat satu jalur relasi yang aman. SQL mengikuti ID sumber
+  saat nama tabel berubah. Perbarui definisi untuk Explore dan agen jika
+  nama lama sudah berubah.
+- [Kontrak dan batas cakupan](docs/architecture/native-engine/analytical-sql.md#semantic-view-resolution)
+  serta [contoh yang diuji](frontend/src/features/docs/content/sql/15-semantic-views-from-ossie-yaml.md#query-a-semantic-view)
+  menjelaskan cara memeriksa hasil. DDL semantic view, STAB-6, PERF-2 dan
+  validasi produksi tetap terpisah.
+
 ## Status P1 SQL · 30 Desember 2026
 
 **Dua butir P1 SQL selesai di branch `feat/p1-sql-correctness`.**

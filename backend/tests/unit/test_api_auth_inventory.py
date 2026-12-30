@@ -18,6 +18,7 @@ NON_SESSION_OPERATIONS = {
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/internal/ml/functions/forecast"),
     ("POST", "/api/v1/internal/ml/functions/predict"),
+    ("POST", "/api/v1/internal/semantic-views/resolve"),
     ("GET", "/health"),
     ("GET", "/ready"),
 }

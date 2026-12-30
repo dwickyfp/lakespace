@@ -1365,7 +1365,36 @@ impl Validator<'_> {
             TableFactor::Unpivot { .. } => self.unpivot(t),
             TableFactor::UnpivotExpr { .. } => Err(not_lakespace(span, "UNPIVOT of an expression")),
             TableFactor::MatchRecognize { .. } => Err(reserved_at("query.match_recognize", span)),
-            TableFactor::SemanticView { .. } => Err(reserved_at("query.semantic_view", span)),
+            TableFactor::SemanticView {
+                name,
+                dimensions,
+                metrics,
+                facts,
+                where_clause,
+                alias,
+            } => {
+                self.object_name(name)?;
+                if !facts.is_empty() || dimensions.is_empty() && metrics.is_empty() {
+                    return Err(not_lakespace(
+                        span,
+                        "SEMANTIC_VIEW requires DIMENSIONS or METRICS and does not support FACTS",
+                    ));
+                }
+                for member in dimensions.iter().chain(metrics) {
+                    self.expr(member)?;
+                    if !semantic_member(member) {
+                        return Err(not_lakespace(
+                            member.span(),
+                            "a semantic member other than a name",
+                        ));
+                    }
+                }
+                if let Some(filter) = where_clause {
+                    self.expr(filter)?;
+                    semantic_filter(filter)?;
+                }
+                self.opt_alias(alias)
+            }
             TableFactor::UNNEST { .. } => {
                 Err(not_lakespace(span, "UNNEST").with_hint("use LATERAL FLATTEN(INPUT => ...)"))
             }
@@ -2124,6 +2153,78 @@ fn policy_error(span: Span, what: &str, feature_id: &str) -> LakeSpaceError {
     .with_hint("a branch uses the policy arguments, literals and built-in functions")
     .with_feature(feature_id)
     .at_if_unset(pos(span))
+}
+
+fn semantic_member(expr: &Expr) -> bool {
+    matches!(expr, Expr::Identifier(_))
+        || matches!(expr,Expr::CompoundIdentifier(parts) if parts.len()==2)
+}
+
+fn semantic_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(value) => matches!(
+            value.value,
+            Value::Number(_, _)
+                | Value::SingleQuotedString(_)
+                | Value::Boolean(_)
+                | Value::Null
+                | Value::Placeholder(_)
+        ),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus | UnaryOperator::Plus,
+            expr,
+        } => matches!(expr.as_ref(),Expr::Value(value) if matches!(value.value,Value::Number(_,_))),
+        _ => false,
+    }
+}
+
+/// Restrict predicates inside SEMANTIC_VIEW to dimensions and literal operands.
+/// Resolution checks each name against the published model before aggregation.
+pub(crate) fn semantic_filter(expr: &Expr) -> Result<()> {
+    let valid = match expr {
+        Expr::Nested(inner)
+        | Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr: inner,
+        } => return semantic_filter(inner),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And | BinaryOperator::Or,
+            right,
+        } => {
+            semantic_filter(left)?;
+            return semantic_filter(right);
+        }
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::Gt
+                | BinaryOperator::LtEq
+                | BinaryOperator::GtEq,
+            right,
+        } => semantic_member(left) && semantic_literal(right),
+        Expr::IsNull(inner) | Expr::IsNotNull(inner) => semantic_member(inner),
+        Expr::Between {
+            expr,
+            negated: _,
+            low,
+            high,
+        } => semantic_member(expr) && semantic_literal(low) && semantic_literal(high),
+        Expr::InList {
+            expr,
+            list,
+            negated: _,
+        } => semantic_member(expr) && !list.is_empty() && list.iter().all(semantic_literal),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(not_lakespace(expr.span(), "this SEMANTIC_VIEW predicate"))
+    }
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ from app.modules.intelligence.semantic_regression import (
     MAX_VERIFIED_QUERIES,
     compare_semantic_versions,
 )
+from app.modules.intelligence.semantic_sql import publication_bindings, sql_model
 from app.modules.query.service import query_service
 
 router = APIRouter()
@@ -287,7 +288,10 @@ class SemanticViewService:
     async def _version(view_id: str, version: int, user: dict | None = None) -> dict | None:
         async with intelligence_metadata(_reader(user), read_only=True) as repo:
             row = await repo.get_version(view_id, version)
-        return _version_row(row) if row else None
+        if not row:
+            return None
+        # Keep identities internal. The public version list uses _version_row alone.
+        return {**_version_row(row), "source_bindings": row.get("source_bindings")}
 
     @staticmethod
     async def _versions(view_id: str, user: dict | None = None) -> builtins.list[dict]:
@@ -369,22 +373,55 @@ class SemanticViewService:
             return False
 
     @staticmethod
+    def _entity_matches(ir: SemanticModelIR, relation: str | None, keys: list[str]) -> bool:
+        return bool(relation and keys) and any(
+            dataset.source == relation
+            and set(keys).issubset({field.name for field in dataset.fields})
+            and (not dataset.grain.keys or set(keys) == set(dataset.grain.keys))
+            for dataset in ir.datasets
+        )
+
+    @staticmethod
     async def _entity_access(ir: SemanticModelIR, user: dict) -> bool:
         for entity_id in ir.entity_ids:
             try:
                 entity = await entity_registry.get(entity_id, user)
             except Exception:
                 return False
-            if entity is None:
-                return False
-            matching = [dataset for dataset in ir.datasets if dataset.source == entity.relation]
-            if not matching or not any(
-                set(entity.key_columns).issubset({field.name for field in dataset.fields})
-                and (not dataset.grain.keys or set(entity.key_columns) == set(dataset.grain.keys))
-                for dataset in matching
+            if entity is None or not SemanticViewService._entity_matches(
+                ir, entity.relation, entity.key_columns
             ):
                 return False
         return True
+
+    async def resolve_for_sql(
+        self, actor: SecurityContext, database: str, schema: str, name: str,
+    ) -> dict | None:
+        async with intelligence_metadata(actor, read_only=True) as repo:
+            view = await repo.resolve_active_view(database, schema, name)
+            if not view or not (
+                view["visibility"] == "PUBLIC"
+                or (view["visibility"] == "PRIVATE" and view["owner_name"] == actor.principal)
+            ):
+                return None
+            ir = SemanticModelIR.from_ossie(view["definition"])
+            validation = view["validation"] or {}
+            if (
+                ir.name != view["name"]
+                or ir.fingerprint != view["fingerprint"]
+                or validation.get("valid") is not True
+                or validation.get("fingerprint") != ir.fingerprint
+            ):
+                return None
+            # The gateway already owns this statement and checks every dataset.
+            # Calling entity_registry.get here would open a nested gateway query.
+            for entity_id in ir.entity_ids:
+                entity = await repo.get_entity(entity_id)
+                if not entity or not self._entity_matches(
+                    ir, entity["relation_name"], entity["key_columns"],
+                ):
+                    return None
+        return sql_model(view, ir)
 
     async def _visible(self, view_id: str, user: dict) -> dict:
         view = await self._get(view_id, user)
@@ -1118,8 +1155,17 @@ class SemanticViewService:
             raise HTTPException(
                 status_code=403, detail="Publication execution context is unavailable"
             )
+        ir = SemanticModelIR.from_ossie(row["definition"])
+        if ir.fingerprint != row["fingerprint"] or (
+            row["validation"].get("fingerprint") != ir.fingerprint
+        ):
+            raise HTTPException(409, "Semantic definition changed. Validate again.")
+        bindings = await publication_bindings(
+            ir, view["database_name"], view.get("schema_name") or "public", user,
+        )
         await self._commit_publication(
-            view_id, version, user, acknowledge_regressions, preflight_signature=signature
+            view_id, version, user, acknowledge_regressions, preflight_signature=signature,
+            source_bindings=bindings,
         )
         return await self.describe(view_id, user)
 
@@ -1162,6 +1208,7 @@ class SemanticViewService:
         acknowledge_regressions: bool,
         *,
         preflight_signature: str,
+        source_bindings: dict[str, str],
     ) -> dict:
         """Publish the checked candidate in one metadata transaction.
 
@@ -1192,12 +1239,23 @@ class SemanticViewService:
                 raise HTTPException(
                     status_code=409, detail="Publication inputs changed; review and validate again"
                 )
-            if not (row["status"] == "ACTIVE" and view["active_version"] == version):
+            if row["restored_from"] is not None:
+                original = await repo.get_version(view_id, row["restored_from"])
+                if not original or original["fingerprint"] != row["fingerprint"] or (
+                    original.get("source_bindings") is not None
+                    and original["source_bindings"] != source_bindings
+                ):
+                    raise HTTPException(409, "Restored semantic sources have changed")
+            if row["status"] == "ACTIVE" and view["active_version"] == version:
+                if not stored or stored.get("source_bindings") != source_bindings:
+                    raise HTTPException(409, "Publish a new version to bind semantic sources")
+            else:
                 await repo.publish(
                     view_id,
                     version,
                     expected_revision=int(view["metadata_revision"]),
                     expected_active=view["active_version"],
+                    source_bindings=source_bindings,
                 )
             await self._audit("PUBLISH", view["name"], user)
         await _relink(view_id)
@@ -1311,6 +1369,13 @@ class SemanticViewService:
         limit: int,
         *, time_context: ExecutionTimeContext | None = None,
     ) -> dict:
+        # The application compiler references the original names. Never let a
+        # new object at an old name supply an Explore or pinned agent result.
+        bindings = row.get("source_bindings")
+        if bindings is not None and bindings != await publication_bindings(
+            ir, view["database_name"], view.get("schema_name") or "public", user,
+        ):
+            raise HTTPException(409, "Semantic sources changed. Review and republish the view.")
         compiled = SemanticCompiler().compile(ir, plan, time_context=time_context)
         started = time.monotonic()
         result = await query_service.execute(
@@ -1453,11 +1518,22 @@ class SemanticViewService:
         report = await self._report(
             view_id, {"database_name": database, "active_version": None}, stored, user,
         )
+        bindings = None
+        if report.get("valid") is True:
+            try:
+                bindings = await publication_bindings(stored_ir, database, schema_name, user)
+            except HTTPException:
+                imported.errors.append(
+                    Problem("semantic_model[0]", "Semantic source is unavailable")
+                )
+                await self._audit_import(full_name, user, validate_only, "ERROR")
+                return answer(imported, status="The semantic view was not created")
         try:
             async with intelligence_metadata(_writer(user)) as repo:
                 status = await repo.create_from_import(
                     database=database, schema=schema_name, name=name, view_id=view_id,
                     definition=stored, fingerprint=stored_ir.fingerprint, validation=report,
+                    source_bindings=bindings,
                 )
         except MetadataConflict:
             # The name was taken after the check above.

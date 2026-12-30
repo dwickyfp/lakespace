@@ -2,9 +2,9 @@
  "generated_by": "backend/scripts/generate_route_manifest.py",
  "sample_parameter": "00000000-0000-4000-8000-000000000000",
  "counts": {
-  "routes": 753,
+  "routes": 754,
   "public": 738,
-  "private": 15
+  "private": 16
  },
  "routes": [
  {"method": "POST", "path": "/api/v1/access-control/data-access", "module": "app.modules.access_control.router", "visibility": "public", "upstream": "web"},
@@ -412,6 +412,7 @@
  {"method": "POST", "path": "/api/v1/internal/llm/functions/{function_type}", "module": "app.modules.llm_functions.engine_api", "visibility": "private", "upstream": "none"},
  {"method": "POST", "path": "/api/v1/internal/ml/functions/forecast", "module": "app.modules.ml_engine.engine_api", "visibility": "private", "upstream": "none"},
  {"method": "POST", "path": "/api/v1/internal/ml/functions/predict", "module": "app.modules.ml_engine.engine_api", "visibility": "private", "upstream": "none"},
+ {"method": "POST", "path": "/api/v1/internal/semantic-views/resolve", "module": "app.modules.intelligence.engine_api", "visibility": "private", "upstream": "none"},
  {"method": "GET", "path": "/api/v1/ml/aliases", "module": "app.modules.ml_engine.router", "visibility": "public", "upstream": "query"},
  {"method": "POST", "path": "/api/v1/ml/aliases", "module": "app.modules.ml_engine.router", "visibility": "public", "upstream": "query"},
  {"method": "DELETE", "path": "/api/v1/ml/aliases/{alias_name}", "module": "app.modules.ml_engine.router", "visibility": "public", "upstream": "query"},

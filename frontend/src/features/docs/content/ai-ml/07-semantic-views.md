@@ -1,13 +1,13 @@
 ---
 title: Semantic Views
-description: Define business measures and breakdowns, check a draft, and publish it for agents and BI.
+description: Define business measures and breakdowns, check a draft, and publish it for SQL, agents and BI.
 ---
 
 ## What it is
 
 A Semantic View gives data shared business meaning. A **measure** is a number,
 such as total revenue. A **breakdown** is a field used to group that number,
-such as store or sale date. Agents and BI use the published definition.
+such as store or sale date. SQL, agents and BI use the published definition.
 
 ## Before you start
 
@@ -63,15 +63,22 @@ for the SQL procedures, the mapping and every error.
 4. Open **Overview** and confirm that **At a glance** identifies the live
    version.
 
-A saved draft is not live. Publishing selects the version used by agents.
-Source changes or missing access can still prevent a query from running after
-a definition passes validation.
+Publishing selects the version used by agents and by
+[`SEMANTIC_VIEW` in SQL](/docs/sql/semantic-views-from-ossie-yaml#query-a-semantic-view).
+Your active role must still be able to read every source when you query it.
+
+If an older version recorded only table names, or you intend to use a
+replacement table, publish a new version to confirm the source identities.
+Open the live version, click **Edit** and check each `source` in **YAML**.
+Update any changed names. If the names are unchanged, you can update the
+description to record which sources you checked. Click **Save as draft**,
+then use **Check** and **Make live** in **Versions**.
 
 ## Read a view
 
 Open a view from **Semantic Views**. The header has **Export Ossie YAML**,
 **Query** and **Edit**. The tabs across the top are **Metrics**,
-**Dimensions**, **Relationships**, **Definition**, **Versions**, **Overview**
+**Dimensions**, **Relationships**, **YAML**, **Versions**, **Overview**
 and **Try and improve**. The version picker at the end of the tab row chooses
 which version the page shows.
 
@@ -88,7 +95,7 @@ In **Try and improve**, **Try a question** shows how the selected version
 interprets a business question. It does not run the question on the data.
 **Health check** reports definition quality, **Approved examples** holds
 reviewed examples, **Concepts** connects the view to business definitions and
-**Suggestions** holds proposed improvements. **Definition** shows everything
+**Suggestions** holds proposed improvements. **YAML** shows everything
 the version defines.
 
 On **Overview**, under **Explore the numbers**, choose **Numbers**, **Break
@@ -98,9 +105,8 @@ defined as a breakdown before it can be used to group the result.
 
 ## Versions and BI
 
-**Edit** in the page header, or **Use as draft** in **Versions**, loads a
-saved version into **Edit definition directly (advanced)** on **Definition**. Changes create a new
-version instead of rewriting published history.
+Click **Edit** in the page header to change the selected version in **YAML**.
+**Save as draft** adds a new version and preserves the published history.
 
 Each row in **Versions** shows who saved the version, when, and what changed
 since the one before. When a version drops or redefines a metric, the summary
