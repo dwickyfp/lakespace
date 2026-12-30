@@ -172,6 +172,13 @@ impl DataPolicies {
     /// the store attaches none. A table whose policies did not compile is
     /// refused.
     pub fn on(&self, table: &TableName, role: &str) -> Result<Option<TablePolicy>> {
+        Ok(self
+            .compiled_for(table)?
+            .map(|c| c.policies_on(table, role)))
+    }
+
+    /// Reads and DDL must both refuse a table whose policies did not compile.
+    pub(crate) fn compiled_for(&self, table: &TableName) -> Result<Option<&LakeSpacePolicy>> {
         if self.failed.contains_key(table) {
             return Err(LakeSpaceError::new(
                 ErrorCode::PermissionDenied,
@@ -182,11 +189,7 @@ impl DataPolicies {
             )
             .with_hint("ask an administrator to check the table's policies"));
         }
-        Ok(self
-            .compiled
-            .as_ref()
-            .filter(|c| c.has_policies(table))
-            .map(|c| c.policies_on(table, role)))
+        Ok(self.compiled.as_ref().filter(|c| c.has_policies(table)))
     }
 }
 
@@ -663,6 +666,15 @@ impl StoreGrants {
         let loaded = self.loaded.read().ok()?;
         let loaded = loaded.as_ref()?;
         (loaded.at.elapsed() <= self.max_age).then(|| loaded.policy.clone())
+    }
+
+    pub(crate) fn current_for_policies(&self) -> Result<Arc<StorePolicy>> {
+        self.current().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::StorageUnavailable,
+                "the row access and masking policies of the policy store are not loaded",
+            )
+        })
     }
 
     /// Reads the store now, then every `every`. A failed read keeps the

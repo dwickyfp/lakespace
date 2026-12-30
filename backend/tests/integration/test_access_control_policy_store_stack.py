@@ -132,13 +132,17 @@ async def test_access_control_grants_filters_and_masks_through_the_gateway(
         assert mask["status"] == "ACTIVE"
         await _until(lambda: reads([(1, None)]), "the mask applied")
 
-        # An unrelated schema change keeps both policies active on the same
-        # gateway. A rename of a policy input must stop at the DDL boundary.
+        # Even an unmasked administrator cannot move a policy's inputs.
         await run(f"ALTER TABLE {table} ADD COLUMN note VARCHAR")
         assert await read() == [(1, None)]
-        for column in ("email", "region_id"):
+        for change in (
+            "RENAME COLUMN email TO moved",
+            "RENAME COLUMN region_id TO moved",
+            "DROP COLUMN email",
+            "ALTER COLUMN region_id SET DATA TYPE VARCHAR",
+        ):
             with pytest.raises(GatewayPipeError, match="read by a row access or masking policy"):
-                await run(f"ALTER TABLE {table} RENAME COLUMN {column} TO moved")
+                await run(f"ALTER TABLE {table} {change}")
             assert await read() == [(1, None)]
         await run(f"ALTER TABLE {table} RENAME COLUMN note TO memo")
         assert await read() == [(1, None)]
