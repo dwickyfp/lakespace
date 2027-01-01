@@ -58,7 +58,7 @@ workspace registry or implicit shared workspace.
 | Control metadata | `backend/app/core/metadata_db.py` | Existing actor-bound PostgreSQL transaction |
 | Workspace membership | `backend/app/modules/workspaces/metadata_sharing.py` | Existing assigned-role membership; separate artifact action ACL |
 | Data execution | `backend/app/modules/query/service.py` | Caller identity and exactly one active role; the gateway enforces the policy store |
-| Formula language | `backend/app/modules/viz/calc/` and `compiler.py` | Extend the existing language, not a second parser |
+| Formula language | `engine/crates/lakespace-sql/src/calc/` (the `AnalyzeCalculations` action); `backend/app/modules/viz/calculated.py` is its client | Extend the engine's language, never a parser in the app. The legacy worksheet compiler still reads formulas with `backend/app/modules/viz/calc/` until it moves to the engine |
 | Astro | `backend/app/modules/assistant/` and `modules/agents/tools/` | Same command service and receipts, one selected agent |
 | Payloads and long jobs | Existing storage and worker owners | Private verified export objects and durable execution intent |
 
