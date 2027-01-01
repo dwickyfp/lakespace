@@ -114,6 +114,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-QRY-017 | v1 | `PIVOT` with a value list, `ANY ORDER BY` and a subquery; `UNPIVOT [INCLUDE NULLS]`; the role's policies apply to the source and to the values `ANY` finds |
 | NSQL-QRY-018 | v1 | Distributed execution rejects `ASOF JOIN` with `LAKESPACE_FEATURE_UNSUPPORTED` before submission |
 | NSQL-QRY-019 | P2 | `SEMANTIC_VIEW(...)` returns declared dimensions and metrics under the active role. Check aggregation, filters, safe joins, visibility and source identity in [session tests](../../../../engine/crates/lakespace-sql/tests/it/semantic.rs) and [Flight](../../../../backend/tests/integration/test_docs_examples_stack.py) |
+| NSQL-QRY-020 | v1 | `DIFF (a, b) KEY (...)` returns the inserted, deleted and updated rows with the changed columns, at a point in history and under the role's policies for each input; a missing key or a malformed form is refused |
 
 ## TT: time travel and changes (LANG-005)
 

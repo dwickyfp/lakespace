@@ -497,7 +497,7 @@ Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
 
 - [ ] FEAT-9: G19/I2 branch dan tag Iceberg, write-audit-publish (pipeline menulis ke branch, tes dijalankan, publikasi ke main kalau lolos)
 - [ ] FEAT-10: I1 lingkungan dev berbasis branch (`CREATE ENVIRONMENT dev FROM main`, `PROMOTE ENVIRONMENT`)
-- [ ] FEAT-11: I3 DIFF data bawaan (`SELECT * FROM DIFF(...) KEY (...)`)
+- [x] FEAT-11: I3 DIFF data bawaan. `SELECT * FROM DIFF(a, b) KEY (k)` dijabarkan planner Rust menjadi FULL JOIN pada kunci, dengan `diff$action`, nilai baru (lama untuk DELETE) dan `diff$changed`. Tiap input bisa tabel, tabel dengan AT/BEFORE atau query; grant dan kebijakan role berlaku per input (NSQL-QRY-020, [tes sesi](engine/crates/lakespace-sql/tests/it/diff.rs)). Contoh /docs dijalankan oleh job docs-examples di CI.
 - [ ] FEAT-12: I5 tes pipeline di SQL dan CLI (`CREATE TEST ... FOR STREAM PIPELINE`, JUnit XML)
 - [ ] FEAT-13. I14 masih memerlukan alur pengembangan lokal satu executable tanpa Docker. Penyatuan peran mesin di `dfb9573e` belum menyediakan seluruh layanan lokal.
 - [ ] FEAT-14: G7 proyek transformasi dengan Git dan CI (adapter dbt lewat protokol MySQL sebagai langkah cepat)

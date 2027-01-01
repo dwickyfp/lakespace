@@ -81,6 +81,7 @@ NSQL-QRY-016	v1	pass	tests/it/asof.rs	-
 NSQL-QRY-017	v1	pass	tests/it/planner.rs	-
 NSQL-QRY-018	v1	pass	tests/it/distributed.rs	-
 NSQL-QRY-019	P2	pass	tests/it/semantic.rs	-
+NSQL-QRY-020	v1	pass	tests/it/diff.rs	-
 NSQL-TT-001	v1	pass	tests/it/travel.rs	-
 NSQL-TT-002	v1	pass	tests/it/travel.rs	-
 NSQL-TT-003	v1	pass	tests/it/travel.rs	-

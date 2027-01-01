@@ -65,6 +65,7 @@ help. Messages never contain the values from your data.
 | --- | --- |
 | `SELECT`, `WITH`, joins, `UNION [ALL] [BY NAME]`, window functions | [Query data with SELECT](/docs/sql/querying-data) |
 | `EXPLAIN <query>`, `EXPLAIN ANALYZE <query>` | [See how a query runs](/docs/sql/querying-data#see-how-a-query-runs) |
+| `SELECT ... FROM DIFF (<old>, <new>) KEY (<column>, ...)` | [See what changed between two versions](/docs/sql/changing-data#see-what-changed-between-two-versions) |
 | `INSERT [OVERWRITE] INTO`, `UPDATE [... FROM]`, `DELETE [... USING]`, `MERGE INTO` | [Add, change, and delete rows](/docs/sql/changing-data) |
 | `BEGIN`, `COMMIT`, `ROLLBACK` | [Group changes in a transaction](/docs/sql/changing-data#group-changes-in-a-transaction) |
 
