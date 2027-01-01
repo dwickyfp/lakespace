@@ -131,6 +131,47 @@ fn alter_drop_show_and_describe_name_the_pipeline() {
 }
 
 #[test]
+fn replay_takes_an_rfc3339_instant_in_the_past() {
+    let sql = "ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00+07:00'";
+    let Statement::Alter(a) = one(sql) else {
+        panic!("not ALTER")
+    };
+    assert_eq!(a.kind, ObjectKind::StreamPipeline);
+    assert_eq!(
+        a.action,
+        AlterAction::Replay("2026-12-06T09:00:00+07:00".into())
+    );
+    assert_eq!(
+        a.action.to_string(),
+        "REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00+07:00'"
+    );
+    assert_eq!(
+        lakespace_sql::plan::dynamic::replay_instant("2026-12-06T02:00:00Z").unwrap(),
+        1_796_522_400_000
+    );
+    for (text, code) in [
+        ("yesterday", ErrorCode::InvalidProperty),
+        ("2026-12-06T09:00:00", ErrorCode::InvalidProperty),
+        ("2999-01-01T00:00:00Z", ErrorCode::InvalidProperty),
+    ] {
+        assert_eq!(
+            lakespace_sql::plan::dynamic::replay_instant(text)
+                .unwrap_err()
+                .code,
+            code,
+            "{text}"
+        );
+    }
+    // Only a stream pipeline replays.
+    for sql in [
+        "ALTER DYNAMIC TABLE d REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00Z'",
+        "ALTER STREAM PIPELINE p REPLAY FROM '2026-12-06T09:00:00Z'",
+    ] {
+        assert!(LakeSpaceParser::new().parse_one(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
 fn set_refuses_properties_fixed_at_creation() {
     let Statement::Alter(a) = one("ALTER STREAM PIPELINE p SET COMPACT_EVERY = 0") else {
         panic!("not ALTER")

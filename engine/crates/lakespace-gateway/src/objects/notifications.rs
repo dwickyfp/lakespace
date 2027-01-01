@@ -12,7 +12,8 @@ const INTEGRATION_COLUMNS: &str = "i.integration_id::text, i.integration_name, \
     (SELECT count(*) FROM {n} WHERE integration_id = i.integration_id AND state = 'failed'), \
     (SELECT max(sent_at) FROM {n} WHERE integration_id = i.integration_id), \
     (SELECT last_error FROM {n} WHERE integration_id = i.integration_id \
-       AND last_error IS NOT NULL ORDER BY created_at DESC LIMIT 1)";
+       AND last_error IS NOT NULL ORDER BY created_at DESC LIMIT 1), \
+    i.from_address, i.allowed_recipients";
 
 /// An integration as stored, without its URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,20 @@ pub struct StoredIntegration {
     pub failed: i64,
     pub last_sent_at: Option<SystemTime>,
     pub last_error: Option<String>,
+    /// `EMAIL`: the sender.
+    pub from_address: Option<String>,
+    /// `EMAIL`: the only addresses its messages go to.
+    pub allowed_recipients: Vec<String>,
+}
+
+/// What delivering a message to an integration needs: its sealed secret,
+/// and for an email integration its sender and allowed recipients.
+pub struct DeliveryTarget {
+    pub name: String,
+    pub integration_type: String,
+    pub sealed: SealedUrl,
+    pub from_address: Option<String>,
+    pub allowed_recipients: Vec<String>,
 }
 
 /// A sealed URL and the digest of the key that sealed it.
@@ -76,6 +91,8 @@ fn read_integration(row: &Row) -> Result<StoredIntegration> {
         failed: row.try_get(9).map_err(|_| unreadable())?,
         last_sent_at: row.try_get(10).map_err(|_| unreadable())?,
         last_error: row.try_get(11).map_err(|_| unreadable())?,
+        from_address: row.try_get(12).map_err(|_| unreadable())?,
+        allowed_recipients: row.try_get(13).map_err(|_| unreadable())?,
     })
 }
 
@@ -104,6 +121,7 @@ impl ObjectCatalog {
         allowed_roles: &[String],
         owner_role: Option<&str>,
         comment: Option<&str>,
+        email: Option<&lakespace_sql::plan::notifications::EmailSettings>,
         replace: bool,
     ) -> Result<()> {
         let table = self.integrations_table();
@@ -111,18 +129,22 @@ impl ObjectCatalog {
         let sql = if replace {
             format!(
                 "INSERT INTO {table} AS i (integration_id, integration_name, integration_type, host, \
-                   url_sealed, key_id, allowed_roles, owner_role, comment) \
-                 VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9) \
+                   url_sealed, key_id, allowed_roles, owner_role, comment, from_address, \
+                   allowed_recipients) \
+                 VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                  ON CONFLICT (integration_name) DO UPDATE SET integration_type = EXCLUDED.integration_type, \
                    host = EXCLUDED.host, url_sealed = EXCLUDED.url_sealed, key_id = EXCLUDED.key_id, \
                    allowed_roles = EXCLUDED.allowed_roles, owner_role = EXCLUDED.owner_role, \
-                   comment = EXCLUDED.comment, altered_at = now(), revision = i.revision + 1"
+                   comment = EXCLUDED.comment, from_address = EXCLUDED.from_address, \
+                   allowed_recipients = EXCLUDED.allowed_recipients, \
+                   altered_at = now(), revision = i.revision + 1"
             )
         } else {
             format!(
                 "INSERT INTO {table} (integration_id, integration_name, integration_type, host, \
-                   url_sealed, key_id, allowed_roles, owner_role, comment) \
-                 VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9)"
+                   url_sealed, key_id, allowed_roles, owner_role, comment, from_address, \
+                   allowed_recipients) \
+                 VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
             )
         };
         match client
@@ -138,6 +160,10 @@ impl ObjectCatalog {
                     &allowed_roles,
                     &owner_role,
                     &comment,
+                    &email.map(|e| e.from_address.as_str()),
+                    &email
+                        .map(|e| e.allowed_recipients.clone())
+                        .unwrap_or_default(),
                 ],
             )
             .await
@@ -177,6 +203,8 @@ impl ObjectCatalog {
         url: Option<&SealedUrl>,
         allowed_roles: Option<&[String]>,
         comment: Option<Option<&str>>,
+        from_address: Option<&str>,
+        allowed_recipients: Option<&[String]>,
     ) -> Result<()> {
         let client = self.client().await?;
         let n = client
@@ -186,6 +214,8 @@ impl ObjectCatalog {
                        url_sealed = COALESCE($3, url_sealed), key_id = COALESCE($4, key_id), \
                        allowed_roles = COALESCE($5, allowed_roles), \
                        comment = CASE WHEN $6 THEN $7 ELSE comment END, \
+                       from_address = COALESCE($8, from_address), \
+                       allowed_recipients = COALESCE($9, allowed_recipients), \
                        altered_at = now(), revision = revision + 1 \
                      WHERE integration_name = $1",
                     self.integrations_table()
@@ -198,6 +228,8 @@ impl ObjectCatalog {
                     &allowed_roles,
                     &comment.is_some(),
                     &comment.flatten(),
+                    &from_address,
+                    &allowed_recipients,
                 ],
             )
             .await
@@ -266,13 +298,15 @@ impl ObjectCatalog {
             .collect()
     }
 
-    /// The sealed URL of the integration with `id`; `None` once dropped.
-    pub async fn sealed_url(&self, id: &str) -> Result<Option<(String, SealedUrl)>> {
+    /// What delivering to the integration with `id` needs; `None` once
+    /// dropped.
+    pub async fn delivery_target(&self, id: &str) -> Result<Option<DeliveryTarget>> {
         let client = self.reader().await?;
         let row = client
             .query_opt(
                 &format!(
-                    "SELECT integration_name, host, url_sealed, key_id FROM {} \
+                    "SELECT integration_name, host, url_sealed, key_id, integration_type, \
+                       from_address, allowed_recipients FROM {} \
                      WHERE integration_id = $1::text::uuid",
                     self.integrations_table()
                 ),
@@ -281,14 +315,17 @@ impl ObjectCatalog {
             .await
             .map_err(pg)?;
         row.map(|r| {
-            Ok((
-                r.try_get(0).map_err(|_| unreadable())?,
-                SealedUrl {
+            Ok(DeliveryTarget {
+                name: r.try_get(0).map_err(|_| unreadable())?,
+                sealed: SealedUrl {
                     host: r.try_get(1).map_err(|_| unreadable())?,
                     sealed: r.try_get(2).map_err(|_| unreadable())?,
                     key_id: r.try_get(3).map_err(|_| unreadable())?,
                 },
-            ))
+                integration_type: r.try_get(4).map_err(|_| unreadable())?,
+                from_address: r.try_get(5).map_err(|_| unreadable())?,
+                allowed_recipients: r.try_get(6).map_err(|_| unreadable())?,
+            })
         })
         .transpose()
     }

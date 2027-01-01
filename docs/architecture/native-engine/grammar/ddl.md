@@ -467,10 +467,15 @@ Implemented now (NSQL-DDL-021):
 create_notification_integration ::= CREATE [ OR REPLACE ] NOTIFICATION INTEGRATION [ IF NOT EXISTS ]
                                     object_name property+
 -- required: TYPE = WEBHOOK, URL = string (an https:// webhook URL)
+--       or: TYPE = EMAIL, SMTP_URL = string (smtps:// or smtp://),
+--           FROM_ADDRESS = string, ALLOWED_RECIPIENTS = ( string, ... )
 -- optional: ALLOWED_ROLES = ( role_name, ... ), COMMENT
 alter_notification_integration ::= ALTER NOTIFICATION INTEGRATION [ IF EXISTS ] object_name
                                    ( SET property+ | UNSET name ( ',' name )* )
--- SET URL | ALLOWED_ROLES | COMMENT; UNSET ALLOWED_ROLES | COMMENT
+-- SET URL | SMTP_URL | FROM_ADDRESS | ALLOWED_RECIPIENTS | ALLOWED_ROLES | COMMENT
+-- (the properties of the integration's TYPE); UNSET ALLOWED_ROLES | COMMENT
+send_email ::= CALL SYSTEM$SEND_EMAIL ( string , string , string , string )
+-- the integration, comma-separated recipients, the subject, the message
 ```
 
 A notification integration is an account-level destination LakeSpace posts
@@ -514,6 +519,28 @@ Implemented now:
   reason of the latest failure (`last_error`, such as `HTTP 404`).
 - `DROP NOTIFICATION INTEGRATION` drops its undelivered messages. A task
   whose `ERROR_INTEGRATION` names a dropped integration reports nothing.
+- `TYPE = EMAIL` (engine migration 0048) mails through an SMTP relay.
+  `SMTP_URL` is `smtps://[user[:password]@]host[:port]` (TLS from the
+  start, port 465) or `smtp://...` (port 587, `STARTTLS` required: a relay
+  that does not offer it gets nothing), percent-encoded, without a path; its
+  host follows the webhook host rules. It is the sealed secret, and the
+  statement carries a secret. `FROM_ADDRESS` is the sender and
+  `ALLOWED_RECIPIENTS` 1 to 50 addresses (`local@domain`, ASCII, without
+  spaces, brackets, quotes or line breaks); both are shown by `SHOW` and
+  `DESCRIBE` (`from_address`, `allowed_recipients`). A task failure, an
+  alert or `SYSTEM$SEND_NOTIFICATION` mails every allowed recipient, with
+  the subject `LakeSpace <source>: <name>`.
+  `CALL SYSTEM$SEND_EMAIL('<integration>', '<recipients>', '<subject>',
+  '<message>')` mails the named recipients (comma-separated), each of which
+  must be allowed (`LAKESPACE_PERMISSION_DENIED` otherwise, before anything
+  is queued); the subject is one line of at most 200 characters. At
+  delivery the recipients still allowed get it, and a message none of
+  whose recipients is still allowed fails. The relay's certificate is
+  checked against the platform roots; the user and password go only inside
+  TLS, as `AUTH PLAIN`. The mail is UTF-8 text, base64 encoded, with a
+  `Message-ID` from the notification ID. A 4xx reply or a network failure
+  is tried again as a webhook is; a 5xx reply fails it, and `last_error`
+  keeps the step and code only (`SMTP 550 at RCPT`).
 
 ## 6. Model `[v1]` and semantic view `[P2]`
 

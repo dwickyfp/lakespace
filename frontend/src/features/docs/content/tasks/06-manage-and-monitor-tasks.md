@@ -258,6 +258,34 @@ NOTIFICATION INTEGRATIONS` and `DESCRIBE NOTIFICATION INTEGRATION` show only
 its host. Only a role in `ALLOWED_ROLES` (or `ACCOUNTADMIN`) can see and use
 the integration.
 
+To get the messages by email instead, create an email integration with your
+mail relay and the addresses it may write to:
+
+```sql no-run
+CREATE NOTIFICATION INTEGRATION ops_mail
+  TYPE = EMAIL
+  SMTP_URL = 'smtps://lakespace:relay-password@smtp.example.com'
+  FROM_ADDRESS = 'lakespace@example.com'
+  ALLOWED_RECIPIENTS = ('oncall@example.com', 'data-team@example.com')
+  ALLOWED_ROLES = (data_engineer);
+```
+
+- `SMTP_URL` starting with `smtps://` uses TLS from the start (port 465 by
+  default). `smtp://` needs a relay that offers `STARTTLS` (port 587 by
+  default); LakeSpace sends nothing to a relay without it. The user name and
+  password in the URL are kept encrypted like a webhook URL, and only the
+  relay's host is shown.
+- A task failure, an alert or `SYSTEM$SEND_NOTIFICATION` mails every address
+  in `ALLOWED_RECIPIENTS`. To write to some of them, with your own subject:
+
+```sql no-run
+CALL SYSTEM$SEND_EMAIL('ops_mail', 'oncall@example.com', 'Nightly load', 'The nightly load finished.');
+```
+
+  An address that is not in `ALLOWED_RECIPIENTS` is refused, and nothing is
+  sent. `ALTER NOTIFICATION INTEGRATION ops_mail SET ALLOWED_RECIPIENTS = (...)`
+  or `SET FROM_ADDRESS = '...'` changes the list or the sender.
+
 ### Steps
 
 1. Use a role the integration allows.
@@ -293,6 +321,9 @@ again.
 | `notification integration ... does not exist` | Check the name, and that your active role is in its `ALLOWED_ROLES`. |
 | `only the ACCOUNTADMIN role manages notification integrations` | Ask an account administrator to create or change the integration. |
 | `URL must start with https://` and other `URL ...` errors | Use the HTTPS webhook URL the service gave. Addresses inside your own network are refused. |
+| `SMTP_URL ...` errors | Use `smtps://` or `smtp://` with your relay's public host name, and the user and password it gave you. |
+| `... is not an allowed recipient of notification integration ...` | Ask an account administrator to add the address to `ALLOWED_RECIPIENTS`. |
+| `SMTP 535 at AUTH` in `last_error` | The relay refused the user or password. Set a new `SMTP_URL`. |
 | `NOTIFICATION INTEGRATION is not served on this gateway` | Ask your administrator to set up notifications for LakeSpace. |
 
 ## Who can see and run a task

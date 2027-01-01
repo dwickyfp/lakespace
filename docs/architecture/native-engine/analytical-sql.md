@@ -39,7 +39,7 @@ control ambiguous updates. Databricks permits duplicate unconditional deletes.
 GoogleSQL documents a runtime error for multiple source matches when a
 matched update clause is present and the target is updated or deleted.
 LakeSpace requires every target row to match at most one source row, uses the
-first applicable clause, and reserves `NOT MATCHED BY SOURCE` for Phase 2.
+first applicable clause; `WHEN NOT MATCHED BY SOURCE` updates or deletes the target rows no source row matches.
 [Snowflake MERGE](https://docs.snowflake.com/en/sql-reference/sql/merge),
 [GoogleSQL MERGE](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/dml-syntax#merge_statement),
 [LakeSpace DML and transaction rules](grammar/dml.md)

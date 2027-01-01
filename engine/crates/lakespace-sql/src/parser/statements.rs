@@ -235,7 +235,21 @@ fn parse_insert(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
 
 fn parse_merge(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
     let tok = p.peek_token();
-    let statement = upstream(p.parse_statement(), &tok)?;
+    // `MERGE WITH SCHEMA EVOLUTION INTO ...` (dml.md §4) adds the source
+    // columns an `ALL BY NAME` clause names and the target lacks.
+    let evolving = [(1, "WITH"), (2, "SCHEMA"), (3, "EVOLUTION")]
+        .iter()
+        .all(|(n, w)| word_upper(&p.peek_nth_token(*n)).as_deref() == Some(*w));
+    let statement = if evolving {
+        let merge_token = p.next_token();
+        for _ in 0..3 {
+            p.next_token();
+        }
+        ctx.use_feature("dml.merge_schema_evolution", &tok)?;
+        upstream(p.parse_merge(merge_token).map(Into::into), &tok)?
+    } else {
+        upstream(p.parse_statement(), &tok)?
+    };
     // `UPDATE ALL BY NAME` / `INSERT ALL BY NAME` arrive as the upstream
     // wildcard forms (see `rewrite_merge_by_name`).
     if let sqlparser::ast::Statement::Merge(merge) = &statement
@@ -452,7 +466,9 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
         ObjectKind::NotificationIntegration => {
             let at = p.peek_token();
             let properties = parse_properties(p, table)?;
-            require(&properties, &["TYPE", "URL"], &at)?;
+            // The session checks the rest: URL for a webhook, SMTP_URL,
+            // FROM_ADDRESS and ALLOWED_RECIPIENTS for email.
+            require(&properties, &["TYPE"], &at)?;
             CreateBody::NotificationIntegration { properties }
         }
         ObjectKind::Role => CreateBody::Role {
@@ -1251,6 +1267,10 @@ fn parse_alter(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 if eat(p, "REFRESH") =>
             {
                 AlterAction::Refresh(None)
+            }
+            ObjectKind::StreamPipeline if eat_all(p, &["REPLAY", "FROM", "TIMESTAMP"]) => {
+                expect_token(p, Token::RArrow)?;
+                AlterAction::Replay(parse_string(p)?)
             }
             ObjectKind::Alert if eat(p, "RESUME") => AlterAction::Resume,
             ObjectKind::Alert if eat(p, "SUSPEND") => AlterAction::Suspend,
@@ -2312,6 +2332,14 @@ const SEND_NOTIFICATION: &[(bool, &str)] = &[
     (true, "the message"),
 ];
 
+/// The arguments of `SYSTEM$SEND_EMAIL`.
+const SEND_EMAIL: &[(bool, &str)] = &[
+    (true, "the email integration"),
+    (true, "the recipients, comma-separated"),
+    (true, "the subject"),
+    (true, "the message"),
+];
+
 /// Each procedure's signature: its argument kinds, the optional ones last.
 fn check_call_arguments(
     procedure: SystemProcedure,
@@ -2324,6 +2352,7 @@ fn check_call_arguments(
         SystemProcedure::CreateSemanticViewFromOssieYaml => (CREATE_FROM_OSSIE, 2),
         SystemProcedure::ReadOssieYamlFromSemanticView => (READ_OSSIE, 1),
         SystemProcedure::SendNotification => (SEND_NOTIFICATION, 2),
+        SystemProcedure::SendEmail => (SEND_EMAIL, 4),
     };
     let usage = || {
         let written = signature

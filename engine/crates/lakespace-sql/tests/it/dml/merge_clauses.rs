@@ -157,3 +157,108 @@ fn conditional_clause_refusals_never_submit_a_write() {
     );
     assert!(store.merges.lock().unwrap().is_empty());
 }
+
+/// `WHEN NOT MATCHED BY SOURCE` (NSQL-DML-008): target rows no source row
+/// matches are updated or deleted from their own values; the functions get
+/// a source batch without columns.
+#[test]
+fn not_matched_by_source_clauses_read_the_target_row_only() {
+    let store = Arc::new(Store::default());
+    let sql = format!(
+        "{SOURCE}
+        when matched then update set qty = s.salary
+        when not matched by source and dst.qty < 10 then delete
+        when not matched by source then update set qty = dst.qty * 2, name = 'stale'"
+    );
+    ok(&store, "owner", &sql);
+    let merges = store.merges.lock().unwrap();
+    let [request] = merges.as_slice() else {
+        panic!("expected one commit request")
+    };
+    assert!(matches!(request.matched, Some(MatchedAction::Update(_))));
+    let Some(MatchedAction::Clauses { choose, clauses }) = &request.not_matched_by_source else {
+        panic!(
+            "expected conditional clauses, got {:?}",
+            request.not_matched_by_source
+        )
+    };
+    let rows = target(&[7, 8, 9], &[Some(3), Some(40), None]);
+    let none = RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        vec![],
+        &arrow::array::RecordBatchOptions::new().with_row_count(Some(3)),
+    )
+    .unwrap();
+    assert_eq!(
+        choose(&rows, &none).unwrap(),
+        [Some(0), Some(1), Some(1)],
+        "a NULL condition does not hold"
+    );
+    let MatchedClause::Update(update) = &clauses[1] else {
+        panic!("expected an update")
+    };
+    assert_eq!(update.columns, ["qty", "name"]);
+    let out = (update.apply)(&rows, &none).unwrap();
+    assert_eq!(
+        format_rows(&[out]),
+        ["7|stale|6", "8|stale|80", "9|stale|NULL"]
+    );
+
+    // One unconditional clause: a plain delete.
+    drop(merges);
+    ok(
+        &store,
+        "owner",
+        &format!("{SOURCE} when not matched by source then delete"),
+    );
+    let merges = store.merges.lock().unwrap();
+    assert!(merges[1].matched.is_none() && !merges[1].insert);
+    assert!(matches!(
+        merges[1].not_matched_by_source,
+        Some(MatchedAction::Delete)
+    ));
+}
+
+#[test]
+fn not_matched_by_source_refusals_never_submit_a_write() {
+    let store = Arc::new(Store::default());
+    for (sql, expected) in [
+        (
+            format!("{SOURCE} when not matched by source then update set qty = s.salary"),
+            ErrorCode::ColumnNotFound,
+        ),
+        (
+            format!("{SOURCE} when not matched by source and s.salary > 1 then delete"),
+            ErrorCode::ColumnNotFound,
+        ),
+        (
+            format!(
+                "{SOURCE} when not matched by source then delete
+                when not matched by source and dst.qty = 1 then delete"
+            ),
+            ErrorCode::SyntaxError,
+        ),
+        (
+            format!(
+                "{SOURCE} when not matched by source then insert (id, name, qty) values (1, 'a', 1)"
+            ),
+            ErrorCode::SyntaxError,
+        ),
+    ] {
+        assert_eq!(code(run(&store, "owner", &sql)), expected, "{sql}");
+    }
+    assert_eq!(
+        session_run(
+            &store,
+            "owner",
+            &[
+                "begin",
+                &format!("{SOURCE} when not matched by source then delete")
+            ]
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::FeatureUnsupported
+    );
+    assert!(store.merges.lock().unwrap().is_empty());
+}
