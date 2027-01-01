@@ -11,7 +11,6 @@ Access is granted to the administrative roles only. Users whose active role
 is none of them get 403 from ``require_active_role`` before any SQL is built.
 """
 
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -30,7 +29,6 @@ from app.core.metadata_scope import actor_for, metadata_transaction
 from app.core.redis import session_store
 from app.core.role_gates import require_active_role
 from app.modules.access_control.security_context import SecurityContext
-from app.modules.access_control.service import AccessControlError
 from app.modules.auth.user_store import LakeSpaceUserRepository
 from app.modules.users.lakespace_roles import lakespace_role_admin
 from app.modules.users.lakespace_users import lakespace_user_admin
@@ -98,23 +96,6 @@ def _refusal(error: Exception) -> Exception:
     if isinstance(error, PermissionError):
         return ForbiddenSQLError(str(error))
     return error
-
-
-def _grant_scope(
-    body: RolePrivilegeChange,
-) -> tuple[str, str, Literal["database", "catalog"] | None]:
-    if body.selector_mode != "specific" or body.with_grant_option:
-        raise AccessControlError("Only exact objects and administrator grants are supported")
-    names = [body.catalog, body.database, body.object_name]
-    if any("*" in value or "?" in value for value in names if value):
-        raise AccessControlError("Choose one named object")
-    if body.scope == "CATALOG" and body.catalog:
-        return "*", "*", "catalog"
-    if body.scope == "DATABASE" and body.database:
-        return body.database, "*", "database"
-    if body.scope == "TABLE" and body.database and body.object_name:
-        return body.database, body.object_name, None
-    raise AccessControlError("This object type is unavailable for grants")
 
 
 @router.get("/databases")

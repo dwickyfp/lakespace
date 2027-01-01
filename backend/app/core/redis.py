@@ -453,19 +453,6 @@ class SessionStore:
             value, _ = await pipe.execute()
         return value.decode() if isinstance(value, bytes) else value
 
-    async def get_worksheet_state(self, session_id: str, file_id: str) -> str | None:
-        """The stored (encrypted) session state of one worksheet, or ``None``."""
-        if not self._redis:
-            return None
-        key = f"{WORKSHEET_SESSION_PREFIX}{session_id}"
-        value = await self._redis.hget(key, file_id)
-        return value.decode() if isinstance(value, bytes) else value
-
-    async def clear_worksheet_state(self, session_id: str, file_id: str) -> None:
-        if self._redis:
-            key = f"{WORKSHEET_SESSION_PREFIX}{session_id}"
-            await self._redis.hdel(key, file_id)
-
     async def refresh(self, session_id: str) -> None:
         """Refresh session TTL on activity."""
         if self._redis:

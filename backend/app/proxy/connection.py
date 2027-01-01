@@ -542,31 +542,6 @@ class ProxyConnection:
                 return binding
         return None
 
-    async def _open_delegated_session(
-        self, token_session: data_tokens.TokenSession, *, sequence: int
-    ) -> bool:
-        """Open the owner's engine session for a delegated (background) login."""
-        from app.modules.task_orchestration.delegation import DelegationError, owner_session
-
-        try:
-            self._ctx.connection = await self._sessions.enter_async_context(
-                owner_session(
-                    token_session.username, token_session.active_role, token_session.run
-                )
-            )
-        except DelegationError as exc:
-            assert self._ctx.token_binding is not None
-            await self._audit_token_refusal(
-                token_session.username, self._ctx.token_binding, str(exc)
-            )
-            await self._write_error(
-                ER_ACCESS_DENIED_ERROR,
-                f"Access denied for user '{token_session.username}'",
-                sequence=sequence,
-            )
-            return False
-        return True
-
     async def _audit_token_refusal(
         self, username: str, binding: data_tokens.TokenBinding, reason: str
     ) -> None:

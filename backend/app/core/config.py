@@ -609,11 +609,6 @@ def load_lakespace_app_config() -> LakeSpaceAppConfig:
     )
 
 
-def reload_lakespace_app_config() -> LakeSpaceAppConfig:
-    load_lakespace_app_config.cache_clear()
-    return load_lakespace_app_config()
-
-
 def get_storage_connection(name: str | None) -> StorageConnectionConfig:
     """Look up a connection by name, falling back to the workspace default.
 
