@@ -79,25 +79,28 @@ impl FileWriterBuilder for ParquetFiles {
 
     async fn build(&self, output: OutputFile) -> Result<ParquetFile> {
         if !self.variant {
-            return Ok(ParquetFile::Iceberg(self.iceberg.build(output).await?));
+            return Ok(ParquetFile::Iceberg(Box::new(
+                self.iceberg.build(output).await?,
+            )));
         }
-        Ok(ParquetFile::Variant(VariantFile {
+        Ok(ParquetFile::Variant(Box::new(VariantFile {
             arrow: arrow_schema(&self.schema)?,
             schema: self.schema.clone(),
             props: self.props.clone(),
             output,
             writer: None,
             rows: 0,
-        }))
+        })))
     }
 }
 
-/// One Parquet data file being written.
+/// One Parquet data file being written. Both writers are boxed: each holds
+/// several hundred bytes of buffers and metadata.
 pub enum ParquetFile {
     /// iceberg-rust's writer, for a schema without a variant.
-    Iceberg(ParquetWriter),
+    Iceberg(Box<ParquetWriter>),
     /// LakeSpace's writer, for a schema with a variant.
-    Variant(VariantFile),
+    Variant(Box<VariantFile>),
 }
 
 impl FileWriter for ParquetFile {

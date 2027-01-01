@@ -4802,6 +4802,15 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             "a value does not fit its column's type",
         );
     }
+    // The catalog may or may not have applied the commit (iceberg-rust
+    // reports a server error or a lost response this way): never a retry.
+    if e.kind() == ErrorKind::Commit(iceberg::CommitErrorKind::StateUnknown) {
+        return LakeSpaceError::new(
+            ErrorCode::CommitOutcomeUnknown,
+            "the catalog could not confirm the commit",
+        )
+        .with_commit_outcome(lakespace_sql::error::CommitOutcome::Unknown);
+    }
     if text.contains(lakespace_iceberg_write::txn::OUTCOME_UNKNOWN) {
         return LakeSpaceError::new(
             ErrorCode::CommitOutcomeUnknown,
@@ -4814,7 +4823,7 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
     // storage 409 during cleanup, say) may follow a commit that landed.
     if text.contains(lakespace_iceberg_write::producer::CONFLICT)
         || text.contains(lakespace_iceberg_write::scheduler::RETRYABLE)
-        || e.kind() == ErrorKind::CatalogCommitConflicts
+        || e.kind() == ErrorKind::Commit(iceberg::CommitErrorKind::Conflict)
     {
         return LakeSpaceError::new(
             ErrorCode::CatalogConflict,

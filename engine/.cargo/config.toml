@@ -7,3 +7,11 @@ keep = 4
 # of the workspace is about 4 GiB; 6G leaves room for a lockfile change and
 # keeps each workspace's target/ inside an 8-10 GiB budget.
 max-size = "6G"
+
+# Test threads run whole async statements on their own stack, as the
+# gateway's runtime threads do on 16 MiB (crates/lakespace-gateway/src/main.rs).
+# Unoptimized builds of deep futures (iceberg-rust's deflate manifest writer
+# inside a commit) need more than the 2 MiB default. An explicit
+# RUST_MIN_STACK in the environment wins.
+[env]
+RUST_MIN_STACK = "16777216"

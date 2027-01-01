@@ -146,6 +146,9 @@ berlaku untuk benchmark SF1 pada satu host.
 
 Lingkungan yang mewakili produksi belum tersedia. Semua pemeriksaan berikut
 masih terbuka dan perlu bukti dari lingkungan tersebut.
+[Runbook validasi produksi](deploy/production/PRODUCTION_VALIDATION.md)
+menjelaskan langkah, syarat lulus dan bukti untuk tiap butir. Eksekutor di
+host lain masih menunggu TLS antarproses engine, yang belum dibangun.
 
 - [ ] Verifikasi jaringan privat, pembatasan akses, pengiriman trace ke
   collector produksi serta tampilan Cluster Monitor.
@@ -628,7 +631,9 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 ### STAB-5: tes terdistribusi multi-host
 
 - [x] REV-6 — Jalankan setelah hasil satu host benar dan stabil, saat tersedia dua host uji terisolasi atau lebih. Uji kegagalan executor dan pemulihan sebelum klaim HA.
-- [ ] Siapkan job Benchmarks multi-host (juga syarat R23 dan R25–R27)
+- [x] Langkah benchmark multi-host, syarat lulus dan ukurannya tercatat di [runbook validasi produksi](deploy/production/PRODUCTION_VALIDATION.md#5-multi-host-benchmarks-stab-5-r23-r25-to-r27).
+- [ ] Bangun TLS antara gateway, scheduler dan eksekutor. Eksekutor tidak boleh berjalan di host lain sebelum itu.
+- [ ] Jalankan job Benchmarks multi-host pada dua host uji atau lebih (juga syarat R23 dan R25–R27)
 
 Proses yang berjalan pada satu host hanya membuktikan pemulihan di host itu.
 Pengalihan lintas host produksi dilacak di [validasi produksi](#validasi-produksi-di-luar-p0).
@@ -714,7 +719,7 @@ setiap lingkungan.
 
 ### OPS-4: upgrade yang tersisa
 
-- [ ] Evaluasi upgrade iceberg-rust dari revisi `1d4c20a0` yang [dikunci](engine/Cargo.toml). Periksa kompatibilitas katalog dan cache (#3784 dan #3870).
+- [x] iceberg-rust naik dari `1d4c20a0` ke `222ce2cc` (main 30 Desember 2026, 92 commit, tetap Arrow 60). #3784 hanya mengubah implementasi `Catalog`, dan LakeSpace memakai katalog REST. #3870 menyimpan manifest yang sudah di-parse di cache objek tiap tabel (32 MiB). Kesalahan commit kini dibedakan antara konflik dan hasil yang tidak diketahui. Status tidak diketahui dilaporkan sebagai `LAKESPACE_COMMIT_OUTCOME_UNKNOWN`, tidak pernah sebagai ajakan mengulang.
 - [x] [Runtime notebook](docker/notebook-runtime/requirements.lock) naik ke DuckDB 2.0.1, sama dengan [benchmark](backend/tests/benchmark/engine/README.md). Hanya DuckDB yang berubah di lock.
 
 ### OPS-5: frontend setelah upgrade besar
@@ -735,7 +740,8 @@ setiap lingkungan.
 - [x] [Uji kehilangan layanan PG18](docs/architecture/native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13)
   hingga transaksi baru tercatat dan kedua snapshot terbaca.
 - [ ] Retensi off-host 90 hari dengan object lock dikonfigurasi di produksi (keputusan 6 Desember)
-- [ ] Restore site-loss berwaktu pada ukuran produksi
+- [x] Drill off-host pada ukuran terbesar yang bisa dijalankan satu host cloud (1 Januari 2027, `LAKESPACE_DR_ORDERS=50000000`): 50 juta baris, 31 objek, 151,6 MB. Checkpoint 2,9 detik, salin 5,1 detik, retensi COMPLIANCE 90 hari terverifikasi. Setelah checkpoint lokal dan objek tabel dihapus, fetch 2,3 detik, muat ulang objek 0,7 detik, restore 4,1 detik sampai `VERIFIED`, dan total serta jumlah per wilayah cocok. Pemulihan dari salinan 7,3 detik, dari kehilangan sampai baca 29 detik. Object store salinan masih berjalan di host yang sama.
+- [ ] Restore site-loss berwaktu pada ukuran produksi di host terpisah (perlu lingkungan produksi, lihat [runbook](deploy/production/PRODUCTION_VALIDATION.md#3-disaster-recovery-at-production-size-ops-7))
 - [ ] Replay konektor produksi dan DR-006. Uji #921 mencakup permintaan
   setelah peran dicabut. Periksa juga transaksi yang sudah diterima
   katalog ketika kendali beralih ke penulis pengganti.

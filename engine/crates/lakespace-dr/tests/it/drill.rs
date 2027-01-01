@@ -89,6 +89,36 @@ pub(super) async fn seeded_orders(
     (c, ident)
 }
 
+/// `orders` rows `0..n` in a fresh table, written in commits of at most
+/// `per_commit` rows: the off-host drill at a larger size (OPS-7).
+pub(super) async fn many_orders(
+    stack: &CatalogStack,
+    name: &str,
+    n: i64,
+    per_commit: i64,
+) -> (Coordinator, iceberg::TableIdent) {
+    let writer = catalog::connect(&stack.catalog_config(WRITER))
+        .await
+        .unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !writer.namespace_exists(&ns).await.unwrap() {
+        writer
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let ident = fresh_table(&writer, name, FormatVersion::V2).await;
+    let table = format!("{WRITE_NS}.{name}");
+    let c = order_writer(stack, &stack.engine_db_config()).await;
+    let mut start = 0;
+    while start < n {
+        let end = (start + per_commit).min(n);
+        append_orders(&c, &table, start..end).await;
+        start = end;
+    }
+    (c, ident)
+}
+
 pub(super) async fn order_writer(stack: &CatalogStack, config: &str) -> Coordinator {
     Coordinator {
         port: Arc::new(

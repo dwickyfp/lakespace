@@ -22,7 +22,7 @@ pub const SCAN_DESCRIPTOR_VERSION: u32 = 2;
 pub const ENGINE_BUILD: &str = concat!(
     "lakespace-iceberg/",
     env!("CARGO_PKG_VERSION"),
-    " datafusion/56.1.0 ballista/56.0.0 iceberg-rust/1d4c20a03f03d9480dce13440b1511cf93dbfbc5"
+    " datafusion/56.1.0 ballista/56.0.0 iceberg-rust/222ce2cc59b18ec268ab4f291eaac6d912913a8d"
 );
 
 /// Envelope around every LakeSpace extension payload.
