@@ -18,6 +18,14 @@
 //!   address literal in a private, loopback or link-local range is refused
 //!   here; the delivery worker checks every address the host resolves to
 //!   again before it connects.
+//! - **Email.** `TYPE = EMAIL` sends mail through an SMTP relay:
+//!   `SMTP_URL = 'smtps://user:password@host[:port]'` (TLS from the start,
+//!   port 465) or `'smtp://...'` (STARTTLS required, port 587) is the
+//!   secret, sealed like a webhook URL; `FROM_ADDRESS` is the sender and
+//!   `ALLOWED_RECIPIENTS` the only addresses it mails. A message from a
+//!   task, an alert or `SYSTEM$SEND_NOTIFICATION` goes to all of them;
+//!   `SYSTEM$SEND_EMAIL` names some of them, and any other address is
+//!   refused before anything is queued.
 //! - The session's [`NotificationCatalog`] hook keeps integrations and
 //!   queues messages. Without it every integration statement is
 //!   `LAKESPACE_FEATURE_UNSUPPORTED`.
@@ -42,13 +50,30 @@ use super::{LakeSpaceSession, engine_error, queries::ACCOUNTADMIN};
 /// The longest webhook URL accepted.
 const MAX_URL: usize = 2048;
 
-/// An integration to create. `url` is the secret the catalog seals.
+/// Where an email integration sends from and the only addresses it mails.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailSettings {
+    pub from_address: String,
+    pub allowed_recipients: Vec<String>,
+}
+
+/// The longest email address accepted, as RFC 5321 bounds a path.
+const MAX_ADDRESS: usize = 254;
+/// The most recipients an email integration allows.
+pub const MAX_RECIPIENTS: usize = 50;
+/// The longest mail subject, in characters.
+pub const SUBJECT_LIMIT: usize = 200;
+
+/// An integration to create. `url` is the secret the catalog seals: the
+/// webhook URL, or an email integration's SMTP URL.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NewIntegration {
     pub name: String,
-    /// `WEBHOOK`.
+    /// `WEBHOOK` or `EMAIL`.
     pub integration_type: String,
     pub url: WebhookUrl,
+    /// `TYPE = EMAIL`: the sender and the allowed recipients.
+    pub email: Option<EmailSettings>,
     pub allowed_roles: Vec<String>,
     pub owner_role: Option<String>,
     pub comment: Option<String>,
@@ -71,6 +96,10 @@ pub struct IntegrationChange {
     pub url: Option<WebhookUrl>,
     pub allowed_roles: Option<Vec<String>>,
     pub comment: Option<Option<String>>,
+    /// An email integration's new sender.
+    pub from_address: Option<String>,
+    /// An email integration's new allowed recipients.
+    pub allowed_recipients: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for IntegrationChange {
@@ -79,6 +108,8 @@ impl std::fmt::Debug for IntegrationChange {
             .field("url", &self.url.as_ref().map(|u| u.host().to_owned()))
             .field("allowed_roles", &self.allowed_roles)
             .field("comment", &self.comment)
+            .field("from_address", &self.from_address)
+            .field("allowed_recipients", &self.allowed_recipients)
             .finish()
     }
 }
@@ -101,6 +132,8 @@ pub struct IntegrationInfo {
     pub last_sent_at: Option<SystemTime>,
     /// The fixed reason of the newest failed delivery attempt.
     pub last_error: Option<String>,
+    /// `TYPE = EMAIL`: the sender and the allowed recipients.
+    pub email: Option<EmailSettings>,
 }
 
 impl IntegrationInfo {
@@ -176,6 +209,11 @@ pub struct OutgoingMessage {
     pub dedup: Option<String>,
     /// The run, when there is one.
     pub run_id: Option<String>,
+    /// `SYSTEM$SEND_EMAIL`: the mail's subject.
+    pub subject: Option<String>,
+    /// `SYSTEM$SEND_EMAIL`: the allowed recipients it goes to; every one
+    /// of them when `None`.
+    pub recipients: Option<Vec<String>>,
 }
 
 /// The longest message a notification carries, in characters.
@@ -328,6 +366,136 @@ pub fn webhook_url(value: &str) -> Result<WebhookUrl> {
     })
 }
 
+fn invalid_smtp(why: &str) -> LakeSpaceError {
+    // The URL is never repeated: it carries the relay's password.
+    LakeSpaceError::new(ErrorCode::InvalidProperty, format!("SMTP_URL {why}")).with_hint(
+        "write SMTP_URL = 'smtps://user:password@smtp.example.com' (or smtp:// for STARTTLS)",
+    )
+}
+
+/// Checks an SMTP relay URL: `smtps://` (TLS from the start, port 465 by
+/// default) or `smtp://` (STARTTLS required, port 587 by default), with
+/// an optional `user:password@`, a public host and an optional port, and
+/// no path, query or fragment. Its host is what is shown back.
+pub fn smtp_url(value: &str) -> Result<WebhookUrl> {
+    if value.len() > MAX_URL {
+        return Err(invalid_smtp(&format!(
+            "is longer than {MAX_URL} characters"
+        )));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || !c.is_ascii())
+    {
+        return Err(invalid_smtp("must be plain ASCII without spaces"));
+    }
+    let lower = value.to_ascii_lowercase();
+    let rest = if lower.starts_with("smtps://") {
+        &value[8..]
+    } else if lower.starts_with("smtp://") {
+        &value[7..]
+    } else {
+        return Err(invalid_smtp("must start with smtps:// or smtp://"));
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '?', '#']) {
+        return Err(invalid_smtp("has no path, query or fragment"));
+    }
+    let hostport = match authority.rsplit_once('@') {
+        Some((user, hostport)) => {
+            if user.is_empty() {
+                return Err(invalid_smtp("has an empty user"));
+            }
+            hostport
+        }
+        None => authority,
+    };
+    // The host rules of a webhook: a public name or address.
+    let host = webhook_url(&format!("https://{hostport}/"))
+        .map_err(|e| {
+            let why = e
+                .message
+                .strip_prefix("URL ")
+                .unwrap_or("is not valid")
+                .to_owned();
+            invalid_smtp(&why)
+        })?
+        .host;
+    Ok(WebhookUrl {
+        url: value.to_owned(),
+        host,
+    })
+}
+
+/// Checks one email address: `local@domain`, ASCII, at most 254
+/// characters, without spaces, angle brackets, quotes or line breaks.
+pub fn email_address(value: &str) -> Result<String> {
+    let value = value.trim();
+    let invalid = || {
+        LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            format!("{value} is not an email address"),
+        )
+        .with_hint("write an address such as oncall@example.com")
+    };
+    if value.len() > MAX_ADDRESS
+        || !value.is_ascii()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>\"(),;:[]\\".contains(c))
+    {
+        return Err(invalid());
+    }
+    let (local, domain) = value.rsplit_once('@').ok_or_else(invalid)?;
+    let domain_ok = domain.contains('.')
+        && domain.split('.').all(|l| {
+            !l.is_empty()
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        });
+    if local.is_empty() || local.contains('@') || local.len() > 64 || !domain_ok {
+        return Err(invalid());
+    }
+    Ok(format!("{local}@{}", domain.to_ascii_lowercase()))
+}
+
+/// `ALLOWED_RECIPIENTS = ('a@example.com', ...)`: at least one address, at
+/// most [`MAX_RECIPIENTS`], each once.
+fn recipients(value: &PropertyValue) -> Result<Vec<String>> {
+    let wrong = || {
+        LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            "ALLOWED_RECIPIENTS is a list of addresses: ALLOWED_RECIPIENTS = ('oncall@example.com')",
+        )
+    };
+    let items = match value {
+        PropertyValue::List(items) => items.as_slice(),
+        PropertyValue::String(_) => std::slice::from_ref(value),
+        _ => return Err(wrong()),
+    };
+    let mut out: Vec<String> = vec![];
+    for item in items {
+        let PropertyValue::String(address) = item else {
+            return Err(wrong());
+        };
+        let address = email_address(address)?;
+        if !out.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
+            out.push(address);
+        }
+    }
+    if out.is_empty() {
+        return Err(wrong());
+    }
+    if out.len() > MAX_RECIPIENTS {
+        return Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            format!("an email integration allows at most {MAX_RECIPIENTS} recipients"),
+        ));
+    }
+    Ok(out)
+}
+
 fn unsupported() -> LakeSpaceError {
     LakeSpaceError::new(
         ErrorCode::FeatureUnsupported,
@@ -419,6 +587,8 @@ fn schema() -> Arc<Schema> {
         Field::new("failed", DataType::Int64, false),
         time("last_sent_at"),
         text("last_error", true),
+        text("from_address", true),
+        text("allowed_recipients", true),
     ]))
 }
 
@@ -427,7 +597,27 @@ const GIVEN: &[super::discovery::Given] = &[
     ("host", None),
     ("allowed_roles", Some("")),
     ("comment", None),
+    ("from_address", None),
+    ("allowed_recipients", None),
 ];
+
+/// A message, trimmed: not empty, at most [`MESSAGE_LIMIT`] characters.
+fn checked_message(message: &str) -> Result<&str> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            "a notification needs a message",
+        ));
+    }
+    if message.chars().count() > MESSAGE_LIMIT {
+        return Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            format!("a notification message is at most {MESSAGE_LIMIT} characters"),
+        ));
+    }
+    Ok(message)
+}
 
 fn micros(t: Option<SystemTime>) -> Option<i64> {
     t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
@@ -460,11 +650,21 @@ fn batch(rows: &[IntegrationInfo]) -> Result<RecordBatch> {
         )),
         time(&|r| r.last_sent_at),
         text(&|r| r.last_error.clone()),
+        text(&|r| r.email.as_ref().map(|e| e.from_address.clone())),
+        text(&|r| r.email.as_ref().map(|e| e.allowed_recipients.join(", "))),
     ];
     RecordBatch::try_new(schema(), columns).map_err(|e| engine_error(e.into()))
 }
 
 impl LakeSpaceSession {
+    /// A system procedure the engine serves.
+    pub(crate) async fn engine_procedure(&self, c: &Call) -> Result<RecordBatch> {
+        match c.procedure {
+            crate::ast::SystemProcedure::SendEmail => self.send_email(c).await,
+            _ => self.send_notification(c).await,
+        }
+    }
+
     /// `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')`:
     /// queues one message to an integration the active role may use. In a
     /// task or alert run, the run and the call's place in it make the
@@ -477,19 +677,7 @@ impl LakeSpaceSession {
                 "SYSTEM$SEND_NOTIFICATION takes the integration and the message, as strings",
             ));
         };
-        let message = message.trim();
-        if message.is_empty() {
-            return Err(LakeSpaceError::new(
-                ErrorCode::InvalidProperty,
-                "a notification needs a message",
-            ));
-        }
-        if message.chars().count() > MESSAGE_LIMIT {
-            return Err(LakeSpaceError::new(
-                ErrorCode::InvalidProperty,
-                format!("a notification message is at most {MESSAGE_LIMIT} characters"),
-            ));
-        }
+        let message = checked_message(message)?;
         let role = self.role.clone().ok_or_else(|| {
             LakeSpaceError::new(
                 ErrorCode::PermissionDenied,
@@ -497,6 +685,103 @@ impl LakeSpaceSession {
             )
         })?;
         let integration = self.usable_integration(name, Some(&role)).await?;
+        self.queue_message(integration, role, message, None, None)
+            .await
+    }
+
+    /// `CALL SYSTEM$SEND_EMAIL('<integration>', '<recipients>',
+    /// '<subject>', '<message>')`: queues one mail to the named recipients
+    /// of an email integration the active role may use. Each recipient
+    /// must be one of its `ALLOWED_RECIPIENTS`; otherwise nothing is
+    /// queued.
+    pub(crate) async fn send_email(&self, c: &Call) -> Result<RecordBatch> {
+        let [
+            CallArgument::String(name),
+            CallArgument::String(to),
+            CallArgument::String(subject),
+            CallArgument::String(message),
+        ] = c.arguments.as_slice()
+        else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                "SYSTEM$SEND_EMAIL takes the integration, the recipients, the subject and the \
+                 message, as strings",
+            ));
+        };
+        let message = checked_message(message)?;
+        let subject = subject.trim();
+        if subject.is_empty()
+            || subject.chars().count() > SUBJECT_LIMIT
+            || subject.chars().any(|c| c.is_control())
+        {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                format!("a mail subject is one line of 1 to {SUBJECT_LIMIT} characters"),
+            ));
+        }
+        let role = self.role.clone().ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::PermissionDenied,
+                "SYSTEM$SEND_EMAIL needs an active role",
+            )
+        })?;
+        let integration = self.usable_integration(name, Some(&role)).await?;
+        let Some(email) = &integration.email else {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                format!(
+                    "notification integration {} does not send email",
+                    integration.name
+                ),
+            )
+            .with_hint("SYSTEM$SEND_EMAIL needs an integration of TYPE = EMAIL"));
+        };
+        let mut chosen: Vec<String> = vec![];
+        for address in to.split(',').filter(|a| !a.trim().is_empty()) {
+            let address = email_address(address)?;
+            let Some(allowed) = email
+                .allowed_recipients
+                .iter()
+                .find(|a| a.eq_ignore_ascii_case(&address))
+            else {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::PermissionDenied,
+                    format!(
+                        "{address} is not an allowed recipient of notification integration {}",
+                        integration.name
+                    ),
+                )
+                .with_hint("an administrator adds it to ALLOWED_RECIPIENTS"));
+            };
+            if !chosen.contains(allowed) {
+                chosen.push(allowed.clone());
+            }
+        }
+        if chosen.is_empty() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                "SYSTEM$SEND_EMAIL needs at least one recipient",
+            ));
+        }
+        self.queue_message(
+            integration,
+            role,
+            message,
+            Some(subject.to_owned()),
+            Some(chosen),
+        )
+        .await
+    }
+
+    /// Queues one message to `integration`, as `role`.
+    async fn queue_message(
+        &self,
+        integration: IntegrationInfo,
+        role: String,
+        message: &str,
+        subject: Option<String>,
+        recipients: Option<Vec<String>>,
+    ) -> Result<RecordBatch> {
         let run = self
             .task_run
             .lock()
@@ -531,6 +816,8 @@ impl LakeSpaceSession {
                 message: message.to_owned(),
                 dedup,
                 run_id,
+                subject,
+                recipients,
             })
             .await?;
         let schema = Arc::new(Schema::new(vec![
@@ -593,11 +880,16 @@ impl LakeSpaceSession {
         let name = integration_name(&c.name)?;
         self.require_admin()?;
         let (mut kind, mut url, mut allowed, mut comment) = (None, None, vec![], None);
+        let (mut smtp, mut from, mut to) = (None, None, None);
         for p in properties {
             match (p.key.as_str(), &p.value) {
                 ("TYPE", PropertyValue::Name(n)) => kind = Some(n.to_string().to_uppercase()),
                 ("URL", PropertyValue::String(s)) => url = Some(webhook_url(s)?),
                 ("URL", _) => return Err(invalid_url("is a string")),
+                ("SMTP_URL", PropertyValue::String(s)) => smtp = Some(smtp_url(s)?),
+                ("SMTP_URL", _) => return Err(invalid_smtp("is a string")),
+                ("FROM_ADDRESS", PropertyValue::String(s)) => from = Some(email_address(s)?),
+                ("ALLOWED_RECIPIENTS", v) => to = Some(recipients(v)?),
                 ("ALLOWED_ROLES", v) => allowed = roles(v)?,
                 ("COMMENT", PropertyValue::String(s)) => comment = Some(s.clone()),
                 ("COMMENT", PropertyValue::Null) => comment = None,
@@ -609,11 +901,37 @@ impl LakeSpaceSession {
                 }
             }
         }
-        let (Some(integration_type), Some(url)) = (kind, url) else {
-            return Err(LakeSpaceError::new(
-                ErrorCode::InvalidProperty,
-                "CREATE NOTIFICATION INTEGRATION needs TYPE and URL",
-            ));
+        let (integration_type, url, email) = match (kind.as_deref(), url, smtp, from, to) {
+            (Some("WEBHOOK"), Some(url), None, None, None) => ("WEBHOOK".to_owned(), url, None),
+            (Some("EMAIL"), None, Some(smtp), Some(from_address), Some(allowed_recipients)) => (
+                "EMAIL".to_owned(),
+                smtp,
+                Some(EmailSettings {
+                    from_address,
+                    allowed_recipients,
+                }),
+            ),
+            (Some("EMAIL"), ..) => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::InvalidProperty,
+                    "an EMAIL integration needs SMTP_URL, FROM_ADDRESS and ALLOWED_RECIPIENTS, \
+                     and takes no URL",
+                ));
+            }
+            (Some("WEBHOOK") | None, ..) => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::InvalidProperty,
+                    "CREATE NOTIFICATION INTEGRATION needs TYPE and URL; SMTP_URL, \
+                     FROM_ADDRESS and ALLOWED_RECIPIENTS are for TYPE = EMAIL",
+                ));
+            }
+            (Some(other), ..) => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::InvalidProperty,
+                    format!("{other} is not a notification integration TYPE"),
+                )
+                .with_hint("TYPE is WEBHOOK or EMAIL"));
+            }
         };
         let catalog = self.notification_catalog()?;
         let replace = c.or_replace && !catalog.integrations(Some(&name)).await?.is_empty();
@@ -621,6 +939,7 @@ impl LakeSpaceSession {
             name: name.clone(),
             integration_type,
             url,
+            email,
             allowed_roles: allowed,
             owner_role: self.role.clone(),
             comment,
@@ -658,12 +977,44 @@ impl LakeSpaceSession {
         let name = integration_name(&a.name)?;
         self.require_admin()?;
         let mut change = IntegrationChange::default();
+        let catalog = self.notification_catalog()?;
+        let email = match catalog.integrations(Some(&name)).await?.pop() {
+            Some(found) => found.integration_type == "EMAIL",
+            None if a.if_exists => {
+                self.leave_notice(format!(
+                    "notification integration {name} does not exist; nothing was altered"
+                ));
+                return Ok(());
+            }
+            None => return Err(not_found(&name)),
+        };
+        let wrong_type = |key: &str| {
+            LakeSpaceError::new(
+                ErrorCode::InvalidProperty,
+                format!(
+                    "{key} is not a property of a {} integration",
+                    if email { "EMAIL" } else { "WEBHOOK" }
+                ),
+            )
+        };
         match &a.action {
             AlterAction::Set(props) => {
                 for p in props {
                     match (p.key.as_str(), &p.value) {
+                        ("URL", _) if email => return Err(wrong_type("URL")),
+                        ("SMTP_URL" | "FROM_ADDRESS" | "ALLOWED_RECIPIENTS", _) if !email => {
+                            return Err(wrong_type(&p.key));
+                        }
                         ("URL", PropertyValue::String(s)) => change.url = Some(webhook_url(s)?),
                         ("URL", _) => return Err(invalid_url("is a string")),
+                        ("SMTP_URL", PropertyValue::String(s)) => change.url = Some(smtp_url(s)?),
+                        ("SMTP_URL", _) => return Err(invalid_smtp("is a string")),
+                        ("FROM_ADDRESS", PropertyValue::String(s)) => {
+                            change.from_address = Some(email_address(s)?)
+                        }
+                        ("ALLOWED_RECIPIENTS", v) => {
+                            change.allowed_recipients = Some(recipients(v)?)
+                        }
                         ("ALLOWED_ROLES", v) => change.allowed_roles = Some(roles(v)?),
                         ("COMMENT", PropertyValue::String(s)) => {
                             change.comment = Some(Some(s.clone()))
@@ -705,7 +1056,6 @@ impl LakeSpaceSession {
                 ));
             }
         }
-        let catalog = self.notification_catalog()?;
         match catalog.alter_integration(&name, &change).await {
             Err(e) if e.code == ErrorCode::ObjectNotFound && a.if_exists => {
                 self.leave_notice(format!(
@@ -846,6 +1196,7 @@ mod tests {
             failed: 0,
             last_sent_at: None,
             last_error: None,
+            email: None,
         };
         assert!(i.usable_by(Some("ACCOUNTADMIN")));
         assert!(i.usable_by(Some("analyst")));

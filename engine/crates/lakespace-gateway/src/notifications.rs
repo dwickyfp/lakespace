@@ -22,6 +22,10 @@
 //!   tried again after 30 seconds, doubling up to an hour, 8 attempts in
 //!   all; anything else fails it at once. Only a fixed reason is kept
 //!   (`HTTP 404`, `timed out`), never an answer body.
+//! - **Email.** An integration of `TYPE = EMAIL` seals its SMTP relay URL
+//!   the same way and delivers through [`crate::smtp`], with the same
+//!   retries, to the recipients a message names that are still among its
+//!   allowed recipients, or to all of them.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -32,8 +36,8 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKe
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::notifications::{
-    IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog, OutgoingMessage,
-    internal_address, webhook_url,
+    EmailSettings, IntegrationChange, IntegrationInfo, NewIntegration, NotificationCatalog,
+    OutgoingMessage, internal_address, webhook_url,
 };
 use zeroize::Zeroizing;
 
@@ -213,17 +217,24 @@ impl Notifications {
     }
 
     async fn deliver(&self, c: &ClaimedNotification) -> Delivery {
-        let Ok(Some((name, sealed))) = self.objects.sealed_url(&c.integration_id).await else {
+        let Ok(Some(target)) = self.objects.delivery_target(&c.integration_id).await else {
             return Delivery::Failed("the integration no longer exists".into());
         };
+        let sealed = &target.sealed;
         let Some(url) = self
             .sealer
             .open(&c.integration_id, &sealed.key_id, &sealed.sealed)
         else {
             return Delivery::Failed("the URL cannot be read with this gateway's key".into());
         };
-        let body = body(&name, c);
-        let outcome = post(&url, &c.id, &body, &Resolver).await;
+        let outcome = if target.integration_type == "EMAIL" {
+            match mail(&target, c) {
+                Ok(mail) => crate::smtp::deliver(&url, &mail, &Resolver).await,
+                Err(why) => Err(Attempt::Refused(why)),
+            }
+        } else {
+            post(&url, &c.id, &body(&target.name, c), &Resolver).await
+        };
         match outcome {
             Ok(()) => Delivery::Sent,
             Err(Attempt::Retry(why)) if c.attempt < MAX_ATTEMPTS => {
@@ -232,6 +243,50 @@ impl Notifications {
             Err(Attempt::Retry(why) | Attempt::Refused(why)) => Delivery::Failed(why),
         }
     }
+}
+
+/// The mail of message `c` to an email integration: to the recipients it
+/// names that the integration still allows, or to every allowed one.
+pub fn mail(
+    target: &crate::objects::notifications::DeliveryTarget,
+    c: &ClaimedNotification,
+) -> std::result::Result<crate::smtp::Mail, String> {
+    let from = target
+        .from_address
+        .clone()
+        .ok_or("the integration has no sender address")?;
+    let named: Option<Vec<String>> = c.details.get("recipients").and_then(|r| {
+        r.as_array().map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+    });
+    let to: Vec<String> = match named {
+        Some(named) => target
+            .allowed_recipients
+            .iter()
+            .filter(|a| named.iter().any(|n| n.eq_ignore_ascii_case(a)))
+            .cloned()
+            .collect(),
+        None => target.allowed_recipients.clone(),
+    };
+    if to.is_empty() {
+        return Err("no recipient of the message is allowed any more".into());
+    }
+    let subject = c
+        .details
+        .get("subject")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("LakeSpace {}: {}", c.source, c.source_id));
+    Ok(crate::smtp::Mail {
+        id: c.id.clone(),
+        from,
+        to,
+        subject,
+        text: c.message.clone(),
+    })
 }
 
 /// The wait after failed attempt `attempt` (from 1): 30 seconds, doubling,
@@ -373,6 +428,10 @@ fn info(s: crate::objects::notifications::StoredIntegration) -> IntegrationInfo 
         failed: s.failed,
         last_sent_at: s.last_sent_at,
         last_error: s.last_error,
+        email: s.from_address.map(|from_address| EmailSettings {
+            from_address,
+            allowed_recipients: s.allowed_recipients,
+        }),
     }
 }
 
@@ -394,6 +453,7 @@ impl NotificationCatalog for Notifications {
                 &new.allowed_roles,
                 new.owner_role.as_deref(),
                 new.comment.as_deref(),
+                new.email.as_ref(),
                 replace,
             )
             .await
@@ -423,6 +483,8 @@ impl NotificationCatalog for Notifications {
                 sealed.as_ref(),
                 change.allowed_roles.as_deref(),
                 change.comment.as_ref().map(|c| c.as_deref()),
+                change.from_address.as_deref(),
+                change.allowed_recipients.as_deref(),
             )
             .await
     }
@@ -445,10 +507,16 @@ impl NotificationCatalog for Notifications {
     }
 
     async fn send(&self, message: &OutgoingMessage) -> Result<String> {
-        let details = match &message.run_id {
+        let mut details = match &message.run_id {
             Some(run) => serde_json::json!({ "run_id": run }),
             None => serde_json::json!({}),
         };
+        if let Some(subject) = &message.subject {
+            details["subject"] = serde_json::json!(subject);
+        }
+        if let Some(recipients) = &message.recipients {
+            details["recipients"] = serde_json::json!(recipients);
+        }
         self.objects
             .queue_notification(
                 &message.integration,
@@ -493,6 +561,47 @@ mod tests {
         // Two seals of one URL differ (a fresh nonce each).
         assert_ne!(s.seal("id-1", url).unwrap(), sealed);
         assert!(Sealer::from_hex("abc").is_err());
+    }
+
+    #[test]
+    fn a_mail_goes_to_the_named_recipients_still_allowed() {
+        let target = crate::objects::notifications::DeliveryTarget {
+            name: "ops_mail".into(),
+            integration_type: "EMAIL".into(),
+            sealed: SealedUrl {
+                host: "smtp.example.com".into(),
+                sealed: vec![],
+                key_id: String::new(),
+            },
+            from_address: Some("lakespace@example.com".into()),
+            allowed_recipients: vec!["oncall@example.com".into(), "data@example.com".into()],
+        };
+        let mut c = ClaimedNotification {
+            id: "n1".into(),
+            integration_id: "i1".into(),
+            source: "task".into(),
+            source_id: "lake.ops.nightly".into(),
+            message: "the run failed".into(),
+            details: serde_json::json!({}),
+            attempt: 1,
+            created_at: UNIX_EPOCH,
+        };
+        let m = mail(&target, &c).unwrap();
+        assert_eq!(m.to, ["oncall@example.com", "data@example.com"]);
+        assert_eq!(m.subject, "LakeSpace task: lake.ops.nightly");
+        c.details = serde_json::json!({
+            "subject": "Nightly load",
+            "recipients": ["DATA@example.com", "gone@example.com"]
+        });
+        let m = mail(&target, &c).unwrap();
+        assert_eq!(
+            (m.to, m.subject.as_str()),
+            (vec!["data@example.com".to_owned()], "Nightly load")
+        );
+        // A recipient removed from the list since the message was queued
+        // gets nothing.
+        c.details = serde_json::json!({"recipients": ["gone@example.com"]});
+        assert!(mail(&target, &c).is_err());
     }
 
     #[test]

@@ -402,10 +402,12 @@ fn ctes_in<V: Visit>(node: &V) -> BTreeSet<String> {
 }
 
 /// Property keys whose value is a credential or a reference to one.
-const SECRET_KEYS: [&str; 8] = [
+const SECRET_KEYS: [&str; 9] = [
     "PASSWORD",
     // A notification integration's webhook URL carries the service's token.
     "URL",
+    // An email integration's relay URL carries its password.
+    "SMTP_URL",
     "SECRET",
     "TOKEN",
     "PRIVATE_KEY",
@@ -686,7 +688,14 @@ impl Analyzer<'_> {
             // The procedure names its schema or view in a string: the app
             // resolves it as the caller. A check or a read changes nothing;
             // a create adds an object to a schema.
-            Statement::Call(c) if c.procedure == SystemProcedure::SendNotification => EXTERNAL,
+            Statement::Call(c)
+                if matches!(
+                    c.procedure,
+                    SystemProcedure::SendNotification | SystemProcedure::SendEmail
+                ) =>
+            {
+                EXTERNAL
+            }
             Statement::Call(c) if c.changes_nothing() => READS,
             Statement::Call(_) => SCHEMA.or(READS),
         }

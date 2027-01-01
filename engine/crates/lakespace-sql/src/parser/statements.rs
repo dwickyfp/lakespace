@@ -452,7 +452,9 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
         ObjectKind::NotificationIntegration => {
             let at = p.peek_token();
             let properties = parse_properties(p, table)?;
-            require(&properties, &["TYPE", "URL"], &at)?;
+            // The session checks the rest: URL for a webhook, SMTP_URL,
+            // FROM_ADDRESS and ALLOWED_RECIPIENTS for email.
+            require(&properties, &["TYPE"], &at)?;
             CreateBody::NotificationIntegration { properties }
         }
         ObjectKind::Role => CreateBody::Role {
@@ -2316,6 +2318,14 @@ const SEND_NOTIFICATION: &[(bool, &str)] = &[
     (true, "the message"),
 ];
 
+/// The arguments of `SYSTEM$SEND_EMAIL`.
+const SEND_EMAIL: &[(bool, &str)] = &[
+    (true, "the email integration"),
+    (true, "the recipients, comma-separated"),
+    (true, "the subject"),
+    (true, "the message"),
+];
+
 /// Each procedure's signature: its argument kinds, the optional ones last.
 fn check_call_arguments(
     procedure: SystemProcedure,
@@ -2328,6 +2338,7 @@ fn check_call_arguments(
         SystemProcedure::CreateSemanticViewFromOssieYaml => (CREATE_FROM_OSSIE, 2),
         SystemProcedure::ReadOssieYamlFromSemanticView => (READ_OSSIE, 1),
         SystemProcedure::SendNotification => (SEND_NOTIFICATION, 2),
+        SystemProcedure::SendEmail => (SEND_EMAIL, 4),
     };
     let usage = || {
         let written = signature

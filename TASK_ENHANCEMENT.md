@@ -452,9 +452,11 @@ memakai webhook. Target lama di backend (`config_task_notifications`)
 tetap tersimpan tanpa pengiriman otomatis.
 
 - [x] REV-3 — Mulai setelah I9 lulus. Uji dulu dengan server SMTP lokal penampung pesan. Produksi tetap nonaktif sampai operator mengatur relay TLS dan daftar penerima.
-- [ ] Rancangan: `TYPE = EMAIL`, kredensial SMTP terenkripsi, daftar alamat yang diizinkan
-- [ ] Putuskan nasib target notifikasi lama di backend (pindahkan atau pensiunkan)
-- [ ] Implementasikan pengiriman dan uji dengan penampung SMTP lokal. Periksa penolakan alamat di luar daftar dan kegagalan relay tanpa mencatat rahasia.
+- [x] Rancangan: `TYPE = EMAIL` dengan `SMTP_URL` (smtps:// atau smtp:// dengan STARTTLS wajib) yang disegel seperti URL webhook, `FROM_ADDRESS`, `ALLOWED_RECIPIENTS` (maks 50), dan `SYSTEM$SEND_EMAIL`. Migrasi engine 0048.
+- [x] Keputusan: target lama di backend (`config_task_notifications`) tidak dipindahkan. Engine satu-satunya jalur pengiriman; administrator membuat tujuan sebagai integrasi `WEBHOOK` atau `EMAIL`.
+- [ ] Hapus API target lama graf tugas di backend dan tabelnya (masih menyimpan target tanpa mengirim). Perlu persetujuan karena menghapus data.
+- [x] Klien SMTP di gateway Rust (tanpa crate baru selain verifier rustls yang sudah dipakai reqwest). Tes dengan penampung SMTP lokal: pengiriman, AUTH, penolakan relay (hanya langkah dan kode yang disimpan), STARTTLS wajib. Tes sesi: alamat di luar daftar ditolak sebelum antre, kata sandi relay tidak pernah tampil.
+- [ ] Uji ke relay TLS sungguhan di lingkungan operator (belum ada relay di CI).
 
 #### FEAT-3: hak akses ALERT yang belum dilayani
 

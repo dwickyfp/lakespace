@@ -2365,6 +2365,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
             &[],
             Some("accountadmin"),
             None,
+            None,
             false,
         )
         .await
@@ -2376,6 +2377,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
                 "WEBHOOK",
                 &sealed,
                 &[],
+                None,
                 None,
                 None,
                 false,
@@ -2446,7 +2448,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
         assert!(queued().await.is_empty());
 
         // Once it may, a failure queues one message naming the run.
-        c.alter_integration("ops", None, Some(&["builder".into()]), None)
+        c.alter_integration("ops", None, Some(&["builder".into()]), None, None, None)
             .await
             .unwrap();
         let run = run_and_fail(failed.clone()).await;
@@ -2626,6 +2628,7 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
             &["builder".into()],
             Some("accountadmin"),
             None,
+            None,
             false,
         )
         .await
@@ -2724,6 +2727,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
             &sealed,
             &["builder".into()],
             Some("accountadmin"),
+            None,
             None,
             false,
         )
