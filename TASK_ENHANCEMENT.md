@@ -355,6 +355,7 @@ Dari run final #870, SF5 cache on, satu pass warm:
 Tak satu pun dari enam percobaan dalam dua run memenuhi kedua sasaran.
 
 - [ ] Percepat cold read SF5. Pada tiga percobaan akhir #893, LakeSpace membutuhkan 11,23–12,16 detik dan native 7,09–8,25 detik. Pisahkan waktu katalog, baca objek dan dekode.
+  - 1 Januari 2027: run #924 SF5 menunjukkan cold cache 11,48 detik vs native 8,66 detik; biaya terbesar ada di pengisian pertama cache dekode (dekode grup baris utuh dan kompaksi string/desimal). Kompaksi satu lintasan dan pembacaan pertama tanpa salinan mempercepat cold SF1 lokal 3,89 → 3,46 detik lalu −6% lagi ([riwayat](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#decoded-cache-dictionary-filters-by-table-one-pass-compaction-first-reads-without-a-copy)). SF5 diukur di benchmark akhir.
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
 - [ ] Penuhi REV-13 dalam dua run terpisah. Di tiap run, cocokkan 22/22 jawaban tanpa cache hasil. Hitung waktu StarRocks native dibagi LakeSpace pada host, data dan batas sumber daya yang sama. Geomean warm harus > 1,5×, geomean cold dan rasio total cold masing-masing ≥ 1×. Laporkan per kueri, CPU, RSS puncak, I/O dan spill. Tiga percobaan dalam satu run hanya mewakili satu run.
 - [ ] Perkecil selisih SSB SF5 warm. Pada #893 semua 13 hasil benar, cache gateway 5,58 detik dan DuckDB Parquet 2,55 detik.
