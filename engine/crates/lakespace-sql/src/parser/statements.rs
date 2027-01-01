@@ -1252,6 +1252,10 @@ fn parse_alter(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             {
                 AlterAction::Refresh(None)
             }
+            ObjectKind::StreamPipeline if eat_all(p, &["REPLAY", "FROM", "TIMESTAMP"]) => {
+                expect_token(p, Token::RArrow)?;
+                AlterAction::Replay(parse_string(p)?)
+            }
             ObjectKind::Alert if eat(p, "RESUME") => AlterAction::Resume,
             ObjectKind::Alert if eat(p, "SUSPEND") => AlterAction::Suspend,
             ObjectKind::DynamicTable | ObjectKind::StreamPipeline | ObjectKind::Pipe

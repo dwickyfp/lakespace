@@ -181,6 +181,25 @@ ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 - `SET` takes `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and
   `CHECK_INTERVAL`.
 
+### Replay changes from a point in time
+
+When the target needs the sources' changes applied again, for example after
+you fixed a source's rows, replay them from an instant:
+
+```sql
+ALTER STREAM PIPELINE shop_order_cities REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00Z';
+```
+
+- The next run reads every change the sources made since that instant and
+  writes the current rows of the keys or groups they touched.
+- A pipeline that keeps running totals (`refresh_mode` `aggregate`), or one
+  that only appends, runs its whole query instead, so nothing is counted
+  twice. So does a replay from before a source's oldest kept version.
+- The instant is written with its offset, such as `Z` or `+07:00`, and can't
+  be in the future. `REPLAY` needs `OPERATE` on the pipeline.
+- While a run is in progress the replay is refused. Run it again when the
+  run ends.
+
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `SCHEMA_EVOLUTION` | `OFF` | `ON` adds new result columns to the target. |

@@ -179,6 +179,10 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     for target in [&revenue, &lines, &evolving, &frozen] {
         assert_eq!(succeeded(&pg, target, 1).await, "full", "{target}");
     }
+    // The instant a replay below starts from: after the first publications.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mark = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let grouped_query = format!(
         "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
          FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city \
@@ -293,6 +297,57 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     })
     .await
     .expect("the compacted pipeline lost rows");
+
+    // REPLAY FROM TIMESTAMP: the changes since `mark` are applied again by
+    // key and by group, and the targets still equal their queries.
+    for target in [&revenue, &lines] {
+        query(
+            &mut c,
+            &format!("ALTER STREAM PIPELINE {target} REPLAY FROM TIMESTAMP => '{mark}'"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("replay {target}: {e:?}"));
+    }
+    for (target, mode) in [(&revenue, "grouped"), (&lines, "keyed")] {
+        let replayed = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let all = runs(&pg, target).await;
+                if let Some(r) = all
+                    .iter()
+                    .find(|r| r.0 == "replay" && r.1 != "pending" && r.1 != "running")
+                {
+                    return r.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await
+        .expect("the replay did not run");
+        assert_eq!(
+            (replayed.1.as_str(), replayed.2.as_deref()),
+            ("succeeded", Some(mode)),
+            "{target}: {replayed:?}"
+        );
+    }
+    assert_eq!(
+        must_read(&mut c, &read_revenue).await,
+        query(&mut c, &grouped_query).await.unwrap()
+    );
+    assert_eq!(
+        must_read(&mut c, &read_lines).await,
+        query(&mut c, &keyed_query).await.unwrap()
+    );
+    // Not an instant in the future, and not on a dynamic table.
+    assert!(
+        query(
+            &mut c,
+            &format!(
+                "ALTER STREAM PIPELINE {lines} REPLAY FROM TIMESTAMP => '2999-01-01T00:00:00Z'"
+            ),
+        )
+        .await
+        .is_err()
+    );
 
     // A new source column: ON adds it to the target, OFF leaves it out.
     query(

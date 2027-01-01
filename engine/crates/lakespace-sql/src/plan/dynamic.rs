@@ -312,6 +312,10 @@ pub enum DynamicChange {
     Drop,
     /// `ALTER STREAM PIPELINE ... SET`: the pipeline's new options.
     SetPipeline(PipelineOptions),
+    /// `ALTER STREAM PIPELINE ... REPLAY FROM TIMESTAMP => t`: a run that
+    /// reads the sources' changes again from their snapshots at `t`
+    /// (milliseconds since the Unix epoch).
+    Replay(i64),
 }
 
 pub struct DynamicStatus {
@@ -377,6 +381,26 @@ impl Maintained {
     }
 }
 
+/// The instant of `REPLAY FROM TIMESTAMP => '<instant>'`, in milliseconds
+/// since the Unix epoch: RFC 3339 with an offset, not in the future.
+pub fn replay_instant(text: &str) -> Result<i64> {
+    let invalid = || {
+        LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            "REPLAY FROM TIMESTAMP takes an RFC 3339 instant with an offset",
+        )
+        .with_hint("for example REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00Z'")
+    };
+    let instant = chrono::DateTime::parse_from_rfc3339(text.trim()).map_err(|_| invalid())?;
+    if instant > chrono::Utc::now() {
+        return Err(LakeSpaceError::new(
+            ErrorCode::InvalidProperty,
+            "REPLAY FROM TIMESTAMP names an instant in the future",
+        ));
+    }
+    Ok(instant.timestamp_millis())
+}
+
 impl LakeSpaceSession {
     pub(super) async fn change_dynamic(
         &self,
@@ -398,6 +422,9 @@ impl LakeSpaceSession {
     ) -> Result<()> {
         let change = match action {
             crate::ast::AlterAction::Refresh(None) => DynamicChange::Refresh,
+            crate::ast::AlterAction::Replay(instant) => {
+                DynamicChange::Replay(replay_instant(instant)?)
+            }
             crate::ast::AlterAction::Suspend => DynamicChange::Suspend(true),
             crate::ast::AlterAction::Resume => DynamicChange::Suspend(false),
             crate::ast::AlterAction::Set(properties) => {

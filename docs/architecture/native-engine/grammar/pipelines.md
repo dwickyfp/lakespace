@@ -739,11 +739,24 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 --           CHECK_INTERVAL = duration          (default 1 SECOND)
 --           RETENTION, COMMENT
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+                         | REPLAY FROM TIMESTAMP '=>' string
 ```
 
 `ALTER STREAM PIPELINE`, `DROP STREAM PIPELINE`, `SHOW STREAM PIPELINES` and
 `DESCRIBE STREAM PIPELINE` take the pipeline by its target's name. `SET` takes
 `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and `CHECK_INTERVAL`.
+
+`REPLAY FROM TIMESTAMP => '<instant>'` (RFC 3339 with an offset, not in the
+future; `OPERATE`) queues a `replay` occurrence (migration 0047). A pending
+occurrence becomes that replay, from the earlier instant of the two; while
+one runs the replay is `LAKESPACE_SERIALIZATION_CONFLICT`, to be asked
+again. The occurrence reads each source's changes after the older of its
+published snapshot and its newest snapshot at or before the instant, and
+applies them as a `keyed` or `grouped` run: the touched keys and groups get
+their current rows. An `aggregate` or `incremental` pipeline, a source
+without a published input, or an instant older than a source's kept
+history recomputes in full. Snapshots a pipeline still reads are kept by
+the pins of §4, so expiry does not take a published input away.
 
 A stream pipeline is a dynamic table that follows its sources' commits. The
 gateway records it as a dynamic table with pipeline options

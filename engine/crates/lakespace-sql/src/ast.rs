@@ -819,6 +819,9 @@ pub enum AlterAction {
     ResumeAfter(String),
     Suspend,
     Refresh(Option<Ident>),
+    /// `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => '<instant>'`: the
+    /// next run applies the sources' changes since the instant again.
+    Replay(String),
     AddAfter(Vec<ObjectName>),
     RemoveAfter(Vec<ObjectName>),
     ResetPassword,
@@ -1315,6 +1318,7 @@ impl fmt::Display for AlterAction {
             AlterAction::ResumeAfter(t) => write!(f, "RESUME AFTER {}", quote_string(t)),
             AlterAction::Suspend => f.write_str("SUSPEND"),
             AlterAction::Refresh(None) => f.write_str("REFRESH"),
+            AlterAction::Replay(t) => write!(f, "REPLAY FROM TIMESTAMP => {}", quote_string(t)),
             AlterAction::Refresh(Some(s)) => write!(f, "REFRESH SCHEMA {s}"),
             AlterAction::AddAfter(t) => write!(f, "ADD AFTER {}", comma(t)),
             AlterAction::RemoveAfter(t) => write!(f, "REMOVE AFTER {}", comma(t)),

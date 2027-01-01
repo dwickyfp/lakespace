@@ -931,7 +931,7 @@ impl Analyzer<'_> {
             AlterAction::Resume | AlterAction::ResumeAfter(_) | AlterAction::Suspend => {
                 base.or(METADATA)
             }
-            AlterAction::Refresh(_) => base.or(READS).or(WRITES),
+            AlterAction::Refresh(_) | AlterAction::Replay(_) => base.or(READS).or(WRITES),
             AlterAction::Maintenance(m) => match m {
                 Maintenance::Optimize { .. } | Maintenance::RewriteManifests => {
                     base.or(WRITES).or(METADATA)

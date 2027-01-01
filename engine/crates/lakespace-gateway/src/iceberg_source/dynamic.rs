@@ -604,6 +604,17 @@ impl IcebergDdl {
             .previous_inputs(&claim.object_id)
             .await?
             .unwrap_or_default();
+        // A replay reads the sources' changes again from their snapshots at
+        // its instant; only a keyed or grouped run applies them, anything
+        // else recomputes in full.
+        let replay = claim.reason == "replay";
+        let previous = match claim.replay_from_ms.filter(|_| replay) {
+            Some(from_ms) => {
+                self.replay_inputs(writer, &expected, &prepared, previous, from_ms)
+                    .await?
+            }
+            None => previous,
+        };
         if let Some(options) = &definition.pipeline
             && !force_full
             && definition.requested != "full"
@@ -612,13 +623,14 @@ impl IcebergDdl {
             && self
                 .keyed_pipeline_run(
                     session, claim, writer, &ident, &prepared, &previous, &expected, &base,
-                    &output, options, declared,
+                    &output, options, declared, replay,
                 )
                 .await?
         {
             return Ok(());
         }
         let try_delta = !force_full
+            && !replay
             && base.snapshot_id.is_some()
             && definition.requested != "full"
             && expected.len() == 1

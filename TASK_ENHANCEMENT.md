@@ -487,7 +487,7 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 #### FEAT-7: I6 replay dan backfill pipeline
 
-- [ ] `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => ...` memakai snapshot pin yang sudah ada
+- [x] `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => ...` (migrasi engine 0047): run `replay` membaca ulang perubahan sumber sejak snapshot pada instant itu (atau input terbit, mana yang lebih lama) dan menulis ulang key/grup yang tersentuh. Mode `aggregate`/`incremental` atau riwayat yang sudah kedaluwarsa dihitung ulang penuh. Belum diuji end to end di stack Iceberg lokal.
 
 #### FEAT-8: G3 monitor kualitas dan anomali per tabel
 

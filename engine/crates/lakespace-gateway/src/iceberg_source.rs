@@ -2617,6 +2617,12 @@ impl TableDdl for IcebergDdl {
                     .request_refresh(&o, Some(actor), "manual", revision)
                     .await?;
             }
+            DynamicChange::Replay(from_ms) => {
+                writer
+                    .objects
+                    .request_replay(&o, actor, revision, from_ms)
+                    .await?;
+            }
             DynamicChange::Suspend(pause) => writer.objects.suspend_dynamic(&o, pause).await?,
             DynamicChange::SetPipeline(options) => {
                 writer.objects.set_pipeline(&o, &options).await?
