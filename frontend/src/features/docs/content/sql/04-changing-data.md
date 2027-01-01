@@ -264,6 +264,41 @@ COMMIT;
 - `START TRANSACTION` and `BEGIN TRANSACTION` are not LakeSpace SQL; write
   `BEGIN`.
 
+## See what changed between two versions
+
+`DIFF (old, new) KEY (columns)` compares two tables, two versions of one
+table or two queries, and returns one row for each key whose rows differ.
+Try changes on a copy of a table, then compare the copy with the original:
+
+```sql
+CREATE TABLE orders_draft CLONE orders;
+UPDATE orders_draft SET status = 'cancelled' WHERE order_id = 103;
+INSERT INTO orders_draft VALUES (106, 2, DATE '2026-05-07', 64.00, 'new');
+
+SELECT diff$action, order_id, status, diff$changed
+FROM DIFF(orders, orders_draft) KEY (order_id)
+ORDER BY order_id;
+```
+
+| diff$action | order_id | status | diff$changed |
+| --- | --- | --- | --- |
+| UPDATE | 103 | cancelled | ["status"] |
+| INSERT | 106 | new | |
+
+- `diff$action` is `INSERT` for a key only in the new input, `DELETE` for a
+  key only in the old one and `UPDATE` for a key in both whose other columns
+  differ. Rows that are the same are left out.
+- The other columns show the new values, or the old values for a `DELETE`.
+  `diff$changed` lists the columns that differ in an `UPDATE`.
+- Either input can be an earlier version of a table, such as
+  `DIFF(orders AT (OFFSET => -1 HOUR), orders) KEY (order_id)`, or a query
+  in parentheses.
+- Two empty (`NULL`) values count as the same. Pick a key that is unique in
+  both inputs: a key that repeats gives one row for each pair of rows that
+  share it.
+- Your role needs to read both inputs, and its row filters and masks apply
+  to each of them.
+
 ## Limits and errors
 
 | Message | What it means |

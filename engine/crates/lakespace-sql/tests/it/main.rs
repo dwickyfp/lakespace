@@ -13,6 +13,7 @@ mod connections;
 mod copy;
 mod corpus;
 mod ddl;
+mod diff;
 mod discovery;
 mod distributed;
 mod dml;

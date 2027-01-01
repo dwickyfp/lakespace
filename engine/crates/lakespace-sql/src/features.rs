@@ -61,6 +61,7 @@ features! {
     "ddl.column_masking_policy", V1x, "WITH MASKING POLICY", None;
     // Query (query.md)
     "query.changes", V1, "CHANGES", None;
+    "query.diff", V1, "DIFF (a, b) KEY (...)", None;
     "query.pivot", V1, "PIVOT", None;
     "query.unpivot", V1, "UNPIVOT", None;
     "query.asof_join", V1, "ASOF JOIN", None;

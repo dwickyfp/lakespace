@@ -86,6 +86,8 @@ table_ref    ::= object_name [ time_travel | changes_clause ] [ sample_clause ] 
                | TABLE '(' model_function ')' [ alias ]                   -- §2.6
                | stage_ref [ '(' FORMAT '=>' format_spec ')' ] [ alias ]  -- pipelines.md
                | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- §3.4
+               | DIFF '(' diff_input ',' diff_input ')'
+                   KEY '(' list(column_name) ')' [ alias ]                 -- §2.7
 alias        ::= [ AS ] identifier [ '(' list(identifier) ')' ]
 
 table_function_call ::= identifier '(' [ list(named_arg) ] ')'
@@ -327,6 +329,37 @@ SELECT id, prediction
 FROM TABLE(PREDICT(MODEL => churn,
                    INPUT => (SELECT id, visits, spend FROM customers)));
 ```
+
+### 2.7 Data diff `[v1]`
+
+```ebnf
+diff_input ::= object_name [ time_travel ] | '(' query ')'
+```
+
+`DIFF (a, b) KEY (k, ...)` returns the rows that differ between two inputs
+with the same key, one row per key. It reads `a` as the old side and `b` as
+the new side.
+
+| Column | Value |
+| --- | --- |
+| `diff$action` | `INSERT` (the key is only in `b`), `DELETE` (only in `a`) or `UPDATE` (in both, with a column that differs) |
+| the key columns | the key |
+| every other column | `b`'s value, or `a`'s value for a `DELETE`; a column that only one input has is `NULL` on the other side |
+| `diff$changed` | for an `UPDATE`, the array of the names of the columns that differ; `NULL` otherwise |
+
+- Values compare with `IS DISTINCT FROM`: two `NULL`s are equal, and a
+  `NULL` key matches a `NULL` key. Rows that are equal are left out.
+- Each input is read as the same table or query would be read on its own:
+  time travel, views, grants and the role's row filters and masks apply to
+  it. A role that cannot read one input is refused.
+- A key column missing from either input is `LAKESPACE_COLUMN_NOT_FOUND`.
+  An input with two columns of one name, or with a column named
+  `diff$action` or `diff$changed`, is `LAKESPACE_AMBIGUOUS_NAME`. `DIFF`
+  without `KEY`, or with other than two inputs, is `LAKESPACE_SYNTAX_ERROR`.
+- A key that is not unique in an input gives one row for each pair of rows
+  that share it. Use a unique key.
+- The planner expands the form into a full outer join of the two inputs on
+  the key; `EXPLAIN` shows that join.
 
 ## 3. Expressions `[v1]`
 
