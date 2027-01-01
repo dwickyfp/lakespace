@@ -26,6 +26,7 @@ def test_planner_field_instructions_follow_actual_schema():
     assert "intent_frame" not in restricted and "work_intent" not in restricted
 
 
+@pytest.mark.requires_gateway
 def test_elapsed_month_clamps_both_periods_to_shorter_february():
     fixed = resolve_execution_time(
         "current_month", "previous_period", now=datetime(2026, 3, 31, 11, tzinfo=UTC),
@@ -38,6 +39,7 @@ def test_elapsed_month_clamps_both_periods_to_shorter_february():
     assert "calendar_span_clamped" in fixed.warnings
 
 
+@pytest.mark.requires_gateway
 def test_leap_year_span_and_dst_are_explicit():
     leap = resolve_execution_time(
         "current_year", "year_over_year", now=datetime(2024, 12, 31, 12, tzinfo=UTC),
@@ -70,6 +72,7 @@ def test_concrete_compiler_uses_identical_half_open_bounds():
     assert fixed.current.end.hour == 19 and fixed.baseline.end.hour == 19
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("value", ["current_day", "mtd", "qtd", "ytd", "since_2026",
                                   "2026-10-01+", "last_7_days", "previous_month"])
 def test_range_grammar_uses_injected_clock(value):

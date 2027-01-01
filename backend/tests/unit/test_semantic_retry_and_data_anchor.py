@@ -117,6 +117,7 @@ async def test_a_period_the_user_pinned_stays_outside_the_data(monkeypatch, fram
     assert context.primary_query_done
 
 
+@pytest.mark.requires_gateway
 def test_only_the_requested_period_is_anchored():
     plan = SemanticPlan(metrics=("total_revenue",), time=SemanticTime(
         "order_date", range="current_month", compare="month_over_month"))

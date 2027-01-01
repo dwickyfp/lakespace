@@ -47,6 +47,7 @@ impl NotificationCatalog for Store {
                     failed: 0,
                     last_sent_at: None,
                     last_error: None,
+                    email: new.email.clone(),
                 },
                 new.url.expose().to_owned(),
             ),
@@ -77,6 +78,14 @@ impl NotificationCatalog for Store {
         }
         if let Some(c) = &change.comment {
             row.comment = c.clone();
+        }
+        if let Some(email) = &mut row.email {
+            if let Some(from) = &change.from_address {
+                email.from_address = from.clone();
+            }
+            if let Some(to) = &change.allowed_recipients {
+                email.allowed_recipients = to.clone();
+            }
         }
         Ok(())
     }
@@ -404,4 +413,198 @@ async fn send_notification_queues_one_message_to_an_integration_the_role_may_use
     assert_eq!(sent[2].dedup.as_deref(), Some("r1:1"));
     assert_eq!(sent[1].source, "task");
     assert_eq!(sent[1].run_id.as_deref(), Some("r1"));
+}
+
+const RELAY_PASSWORD: &str = "r3layPassw0rd";
+
+/// `TYPE = EMAIL` (ddl.md §5a): the relay URL is the sealed secret, the
+/// sender and the allowed recipients are shown, and `SYSTEM$SEND_EMAIL`
+/// refuses any address outside the list before anything is queued.
+#[tokio::test]
+async fn email_integrations_mail_only_their_allowed_recipients() {
+    let store = Arc::new(Store::default());
+    let mut admin = session("accountadmin", &store);
+    let create = format!(
+        "create notification integration ops_mail type = email \
+         smtp_url = 'smtps://lakespace:{RELAY_PASSWORD}@smtp.example.com' \
+         from_address = 'lakespace@Example.com' \
+         allowed_recipients = ('oncall@example.com', 'Data@example.com', 'oncall@example.com') \
+         allowed_roles = (analyst)"
+    );
+    rows(&mut admin, &create).await.unwrap();
+    assert_eq!(
+        store.rows.lock().unwrap()["ops_mail"].1,
+        format!("smtps://lakespace:{RELAY_PASSWORD}@smtp.example.com"),
+        "the hook receives the relay URL to seal"
+    );
+    let shown = rows(&mut admin, "show notification integrations like 'ops%'")
+        .await
+        .unwrap();
+    assert_eq!(shown[0][..3], ["ops_mail", "EMAIL", "smtp.example.com"]);
+    assert_eq!(
+        shown[0][11..],
+        [
+            "lakespace@example.com",
+            "oncall@example.com, Data@example.com"
+        ]
+    );
+    let described = rows(&mut admin, "describe notification integration ops_mail")
+        .await
+        .unwrap();
+    assert!(!format!("{shown:?}{described:?}").contains(RELAY_PASSWORD));
+    let parsed = LakeSpaceParser::new().parse_one(&create).unwrap();
+    assert!(lakespace_sql::analyze::analyze(&parsed.statement, "lake", "public").carries_secret);
+
+    // Only allowed recipients, named in any case, once each.
+    let mut analyst = session("analyst", &store);
+    rows(
+        &mut analyst,
+        "call system$send_email('ops_mail', 'data@example.com, ONCALL@example.com, data@example.com', \
+         'Nightly load', 'The nightly load finished.')",
+    )
+    .await
+    .unwrap();
+    {
+        let sent = store.sent.lock().unwrap();
+        assert_eq!(sent[0].subject.as_deref(), Some("Nightly load"));
+        assert_eq!(
+            sent[0].recipients.as_deref(),
+            Some(
+                &[
+                    "Data@example.com".to_owned(),
+                    "oncall@example.com".to_owned()
+                ][..]
+            )
+        );
+    }
+    // A plain notification goes to every allowed recipient.
+    rows(
+        &mut analyst,
+        "call system$send_notification('ops_mail', 'hello')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.sent.lock().unwrap()[1].recipients, None);
+    for (sql, code) in [
+        (
+            "call system$send_email('ops_mail', 'boss@example.com', 's', 'm')",
+            ErrorCode::PermissionDenied,
+        ),
+        (
+            "call system$send_email('ops_mail', 'oncall@example.com, boss@example.com', 's', 'm')",
+            ErrorCode::PermissionDenied,
+        ),
+        (
+            "call system$send_email('ops_mail', 'not an address', 's', 'm')",
+            ErrorCode::InvalidProperty,
+        ),
+        (
+            "call system$send_email('ops_mail', '', 's', 'm')",
+            ErrorCode::InvalidProperty,
+        ),
+        (
+            "call system$send_email('ops_mail', 'oncall@example.com', '', 'm')",
+            ErrorCode::InvalidProperty,
+        ),
+    ] {
+        let e = rows(&mut analyst, sql).await.unwrap_err();
+        assert_eq!(e.code, code, "{sql}: {e}");
+    }
+    assert_eq!(
+        store.sent.lock().unwrap().len(),
+        2,
+        "nothing more was queued"
+    );
+
+    // The recipient list and sender change; a webhook property does not apply.
+    rows(
+        &mut admin,
+        "alter notification integration ops_mail set allowed_recipients = ('boss@example.com') \
+         from_address = 'alerts@example.com'",
+    )
+    .await
+    .unwrap();
+    rows(
+        &mut analyst,
+        "call system$send_email('ops_mail', 'boss@example.com', 's', 'm')",
+    )
+    .await
+    .unwrap();
+    for sql in [
+        "alter notification integration ops_mail set url = 'https://hooks.example.com/x'",
+        "alter notification integration ops_mail set from_address = 'nobody'",
+    ] {
+        assert_eq!(
+            rows(&mut admin, sql).await.unwrap_err().code,
+            ErrorCode::InvalidProperty,
+            "{sql}"
+        );
+    }
+    // A webhook integration sends no email.
+    rows(
+        &mut admin,
+        "create notification integration hook type = webhook \
+         url = 'https://hooks.example.com/x' allowed_roles = (analyst)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(
+            &mut analyst,
+            "call system$send_email('hook', 'boss@example.com', 's', 'm')"
+        )
+        .await
+        .unwrap_err()
+        .code,
+        ErrorCode::InvalidProperty
+    );
+    assert_eq!(
+        rows(
+            &mut admin,
+            "alter notification integration hook set allowed_recipients = ('a@example.com')"
+        )
+        .await
+        .unwrap_err()
+        .code,
+        ErrorCode::InvalidProperty
+    );
+}
+
+#[tokio::test]
+async fn an_email_integration_needs_a_tls_relay_a_sender_and_recipients() {
+    let store = Arc::new(Store::default());
+    let mut admin = session("accountadmin", &store);
+    for (props, why) in [
+        (
+            "smtp_url = 'smtp://u:pw@smtp.example.com:587' from_address = 'a@example.com'",
+            "ALLOWED_RECIPIENTS",
+        ),
+        (
+            "smtp_url = 'smtps://u:pw@10.0.0.5' from_address = 'a@example.com' \
+             allowed_recipients = ('b@example.com')",
+            "internal",
+        ),
+        (
+            "smtp_url = 'https://smtp.example.com' from_address = 'a@example.com' \
+             allowed_recipients = ('b@example.com')",
+            "smtps://",
+        ),
+        (
+            "smtp_url = 'smtps://smtp.example.com' from_address = 'a@example.com' \
+             allowed_recipients = ('b@example.com\r\nBcc: c@example.com')",
+            "not an email address",
+        ),
+        (
+            "url = 'https://hooks.example.com/x' smtp_url = 'smtps://smtp.example.com' \
+             from_address = 'a@example.com' allowed_recipients = ('b@example.com')",
+            "takes no URL",
+        ),
+    ] {
+        let sql = format!("create notification integration m type = email {props}");
+        let e = rows(&mut admin, &sql).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidProperty, "{sql}: {e}");
+        assert!(e.message.contains(why), "{sql}: {}", e.message);
+        assert!(!e.message.contains("pw@"), "the password is never repeated");
+    }
+    assert!(store.rows.lock().unwrap().is_empty());
 }

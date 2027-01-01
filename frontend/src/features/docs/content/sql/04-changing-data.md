@@ -203,6 +203,46 @@ order_id  customer_id  order_date  amount  status
 - Each target row may match at most one source row; otherwise the statement
   fails and changes nothing. Remove duplicates from the source first.
 
+### Change the target rows the source does not have
+
+`WHEN NOT MATCHED BY SOURCE` acts on the target rows that no source row
+matches. Use it to keep a table in step with a full snapshot of its source:
+rows that disappeared from the snapshot are removed or marked.
+
+```sql
+CREATE TABLE products (sku VARCHAR(10) NOT NULL, price DECIMAL(10,2), active BOOLEAN);
+INSERT INTO products VALUES ('A1', 10.00, TRUE), ('B2', 4.50, TRUE), ('C3', 7.25, TRUE);
+
+CREATE TABLE product_feed (sku VARCHAR(10) NOT NULL, price DECIMAL(10,2));
+INSERT INTO product_feed VALUES ('A1', 11.00), ('D4', 3.00);
+
+MERGE INTO products AS t
+USING product_feed AS s
+ON t.sku = s.sku
+WHEN MATCHED THEN UPDATE SET price = s.price, active = TRUE
+WHEN NOT MATCHED THEN INSERT (sku, price, active) VALUES (s.sku, s.price, TRUE)
+WHEN NOT MATCHED BY SOURCE AND t.price < 5 THEN DELETE
+WHEN NOT MATCHED BY SOURCE THEN UPDATE SET active = FALSE;
+
+SELECT * FROM products ORDER BY sku;
+```
+
+```text
+sku  price  active
+A1   11.00  true
+C3   7.25   false
+D4   3.00   true
+```
+
+- A `WHEN NOT MATCHED BY SOURCE` clause can `UPDATE SET` or `DELETE`. Its
+  condition and values read only the target row, since there is no source
+  row. A row no clause takes is left as it is.
+- Several of these clauses can follow each other; a row takes the first
+  whose condition holds. They need `UPDATE` or `DELETE` on the table.
+- The statement reads the whole target table, so it takes longer than a
+  `MERGE` without this clause on a large table.
+- It is not available inside `BEGIN ... COMMIT` yet.
+
 ### Match columns by name
 
 When the source uses the target's column names, you do not have to list the
@@ -239,7 +279,43 @@ item_id  qty  shelf
   gets its default value, or `NULL` if it has none.
 - Every source column needs a target column with the same name and type.
   Otherwise the statement fails and changes nothing. Leave extra columns out
-  of the source query.
+  of the source query, or add them to the target as the next section shows.
+
+### Add the source's new columns to the target
+
+When the source has gained columns, `MERGE WITH SCHEMA EVOLUTION` adds them
+to the target first, then merges. Each column it adds takes the source
+column's type and allows `NULL`:
+
+```sql
+CREATE TABLE stock_moves (item_id BIGINT NOT NULL, qty INT, aisle VARCHAR(5));
+INSERT INTO stock_moves VALUES (2, 4, 'C'), (4, 1, 'D');
+
+MERGE WITH SCHEMA EVOLUTION INTO stock AS t
+USING stock_moves AS s
+ON t.item_id = s.item_id
+WHEN MATCHED THEN UPDATE ALL BY NAME
+WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+
+SELECT * FROM stock ORDER BY item_id;
+```
+
+```text
+item_id  qty  shelf  aisle
+1        12   A2     NULL
+2        4    B1     C
+3        3    NULL   NULL
+4        1    NULL   D
+```
+
+- The statement needs an `UPDATE ALL BY NAME` or `INSERT ALL BY NAME`
+  clause, since only those clauses copy columns by name.
+- Adding a column needs the `ALTER` privilege on the target (or its
+  ownership), as `ALTER TABLE ... ADD COLUMN` does. Without it the statement
+  fails before it changes anything.
+- The columns are added before the rows are written. If the merge then
+  fails, the new columns stay, empty.
+- It is not available inside `BEGIN ... COMMIT`.
 
 ## Group changes in a transaction
 
@@ -309,6 +385,7 @@ ORDER BY order_id;
 | `LAKESPACE_SERIALIZATION_CONFLICT` | Another writer changed the table first. Run the statement or transaction again. |
 | `LAKESPACE_CONSTRAINT_VIOLATION` | A `NOT NULL` column got no value. Nothing was saved. |
 | `source column ... has no target column of that name` | A `MERGE` with `ALL BY NAME` read a column the target does not have. Leave it out of the source query. Nothing was changed. |
+| `MERGE WITH SCHEMA EVOLUTION needs an UPDATE ALL BY NAME or INSERT ALL BY NAME clause` | Add a by-name clause, or write a plain `MERGE`. |
 | `LAKESPACE_VALUE_TOO_LONG` | A value is longer than its `VARCHAR(n)` column. Nothing was saved. |
 | `role ... does not hold UPDATE on table ...` | Your active role may not change this table. |
 

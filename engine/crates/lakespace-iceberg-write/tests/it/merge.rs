@@ -125,6 +125,7 @@ fn m(
         when_matched,
         insert_not_matched: insert,
         insert_where: None,
+        when_not_matched_by_source: None,
         merge_on_read: mor,
     }
 }
@@ -511,6 +512,70 @@ async fn case(
         rows(c, &ident).await,
         sorted(model.clone()),
         "{label}: conditional clauses"
+    );
+
+    // 9. WHEN NOT MATCHED BY SOURCE: with the rows 0..10 as source, matched
+    // rows get qty 7; the target rows no source row matches are deleted
+    // when their qty is below 50, else their qty is set to -1. Only the
+    // target row is read; the source batch the functions get has no columns.
+    let kept: Vec<_> = (0..10_i64)
+        .map(|i| (Some(i), Some(region(i)), Some(7)))
+        .collect();
+    let choose: MergeChoose = Arc::new(|target: &RecordBatch, source: &RecordBatch| {
+        assert_eq!(source.num_columns(), 0);
+        assert_eq!(source.num_rows(), target.num_rows());
+        let qty = target
+            .column_by_name("qty")
+            .unwrap()
+            .as_primitive::<Int32Type>();
+        Ok((0..target.num_rows())
+            .map(|i| {
+                if qty.is_valid(i) && qty.value(i) < 50 {
+                    Some(0)
+                } else {
+                    Some(1)
+                }
+            })
+            .collect())
+    });
+    let minus_one: MergeUpdate = Arc::new(|target: &RecordBatch, source: &RecordBatch| {
+        assert_eq!(source.num_columns(), 0);
+        let schema = target.schema();
+        let i = schema.index_of("qty").unwrap();
+        let mut columns = target.columns().to_vec();
+        columns[i] = Arc::new(Int32Array::from(vec![-1; target.num_rows()]));
+        Ok(RecordBatch::try_new(schema, columns).unwrap())
+    });
+    let mut by_source = m(
+        &["id"],
+        source(&kept),
+        Some(WhenMatched::Update(set_from_source(&["qty"]))),
+        false,
+        mor,
+    );
+    by_source.when_not_matched_by_source = Some(WhenMatched::Clauses {
+        choose,
+        clauses: vec![MatchedClause::Delete, MatchedClause::Update(minus_one)],
+    });
+    merge(c, &table, by_source).await.unwrap();
+    model.retain(|r| r.0 < 10 || r.2.is_none_or(|q| q >= 50));
+    for r in model.iter_mut() {
+        r.2 = Some(if r.0 < 10 { 7 } else { -1 });
+    }
+    assert_eq!(
+        rows(c, &ident).await,
+        sorted(model.clone()),
+        "{label}: not matched by source"
+    );
+    // Only a WHEN NOT MATCHED BY SOURCE DELETE: every unmatched row goes.
+    let mut prune = m(&["id"], source(&kept[..3]), None, false, mor);
+    prune.when_not_matched_by_source = Some(WhenMatched::Delete);
+    merge(c, &table, prune).await.unwrap();
+    model.retain(|r| r.0 < 3);
+    assert_eq!(
+        rows(c, &ident).await,
+        sorted(model.clone()),
+        "{label}: delete not matched by source"
     );
     serde_json::json!({"case": label, "final_rows": model.len()})
 }

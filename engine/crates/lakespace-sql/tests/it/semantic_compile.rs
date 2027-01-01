@@ -199,3 +199,62 @@ fn an_unsupported_range_names_the_grammar() {
         error.message
     );
 }
+
+fn time(range: &str, compare: &str) -> lakespace_sql::semantic_compile::plan::Time {
+    serde_json::from_value(json!({"dimension": "d", "range": range, "compare": compare}))
+        .expect("time")
+}
+
+#[test]
+fn a_day_pinned_across_a_dst_change_keeps_calendar_boundaries() {
+    use lakespace_sql::semantic_compile::time::pin;
+    let pinned = pin(
+        "previous_day",
+        None,
+        "2026-03-30T12:00:00+02:00",
+        "Europe/Berlin",
+        1,
+        0,
+    )
+    .expect("pinned");
+    assert_eq!(pinned["current"]["start"], "2026-03-29T00:00:00+01:00");
+    assert_eq!(pinned["current"]["end"], "2026-03-30T00:00:00+02:00");
+    let comparison = pin(
+        "previous_day",
+        Some("previous_period"),
+        "2026-03-30T12:00:00+02:00",
+        "Europe/Berlin",
+        1,
+        0,
+    )
+    .expect("pinned");
+    assert_eq!(comparison["warnings"], json!(["dst_duration_difference"]));
+}
+
+#[test]
+fn a_pinned_range_needs_a_named_timezone() {
+    use lakespace_sql::semantic_compile::time::pin;
+    let refused = pin(
+        "current_day",
+        None,
+        "2026-03-30T12:00:00+02:00",
+        "Mars/Base",
+        1,
+        0,
+    );
+    assert!(refused.is_err());
+}
+
+#[test]
+fn two_whole_months_compared_month_over_month_are_those_two_months() {
+    use lakespace_sql::semantic_compile::time::harmonize;
+    let shaped = harmonize(&time("2025-06-01..2025-07-31", "month_over_month"));
+    assert_eq!(shaped.grain.as_deref(), Some("month"));
+    assert_eq!(shaped.compare, None);
+    let one = harmonize(&time("2025-07-01..2025-07-31", "month_over_month"));
+    assert_eq!(one.range.as_deref(), Some("2025-07"));
+    assert_eq!(one.compare.as_deref(), Some("month_over_month"));
+    let weeks = harmonize(&time("last_8_weeks", "week_over_week"));
+    assert_eq!(weeks.grain.as_deref(), Some("week"));
+    assert_eq!(weeks.compare, None);
+}

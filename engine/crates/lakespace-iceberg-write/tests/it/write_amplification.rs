@@ -595,6 +595,7 @@ async fn delete_case(
             when_matched: Some(WhenMatched::Delete),
             insert_not_matched: false,
             insert_where: None,
+            when_not_matched_by_source: None,
             merge_on_read: mode == "merge-on-read",
         };
         Box::pin(merge_at(&f.c, &table, WriteBase::from_table(&t), request))

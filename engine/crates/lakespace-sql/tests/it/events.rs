@@ -280,6 +280,7 @@ impl NotificationCatalog for Notifications {
             failed: 0,
             last_sent_at: None,
             last_error: None,
+            email: None,
         };
         Ok(vec![info("ops", &["watcher"]), info("secret", &[])])
     }

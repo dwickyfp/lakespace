@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import date, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -318,45 +316,6 @@ def validate_plan(model: SemanticModelIR, plan: SemanticPlan) -> list[str]:
     return engine_validate(model, plan)
 
 
-_DATE_SPAN = re.compile(r"(\d{4})-(\d{2})-(\d{2})\.\.(\d{4})-(\d{2})-(\d{2})")
-
-
-#: Comparison -> the calendar unit it steps by.
-_COMPARISON_UNITS = {
-    "week_over_week": "week", "month_over_month": "month",
-    "quarter_over_quarter": "quarter", "year_over_year": "year",
-}
-
-
-#: The longest a single calendar unit can be, in days.
-_UNIT_DAYS = {"week": 7, "month": 31, "quarter": 92}
-
-
-def _whole_units(start: date, end: date, unit: str) -> int | None:
-    """How many whole calendar ``unit``s ``start``..``end`` (inclusive) covers, if exact."""
-    if unit == "week":
-        days = (end - start).days + 1
-        return days // 7 if days % 7 == 0 and start.weekday() == 0 else None
-    months = {"month": 1, "quarter": 3, "year": 12}[unit]
-    if start.day != 1 or (start.month - 1) % months:
-        return None
-    following = end + timedelta(days=1)
-    if following.day != 1:
-        return None
-    span = (following.year - start.year) * 12 + following.month - start.month
-    if span <= 0 or span % months or (following.month - 1) % months:
-        return None
-    return span // months
-
-
-def _range_token(start: date, unit: str) -> str:
-    if unit == "month":
-        return f"{start.year:04d}-{start.month:02d}"
-    if unit == "quarter":
-        return f"{start.year:04d}-Q{(start.month - 1) // 3 + 1}"
-    return f"{start.year:04d}"
-
-
 def harmonize_time(time: SemanticTime | None) -> SemanticTime | None:
     """A period comparison in the shape the compiler can answer.
 
@@ -373,53 +332,9 @@ def harmonize_time(time: SemanticTime | None) -> SemanticTime | None:
     """
     if time is None or not time.range or not time.compare:
         return time
-    from app.modules.agents.semantic.time_ranges import resolve_time_range
+    from app.modules.agents.semantic.time_ranges import harmonize
 
-    compare = time.compare
-    unit = _COMPARISON_UNITS.get(compare)
-    span = _DATE_SPAN.fullmatch(time.range.strip())
-    if span is not None:
-        try:
-            start = date(*(int(part) for part in span.groups()[:3]))
-            end = date(*(int(part) for part in span.groups()[3:]))
-        except ValueError:
-            return time
-        units = [unit] if unit else ["month", "quarter", "year"]
-        for candidate in units:
-            count = _whole_units(start, end, candidate) if end >= start else None
-            if count == 2 and (unit or not time.grain):
-                # Two named periods: each is its own group.
-                return SemanticTime(time.dimension, grain=candidate, range=time.range)
-            if count == 1 and unit and candidate != "week":
-                return SemanticTime(time.dimension, grain=time.grain,
-                                    range=_range_token(start, candidate), compare=compare)
-            if count and count > 2 and unit:
-                return SemanticTime(time.dimension, grain=unit, range=time.range)
-        if not unit:
-            return time
-    if unit is None or unit == "year":
-        return time
-    try:
-        window = resolve_time_range(time.range)
-    except SemanticPlanError:
-        return time
-    if window.granularity == unit:
-        return time
-    recent = re.fullmatch(r"(?:last|past|previous)[_ -](\d{1,4})[_ -]([a-z]+?)s?",
-                          time.range.strip().lower())
-    longer = (
-        (recent is not None and recent[2] == unit and int(recent[1]) > 1)
-        or (span is not None and (end - start).days + 1 > _UNIT_DAYS[unit])
-    )
-    if longer:
-        # last_8_weeks, or June to early July, week over week: the weekly series
-        # answers it, and the change per week is computed from that series.
-        return SemanticTime(time.dimension, grain=unit, range=time.range)
-    if window.period is not None:
-        # A range of another length: compare it with the period just before it.
-        return SemanticTime(time.dimension, grain=time.grain, range=time.range,
-                            compare="previous_period")
-    return time
+    return harmonize(time)
 
 
 def harmonize_plan(plan: SemanticPlan) -> SemanticPlan:

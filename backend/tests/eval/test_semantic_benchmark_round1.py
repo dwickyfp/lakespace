@@ -88,6 +88,7 @@ def test_a_comparison_drops_an_ordering_on_the_hidden_period():
     assert "comparison_period" in _compiles(harmonize_plan(plan))
 
 
+@pytest.mark.requires_gateway
 def test_from_dict_harmonizes_a_generated_plan():
     plan = SemanticPlan.from_dict({"metrics": ["total_revenue"], "time": {
         "dimension": "order_date", "range": "2025-07-01..2025-07-31",

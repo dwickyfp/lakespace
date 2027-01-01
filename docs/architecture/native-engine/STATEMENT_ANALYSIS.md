@@ -215,6 +215,16 @@ and a `mode`:
 - `qualify`: `items` of `expression`, `dataset` and `resolve_fields`; the
   answer holds `qualified`, each expression with every column qualified by its
   dataset, or its error.
+- `time`: no model, and `time`, a list of questions about the plan range
+  grammar (`lakespace_sql::semantic_compile::time`), each with an `op`:
+  `resolve` (a range's SQL bounds and calendar shape), `relative` (whether it
+  counts from the clock), `compare` (current and prior SQL bounds of a
+  comparison), `pin` (the range and comparison pinned to `now`, a named IANA
+  `timezone`, `fiscal_start_month` and `week_start`, with calendar-clamp and
+  DST warnings), `harmonize` (a comparison in the shape the compiler can
+  answer) and `help` (the grammar's help text planners are shown). The answer
+  holds `time`, each question's `value` or `error`, in order. The app has no
+  range grammar of its own.
 
 The result format is `lakespace-semantic-compiled/1`, with `dialect`. A
 request is at most 4 MiB with at most 4,096 names or items.

@@ -92,8 +92,11 @@ pub(super) async fn reserve_definition(
 pub struct RefreshClaim {
     pub id: String,
     /// Why the occurrence runs: `create`, `manual`, `lag`, `downstream`,
-    /// or for a stream pipeline `change`, `compact` or `evolve`.
+    /// or for a stream pipeline `change`, `compact`, `evolve` or `replay`.
     pub reason: String,
+    /// A `replay` run: the instant (milliseconds since the Unix epoch)
+    /// from which the sources' changes are applied again.
+    pub replay_from_ms: Option<i64>,
     pub object_id: String,
     pub revision: i64,
     pub fence: i64,
@@ -473,6 +476,77 @@ impl ObjectCatalog {
         Ok(id)
     }
 
+    /// `ALTER STREAM PIPELINE ... REPLAY FROM TIMESTAMP`: a `replay` run
+    /// from `from_ms`. A run that waits to start becomes that replay (from
+    /// the earlier instant of the two); while one runs, the replay is
+    /// refused and can be asked again once it ends.
+    pub async fn request_replay(
+        &self,
+        object: &Object,
+        actor: &str,
+        policy_revision: &str,
+        from_ms: i64,
+    ) -> Result<String> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(pg)?;
+        let objects = self.objects();
+        let locked = locked_live(&tx, &objects, &object.id).await?;
+        if locked.revision != object.revision || locked.kind != Kind::DynamicTable {
+            return Err(conflict());
+        }
+        let runs = self.refreshes();
+        let definitions = self.dynamic_tables();
+        let sql = format!(
+            "SELECT run_id::text, state FROM {runs} WHERE object_id=$1::text::uuid \
+             AND state IN ('pending','running','reconciling') FOR UPDATE"
+        );
+        let from = from_ms as f64 / 1000.0;
+        if let Some(row) = tx.query_opt(&sql, &[&object.id]).await.map_err(pg)? {
+            let (id, state): (String, String) = (row.get(0), row.get(1));
+            if state != "pending" {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SerializationConflict,
+                    "the stream pipeline is running a refresh",
+                )
+                .with_hint("run the REPLAY again once the refresh ends"));
+            }
+            let sql = format!(
+                "UPDATE {runs} SET reason='replay',requested_by=$2,policy_revision=$3,\
+                 replay_from=least(coalesce(replay_from,to_timestamp($4::float8)),to_timestamp($4::float8)) \
+                 WHERE run_id=$1::text::uuid"
+            );
+            tx.execute(&sql, &[&id, &actor, &policy_revision, &from])
+                .await
+                .map_err(pg)?;
+            tx.commit().await.map_err(pg)?;
+            return Ok(id);
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let sql=format!("INSERT INTO {runs}(run_id,object_id,definition_revision,reason,requested_by,owner_principal,run_role,policy_revision,state,replay_from)
+           SELECT $1::text::uuid,object_id,$3,'replay',$4,creator,run_role,$5,'pending',to_timestamp($6::float8)
+           FROM {definitions} WHERE object_id=$2::text::uuid AND pipeline IS NOT NULL AND target_uuid IS NOT NULL AND lifecycle IN ('active','provisioning')");
+        if tx
+            .execute(
+                &sql,
+                &[
+                    &id,
+                    &object.id,
+                    &object.revision,
+                    &actor,
+                    &policy_revision,
+                    &from,
+                ],
+            )
+            .await
+            .map_err(pg)?
+            != 1
+        {
+            return Err(conflict());
+        }
+        tx.commit().await.map_err(pg)?;
+        Ok(id)
+    }
+
     pub async fn claim_refresh(
         &self,
         database: &str,
@@ -512,13 +586,14 @@ impl ObjectCatalog {
                    WHERE dep.object_id=child.object_id AND p.target_lag_seconds IS NULL AND (p.suspended OR po.dropped_at IS NOT NULL OR p.lifecycle='dropping')))");
         tx.execute(&sql, &[&database]).await.map_err(pg)?;
         let sql=format!("WITH candidate AS (SELECT r.run_id,o.schema_name,o.object_name,d.service_purpose FROM {runs} r JOIN {objects} o ON o.object_id=r.object_id JOIN {definitions} d ON d.object_id=o.object_id
-            WHERE o.database_name=$1 AND r.state='pending' AND (NOT d.suspended OR r.reason IN ('manual','create')) AND o.dropped_at IS NULL AND o.revision=r.definition_revision AND d.lifecycle IN ('provisioning','active')
+            WHERE o.database_name=$1 AND r.state='pending' AND (NOT d.suspended OR r.reason IN ('manual','create','replay')) AND o.dropped_at IS NULL AND o.revision=r.definition_revision AND d.lifecycle IN ('provisioning','active')
             AND NOT EXISTS(SELECT 1 FROM {sources} dep JOIN {definitions} p ON p.object_id=dep.source_id WHERE dep.object_id=r.object_id AND p.target_lag_seconds IS NULL
               AND NOT EXISTS(SELECT 1 FROM {waits} w JOIN {runs} up ON up.run_id=w.source_run_id WHERE w.run_id=r.run_id AND w.source_object_id=p.object_id AND up.state IN ('succeeded','up_to_date')))
             ORDER BY r.created_at,r.run_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
             UPDATE {runs} r SET state='running',fence=fence+1,started_at=clock_timestamp(),
                 lease_until=clock_timestamp()+$2::integer*interval '1 second' FROM candidate c WHERE r.run_id=c.run_id
-            RETURNING r.run_id::text,r.object_id::text,r.definition_revision,r.fence,r.owner_principal,r.run_role,c.schema_name,c.object_name,c.service_purpose,r.reason");
+            RETURNING r.run_id::text,r.object_id::text,r.definition_revision,r.fence,r.owner_principal,r.run_role,c.schema_name,c.object_name,c.service_purpose,r.reason,
+                (extract(epoch FROM r.replay_from)*1000)::bigint");
         let row = tx
             .query_opt(&sql, &[&database, &lease_seconds])
             .await
@@ -527,6 +602,7 @@ impl ObjectCatalog {
         Ok(row.map(|r| RefreshClaim {
             id: r.get(0),
             reason: r.get(9),
+            replay_from_ms: r.get(10),
             object_id: r.get(1),
             revision: r.get(2),
             fence: r.get(3),
@@ -897,6 +973,7 @@ impl ObjectCatalog {
                 claim: RefreshClaim {
                     id: row.get(0),
                     reason: row.get(9),
+                    replay_from_ms: None,
                     object_id: row.get(1),
                     revision: row.get(2),
                     fence: row.get(3),

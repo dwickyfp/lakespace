@@ -150,16 +150,18 @@ What the engine serves today is the single-table form described in §2.
 ## 4. MERGE `[v1]`
 
 ```ebnf
-merge_stmt   ::= MERGE INTO object_name [ alias ]
+merge_stmt   ::= MERGE [ WITH SCHEMA EVOLUTION ] INTO object_name [ alias ]
                  USING ( object_name [ time_travel ] | '(' query ')' ) [ alias ]
                  ON expr
                  merge_when+
 merge_when   ::= WHEN MATCHED [ AND expr ] THEN matched_action
                | WHEN NOT MATCHED [ BY TARGET ] [ AND expr ] THEN not_matched_action
-               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN matched_action      -- [P2]
+               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN by_source_action
 matched_action ::= UPDATE SET list(column_name '=' expr_or_default)
                  | UPDATE ALL BY NAME
                  | DELETE
+by_source_action ::= UPDATE SET list(column_name '=' expr_or_default)
+                   | DELETE
 not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr_or_default) ')'
                      | INSERT ALL BY NAME
 ```
@@ -186,6 +188,14 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
   `INSERT ALL BY NAME`, every `ON` key pairs columns of the same name. The
   upstream spellings `UPDATE SET *` and `INSERT *` are not LakeSpace SQL
   (`LAKESPACE_SYNONYM_NOT_ALLOWED`).
+- `WITH SCHEMA EVOLUTION` (feature `dml.merge_schema_evolution`) needs an
+  `UPDATE ALL BY NAME` or `INSERT ALL BY NAME` clause
+  (`LAKESPACE_SYNTAX_ERROR` otherwise). Before the write binds, each source
+  column without a target column of its name is added, in source order, as
+  `ALTER TABLE ... ADD COLUMN <name> <source type>` (nullable, no default):
+  the `ALTER` privilege on the target, one schema commit per column, the
+  target read again after. The added columns stay if the write then fails.
+  Refused inside a transaction (`LAKESPACE_FEATURE_UNSUPPORTED`).
 - In the served equality-key form, `UPDATE SET` values are scalar
   expressions over the matched target row and its source row (target
   columns, source columns, functions, `DEFAULT`), planned with the query
@@ -202,6 +212,16 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
   `NOT NULL` one without either is `LAKESPACE_CONSTRAINT_VIOLATION`. The list
   names every `ON` key column, whose value must be its key
   (`LAKESPACE_FEATURE_UNSUPPORTED` otherwise): the writer inserts by the key.
+- `WHEN NOT MATCHED BY SOURCE [AND <condition>] THEN UPDATE SET ... |
+  DELETE` acts on target rows that no source row matches, a target row
+  with a NULL key included. Its condition and values are planned over the
+  target row alone; a source column in them is `LAKESPACE_COLUMN_NOT_FOUND`,
+  and `UPDATE ALL BY NAME` or `INSERT` there is `LAKESPACE_SYNTAX_ERROR`.
+  The clauses are tried in order, like `WHEN MATCHED`, and a row none takes
+  is kept; they need `UPDATE` or `DELETE`. The writer reads every target
+  file for them (no key range bounds the rows they change) and commits the
+  matched, inserted and by-source changes as one snapshot. Inside `BEGIN`
+  it is `LAKESPACE_FEATURE_UNSUPPORTED`.
 - Inside `BEGIN` (§5) the served equality-key form matches the transaction's
   view of the target, including rows it inserted or changed earlier. The
   source is read once when the statement runs; its matched rows become one

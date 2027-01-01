@@ -651,7 +651,13 @@ impl Validator<'_> {
                 return Err(synonym(span, "not matched by target", "NOT MATCHED"));
             }
             MergeClauseKind::NotMatchedBySource => {
-                return Err(reserved_at("dml.merge_not_matched_by_source", span));
+                if matches!(action, MergeAction::Insert(_)) {
+                    return Err(syntax(
+                        span,
+                        "WHEN NOT MATCHED BY SOURCE updates or deletes target rows",
+                    )
+                    .with_hint("insert source rows in WHEN NOT MATCHED THEN INSERT"));
+                }
             }
         }
         self.opt_expr(predicate.as_ref())?;
