@@ -991,6 +991,7 @@ mod tests {
     async fn other_aggregates_and_shapes_recompute_their_groups() {
         for sql in [
             "SELECT k, MAX(v) + 1 FROM t GROUP BY k",
+            "SELECT k, GREATEST(MAX(v), MIN(v)) FROM t GROUP BY k",
             "SELECT k, COUNT(DISTINCT v) FROM t GROUP BY k",
             "SELECT k, SUM(f) FROM t GROUP BY k",
             "SELECT k, SUM(v) FROM t GROUP BY k HAVING COUNT(*) > 1",
