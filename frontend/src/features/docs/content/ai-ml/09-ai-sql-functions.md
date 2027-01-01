@@ -1,6 +1,6 @@
 ---
 title: AI SQL functions
-description: Generate, classify, summarize, extract, translate, and filter text from SQL.
+description: Generate, classify, summarize, extract, translate, filter and embed text from SQL.
 ---
 
 ## Before you start
@@ -53,21 +53,49 @@ The tested outputs were `Selamat pagi` and the text `true` respectively.
 `AI_FILTER` returns text, so compare its result with `'true'` when using it in
 a condition.
 
+## Turn text into a vector
+
+`AI_EMBED` returns the embedding of a text from the embedding model an
+administrator picked for it, as an array of numbers. Cast it to a
+`VECTOR` of the model's length to store it or compare it:
+
+```sql
+SELECT ARRAY_SIZE(AI_EMBED('Reset a password')) AS dimensions;
+```
+
+With a table `help_articles` whose `embedding VECTOR(FLOAT, 1536)` column
+holds each article's vector, compare it with the question's:
+
+```sql
+SELECT title
+FROM help_articles
+ORDER BY VECTOR_COSINE_SIMILARITY(
+  embedding,
+  CAST(AI_EMBED('How do I change my password?') AS VECTOR(FLOAT, 1536))
+) DESC
+LIMIT 3;
+```
+
+Use the length your embedding model gives; the first query shows it. See
+[Find similar rows with vectors](/docs/sql/querying-data#find-similar-rows-with-vectors)
+for `VECTOR` columns.
+
 ## Limits and errors
 
 - If an alias is missing, the result can contain text starting with
   `ERROR: AI_COMPLETE not configured` (or the corresponding function name).
   A successful SQL statement is not proof that the model call succeeded.
 - Provider availability, limits, and response time affect these functions.
-- The seven text functions above use language models. Meaning-based
-  [AI Search](/docs/ai-ml/ai-search) separately needs an embedding model.
+- The seven text functions above use language models; `AI_EMBED` uses the
+  embedding model picked for it. [AI Search](/docs/ai-ml/ai-search) has its
+  own embedding model setting.
 - SQL examples use the configured function alias. Changing that alias can
   change the output for subsequent queries.
 
 ## On the LakeSpace engine
 
-When your workspace runs SQL on the LakeSpace engine, the same seven
-functions behave a little differently:
+When your workspace runs SQL on the LakeSpace engine, the functions behave
+a little differently:
 
 - `AI_FILTER` returns `true` or `false`, so you can use it directly in a
   condition, for example `WHERE AI_FILTER(body, 'mentions damage')`. An

@@ -2,9 +2,10 @@
 
 What: ``POST /api/v1/internal/llm/functions/{function_type}`` takes one batch
 of rows of ``AI_COMPLETE``, ``AI_SENTIMENT``, ``AI_CLASSIFY``,
-``AI_SUMMARIZE``, ``AI_EXTRACT``, ``AI_TRANSLATE`` or ``AI_FILTER``, with the
-user, active role and query ID of the statement that called it, and answers
-one value per row with the tokens spent.
+``AI_SUMMARIZE``, ``AI_EXTRACT``, ``AI_TRANSLATE``, ``AI_FILTER`` or
+``AI_EMBED``, with the user, active role and query ID of the statement that
+called it, and answers one value per row with the tokens spent. An
+``AI_EMBED`` value is the embedding as a JSON array of numbers.
 
 Why: the gateway asks this service rather than reaching the provider
 itself, and says who ran the SQL. The provider
@@ -36,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any
 
@@ -77,7 +79,11 @@ ARGUMENTS: dict[str, tuple[str, ...]] = {
     "extract": ("txt", "json_schema"),
     "translate": ("txt", "target_lang"),
     "filter": ("txt", "criteria"),
+    "embed": ("txt",),
 }
+
+#: Texts in one embeddings request to the provider.
+EMBED_BATCH = 64
 
 
 class FunctionRows(BaseModel):
@@ -282,6 +288,8 @@ async def answer_rows(function_type: str, batch: FunctionRows) -> JSONResponse:
         if refusal.status_code == 503:
             return await refuse(*NOT_SET_UP)
         return await refuse(refusal.status_code, refusal.message)
+    if function_type == "embed":
+        return await _embed_rows(function_type, batch, resolved, started, refuse)
     parameters = _parameters(alias.get("default_params"))
     system_prompt = alias.get("system_prompt") or None
 
@@ -324,3 +332,71 @@ async def answer_rows(function_type: str, batch: FunctionRows) -> JSONResponse:
             "usage": {"total_tokens": sum(_tokens(content) for content in answers)},
         }
     )
+
+
+def _vectors(content: dict, count: int) -> list[list[float]] | None:
+    """The embeddings of an OpenAI-compatible answer, in input order, or
+    ``None`` when the answer is not ``count`` finite numeric vectors of one
+    length."""
+    data = content.get("data")
+    if not isinstance(data, list) or len(data) != count:
+        return None
+    try:
+        rows = sorted(data, key=lambda item: item["index"])
+        if [row["index"] for row in rows] != list(range(count)):
+            return None
+        vectors = [row["embedding"] for row in rows]
+    except (KeyError, TypeError):
+        return None
+    lengths = set()
+    for vector in vectors:
+        if not isinstance(vector, list) or not vector:
+            return None
+        if any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+            for v in vector
+        ):
+            return None
+        lengths.add(len(vector))
+    if len(lengths) != 1:
+        return None
+    return [[float(v) for v in vector] for vector in vectors]
+
+
+async def _embed_rows(
+    function_type: str,
+    batch: FunctionRows,
+    resolved: Resolution,
+    started: float,
+    refuse: Any,
+) -> JSONResponse:
+    """``AI_EMBED``: the batch's texts in provider requests of at most
+    :data:`EMBED_BATCH`. A blank text is not sent and its value is ``NULL``."""
+    texts = [row[0] for row in batch.rows]
+    sent = [i for i, text in enumerate(texts) if text.strip()]
+    chunks = [sent[i : i + EMBED_BATCH] for i in range(0, len(sent), EMBED_BATCH)]
+    refused: GatewayRefusal | None = None
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(llm_gateway.embed(resolved, [texts[i] for i in chunk]))
+                for chunk in chunks
+            ]
+    except* GatewayRefusal as failures:
+        first = failures.exceptions[0]
+        refused = first if isinstance(first, GatewayRefusal) else None
+    if refused is not None:
+        status_code = 429 if refused.status_code in {408, 429} else 502
+        return await refuse(status_code, refused.message, "FAILED")
+    results: list[str | None] = [None] * len(texts)
+    tokens = 0
+    for chunk, task in zip(chunks, tasks, strict=True):
+        content = task.result()
+        vectors = _vectors(content, len(chunk))
+        if vectors is None:
+            return await refuse(502, "The AI provider returned an invalid embedding", "FAILED")
+        tokens += _tokens(content)
+        for i, vector in zip(chunk, vectors, strict=True):
+            results[i] = json.dumps(vector)
+    await _audit(function_type, batch, status="SUCCESS", started=started)
+    return JSONResponse(content={"results": results, "usage": {"total_tokens": tokens}})

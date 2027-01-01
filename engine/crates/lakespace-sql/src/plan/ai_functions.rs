@@ -1,10 +1,11 @@
 //! The registered AI functions: `AI_COMPLETE`, `AI_SENTIMENT`,
-//! `AI_CLASSIFY`, `AI_SUMMARIZE`, `AI_EXTRACT`, `AI_TRANSLATE` and
-//! `AI_FILTER` (grammar/ai_functions.md).
+//! `AI_CLASSIFY`, `AI_SUMMARIZE`, `AI_EXTRACT`, `AI_TRANSLATE`, `AI_FILTER`
+//! and `AI_EMBED` (grammar/ai_functions.md).
 //!
 //! **What.** Each is a scalar function of text arguments whose value comes
 //! from the AI provider an administrator selected for it in LakeStudio.
-//! `AI_FILTER` returns `BOOLEAN`; the others return `STRING`.
+//! `AI_FILTER` returns `BOOLEAN`, `AI_EMBED` an `ARRAY(REAL)` (the service
+//! answers it as a JSON array of numbers); the others return `STRING`.
 //!
 //! **Why.** StarRocks ran them as global UDFs that called the provider
 //! from the engine with a token in the function body, so the engine never
@@ -40,9 +41,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use arrow::array::{Array, ArrayRef, BooleanBuilder, StringArray, StringBuilder};
+use arrow::array::{
+    Array, ArrayRef, BooleanBuilder, Float32Builder, ListBuilder, StringArray, StringBuilder,
+};
 use arrow::compute::cast;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use async_trait::async_trait;
 use datafusion::common::Result as DfResult;
 use datafusion::error::DataFusionError;
@@ -71,11 +74,13 @@ pub enum AiFunction {
     Translate,
     /// `AI_FILTER(text, criteria)`: whether the text matches the criteria.
     Filter,
+    /// `AI_EMBED(text)`: the text's embedding, as an `ARRAY(REAL)`.
+    Embed,
 }
 
 impl AiFunction {
     /// Every AI function.
-    pub const ALL: [AiFunction; 7] = [
+    pub const ALL: [AiFunction; 8] = [
         AiFunction::Complete,
         AiFunction::Sentiment,
         AiFunction::Classify,
@@ -83,6 +88,7 @@ impl AiFunction {
         AiFunction::Extract,
         AiFunction::Translate,
         AiFunction::Filter,
+        AiFunction::Embed,
     ];
 
     /// The function's SQL name, for example `AI_COMPLETE`.
@@ -95,6 +101,7 @@ impl AiFunction {
             AiFunction::Extract => "AI_EXTRACT",
             AiFunction::Translate => "AI_TRANSLATE",
             AiFunction::Filter => "AI_FILTER",
+            AiFunction::Embed => "AI_EMBED",
         }
     }
 
@@ -109,13 +116,17 @@ impl AiFunction {
             AiFunction::Extract => "extract",
             AiFunction::Translate => "translate",
             AiFunction::Filter => "filter",
+            AiFunction::Embed => "embed",
         }
     }
 
     /// How many arguments it takes.
     pub fn arity(self) -> usize {
         match self {
-            AiFunction::Complete | AiFunction::Sentiment | AiFunction::Summarize => 1,
+            AiFunction::Complete
+            | AiFunction::Sentiment
+            | AiFunction::Summarize
+            | AiFunction::Embed => 1,
             _ => 2,
         }
     }
@@ -128,6 +139,9 @@ impl AiFunction {
     fn returns(self) -> DataType {
         match self {
             AiFunction::Filter => DataType::Boolean,
+            AiFunction::Embed => {
+                DataType::List(Arc::new(Field::new_list_field(DataType::Float32, true)))
+            }
             _ => DataType::Utf8,
         }
     }
@@ -379,7 +393,7 @@ impl AsyncScalarUDFImpl for AiUdf {
             columns.push(strings.clone());
         }
         let answers = self.answers(&columns, rows).await.map_err(external)?;
-        Ok(ColumnarValue::Array(self.array(answers)))
+        Ok(ColumnarValue::Array(self.array(answers).map_err(external)?))
     }
 }
 
@@ -481,12 +495,27 @@ impl AiUdf {
         Ok(values)
     }
 
-    fn array(&self, values: Vec<Option<String>>) -> ArrayRef {
-        match self.function {
+    fn array(&self, values: Vec<Option<String>>) -> Result<ArrayRef> {
+        Ok(match self.function {
             AiFunction::Filter => {
                 let mut b = BooleanBuilder::with_capacity(values.len());
                 for v in values {
                     b.append_option(v.as_deref().and_then(verdict));
+                }
+                Arc::new(b.finish())
+            }
+            AiFunction::Embed => {
+                let mut b = ListBuilder::new(Float32Builder::new());
+                for v in values {
+                    match v {
+                        Some(text) => {
+                            for x in embedding(&text)? {
+                                b.values().append_value(x);
+                            }
+                            b.append(true);
+                        }
+                        None => b.append_null(),
+                    }
                 }
                 Arc::new(b.finish())
             }
@@ -497,8 +526,30 @@ impl AiUdf {
                 }
                 Arc::new(b.finish())
             }
-        }
+        })
     }
+}
+
+/// The numbers of an `AI_EMBED` answer: a JSON array of finite numbers.
+/// Anything else is the service's fault, and the error never quotes it.
+fn embedding(text: &str) -> Result<Vec<f32>> {
+    let bad = || {
+        LakeSpaceError::new(
+            ErrorCode::Internal,
+            "the AI service answered AI_EMBED with a value that is not an embedding",
+        )
+    };
+    let numbers: Vec<f64> = serde_json::from_str(text).map_err(|_| bad())?;
+    if numbers.is_empty() {
+        return Err(bad());
+    }
+    numbers
+        .into_iter()
+        .map(|x| {
+            let f = x as f32;
+            if f.is_finite() { Ok(f) } else { Err(bad()) }
+        })
+        .collect()
 }
 
 fn cost_cap(tokens: u64) -> LakeSpaceError {

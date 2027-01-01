@@ -44,6 +44,11 @@ def provider_endpoint(base: str) -> str:
     return f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
 
 
+def embeddings_endpoint(chat_endpoint: str) -> str:
+    """The provider's OpenAI-compatible embeddings URL beside its chat URL."""
+    return chat_endpoint.removesuffix("/chat/completions") + "/embeddings"
+
+
 @dataclass(frozen=True)
 class Resolution:
     function_name: str
@@ -200,6 +205,17 @@ class LLMGateway:
         metered under the alias. A provider failure is a :class:`GatewayRefusal`
         that names only the kind of failure.
         """
+        return await self._post(resolved, resolved.endpoint, payload)
+
+    async def embed(self, resolved: Resolution, texts: list[str]) -> dict:
+        """Send one embeddings request for ``texts`` to the alias's provider.
+
+        Shares :meth:`send`'s slots, timeout, metering and refusals.
+        """
+        payload = {"model": resolved.model_name, "input": texts}
+        return await self._post(resolved, embeddings_endpoint(resolved.endpoint), payload)
+
+    async def _post(self, resolved: Resolution, url: str, payload: dict[str, Any]) -> dict:
         if self._slots is None:
             self._slots = asyncio.Semaphore(settings.LLM_GATEWAY_MAX_CONCURRENCY)
         started = time.monotonic()
@@ -212,7 +228,7 @@ class LLMGateway:
                 loopback_host=settings.AI_PROVIDER_LOOPBACK_HOST,
             ) as client:
                 response = await client.post(
-                    resolved.endpoint,
+                    url,
                     headers={"Authorization": f"Bearer {resolved.api_key}"},
                     json=payload,
                 )

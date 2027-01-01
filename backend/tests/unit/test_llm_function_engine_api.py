@@ -53,6 +53,7 @@ class _Provider:
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.failure: Exception | None = None
+        self.embeddings: dict | None = None
 
     def client(self, *, timeout, allow_private_network=False, loopback_host=None):
         return self
@@ -67,6 +68,14 @@ class _Provider:
         self.calls.append({"url": url, "headers": headers, "json": json})
         if self.failure is not None:
             raise self.failure
+        if url.endswith("/embeddings"):
+            if self.embeddings is not None:
+                return httpx.Response(200, json=self.embeddings)
+            data = [
+                {"index": i, "embedding": [float(len(text)), 0.5]}
+                for i, text in reversed(list(enumerate(json["input"])))
+            ]
+            return httpx.Response(200, json={"data": data, "usage": {"total_tokens": 4}})
         text = json["messages"][0]["content"]
         return httpx.Response(
             200,
@@ -177,7 +186,8 @@ def test_a_function_without_a_model_is_not_found(api):
 @pytest.mark.parametrize(
     ("function_type", "body", "status"),
     [
-        ("embed", BATCH, 404),
+        ("unknown", BATCH, 404),
+        ("embed", BATCH, 422),
         ("classify", {**BATCH, "rows": [["only one"]]}, 422),
         ("classify", {**BATCH, "rows": []}, 422),
         ("classify", {**BATCH, "user": ""}, 422),
@@ -400,3 +410,61 @@ async def test_a_provider_allowed_for_sql_functions_is_selected(monkeypatch):
 
 def test_the_gateway_refusal_names_the_same_switch_as_the_function_gateway():
     assert engine_api.SQL_FUNCTIONS_OFF == (403, SQL_FUNCTIONS_REFUSAL)
+
+
+EMBED_BATCH = {
+    "user": "alice",
+    "role": "ANALYST",
+    "query_id": "q-2",
+    "rows": [["abc"], ["  "], ["hello"]],
+}
+
+
+def test_embed_rows_are_vectors_in_order_and_blank_text_is_not_sent(api):
+    client, provider, _alias, _selected = api
+
+    response = _post(client, "embed", EMBED_BATCH)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "results": ["[3.0, 0.5]", None, "[5.0, 0.5]"],
+        "usage": {"total_tokens": 4},
+    }
+    # One embeddings request beside the chat endpoint, with only the texts.
+    assert len(provider.calls) == 1
+    sent = provider.calls[0]
+    assert sent["url"] == "https://llm.example.com/v1/embeddings"
+    assert sent["json"] == {"model": "provider-model", "input": ["abc", "hello"]}
+    assert AUDIT.await_args.kwargs["object_name"] == "AI_EMBED"
+    assert AUDIT.await_args.kwargs["status"] == "SUCCESS"
+
+
+def test_embed_sends_at_most_64_texts_per_request(api):
+    client, provider, _alias, _selected = api
+    rows = [[f"text {i}"] for i in range(150)]
+
+    response = _post(client, "embed", {**EMBED_BATCH, "rows": rows})
+
+    assert response.status_code == 200
+    assert [len(c["json"]["input"]) for c in provider.calls] == [64, 64, 22]
+    assert response.json()["results"][149] == "[8.0, 0.5]"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"data": [{"index": 0, "embedding": [1.0]}]},
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": ["x"]}]},
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": [1.0, 2.0]}]},
+        {"nothing": True},
+    ],
+)
+def test_an_invalid_embedding_answer_fails_the_batch(api, answer):
+    client, provider, _alias, _selected = api
+    provider.embeddings = answer
+
+    response = _post(client, "embed", EMBED_BATCH)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["message"] == "The AI provider returned an invalid embedding"
+    assert AUDIT.await_args.kwargs["status"] == "FAILED"
