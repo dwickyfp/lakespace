@@ -104,6 +104,7 @@ overlap, so neither is a fraction of client elapsed time.
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2027-01-01 | [53134181288 (#924, pool defaults from measured options)](#pool-defaults-from-measured-options) | 5807c49c3 | 4.23 s | 0.89 s | 5.44 s | 1.61 s | 1.48 s | 0.359 / 1.735 |
 | 2027-01-01 | [Local Parquet, SF5 warm 44.02 → 40.83 s and mixed SF5/SF10](#mixed-flight-sql-load-on-local-parquet) | 5c1491f1 + experimental tree b44885f2 | — | — | — | — | — | — |
 | 2026-12-28 | 52310782359 (#875, disk tier on by default) | 6a11cc73a | 8.91 s | 1.47 s | 12.00 s | 2.44 s | 20.11 s | 0.268 / 1.626 |
 | 2026-12-28 | local SF1, cloud host (#870 final) | 870d4e1 | 8.30 s | 1.82 s | 11.74 s | 2.90 s | not run (Trino 23.62 s, 21 queries) | 0.337 / 1.554 |
@@ -133,6 +134,64 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### Pool defaults from measured options
+
+On 1 January 2027, #924 measured the 17 workload pool options that
+`7fe3bc9` had added switched off. The options that helped became the
+gateway's only behavior, and the gateway now refuses the rest as unknown
+pool keys. One cloud host ran each option alone against a control on static
+TPC-H Parquet. DuckDB 1.2.2 generated the data and checked every answer.
+Every run matched.
+
+**Serial, one option at a time.** The table gives the geometric mean of the
+warm p50 ratio, option divided by control. Below 1 is faster. Two control
+builds measured the noise: 0.973 at SF1 (four rounds) and 0.977 at SF5 (two rounds).
+
+| Option | SF1 | SF5 | Queries that moved | Outcome |
+|---|---:|---:|---|---|
+| `grouped_join_filter` | 0.921 | — | Q17 0.59 | Always on |
+| `early_dimension` | 0.952 | — | Q7 0.80, Q21 0.80 | Always on; the rules moved to `lakespace-sql` |
+| `local_run_sum` | within noise | — | Q18 0.65 to 0.84 | Always on for local plans |
+| `local_shared_build` | within noise | 0.914 | — | Always on for local plans |
+| `aggregate_reuse`, `compact_sort_views`, `large_join_filters` | within noise | inconsistent | — | Removed |
+| `local_join_reduction`, `local_query_partitions`, `immutable_parquet_reuse` | within noise | — | — | Removed |
+
+**Admission under mixed load.** Each run sent 200 requests over 32 sessions
+on one shared account, with 12 dashboard, 5 analytical and 3 heavy requests
+in every 20 and seed `20261130`. "Candidate" is the three-class scheduler
+with adaptive lending, early release, pressure-sized partitions and one
+partition for background work. The default now gives a 16-slot pool 6/6/4
+class slots.
+
+| Run | SF | Correct / sent | Requests per s | Dashboard p95 | Analytical p95 | Heavy p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| FIFO 16 slots, 2 rounds | 1 | 200/200, 200/200 | 16.4, 16.5 | 1.69 s, 1.66 s | 4.11 s, 4.37 s | 8.03 s, 8.66 s |
+| Candidate, 2 rounds | 1 | 200/200, 200/200 | 18.5, 18.4 | 0.49 s, 0.41 s | 4.52 s, 4.51 s | 4.79 s, 4.75 s |
+| FIFO 16 slots, 2 rounds | 5 | 195/200, 194/200 | 2.26, 2.16 | 11.8 s, 10.3 s | 28.2 s, 29.9 s | 49.6 s, 49.3 s |
+| #924 build, 2 rounds | 5 | 200/200, 200/200 | 2.62, 2.84 | 1.03 s, 1.02 s | 33.3 s, 32.4 s | 36.9 s, 34.4 s |
+
+FIFO lost 11 requests at SF5 to memory limits; the classified pool lost none.
+The cost is a slower analytical p95 at SF5 (about 33 s against 29 s)
+because dashboards and heavy requests no longer wait behind them.
+Per-query memory profiles, once `memory_diagnostics`, are now always on.
+
+**Final serial run, old main binary against #924.** SF1 warm total fell from
+3.34 s to 3.12 s (geomean 0.956; Q7 0.74, Q17 0.65, Q21 0.82). SF5 fell from
+16.39 s to 13.25 s (geomean 0.871; Q7 0.59, Q17 0.43, Q18 0.76, Q21 0.41).
+
+**CI on Iceberg.** Run 53134181288 on `5807c49c3` matched 22 of 22 on every
+track. The same-run A/B against the base, data cache on, gave a geometric
+mean of 0.950. Q7 fell to 0.41, Q18 to 0.67 and Q21 to 0.75. Q10 (1.31),
+Q8 (1.19) and Q12 (1.18) each moved by 10 to 16 ms on queries of about
+50 ms, and the local serial runs at SF1 and SF5 moved them by less than 10%.
+
+The Benchmarks workflow (run 53134181294) ran the same A/B at SF5 on three
+runners. All three matched 22 of 22. The geometric means were 0.913, 0.853
+and 0.910. Q21 (0.52 to 0.57) and Q7 (0.67 to 0.69) fell on every runner.
+The slowest query differed on each runner (Q1 1.15, Q19 1.44, Q11 1.49), so
+no single query regressed consistently. With the data cache on, LakeSpace
+against StarRocks native was 1.207, 1.150 and 1.199.
 
 ### Mixed Flight SQL load on local Parquet
 
