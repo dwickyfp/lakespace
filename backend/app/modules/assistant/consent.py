@@ -739,22 +739,6 @@ class ConsentBroker:
             pending = self._pending.get(tool_call_id)
         return pending.classification if pending is not None else None
 
-    def chat_scopes_of(self, tool_call_id: str) -> frozenset[str]:
-        """What "Allow for this chat" grants for a still-pending call."""
-        with self._lock:
-            pending = self._pending.get(tool_call_id)
-        return pending.chat_scopes if pending is not None else frozenset()
-
-    def secure_fields_of(self, tool_call_id: str) -> tuple[str, ...] | None:
-        with self._lock:
-            pending = self._pending.get(tool_call_id)
-        return pending.secure_fields if pending is not None else None
-
-    def upload_required_of(self, tool_call_id: str) -> bool:
-        with self._lock:
-            pending = self._pending.get(tool_call_id)
-        return bool(pending and pending.upload_required)
-
     def thread_for(self, tool_call_id: str, *, user: dict[str, Any]) -> str | None:
         """The conversation that owns a still-pending call, if any."""
         owner = self.owner_of(tool_call_id, user=user)

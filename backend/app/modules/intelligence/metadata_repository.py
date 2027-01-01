@@ -1293,17 +1293,6 @@ class IntelligenceMetadataRepository:
             (training_set_id,),
         )
 
-    async def find_training_set(
-        self, group_name: str, label_relation: str,
-    ) -> dict[str, Any] | None:
-        """The caller's oldest training set of a group over one label relation."""
-        await self._bound()
-        return await self._one(
-            "SELECT * FROM lakespace_meta.config_feature_training_sets WHERE owner_name=%s "
-            "AND group_name=%s AND label_relation=%s ORDER BY created_at,id LIMIT 1",
-            (self.actor.principal, group_name, label_relation),
-        )
-
     async def link_model(self, data: dict[str, Any]) -> None:
         """Record which model version was trained from the caller's training set."""
         await self._bound()
