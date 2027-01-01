@@ -339,7 +339,7 @@ SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS right_now,
 | Aggregates | `COUNT(*)`, `COUNT(DISTINCT city)`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT_IF`, `MEDIAN`, `MODE`, `LISTAGG`, `ARRAY_AGG`, `ARRAY_UNIQUE_AGG`, `APPROX_TOP_K`, `CORR`, `COVAR_SAMP`, `REGR_SLOPE` and the other `REGR_` functions, `SKEW`, `KURTOSIS` |
 | JSON | `v:field`, `GET_PATH(v, 'a.b')`, `GET_IGNORE_CASE(v, 'Name')`, `PARSE_JSON(text)`, `CHECK_JSON(text)`, `TO_JSON(v)`, `OBJECT_CONSTRUCT(...)`, `OBJECT_PICK(v, 'a', 'b')`, `STRIP_NULL_VALUE(v)`, `IS_INTEGER(v)` and the other `IS_` checks, `AS_INTEGER(v)` and the other `AS_` reads, `FLATTEN` |
 | Arrays | `ARRAY_CONSTRUCT(1, 2)`, `ARRAY_SIZE`, `ARRAY_CONTAINS`, `ARRAY_POSITION`, `ARRAY_INSERT`, `ARRAY_REMOVE`, `ARRAY_EXCEPT`, `ARRAY_INTERSECTION`, `ARRAYS_OVERLAP`, `ARRAY_GENERATE_RANGE`, `ARRAY_FLATTEN`, `ARRAYS_ZIP`, `ARRAY_MAX`, `ARRAY_MIN` and others, on arrays and on JSON arrays such as `PARSE_JSON('[1, 2]')`; positions count from 0 |
-| Vectors | `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_L2_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, and the aggregates `VECTOR_SUM`, `VECTOR_AVG`, `VECTOR_MIN`, `VECTOR_MAX`, on arrays of numbers |
+| Vectors | `VECTOR_COSINE_SIMILARITY`, `VECTOR_INNER_PRODUCT`, `VECTOR_L1_DISTANCE`, `VECTOR_L2_DISTANCE`, `VECTOR_NORMALIZE`, `VECTOR_TRUNCATE`, and the aggregates `VECTOR_SUM`, `VECTOR_AVG`, `VECTOR_MIN`, `VECTOR_MAX`, on arrays of numbers |
 
 Snowflake's names for these functions work too, so Snowflake SQL runs as
 written: `NVL` and `IFNULL`, `DATEADD`, `DATEDIFF`, `YEAR(d)` and
@@ -460,6 +460,41 @@ cannot read), `ST_ASGEOJSON`, `ST_ASWKB`, `ST_X`, `ST_Y`, `ST_NPOINTS`,
 place, or a longitude outside -180 to 180 or latitude outside -90 to 90,
 is refused. `GEOMETRY` (flat coordinates) is not available yet; use
 `GEOGRAPHY`.
+
+## Find similar rows with vectors
+
+A `VECTOR(FLOAT, n)` column holds exactly `n` numbers, such as an
+embedding of a text. Write a vector as the text of a JSON array, or cast
+an array of numbers:
+
+```sql
+CREATE TABLE support_articles (
+  article_id INT,
+  title VARCHAR(100),
+  embedding VECTOR(FLOAT, 3)
+);
+
+INSERT INTO support_articles VALUES
+  (1, 'Reset a password', '[0.9, 0.1, 0.0]'::VECTOR(FLOAT, 3)),
+  (2, 'Change the sign-in email', CAST(ARRAY_CONSTRUCT(0.8, 0.3, 0.1) AS VECTOR(FLOAT, 3))),
+  (3, 'Download an invoice', '[0.0, 0.2, 0.9]'::VECTOR(FLOAT, 3));
+```
+
+A value with the wrong number of elements, or with a `NULL` element, is
+refused. To find the rows closest to a question, order by similarity and
+keep the first few:
+
+```sql
+SELECT title,
+  ROUND(VECTOR_COSINE_SIMILARITY(embedding, '[1.0, 0.2, 0.0]'::VECTOR(FLOAT, 3)), 3) AS similarity
+FROM support_articles
+ORDER BY similarity DESC
+LIMIT 2;
+```
+
+`VECTOR_L2_DISTANCE`, `VECTOR_INNER_PRODUCT` and `VECTOR_L1_DISTANCE`
+work the same way. They also take arrays of numbers. The search reads
+every row your role can see, so filter first when the table is large.
 
 ## See how a query runs
 

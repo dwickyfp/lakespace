@@ -166,6 +166,7 @@ ticket_id  status  priority
 | `ARRAY(T)`, `MAP(K, V)`, `STRUCT(...)` | Lists, maps and records of other types. |
 | `BINARY` | Bytes. |
 | `GEOGRAPHY` | A point, line or shape on the earth, in longitude and latitude. See [Places and distances](/docs/sql/querying-data#places-and-distances). |
+| `VECTOR(FLOAT, n)`, `VECTOR(INT, n)` | Exactly `n` numbers, such as an embedding. See [Find similar rows with vectors](/docs/sql/querying-data#find-similar-rows-with-vectors). |
 
 Each type has one name. Other spellings are refused with the name to use:
 `INTEGER` is `INT`, `TEXT` and `STRING` are `VARCHAR`, `DATETIME` is

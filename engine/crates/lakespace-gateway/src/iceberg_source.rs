@@ -1888,6 +1888,10 @@ fn declared_type(t: &LakeSpaceType) -> LakeSpaceResult<Option<Declared>> {
     match t {
         LakeSpaceType::SmallInt => Ok(Some(Declared::SmallInt)),
         LakeSpaceType::Geography => Ok(Some(Declared::Geography)),
+        LakeSpaceType::Vector { int, dim } => Ok(Some(Declared::Vector {
+            int: *int,
+            dim: *dim,
+        })),
         LakeSpaceType::Varchar(Some(n)) => {
             let n = u32::try_from(*n).map_err(|_| {
                 LakeSpaceError::new(
@@ -1966,6 +1970,18 @@ fn iceberg_type(
         LakeSpaceType::Variant => return Ok(Type::Variant(VariantType)),
         // WKB; the declared type marks it (`declared_type`).
         LakeSpaceType::Geography => PrimitiveType::Binary,
+        // A list of `float` or `int`; the declared type holds the length.
+        LakeSpaceType::Vector { int, .. } => {
+            let element = id();
+            let ty = if *int {
+                PrimitiveType::Int
+            } else {
+                PrimitiveType::Float
+            };
+            return Ok(Type::List(ListType::new(
+                NestedField::list_element(element, Type::Primitive(ty), false).into(),
+            )));
+        }
         LakeSpaceType::Geometry => {
             return Err(LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
@@ -4931,7 +4947,7 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             Refusal::DuplicateKey => ErrorCode::ConstraintViolation,
             Refusal::OutOfRange => ErrorCode::NumericOutOfRange,
             Refusal::TooLong => ErrorCode::ValueTooLong,
-            Refusal::Geography => ErrorCode::InvalidCast,
+            Refusal::Geography | Refusal::Vector => ErrorCode::InvalidCast,
             Refusal::Check => ErrorCode::ConstraintViolation,
         };
         return LakeSpaceError::new(code, rule);

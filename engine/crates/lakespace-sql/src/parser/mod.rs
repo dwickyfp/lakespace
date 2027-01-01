@@ -1017,7 +1017,7 @@ fn rewrite_complex_types(
     while i < tokens.len() {
         let cast_context = is_word(&tokens[i], "AS") || tokens[i].token == Token::DoubleColon;
         if cast_context && let Some(t) = next_non_ws(&tokens, i + 1) {
-            let complex = ["ARRAY", "STRUCT", "MAP"]
+            let complex = ["ARRAY", "STRUCT", "MAP", "VECTOR"]
                 .iter()
                 .any(|w| is_word(&tokens[t], w));
             if let Some(p) =

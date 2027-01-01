@@ -13,8 +13,8 @@
 
 use std::collections::HashSet;
 
-use datafusion::arrow::array::{Array, AsArray, MapArray};
-use datafusion::arrow::datatypes::{DataType, Field, Int32Type};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, MapArray};
+use datafusion::arrow::datatypes::{DataType, Field, Float32Type, Float64Type, Int32Type};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::arrow::row::{RowConverter, SortField};
 use iceberg::{Error, ErrorKind, Result};
@@ -41,6 +41,9 @@ pub enum Refusal {
     Check,
     /// A `GEOGRAPHY` value that is not WKB in longitude and latitude.
     Geography,
+    /// A `VECTOR` value of the wrong length, with a `NULL` or non-finite
+    /// element.
+    Vector,
 }
 
 impl Refusal {
@@ -51,6 +54,7 @@ impl Refusal {
             Refusal::TooLong => "length",
             Refusal::Check => "check",
             Refusal::Geography => "geography",
+            Refusal::Vector => "vector",
         }
     }
 }
@@ -75,6 +79,7 @@ pub fn refusal(message: &str) -> Option<(Refusal, &str)> {
         Refusal::TooLong,
         Refusal::Check,
         Refusal::Geography,
+        Refusal::Vector,
     ]
     .into_iter()
     .find(|r| r.tag() == tag)?;
@@ -183,6 +188,17 @@ fn check_declared(column: &str, declared: Declared, array: &dyn Array) -> Result
                 ));
             }
         }
+        Declared::Vector { int, dim } => {
+            if !vector_rows(array, dim as usize, int) {
+                return Err(refuse(
+                    Refusal::Vector,
+                    column,
+                    &format!(
+                        "a value is not a {declared}: it needs exactly {dim} numbers, none NULL"
+                    ),
+                ));
+            }
+        }
         Declared::Varchar(n) => {
             let n = n as usize;
             // A string of at most n bytes has at most n characters.
@@ -203,6 +219,44 @@ fn check_declared(column: &str, declared: Declared, array: &dyn Array) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether every present row of a list column has `dim` elements, none
+/// `NULL`, and (for `FLOAT`) none infinite or NaN.
+fn vector_rows(array: &dyn Array, dim: usize, int: bool) -> bool {
+    let (values, offsets): (&ArrayRef, Vec<(usize, usize)>) = match array.data_type() {
+        DataType::List(_) => {
+            let l = array.as_list::<i32>();
+            let o = l.value_offsets();
+            (
+                l.values(),
+                (0..l.len())
+                    .filter(|&r| l.is_valid(r))
+                    .map(|r| (o[r] as usize, o[r + 1] as usize))
+                    .collect(),
+            )
+        }
+        DataType::LargeList(_) => {
+            let l = array.as_list::<i64>();
+            let o = l.value_offsets();
+            (
+                l.values(),
+                (0..l.len())
+                    .filter(|&r| l.is_valid(r))
+                    .map(|r| (o[r] as usize, o[r + 1] as usize))
+                    .collect(),
+            )
+        }
+        _ => return true,
+    };
+    let finite = |i: usize| match values.data_type() {
+        DataType::Float32 => values.as_primitive::<Float32Type>().value(i).is_finite(),
+        DataType::Float64 => values.as_primitive::<Float64Type>().value(i).is_finite(),
+        _ => true,
+    };
+    offsets.into_iter().all(|(start, end)| {
+        end - start == dim && (start..end).all(|i| values.is_valid(i) && (int || finite(i)))
+    })
 }
 
 /// Whether `b` is WKB whose every coordinate is a longitude (−180..180) and
@@ -363,6 +417,27 @@ mod tests {
                 &declared,
             ));
             assert_eq!(refusal(&message).map(|(r, _)| r), Some(Refusal::Geography));
+        }
+    }
+
+    #[test]
+    fn vector_columns_take_only_their_length_without_nulls() {
+        use datafusion::arrow::array::ListArray;
+        use datafusion::arrow::datatypes::Float32Type;
+        let declared = DeclaredTypes::from([(1, Declared::Vector { int: false, dim: 2 })]);
+        let good = ListArray::from_iter_primitive::<Float32Type, _, _>(vec![
+            Some(vec![Some(1.0), Some(2.0)]),
+            None,
+        ]);
+        check(&batch(Arc::new(good)), &declared).unwrap();
+        for bad in [
+            vec![Some(vec![Some(1.0)])],
+            vec![Some(vec![Some(1.0), None])],
+            vec![Some(vec![Some(1.0), Some(f32::NAN)])],
+        ] {
+            let list = ListArray::from_iter_primitive::<Float32Type, _, _>(bad);
+            let message = rule(check(&batch(Arc::new(list)), &declared));
+            assert_eq!(refusal(&message).map(|(r, _)| r), Some(Refusal::Vector));
         }
     }
 

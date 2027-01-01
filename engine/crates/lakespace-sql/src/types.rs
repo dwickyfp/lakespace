@@ -54,7 +54,16 @@ pub enum LakeSpaceType {
     /// A shape on the earth in longitude and latitude (WGS 84), stored as
     /// WKB ([`crate::plan`], `geo`).
     Geography,
+    /// `VECTOR(FLOAT, n)` or `VECTOR(INT, n)`: exactly `n` numbers, stored
+    /// as a list of `REAL` or `INT`.
+    Vector {
+        int: bool,
+        dim: u32,
+    },
 }
+
+/// The largest `n` in `VECTOR(T, n)`.
+pub const MAX_VECTOR_DIMENSION: u32 = 4096;
 
 /// One named field of a `STRUCT`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,6 +124,9 @@ impl fmt::Display for LakeSpaceType {
             }
             LakeSpaceType::Geometry => f.write_str("GEOMETRY"),
             LakeSpaceType::Geography => f.write_str("GEOGRAPHY"),
+            LakeSpaceType::Vector { int, dim } => {
+                write!(f, "VECTOR({}, {dim})", if *int { "INT" } else { "FLOAT" })
+            }
         }
     }
 }
@@ -293,6 +305,40 @@ fn parse_type_at(parser: &mut Parser, depth: usize) -> Result<LakeSpaceType> {
         "VARIANT" => LakeSpaceType::Variant,
         "GEOMETRY" => LakeSpaceType::Geometry,
         "GEOGRAPHY" => LakeSpaceType::Geography,
+        "VECTOR" => {
+            expect(parser, Token::LParen, "( after VECTOR")?;
+            let elem = parser.next_token();
+            let int = match word_upper(&elem).as_deref() {
+                Some("FLOAT") => false,
+                Some("INT") => true,
+                _ => {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::SyntaxError,
+                        "a vector holds FLOAT or INT",
+                    )
+                    .with_hint("write VECTOR(FLOAT, n) or VECTOR(INT, n)")
+                    .at(location(&elem)));
+                }
+            };
+            expect(
+                parser,
+                Token::Comma,
+                ", between the element type and the dimension",
+            )?;
+            let dim = parse_u64(parser)?;
+            expect(parser, Token::RParen, ")")?;
+            if !(1..=u64::from(MAX_VECTOR_DIMENSION)).contains(&dim) {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    format!("a vector has 1 to {MAX_VECTOR_DIMENSION} elements"),
+                )
+                .at(location(&tok)));
+            }
+            LakeSpaceType::Vector {
+                int,
+                dim: dim as u32,
+            }
+        }
         "ARRAY" => {
             if parser.peek_token_ref().token != Token::LParen {
                 return Err(LakeSpaceError::new(
