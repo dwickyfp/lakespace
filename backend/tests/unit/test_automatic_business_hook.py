@@ -35,6 +35,7 @@ def governed_outcome():
     })
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("intent", ["ANSWER", "ANALYZE", "RESEARCH", "PLAN", "ACT"])
 async def test_non_investigate_turn_never_runs_automatic_comparison(
     comparison, automatic_mission, monkeypatch, intent,
@@ -53,6 +54,7 @@ async def test_non_investigate_turn_never_runs_automatic_comparison(
     assert automatic_mission.value.semantic_anchors
 
 
+@pytest.mark.requires_gateway
 async def test_validated_investigate_snapshot_is_exact_bounded_and_reusable(
     comparison, automatic_mission, monkeypatch,
 ):
@@ -72,6 +74,7 @@ async def test_validated_investigate_snapshot_is_exact_bounded_and_reusable(
     assert "current_binding" not in first.public_event["mission"]
 
 
+@pytest.mark.requires_gateway
 async def test_unsafe_seed_returns_existing_inputs_instead_of_an_invented_investigation(
     comparison, automatic_mission, monkeypatch,
 ):
@@ -91,6 +94,7 @@ async def test_unsafe_seed_returns_existing_inputs_instead_of_an_invented_invest
         "business_canonicalization_status"] == "incomplete"
 
 
+@pytest.mark.requires_gateway
 async def test_refused_anchor_records_failed_cost_without_control_fields(monkeypatch):
     from fastapi import HTTPException
 
@@ -105,6 +109,7 @@ async def test_refused_anchor_records_failed_cost_without_control_fields(monkeyp
     assert result.provider_observation is None
 
 
+@pytest.mark.requires_gateway
 async def test_canonical_observation_truncates_utf8_and_preserves_causal_labels(
     comparison, automatic_mission, monkeypatch,
 ):
@@ -130,6 +135,7 @@ async def test_canonical_observation_truncates_utf8_and_preserves_causal_labels(
     ]
 
 
+@pytest.mark.requires_gateway
 async def test_a_result_without_measures_anchors_nothing_and_never_fails_the_run(monkeypatch):
     anchor = AsyncMock()
     monkeypatch.setattr(business_results.mission_service, "record_anchor", anchor)

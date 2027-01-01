@@ -123,6 +123,7 @@ async def test_reuse_returns_exact_news_revision_without_reanalysis(
     assert metrics["persistence_duration_ms"] == 0
 
 
+@pytest.mark.requires_gateway
 async def test_all_recovery_budgets_contribute_to_current_attempt(
     comparison, automatic_mission,
 ):
@@ -148,6 +149,7 @@ async def test_all_recovery_budgets_contribute_to_current_attempt(
     assert collector.snapshot().model_dump(mode="json") == metrics
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("checkpoint", ["investigations", "news_link", "comparison_link"])
 async def test_failed_and_recovered_attempts_keep_costs_and_creation_honest(
     comparison, automatic_mission, monkeypatch, checkpoint,
@@ -302,6 +304,7 @@ async def test_reused_incomplete_is_not_reported_as_complete(comparison, automat
     assert reused["news"].model_dump() == original["news"].model_dump()
 
 
+@pytest.mark.requires_gateway
 async def test_failed_reauthorization_does_not_reuse_cached_authority(
     comparison, automatic_mission,
 ):
@@ -321,6 +324,7 @@ async def test_failed_reauthorization_does_not_reuse_cached_authority(
     assert metrics.canonical_investigation_reused is False
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("tamper", ["missing", "scope", "semantic"])
 async def test_recovery_cannot_return_unavailable_or_changed_pinned_news(
     comparison, automatic_mission, tamper,

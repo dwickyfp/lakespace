@@ -28,10 +28,10 @@ COMPILED_FORMAT = "lakespace-semantic-compiled/1"
 ANSWERS: _AnswerCache[str, dict[str, Any]] = _AnswerCache()
 
 
-def request_body(mode: str, model: dict[str, Any], **fields: Any) -> bytes:
+def request_body(mode: str, model: dict[str, Any] | None, **fields: Any) -> bytes:
     """A ``lakespace-semantic-compile-request/1`` body: ``compile`` and ``validate``
-    take ``plan`` (and ``time_context``), ``metrics`` takes ``names`` and
-    ``qualify`` takes ``items``."""
+    take ``plan`` (and ``time_context``), ``metrics`` takes ``names``,
+    ``qualify`` takes ``items`` and ``time`` (no model) takes ``time``."""
     return json.dumps({"format": REQUEST_FORMAT, "mode": mode, "model": model, **fields},
                       sort_keys=True, separators=(",", ":"), default=str).encode()
 

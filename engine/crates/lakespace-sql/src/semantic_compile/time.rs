@@ -434,7 +434,10 @@ pub fn comparison_bounds(
             "Comparison needs an explicit time range.",
         ));
     };
-    let kind = compare.unwrap_or("previous_period").to_lowercase();
+    let kind = compare
+        .filter(|c| !c.is_empty())
+        .unwrap_or("previous_period")
+        .to_lowercase();
     if kind == "custom" {
         return Err(CompileError::plan(
             "Custom comparison needs explicit bounded dates.",
@@ -469,4 +472,403 @@ pub fn comparison_bounds(
     }
     let (prior_start, prior_end) = window.shifted(shift);
     Ok([window.start, window.end, prior_start, prior_end])
+}
+
+// ── Metadata and pinned execution windows ──────────────────────────────────
+
+use chrono::{DateTime, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde_json::{Value, json};
+
+impl Window {
+    /// The window as the app reads it: SQL bounds, period, calendar unit,
+    /// literal dates for absolute ranges and whether it is still in progress.
+    pub fn json(&self) -> Value {
+        json!({
+            "start": self.start,
+            "end": self.end,
+            "period": self.period.map(|p| json!({"amount": p.amount, "unit": p.unit})),
+            "granularity": self.granularity,
+            "start_date": self.dates.map(|(s, _)| s.format("%Y-%m-%d").to_string()),
+            "end_date": self.dates.map(|(_, e)| e.format("%Y-%m-%d").to_string()),
+            "in_progress": self.in_progress,
+        })
+    }
+}
+
+/// A range counted from the clock (`last_7_days`, `current_month`, `ytd`).
+pub fn is_relative(value: &str) -> bool {
+    let text = word_form(value);
+    if to_date(&text).is_some() {
+        return true;
+    }
+    if let Some((position, unit)) = text.split_once('_')
+        && matches!(position, "current" | "previous")
+        && UNITS.contains(&unit)
+    {
+        return true;
+    }
+    RECENT.is_match(&text)
+}
+
+fn calendar_start(value: NaiveDateTime, unit: &str, fiscal: u32, week_start: u32) -> NaiveDateTime {
+    let mut day = value.date();
+    if unit == "week" {
+        let back =
+            (i64::from(day.weekday().num_days_from_monday()) - i64::from(week_start)).rem_euclid(7);
+        day -= Duration::days(back);
+    } else if matches!(unit, "quarter" | "year") && fiscal != 1 {
+        let year = day.year() - i32::from(day.month() < fiscal);
+        let start = NaiveDate::from_ymd_opt(year, fiscal, 1).unwrap_or(day);
+        let offset = if unit == "quarter" {
+            ((i64::from(day.month()) - i64::from(fiscal)).rem_euclid(12) / 3) * 3
+        } else {
+            0
+        };
+        day = add_months(start, offset);
+    } else if matches!(unit, "month" | "quarter" | "year") {
+        let month = match unit {
+            "year" => 1,
+            "quarter" => 3 * ((day.month() - 1) / 3) + 1,
+            _ => day.month(),
+        };
+        day = NaiveDate::from_ymd_opt(day.year(), month, 1).unwrap_or(day);
+    }
+    day.and_time(NaiveTime::MIN)
+}
+
+/// Moves a wall-clock time by a calendar interval: days and weeks as days,
+/// months and years clamped to the month's length.
+fn calendar_shift(value: NaiveDateTime, interval: Interval, direction: i64) -> NaiveDateTime {
+    match interval.unit {
+        "DAY" => value + Duration::days(direction * interval.amount),
+        "WEEK" => value + Duration::days(direction * interval.amount * 7),
+        unit => {
+            let months = direction * interval.amount * if unit == "YEAR" { 12 } else { 1 };
+            add_months(value.date(), months).and_time(value.time())
+        }
+    }
+}
+
+/// A wall-clock time in a zone: an ambiguous time takes its first offset and
+/// a skipped time the offset before the change, as the app's calendar does.
+fn zoned(zone: Tz, wall: NaiveDateTime) -> DateTime<Tz> {
+    use chrono::LocalResult;
+    match zone.from_local_datetime(&wall) {
+        LocalResult::Single(t) => t,
+        LocalResult::Ambiguous(first, _) => first,
+        LocalResult::None => {
+            let before = zone
+                .from_local_datetime(&(wall - Duration::hours(3)))
+                .earliest()
+                .map(|t| t.offset().fix())
+                .unwrap_or_else(|| zone.offset_from_utc_datetime(&wall).fix());
+            let utc = wall - Duration::seconds(i64::from(before.local_minus_utc()));
+            zone.from_utc_datetime(&utc)
+        }
+    }
+}
+
+fn iso(value: DateTime<Tz>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
+fn sql_bound(value: NaiveDateTime) -> String {
+    format!("'{}'", value.format("%Y-%m-%d %H:%M:%S%.6f"))
+}
+
+fn window_value(zone: Tz, start: NaiveDateTime, end: NaiveDateTime) -> Value {
+    json!({
+        "start": iso(zoned(zone, start)),
+        "end": iso(zoned(zone, end)),
+        "sql": [sql_bound(start), sql_bound(end)],
+    })
+}
+
+fn comparison_kind(kind: &str) -> bool {
+    comparison(kind).is_some()
+}
+
+/// Pins a range to the caller's clock and local calendar: concrete windows
+/// for the range and, with a comparison, the period it is compared with.
+pub fn pin(
+    value: &str,
+    compare: Option<&str>,
+    now: &str,
+    timezone: &str,
+    fiscal_start_month: i64,
+    week_start: i64,
+) -> Result<Value, CompileError> {
+    let now = DateTime::parse_from_rfc3339(now)
+        .map_err(|_| CompileError::plan("The execution clock must include a timezone."))?;
+    if !(1..=12).contains(&fiscal_start_month) {
+        return Err(CompileError::plan(
+            "Fiscal start month must be between 1 and 12.",
+        ));
+    }
+    if !(0..=6).contains(&week_start) {
+        return Err(CompileError::plan(
+            "Week start must be between Monday (0) and Sunday (6).",
+        ));
+    }
+    let zone: Tz = timezone
+        .parse()
+        .map_err(|_| CompileError::plan("Use a named IANA timezone."))?;
+    let (fiscal, week) = (fiscal_start_month as u32, week_start as u32);
+    let now_zoned = now.with_timezone(&zone);
+    let local = now_zoned.naive_local();
+    let symbolic = resolve(value)?;
+    let token = word_form(value);
+    let (start, mut end) = if let Some((start, end)) = symbolic.dates {
+        (start.and_time(NaiveTime::MIN), end.and_time(NaiveTime::MIN))
+    } else if let Some(unit) = to_date(&token) {
+        (calendar_start(local, unit, fiscal, week), local)
+    } else if token.starts_with("since_") || value.trim().ends_with('+') {
+        let day = if let Some(year) = token.strip_prefix("since_") {
+            NaiveDate::from_ymd_opt(year.parse().unwrap_or(1970), 1, 1)
+                .ok_or_else(|| CompileError::plan("The time range has an invalid date."))?
+        } else {
+            parse_date(value.trim().trim_end_matches('+'))?
+        };
+        (day.and_time(NaiveTime::MIN), local)
+    } else if let Some((position, unit)) = token.split_once('_')
+        && matches!(position, "current" | "previous")
+        && UNITS.contains(&unit)
+    {
+        let boundary = calendar_start(local, unit, fiscal, week);
+        if position == "current" {
+            (boundary, local)
+        } else {
+            (calendar_shift(boundary, unit_interval(unit), -1), boundary)
+        }
+    } else {
+        let m = RECENT
+            .captures(&token)
+            .ok_or_else(|| CompileError::plan("The time range is not supported."))?;
+        let unit = UNITS
+            .iter()
+            .find(|u| **u == &m[2])
+            .copied()
+            .unwrap_or("day");
+        let step = unit_interval(unit);
+        let count: i64 = m[1].parse().unwrap_or(1);
+        let end = calendar_start(local, unit, fiscal, week);
+        let span = Interval {
+            amount: step.amount * count,
+            unit: step.unit,
+        };
+        (calendar_shift(end, span, -1), end)
+    };
+    end = end.min(local);
+    if start >= end {
+        return Err(CompileError::plan(
+            "The execution window has no elapsed observations.",
+        ));
+    }
+    let mut current = (start, end);
+    let mut baseline = None;
+    let mut warnings: Vec<&str> = vec![];
+    if let Some(compare) = compare.filter(|c| !c.is_empty()) {
+        let kind = compare.to_lowercase();
+        comparison_bounds(Some(value), Some(&kind))?;
+        if !comparison_kind(&kind) {
+            return Err(CompileError::plan(format!(
+                "Unsupported comparison {}.",
+                repr(compare)
+            )));
+        }
+        let shift = comparison(&kind)
+            .and_then(|(s, _)| s)
+            .or(symbolic.period)
+            .ok_or_else(|| {
+                CompileError::plan("An open-ended time range has no previous period to compare.")
+            })?;
+        let prior_start = calendar_shift(start, shift, -1);
+        let period_end = symbolic.period.map_or(end, |p| calendar_shift(start, p, 1));
+        let prior_end = calendar_shift(period_end, shift, -1);
+        let current_span = end - start;
+        let available = prior_end - prior_start;
+        let shared = current_span.min(available);
+        if shared < current_span {
+            warnings.push("calendar_span_clamped");
+        }
+        current = (start, start + shared);
+        let prior = (prior_start, prior_start + shared);
+        if prior.1 > current.0 {
+            return Err(CompileError::plan(
+                "Comparison windows overlap; use nonoverlapping periods.",
+            ));
+        }
+        let real = |w: (NaiveDateTime, NaiveDateTime)| {
+            zoned(zone, w.1).with_timezone(&Utc) - zoned(zone, w.0).with_timezone(&Utc)
+        };
+        if real(current) != real(prior) {
+            warnings.push("dst_duration_difference");
+        }
+        baseline = Some(prior);
+    }
+    Ok(json!({
+        "now": iso(now_zoned),
+        "timezone": timezone,
+        "range": value,
+        "comparison": compare,
+        "current": window_value(zone, current.0, current.1),
+        "baseline": baseline.map(|b| window_value(zone, b.0, b.1)),
+        "warnings": warnings,
+        "fiscal_start_month": fiscal_start_month,
+        "week_start": week_start,
+    }))
+}
+
+// ── Harmonized comparisons ─────────────────────────────────────────────────
+
+static DATE_SPAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{4})-(\d{2})-(\d{2})\.\.(\d{4})-(\d{2})-(\d{2})$").expect("regex")
+});
+static RECENT_UNIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:last|past|previous)[_ -](\d{1,4})[_ -]([a-z]+?)s?$").expect("regex")
+});
+
+fn comparison_unit(compare: &str) -> Option<&'static str> {
+    match compare {
+        "week_over_week" => Some("week"),
+        "month_over_month" => Some("month"),
+        "quarter_over_quarter" => Some("quarter"),
+        "year_over_year" => Some("year"),
+        _ => None,
+    }
+}
+
+/// How many whole calendar units `start..=end` covers, when exactly whole.
+fn whole_units(start: NaiveDate, end: NaiveDate, unit: &str) -> Option<i64> {
+    if unit == "week" {
+        let days = (end - start).num_days() + 1;
+        return (days % 7 == 0 && start.weekday() == chrono::Weekday::Mon).then_some(days / 7);
+    }
+    let months = match unit {
+        "month" => 1,
+        "quarter" => 3,
+        _ => 12,
+    };
+    if start.day() != 1 || !(start.month() - 1).is_multiple_of(months) {
+        return None;
+    }
+    let following = end + Duration::days(1);
+    if following.day() != 1 {
+        return None;
+    }
+    let span = (i64::from(following.year()) - i64::from(start.year())) * 12
+        + i64::from(following.month())
+        - i64::from(start.month());
+    let months = i64::from(months);
+    if span <= 0 || span % months != 0 || (i64::from(following.month()) - 1) % months != 0 {
+        return None;
+    }
+    Some(span / months)
+}
+
+fn range_token(start: NaiveDate, unit: &str) -> String {
+    match unit {
+        "month" => format!("{:04}-{:02}", start.year(), start.month()),
+        "quarter" => format!("{:04}-Q{}", start.year(), (start.month() - 1) / 3 + 1),
+        _ => format!("{:04}", start.year()),
+    }
+}
+
+fn unit_days(unit: &str) -> i64 {
+    match unit {
+        "week" => 7,
+        "month" => 31,
+        _ => 92,
+    }
+}
+
+/// A period comparison in the shape the compiler can answer: two named
+/// periods become those periods as groups, a whole period written as dates
+/// becomes that period, and a unit comparison over several periods becomes a
+/// series by that unit.
+pub fn harmonize(time: &super::plan::Time) -> super::plan::Time {
+    use super::plan::Time;
+    let (Some(range), Some(compare)) = (time.range.as_deref(), time.compare.as_deref()) else {
+        return time.clone();
+    };
+    let unit = comparison_unit(compare);
+    let span = DATE_SPAN.captures(range.trim()).and_then(|m| {
+        let date = |y: &str, mo: &str, d: &str| {
+            NaiveDate::from_ymd_opt(y.parse().ok()?, mo.parse().ok()?, d.parse().ok()?)
+        };
+        Some((date(&m[1], &m[2], &m[3])?, date(&m[4], &m[5], &m[6])?))
+    });
+    if DATE_SPAN.is_match(range.trim()) && span.is_none() {
+        return time.clone();
+    }
+    if let Some((start, end)) = span {
+        let units: Vec<&str> = unit.map_or(vec!["month", "quarter", "year"], |u| vec![u]);
+        for candidate in units {
+            let count = if end >= start {
+                whole_units(start, end, candidate)
+            } else {
+                None
+            };
+            if count == Some(2) && (unit.is_some() || time.grain.is_none()) {
+                return Time {
+                    dimension: time.dimension.clone(),
+                    grain: Some(candidate.to_owned()),
+                    range: time.range.clone(),
+                    compare: None,
+                };
+            }
+            if count == Some(1) && unit.is_some() && candidate != "week" {
+                return Time {
+                    dimension: time.dimension.clone(),
+                    grain: time.grain.clone(),
+                    range: Some(range_token(start, candidate)),
+                    compare: time.compare.clone(),
+                };
+            }
+            if count.is_some_and(|c| c > 2) && unit.is_some() {
+                return Time {
+                    dimension: time.dimension.clone(),
+                    grain: unit.map(str::to_owned),
+                    range: time.range.clone(),
+                    compare: None,
+                };
+            }
+        }
+        if unit.is_none() {
+            return time.clone();
+        }
+    }
+    let Some(unit) = unit.filter(|u| *u != "year") else {
+        return time.clone();
+    };
+    let Ok(window) = resolve(range) else {
+        return time.clone();
+    };
+    if window.granularity == Some(unit) {
+        return time.clone();
+    }
+    let lowered = range.trim().to_lowercase();
+    let recent = RECENT_UNIT.captures(&lowered);
+    let longer = recent
+        .as_ref()
+        .is_some_and(|m| &m[2] == unit && m[1].parse::<i64>().unwrap_or(0) > 1)
+        || span.is_some_and(|(start, end)| (end - start).num_days() + 1 > unit_days(unit));
+    if longer {
+        return Time {
+            dimension: time.dimension.clone(),
+            grain: Some(unit.to_owned()),
+            range: time.range.clone(),
+            compare: None,
+        };
+    }
+    if window.period.is_some() {
+        return Time {
+            dimension: time.dimension.clone(),
+            grain: time.grain.clone(),
+            range: time.range.clone(),
+            compare: Some("previous_period".to_owned()),
+        };
+    }
+    time.clone()
 }
