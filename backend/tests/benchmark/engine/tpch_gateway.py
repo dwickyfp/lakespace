@@ -8,7 +8,7 @@ same queries over the Parquet files (the gateway's static tables) as a second
 track. Every result is checked against DuckDB over the same files.
 
 With ``--ballista N`` it starts a Ballista scheduler and ``N`` executors
-(``lakespace-worker``) and a second gateway that sends the Iceberg reads to
+(same executable as the gateway) and a second gateway that sends the Iceberg reads to
 them (``iceberg_ballista``). With ``--starrocks-image`` it starts that
 StarRocks image as a CI-only baseline once the LakeSpace tracks are done:
 ``starrocks_iceberg`` reads the same Iceberg tables through an external REST
@@ -322,11 +322,11 @@ def private_file(directory: Path, name: str, content: dict[str, Any]) -> Path:
 def ballista(values: dict[str, str], database: str, executors: int,
              work: Path, cache_bytes: int = 0) -> Iterator[tuple[str, Path]]:
     """A Ballista scheduler (planner principal) and ``executors`` executors
-    (executor principal, 2 task slots each) as ``lakespace-worker``
-    processes on loopback. Yields the scheduler address and the directory of
+    (executor principal, 2 task slots each) using the gateway executable
+    on loopback. Yields the scheduler address and the directory of
     the executors' scan evidence (one line per scan partition run). Each
     executor keeps ``cache_bytes`` of data cache (0: off)."""
-    binary = os.environ["LAKESPACE_WORKER_BIN"]
+    binary = os.environ["LAKESPACE_GATEWAY_BIN"]
     private = Path(tempfile.mkdtemp(prefix="tpch-workers-"))
     evidence = work / "ballista-evidence"
     evidence.mkdir(parents=True, exist_ok=True)
@@ -460,6 +460,8 @@ def scan_io(metrics: str) -> dict[str, int]:
             if line.startswith('lakespace_gateway_scan_io_total{kind="'):
                 kind = line.split('"')[1]
                 reads[kind] = int(float(line.split()[-1]))
+            elif line.startswith('lakespace_gateway_plan_cache_lookups_total{outcome="'):
+                reads["plan_" + line.split('"')[1]] = int(float(line.split()[-1]))
             elif line.startswith('lakespace_gateway_statement_stage_micros_total{stage="'):
                 reads["stage_" + line.split('"')[1]] = int(float(line.split()[-1]))
     return reads
@@ -1076,9 +1078,54 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--warm", type=int, default=5)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--mixed-load", action="store_true",
+                        help="after serial tracks, run signed concurrent readers on Iceberg")
+    parser.add_argument("--mixed-memory", action="store_true",
+                        help="profile local memory in mixed load (8 GiB pool unless configured)")
+    parser.add_argument("--mixed-compact-sort-views", action="store_true",
+                        help="compact sparse strings before full sorts after local hash joins")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--mixed-seconds", type=int, metavar="SECONDS",
+                        help="duration per closed-loop phase (default 120)")
+    budget.add_argument("--mixed-count", type=int, metavar="COUNT",
+                        help="diagnostic closed-loop requests per phase, including failures")
+    parser.add_argument("--mixed-level", type=int, choices=(1, 8, 32),
+                        help="diagnose one concurrency level without open-loop or soak")
+    parser.add_argument("--mixed-identity", choices=("shared", "distinct"),
+                        help="sign separate sessions as one or distinct readers (default distinct)")
+    parser.add_argument("--mixed-slots", nargs=3, type=int, metavar=("SHORT","NORMAL","HEAVY"),
+                        help="opt in to statement scheduling for mixed load only")
+    parser.add_argument("--mixed-adaptive", action="store_true",
+                        help="adapt background admissions within --mixed-slots")
+    parser.add_argument("--mixed-local-partitions", type=int, metavar="LIMIT",
+                        help="cap local target partitions per query for mixed load only")
+    parser.add_argument("--mixed-join-reduction", action="store_true",
+                        help="try early local dimension joins and larger bounded dynamic filters")
+    parser.add_argument("--mixed-early-admission", action="store_true",
+                        help="adapt background admission when dashboard requests queue")
+    parser.add_argument("--mixed-pressure-partitions", action="store_true",
+                        help="limit local background query partitions under load")
+    parser.add_argument("--mixed-max-interactive", type=int, metavar="LIMIT",
+                        help="cap active interactive grants in the adaptive mixed pool")
+    parser.add_argument("--mixed-single-partition-background", action="store_true",
+                        help="use one local target partition when background grants saturate CPUs")
+    parser.add_argument("--mixed-grouped-join-filter", action="store_true",
+                        help="apply eligible dynamic join filters before grouping")
+    parser.add_argument("--mixed-local-shared-build", action="store_true",
+                        help="share narrow local hash builds across eligible probe partitions")
+    parser.add_argument("--mixed-local-run-sum", action="store_true",
+                        help="combine adjacent decimal SUM states during local partial aggregation")
+    parser.add_argument("--mixed-aggregate-reuse", action="store_true",
+                        help="reuse eligible grouped sums within one query")
+    parser.add_argument("--mixed-early-dimension", action="store_true",
+                        help="try local early dimension joins independently")
+    parser.add_argument("--mixed-large-join-filters", action="store_true",
+                        help="try larger bounded dynamic filters independently")
+    parser.add_argument("--mixed-soak", type=int, metavar="SECONDS",
+                        help="with --mixed-load, soak at the highest stable level")
     parser.add_argument("--ballista", type=int, default=0, metavar="EXECUTORS",
                         help="also run the Iceberg track on a Ballista cluster of this many "
-                             "executors (needs LAKESPACE_WORKER_BIN)")
+                             "executors using the same gateway executable")
     parser.add_argument("--ballista-cache", type=int, default=0, metavar="BYTES",
                         help="with --ballista, run the Ballista track again with this much "
                              "data cache on each executor")
@@ -1097,6 +1144,40 @@ def parse_args() -> argparse.Namespace:
     if args.iceberg_codec and len(args.iceberg_codec) > 1:
         parser.error("--iceberg-codec may be specified only once")
     args.iceberg_codec = args.iceberg_codec[0] if args.iceberg_codec else None
+    if not args.mixed_load and any(
+        value is not None and value is not False
+        for name, value in vars(args).items() if name.startswith("mixed_")
+    ):
+        parser.error("mixed options require --mixed-load")
+    args.mixed_soak = args.mixed_soak or 0
+    args.mixed_identity = args.mixed_identity or "distinct"
+    if args.mixed_load:
+        from tests.benchmark.engine.tpch_load import LEVELS, LoadSettings
+
+        try:
+            args.mixed_settings = LoadSettings(
+                soak=args.mixed_soak,
+                shares=args.mixed_slots, seconds=args.mixed_seconds, count=args.mixed_count,
+                levels=(args.mixed_level,) if args.mixed_level else LEVELS,
+                identity=args.mixed_identity,
+                memory_diagnostics=args.mixed_memory,
+                compact_sort_views=args.mixed_compact_sort_views,
+                adaptive_admission=args.mixed_adaptive,
+                local_query_partitions=args.mixed_local_partitions,
+                local_join_reduction=args.mixed_join_reduction,
+                early_admission=args.mixed_early_admission,
+                pressure_partitions=args.mixed_pressure_partitions,
+                max_interactive=args.mixed_max_interactive,
+                single_partition_background=args.mixed_single_partition_background,
+                grouped_join_filter=args.mixed_grouped_join_filter,
+                local_shared_build=args.mixed_local_shared_build,
+                local_run_sum=args.mixed_local_run_sum,
+                aggregate_reuse=args.mixed_aggregate_reuse,
+                early_dimension=args.mixed_early_dimension,
+                large_join_filters=args.mixed_large_join_filters,
+            )
+        except ValueError as error:
+            parser.error(str(error))
     if args.ballista < 0:
         parser.error("--ballista takes a number of executors")
 
@@ -1127,6 +1208,11 @@ def main() -> int:
             run_errors.append(f"Q{number}: {problem}")
             positions.append([])
 
+    if args.mixed_load:
+        from tests.benchmark.engine.tpch_load import workload
+
+        args.mixed_requests = workload(oracle, [lakespace_sql(q) for q in queries],
+                                       answers, positions)
     run_id = uuid4().hex[:10]
     database, source = f"tpch_{run_id}", "tpch_src"
     lake, files = f"{database}.tpch", f"{source}.tpch"
@@ -1205,8 +1291,8 @@ def main() -> int:
         "catalog": "Polaris + RustFS object store (engine/catalog-stack), single host",
         "client": "Flight SQL, one session, one statement at a time",
         "ballista": (f"1 scheduler and {args.ballista} executors (2 task slots each), "
-                     "lakespace-worker processes on the same host; a second gateway with "
-                     "`distributed` (partitions 8)") if args.ballista else None,
+                     "same host and executable, second gateway with `distributed` "
+                     "(partitions 8)") if args.ballista else None,
         "starrocks": ({"image": args.starrocks_image} | baseline.get("environment", {}))
                      if args.starrocks_image else None,
         "duckdb": baseline.get("duckdb", {"version": duckdb.__version__})
@@ -1320,6 +1406,16 @@ def execute(config: dict[str, Any], values: dict[str, str], args: argparse.Names
             if loaded_all and args.starrocks_image:
                 run_starrocks(args, values, out, lake, starrocks_queries(queries), answers,
                               positions, raw, counts, tracks, baseline, secrets)
+            if loaded_all and args.mixed_load:
+                from tests.benchmark.engine.tpch_load import run_configured
+
+                mixed = run_configured(
+                    config, out / "mixed", lake, args.mixed_requests, args.mixed_settings
+                )
+                if not mixed["complete"]:
+                    raise RuntimeError(
+                        f"mixed load missed its gate at {mixed['limited_at']} sessions"
+                    )
         finally:
             for table in TABLES:
                 if "rows" in load.get(table, {}):
@@ -2139,4 +2235,8 @@ def comparison_lines(comparison: dict[str, Any]) -> list[str]:
     return lines + [""]
 
 if __name__ == "__main__":
+    # The mixed-load reader imports this module to share the signing key
+    # and process registry. Under python -m the initial name is __main__.
+    module_name = __spec__.name if __spec__ else "tests.benchmark.engine.tpch_gateway"
+    sys.modules[module_name] = sys.modules[__name__]
     sys.exit(main())

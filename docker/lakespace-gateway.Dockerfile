@@ -1,8 +1,5 @@
-# lakespace-gateway: the LakeSpace engine's Flight SQL gateway (engine/crates/lakespace-gateway),
-# the HTTP front door, lakespace-server (engine/crates/lakespace-server), and the
-# distributed scheduler/executor, lakespace-worker (engine/crates/lakespace-worker).
-# Built from the engine workspace with its pinned toolchain and lockfile;
-# the runtime image holds the binary only and runs as an unprivileged user.
+# One LakeSpace engine executable serves the gateway, scheduler and executor
+# roles in separate processes. The HTTP front door is independent of SQL.
 
 FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 # aws-lc-sys (TLS) builds with CMake.
@@ -17,8 +14,7 @@ COPY engine/ ./
 ARG LAKESPACE_CARGO_JOBS=
 RUN cargo build --locked --release ${LAKESPACE_CARGO_JOBS:+--jobs "$LAKESPACE_CARGO_JOBS"} \
       -p lakespace-gateway --bin lakespace-gateway \
-      -p lakespace-server --bin lakespace-server \
-      -p lakespace-worker --bin lakespace-worker
+      -p lakespace-server --bin lakespace-server
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
@@ -33,6 +29,7 @@ RUN apt-get update \
 ENV LAKESPACE_METADATA_CACHE_DIR=/var/cache/lakespace-metadata
 COPY --from=build /src/target/release/lakespace-gateway /usr/local/bin/lakespace-gateway
 COPY --from=build /src/target/release/lakespace-server /usr/local/bin/lakespace-server
-COPY --from=build /src/target/release/lakespace-worker /usr/local/bin/lakespace-worker
+# Existing Compose entry points use this name for both worker roles.
+RUN ln -s lakespace-gateway /usr/local/bin/lakespace-worker
 USER lakespace-gateway
 ENTRYPOINT ["/usr/local/bin/lakespace-gateway"]

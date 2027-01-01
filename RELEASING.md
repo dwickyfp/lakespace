@@ -13,7 +13,7 @@ are missing does it build them from the tag.
 |---|---|---|
 | Backend | `ghcr.io/dwickyfp/lakespace-backend:vX.Y.Z` | The application: API, SQL proxy, scheduler and workers, metadata migrations |
 | Frontend | `ghcr.io/dwickyfp/lakespace-frontend:vX.Y.Z` | The web UI behind nginx |
-| Gateway | `ghcr.io/dwickyfp/lakespace-gateway:vX.Y.Z` | The Rust engine: `lakespace-gateway` (DataFusion), `lakespace-server`, `lakespace-worker` (Ballista scheduler and executors) |
+| Gateway | `ghcr.io/dwickyfp/lakespace-gateway:vX.Y.Z` | One `lakespace-gateway` engine executable for the gateway and Ballista worker roles, a `lakespace-worker` symlink, and the `lakespace-server` HTTP front door |
 | Notebook runtime | `ghcr.io/dwickyfp/lakespace-notebook-runtime:vX.Y.Z` | The notebook kernel image OpenSandbox starts |
 
 - Each tag covers linux/amd64 and linux/arm64; `docker pull` picks the

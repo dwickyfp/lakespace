@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# Only the declared engine binary links the three process roles.
+autobins = false
 # One integration-test binary (tests/it): each extra binary links the
 # whole stack again.
 autotests = false
@@ -21,7 +23,7 @@ lakespace-iceberg-write = { path = "../lakespace-iceberg-write" }
 lakespace-policy = { path = "../lakespace-policy" }
 lakespace-spark-connect = { path = "../lakespace-spark-connect" }
 lakespace-sql = { path = "../lakespace-sql" }
-# The client of a distributed cluster (`distributed` in the configuration).
+# Cluster client and the scheduler/executor roles of this executable.
 lakespace-worker = { path = "../lakespace-worker" }
 arrow = { workspace = true }
 datafusion = { workspace = true }
@@ -61,6 +63,7 @@ name = "lakespace-gateway"
 path = "src/main.rs"
 
 [dev-dependencies]
+ballista = { workspace = true }
 lakespace-testkit = { path = "../lakespace-testkit" }
 tonic-types = { workspace = true }
 

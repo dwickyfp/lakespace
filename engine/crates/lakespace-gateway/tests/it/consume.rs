@@ -18,55 +18,31 @@
 //! Run with `cargo test -p lakespace-gateway --test it -- --ignored consume::`
 //! after setting up `engine/catalog-stack/`.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ::iceberg::Catalog;
 use ::iceberg::spec::FormatVersion;
 use lakespace_gateway::consume::{self, MARKER};
 use lakespace_gateway::objects::{BatchClaim, BatchState, ObjectCatalog, StreamBatch};
-use lakespace_iceberg::{StorageProfiles, catalog};
-use lakespace_iceberg_write::intent::{IntentStore, TxnState};
+use lakespace_iceberg::catalog;
+use lakespace_iceberg_write::intent::TxnState;
 use lakespace_iceberg_write::producer::Change;
-use lakespace_iceberg_write::rest::RestCommitPort;
 use lakespace_iceberg_write::txn::Coordinator;
 use lakespace_sql::error::ErrorCode;
 use lakespace_testkit::catalog_stack::{CatalogStack, WRITER};
 use lakespace_testkit::write_support::{WRITE_NS, fresh_table, orders};
 
 use crate::objects::{app, stream, table, with_schema};
+use crate::writes::{ensure_write_namespace, writer_coordinator};
 
-const LAKE_WRITE: &str = "lake_write";
 const HOUR: Duration = Duration::from_secs(3600);
-
-async fn coordinator(stack: &CatalogStack) -> Coordinator {
-    Coordinator {
-        port: Arc::new(
-            RestCommitPort::connect(&stack.catalog_config(WRITER))
-                .await
-                .unwrap(),
-        ),
-        store: IntentStore::postgres(&stack.engine_db_config())
-            .await
-            .unwrap(),
-        profiles: StorageProfiles::new()
-            .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-        profile: LAKE_WRITE.into(),
-    }
-}
 
 /// A fresh sink table; its name and Iceberg table UUID.
 async fn sink(stack: &CatalogStack) -> (String, String) {
     let writer = catalog::connect(&stack.catalog_config(WRITER))
         .await
         .unwrap();
-    let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-    if !writer.namespace_exists(&ns).await.unwrap() {
-        writer
-            .create_namespace(&ns, Default::default())
-            .await
-            .unwrap();
-    }
+    ensure_write_namespace(&writer).await;
     let name = format!("consume_{}", uuid::Uuid::now_v7().simple());
     let ident = fresh_table(&writer, &name, FormatVersion::V3).await;
     let t = writer.load_table(&ident).await.unwrap();
@@ -119,7 +95,7 @@ async fn write(
 async fn a_crash_after_the_sink_commit_moves_the_offset_once() {
     with_schema(|stack, schema| async move {
         let objects = app(&stack, &schema).await;
-        let c = coordinator(&stack).await;
+        let c = writer_coordinator(&stack).await;
         let (sink_name, sink_uuid) = sink(&stack).await;
         let src = objects.create(&table("orders")).await.unwrap();
         let feed = objects
@@ -192,7 +168,7 @@ async fn a_crash_after_the_sink_commit_moves_the_offset_once() {
 async fn a_crash_before_the_sink_commit_moves_nothing() {
     with_schema(|stack, schema| async move {
         let objects = app(&stack, &schema).await;
-        let c = coordinator(&stack).await;
+        let c = writer_coordinator(&stack).await;
         let (sink_name, sink_uuid) = sink(&stack).await;
         let src = objects.create(&table("orders")).await.unwrap();
         let feed = objects

@@ -84,6 +84,7 @@ use lakespace_sql::ast::{ParsedStatement, Statement};
 use lakespace_sql::error::{ErrorCode, LakeSpaceError};
 use lakespace_sql::features::Phase;
 use lakespace_sql::parser::LakeSpaceParser;
+use lakespace_sql::plan::progress::memory::MemoryProfile;
 use lakespace_sql::plan::{LakeSpaceSession, ListedTable, Output, Parameters, RowStream};
 use lakespace_sql::validate::{ValidationContext, validate};
 use prost::Message;
@@ -155,6 +156,7 @@ pub(crate) fn session_record<'a>(
 pub(crate) struct StatementContext {
     pub(crate) role: String,
     trace: Option<StatementTrace>,
+    memory: Option<Arc<MemoryProfile>>,
 }
 
 impl StatementContext {
@@ -169,6 +171,7 @@ impl StatementContext {
                 .unwrap_or(&session.principal.role)
                 .to_owned(),
             trace,
+            memory: session.pool.memory_diagnostics.then(Arc::default),
         }
     }
 }
@@ -191,6 +194,7 @@ pub(crate) fn statement_done(
         query_id,
         trace: context.trace.as_ref(),
         statement_text: shown.as_deref(),
+        memory: error.and(context.memory.as_ref()).map(|p| p.snapshot()),
         code: error.map(|e| e.code.as_str()),
         sqlstate: error.map(|e| e.sqlstate()),
         duration_ms: Some(elapsed.as_millis() as u64),
@@ -243,16 +247,53 @@ pub(crate) async fn in_pool<T>(
         if statement.control {
             session.pool.admit_control()
         } else {
-            session.pool.admit().await
+            session
+                .pool
+                .admit_request(statement.request)
+                .await
+                .map_err(|rejection| {
+                    AuditRecord {
+                        query_id: Some(&id),
+                        trace: context.trace.as_ref(),
+                        admission_class: rejection.class,
+                        admission_us: Some(rejection.admission_time.as_micros() as u64),
+                        code: Some(rejection.error.code.as_str()),
+                        reason: Some(rejection.reason),
+                        ..session_record("statement_admission", "error", session, &context.role)
+                    }
+                    .emit();
+                    rejection.error
+                })
         }
     };
-    let admission = tokio::select! {
+    let mut admission = tokio::select! {
         biased;
         reason = cancel.stopped() => {
             cancelled(metrics, session, context, Some(&id), reason);
             return Err(tagged(cancel::cancelled()));
         }
         admitted = admit => admitted.map_err(tagged)?,
+    };
+    // Decide once, after admission. The budget follows only this read's
+    // planning future and never mutates the signed-in session or its peers.
+    let budget = match (session.pool.pressure_cpus, session.local_target) {
+        (Some(cpus), Some(normal))
+            if statement.kind == Kind::Read
+                && !statement.control
+                && statement.transaction.is_none() =>
+        {
+            let target = admission.target_partitions(cpus, normal);
+            admission.execution_partitions = Some(target);
+            std::num::NonZeroUsize::new(target)
+                .filter(|_| target < normal)
+                .map(
+                    |partitions| lakespace_sql::plan::local_read::LocalReadBudget {
+                        partitions,
+                        sort_spill_reservation_bytes: session.pool.sort_spill_reservation(target),
+                    },
+                )
+        }
+        _ => None,
     };
     let mut open = coordinator
         .begin(&Begin {
@@ -275,6 +316,18 @@ pub(crate) async fn in_pool<T>(
     );
     let work = crate::query_history::capture(coordinator, work);
     let work = crate::objects::memo::scope(work);
+    let work = async {
+        match budget {
+            Some(budget) => budget.scope(work).await,
+            None => work.await,
+        }
+    };
+    let work = async {
+        match &context.memory {
+            Some(profile) => profile.scope(&id, work).await,
+            None => work.await,
+        }
+    };
     let run = async {
         tokio::select! {
             biased;
@@ -321,6 +374,7 @@ pub(crate) async fn in_pool<T>(
 /// A statement's chosen query ID and kind, set on the LakeSpace session before
 /// it runs so its record and its errors agree.
 pub(crate) struct Chosen {
+    request: crate::admission::Request,
     transaction: Option<lakespace_sql::plan::transactions::ActiveStatement>,
     pub(crate) id: Uuid,
     kind: Kind,
@@ -362,6 +416,7 @@ impl Chosen {
                 kind == Kind::Read,
             )));
         Chosen {
+            request: Default::default(),
             id,
             kind,
             control,
@@ -877,6 +932,10 @@ async fn run(
         let context = StatementContext::new(session, &lakespace, trace);
         let mut pending = Pending::new(metrics, session, &context);
         let mut chosen = Chosen::parsed(&lakespace, parsed.as_ref());
+        if let Some(scheduler) = session.pool.scheduler() {
+            chosen.request =
+                scheduler.request(parsed.as_ref(), &session.principal.user, &context.role, sql);
+        }
         let engine = &mut *lakespace;
         let work = async move {
             match parsed {
@@ -968,22 +1027,53 @@ pub(crate) fn held(
     open: Open,
 ) -> RowStream {
     let merge = open.merge.clone();
+    let admission_class = admission.class();
+    let measure = admission_class.is_some() || session.pool.memory_diagnostics;
+    let execution_partitions = admission.execution_partitions;
     let ended = {
         let (metrics, session) = (metrics.clone(), session.clone());
         let query_id = query_id.to_owned();
-        move |end| {
-            let outcome = match end {
-                End::Done => Outcome::Succeeded,
-                End::Failed(code) => Outcome::Failed(code),
+        let admission_us = admission.admission_time.as_micros() as u64;
+        let prepare_after_admission_us = admission.admitted.elapsed().as_micros() as u64;
+        let ready = Instant::now();
+        move |end, polls: crate::pools::PollStats| {
+            // The earlier statement event describes preparation. Held calls this
+            // exactly once, including on an unread ticket or a late stream error.
+            let (result, code, reason, outcome) = match end {
+                End::Done => ("ok", None, None, Outcome::Succeeded),
+                End::Failed(code, reason) => {
+                    ("error", Some(code.as_str()), reason, Outcome::Failed(code))
+                }
                 End::Stopped(reason) => {
                     cancelled(&metrics, &session, &context, Some(&query_id), reason);
-                    Outcome::Cancelled(reason)
+                    ("cancelled", None, Some(reason), Outcome::Cancelled(reason))
                 }
             };
+            let runtime = session.pool.runtime();
+            AuditRecord {
+                query_id: Some(&query_id),
+                trace: context.trace.as_ref(),
+                duration_ms: Some(ready.elapsed().as_millis() as u64),
+                admission_class,
+                admission_us: Some(admission_us),
+                execution_partitions,
+                first_poll_us: polls.first_poll_us,
+                first_batch_us: polls.first_batch_us,
+                max_poll_us: measure.then_some(polls.max_poll_us),
+                poll_count: measure.then_some(polls.poll_count),
+                prepare_after_admission_us: Some(prepare_after_admission_us),
+                pool_reserved_bytes: Some(runtime.memory_pool.reserved() as u64),
+                pool_spill_bytes: Some(runtime.disk_manager.used_disk_space()),
+                memory: context.memory.as_ref().map(|p| p.snapshot()),
+                code,
+                reason,
+                ..session_record("statement_stream", result, &session, &context.role)
+            }
+            .emit();
             open.finish(outcome);
         }
     };
-    let rows = admission.hold_with(stream, deadline, cancel, ended);
+    let rows = admission.hold_measured(stream, deadline, cancel, measure, ended);
     Box::pin(rows.map_err(move |error| merge.stop_error(error)))
 }
 

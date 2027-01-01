@@ -3400,6 +3400,7 @@ dependencies = [
  "arrow-flight",
  "async-trait",
  "aws-lc-rs",
+ "ballista",
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
@@ -3617,7 +3618,6 @@ dependencies = [
  "datafusion",
  "datafusion-proto",
  "futures",
- "iceberg",
  "lakespace-iceberg",
  "lakespace-iceberg-write",
  "lakespace-sql",
@@ -3626,7 +3626,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "uuid",
 ]
 
 [[package]]

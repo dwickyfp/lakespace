@@ -22,6 +22,9 @@ use datafusion::physical_plan::{ExecutionPlan, StatisticsArgs, StatisticsContext
 
 use super::function_calls::FunctionCalls;
 
+pub mod memory;
+use memory::MemoryProfile;
+
 /// The name of the counter scans add the bytes they read to.
 pub const BYTES_SCANNED: &str = "bytes_scanned";
 
@@ -163,6 +166,7 @@ pub struct TrackedMemory {
     pool: Arc<dyn MemoryPool>,
     held: AtomicUsize,
     peak: AtomicUsize,
+    pub(super) profile: Option<Arc<MemoryProfile>>,
 }
 
 impl Debug for TrackedMemory {
@@ -186,6 +190,7 @@ impl TrackedMemory {
             pool,
             held: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            profile: None,
         }
     }
 
@@ -194,9 +199,12 @@ impl TrackedMemory {
         self.peak.load(Ordering::Relaxed)
     }
 
-    fn grew(&self, additional: usize) {
+    fn grew(&self, reservation: &MemoryReservation, additional: usize) {
         let held = self.held.fetch_add(additional, Ordering::Relaxed) + additional;
         self.peak.fetch_max(held, Ordering::Relaxed);
+        if let Some(profile) = &self.profile {
+            profile.grew(reservation, additional, held);
+        }
     }
 }
 
@@ -215,11 +223,14 @@ impl MemoryPool for TrackedMemory {
 
     fn grow(&self, reservation: &MemoryReservation, additional: usize) {
         self.pool.grow(reservation, additional);
-        self.grew(additional);
+        self.grew(reservation, additional);
     }
 
     fn shrink(&self, reservation: &MemoryReservation, shrink: usize) {
         self.pool.shrink(reservation, shrink);
+        if let Some(profile) = &self.profile {
+            profile.shrank(reservation, shrink);
+        }
         // Never below zero, whatever the order of concurrent calls.
         let _ = self
             .held
@@ -229,8 +240,19 @@ impl MemoryPool for TrackedMemory {
     }
 
     fn try_grow(&self, reservation: &MemoryReservation, additional: usize) -> DfResult<()> {
-        self.pool.try_grow(reservation, additional)?;
-        self.grew(additional);
+        if let Err(error) = self.pool.try_grow(reservation, additional) {
+            if let Some(profile) = &self.profile {
+                profile.refused(
+                    reservation,
+                    additional,
+                    self.held.load(Ordering::Relaxed),
+                    self.pool.reserved(),
+                    &error,
+                );
+            }
+            return Err(error);
+        }
+        self.grew(reservation, additional);
         Ok(())
     }
 

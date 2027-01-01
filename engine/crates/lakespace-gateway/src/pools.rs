@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::FairSpillPool;
@@ -36,6 +36,7 @@ use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
 use lakespace_sql::plan::RowStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::admission::{Class, Pressure, Refusal, Request, Scheduler, Ticket};
 use crate::cancel::Cancel;
 use crate::config::PoolConfig;
 
@@ -82,18 +83,66 @@ pub fn builtin_default() -> PoolConfig {
     PoolConfig {
         name: DEFAULT_POOL.into(),
         max_concurrent: 16,
+        class_slots: None,
+        adaptive_admission: false,
+        early_admission: false,
+        pressure_partitions: false,
+        max_interactive: None,
+        single_partition_background: false,
+        early_dimension: false,
+        large_join_filters: false,
+        grouped_join_filter: false,
+        local_shared_build: false,
+        local_run_sum: false,
+        aggregate_reuse: false,
+        immutable_parquet_reuse: false,
+        local_query_partitions: None,
+        local_join_reduction: false,
         queue_len: 64,
         queue_timeout_ms: 30_000,
         memory_bytes: builtin_memory_bytes(),
+        memory_diagnostics: false,
+        compact_sort_views: false,
         spill_bytes: 16 << 30,
         statement_timeout_ms: 0,
     }
 }
 
+/// A pool has exactly one admission queue. The inspector's independent
+/// control places remain available even when this queue is full.
+enum Queue {
+    Fifo(Arc<Semaphore>),
+    Classified(Arc<Scheduler>),
+}
+
+/// A statement owns exactly one place until its result is released.
+enum Grant {
+    Permit { _permit: OwnedSemaphorePermit },
+    Classified(Ticket),
+}
+
+pub(crate) struct Rejection {
+    pub(crate) error: LakeSpaceError,
+    pub(crate) reason: &'static str,
+    pub(crate) class: Option<&'static str>,
+    pub(crate) admission_time: Duration,
+}
+
 /// One pool's limits and counters.
 pub struct Pool {
     pub name: String,
-    slots: Arc<Semaphore>,
+    queue: Queue,
+    pub(crate) memory_diagnostics: bool,
+    pub(crate) compact_sort_views: bool,
+    pub(crate) local_query_partitions: Option<usize>,
+    pub(crate) pressure_cpus: Option<usize>,
+    pub(crate) early_dimension: bool,
+    pub(crate) large_join_filters: bool,
+    pub(crate) grouped_join_filter: bool,
+    pub(crate) local_shared_build: bool,
+    pub(crate) local_run_sum: bool,
+    pub(crate) aggregate_reuse: bool,
+    pub(crate) immutable_parquet_reuse: bool,
     queue_len: usize,
     queue_timeout: Duration,
     statement_timeout: Option<Duration>,
@@ -147,7 +196,44 @@ impl Pool {
             .map_err(|_| format!("workload pool {}: the runtime cannot start", config.name))?;
         Ok(Pool {
             name: config.name.clone(),
-            slots: Arc::new(Semaphore::new(config.max_concurrent as usize)),
+            memory_diagnostics: config.memory_diagnostics,
+            compact_sort_views: config.compact_sort_views,
+            local_query_partitions: config.local_query_partitions,
+            pressure_cpus: config
+                .pressure_partitions
+                .then(|| std::thread::available_parallelism().map_or(1, usize::from)),
+            early_dimension: config.local_join_reduction || config.early_dimension,
+            large_join_filters: config.local_join_reduction || config.large_join_filters,
+            grouped_join_filter: config.grouped_join_filter,
+            local_shared_build: config.local_shared_build,
+            local_run_sum: config.local_run_sum,
+            aggregate_reuse: config.aggregate_reuse,
+            immutable_parquet_reuse: config.immutable_parquet_reuse,
+            queue: if let Some(shares) = config.class_slots {
+                let runtime = runtime.clone();
+                let disk = config.spill_bytes;
+                let sample = move || {
+                    Pressure::sample(
+                        runtime.memory_pool.reserved(),
+                        memory_bytes,
+                        runtime.disk_manager.used_disk_space(),
+                        disk,
+                    )
+                };
+                let scheduler = if !config.adaptive_admission {
+                    Scheduler::new(shares)
+                } else if config.early_admission {
+                    Scheduler::adaptive_early(shares, sample)
+                } else {
+                    Scheduler::adaptive(shares, sample)
+                };
+                Queue::Classified(Arc::new(
+                    scheduler
+                        .with_limits(config.max_interactive, config.single_partition_background),
+                ))
+            } else {
+                Queue::Fifo(Arc::new(Semaphore::new(config.max_concurrent as usize)))
+            },
             queue_len: config.queue_len as usize,
             queue_timeout: Duration::from_millis(config.queue_timeout_ms),
             statement_timeout: (config.statement_timeout_ms > 0)
@@ -174,12 +260,35 @@ impl Pool {
             .clone()
             .try_acquire_owned()
             .map_err(|_| busy(&self.name, "too many query inspector statements"))?;
-        self.control_running.fetch_add(1, Ordering::SeqCst);
-        Ok(Admission {
-            _permit: permit,
-            running: self.control_running.clone(),
+        Ok(self.grant(
+            Grant::Permit { _permit: permit },
+            &self.control_running,
+            Duration::ZERO,
+        ))
+    }
+
+    pub(crate) fn scheduler(&self) -> Option<&Scheduler> {
+        match &self.queue {
+            Queue::Classified(scheduler) => Some(scheduler),
+            Queue::Fifo(_) => None,
+        }
+    }
+
+    fn grant(
+        &self,
+        grant: Grant,
+        running: &Arc<AtomicUsize>,
+        admission_time: Duration,
+    ) -> Admission {
+        running.fetch_add(1, Ordering::SeqCst);
+        Admission {
+            admitted: Instant::now(),
+            admission_time,
+            grant,
+            execution_partitions: None,
+            running: running.clone(),
             timeouts: self.timeouts.clone(),
-        })
+        }
     }
 
     /// The runtime the pool's sessions execute on.
@@ -203,38 +312,83 @@ impl Pool {
     /// Waits for a place to run a statement: at once when one is free,
     /// else in the queue.
     pub async fn admit(&self) -> Result<Admission> {
-        let permit = match self.slots.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                // Reserve a place in the queue, or refuse.
-                let queued = self.waiting.fetch_add(1, Ordering::SeqCst);
-                if queued >= self.queue_len {
-                    self.waiting.fetch_sub(1, Ordering::SeqCst);
-                    self.queue_full.fetch_add(1, Ordering::Relaxed);
-                    return Err(busy(&self.name, "its queue is full"));
-                }
-                // Leaves the queue however the wait ends, including the
-                // caller giving up (its future dropped).
-                let _queued = Queued(&self.waiting);
-                let waited =
-                    tokio::time::timeout(self.queue_timeout, self.slots.clone().acquire_owned())
-                        .await;
-                match waited {
-                    Ok(Ok(permit)) => permit,
-                    Ok(Err(_)) => return Err(busy(&self.name, "it is closed")),
-                    Err(_) => {
-                        self.queue_timeouts.fetch_add(1, Ordering::Relaxed);
-                        return Err(busy(&self.name, "no place came free in time"));
+        self.admit_request(Request::default())
+            .await
+            .map_err(|rejection| rejection.error)
+    }
+
+    pub(crate) async fn admit_request(
+        &self,
+        request: Request,
+    ) -> std::result::Result<Admission, Rejection> {
+        let started = Instant::now();
+        self.acquire(request, started)
+            .await
+            .map_err(|reason| Rejection {
+                admission_time: started.elapsed(),
+                class: self.scheduler().map(|_| request.class.label()),
+                reason: reason.reason(),
+                error: self.refused(reason),
+            })
+    }
+
+    async fn acquire(
+        &self,
+        request: Request,
+        started: Instant,
+    ) -> std::result::Result<Admission, Refusal> {
+        // Keep the wait registered until the active grant has been counted.
+        // Dropping the future at either await also releases the wait.
+        let _queued;
+        let grant = match &self.queue {
+            Queue::Classified(scheduler) => {
+                // The scheduler enforces the shared limit under its queue lock.
+                _queued = self.wait(None)?;
+                let ticket = scheduler
+                    .acquire(request, self.queue_len, self.queue_timeout)
+                    .await?;
+                Grant::Classified(ticket)
+            }
+            Queue::Fifo(slots) => {
+                let permit = match slots.clone().try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(tokio::sync::TryAcquireError::Closed) => return Err(Refusal::Closed),
+                    Err(tokio::sync::TryAcquireError::NoPermits) => {
+                        _queued = self.wait(Some(self.queue_len))?;
+                        tokio::time::timeout(self.queue_timeout, slots.clone().acquire_owned())
+                            .await
+                            .map_err(|_| Refusal::Timeout)?
+                            .map_err(|_| Refusal::Closed)?
                     }
-                }
+                };
+                Grant::Permit { _permit: permit }
             }
         };
-        self.running.fetch_add(1, Ordering::SeqCst);
-        Ok(Admission {
-            _permit: permit,
-            running: self.running.clone(),
-            timeouts: self.timeouts.clone(),
-        })
+        Ok(self.grant(grant, &self.running, started.elapsed()))
+    }
+
+    fn wait(&self, limit: Option<usize>) -> std::result::Result<Queued<'_>, Refusal> {
+        let previous = self.waiting.fetch_add(1, Ordering::SeqCst);
+        let queued = Queued(&self.waiting);
+        if limit.is_some_and(|limit| previous >= limit) {
+            return Err(Refusal::Full);
+        }
+        Ok(queued)
+    }
+
+    fn refused(&self, reason: Refusal) -> LakeSpaceError {
+        let message = match reason {
+            Refusal::Full => {
+                self.queue_full.fetch_add(1, Ordering::Relaxed);
+                "its queue is full"
+            }
+            Refusal::Timeout => {
+                self.queue_timeouts.fetch_add(1, Ordering::Relaxed);
+                "no place came free in time"
+            }
+            Refusal::Closed => "it is closed",
+        };
+        busy(&self.name, message)
     }
 }
 
@@ -249,7 +403,10 @@ impl Drop for Queued<'_> {
 
 /// A statement's place in its pool, held until it is dropped.
 pub struct Admission {
-    _permit: OwnedSemaphorePermit,
+    pub(crate) admission_time: Duration,
+    pub(crate) admitted: Instant,
+    grant: Grant,
+    pub(crate) execution_partitions: Option<usize>,
     running: Arc<AtomicUsize>,
     timeouts: Arc<AtomicU64>,
 }
@@ -261,6 +418,20 @@ impl Drop for Admission {
 }
 
 impl Admission {
+    pub(crate) fn class(&self) -> Option<&'static str> {
+        match &self.grant {
+            Grant::Classified(ticket) => Some(ticket.class().label()),
+            Grant::Permit { .. } => None,
+        }
+    }
+
+    pub(crate) fn target_partitions(&self, cpus: usize, normal: usize) -> usize {
+        match &self.grant {
+            Grant::Classified(ticket) => ticket.target_partitions(cpus, normal),
+            Grant::Permit { .. } => normal,
+        }
+    }
+
     /// A statement stopped by the statement timeout.
     pub fn timed_out(&self) -> LakeSpaceError {
         self.timeouts.fetch_add(1, Ordering::Relaxed);
@@ -284,7 +455,20 @@ impl Admission {
         cancel: Arc<Cancel>,
         ended: impl FnOnce(End) + Send + 'static,
     ) -> RowStream {
+        self.hold_measured(rows, deadline, cancel, false, move |end, _| ended(end))
+    }
+
+    pub(crate) fn hold_measured(
+        self,
+        rows: RowStream,
+        deadline: Option<tokio::time::Instant>,
+        cancel: Arc<Cancel>,
+        measure: bool,
+        ended: impl FnOnce(End, PollStats) + Send + 'static,
+    ) -> RowStream {
         Box::pin(Held {
+            ready: measure.then(Instant::now),
+            polls: PollStats::default(),
             rows: Some(rows),
             admission: Some(self),
             deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(d))),
@@ -307,14 +491,26 @@ pub enum End {
     /// Read to the end.
     Done,
     /// Ended by an error with this code.
-    Failed(ErrorCode),
+    Failed(ErrorCode, Option<&'static str>),
     /// Stopped before the end, for this reason (see [`crate::cancel`]).
     Stopped(&'static str),
 }
 
-type Ended = Box<dyn FnOnce(End) + Send>;
+/// Root stream polling only. Waiting for the consumer is included in
+/// first-poll time. No references to plans, batches or child tasks are kept.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct PollStats {
+    pub first_poll_us: Option<u64>,
+    pub first_batch_us: Option<u64>,
+    pub max_poll_us: u64,
+    pub poll_count: u64,
+}
+
+type Ended = Box<dyn FnOnce(End, PollStats) + Send>;
 
 struct Held {
+    ready: Option<Instant>,
+    polls: PollStats,
     rows: Option<RowStream>,
     admission: Option<Admission>,
     deadline: Option<Pin<Box<tokio::time::Sleep>>>,
@@ -328,7 +524,7 @@ impl Held {
         self.rows = None;
         self.admission = None;
         if let Some(ended) = self.ended.take() {
-            ended(end);
+            ended(end, self.polls);
         }
     }
 }
@@ -367,16 +563,42 @@ impl Stream for Held {
             self.end(End::Stopped(crate::cancel::TIMEOUT));
             return Poll::Ready(Some(Err(err)));
         }
+        let start = self.ready.map(|ready| (ready, Instant::now()));
         let Some(rows) = self.rows.as_mut() else {
             return Poll::Ready(None);
         };
-        if let Poll::Ready(item) = rows.as_mut().poll_next(cx) {
+        let polled = rows.as_mut().poll_next(cx);
+        if let Some((ready, start)) = start {
+            let now = Instant::now();
+            let polls = &mut self.polls;
+            polls
+                .first_poll_us
+                .get_or_insert((start - ready).as_micros() as u64);
+            polls.poll_count = polls.poll_count.saturating_add(1);
+            polls.max_poll_us = polls.max_poll_us.max((now - start).as_micros() as u64);
+            if matches!(polled, Poll::Ready(Some(Ok(_)))) {
+                polls
+                    .first_batch_us
+                    .get_or_insert((now - ready).as_micros() as u64);
+            }
+        }
+        if let Poll::Ready(item) = polled {
             match &item {
                 Some(Ok(_)) => {}
                 // Done or failed, which ends the statement: free the place
                 // and the plan at once.
                 None => self.end(End::Done),
-                Some(Err(e)) => self.end(End::Failed(e.code)),
+                Some(Err(e)) => {
+                    // Only bounded engine categories, never copy arbitrary error text.
+                    let reason = (e.code == ErrorCode::ResourceExhausted).then_some({
+                        match e.message.as_str() {
+                            "the query ran out of memory" => "memory",
+                            "the query ran out of spill space" => "spill",
+                            _ => "resource_unknown",
+                        }
+                    });
+                    self.end(End::Failed(e.code, reason));
+                }
             }
             return Poll::Ready(item);
         }
@@ -517,8 +739,8 @@ impl Pools {
         );
         for (name, p) in &self.pools {
             for (reason, n) in [
-                ("queue_full", &p.queue_full),
-                ("queue_timeout", &p.queue_timeouts),
+                (Refusal::Full.reason(), &p.queue_full),
+                (Refusal::Timeout.reason(), &p.queue_timeouts),
             ] {
                 let _ = writeln!(
                     out,
@@ -539,6 +761,52 @@ impl Pools {
                 "lakespace_gateway_pool_timeouts_total{{pool=\"{name}\"}} {}",
                 p.timeouts.load(Ordering::Relaxed)
             );
+        }
+        for (key, description) in [
+            (
+                "class_running",
+                "Grants held by class, including notified waiters.",
+            ),
+            ("class_queued", "Pending admissions by class."),
+            (
+                "class_oldest_wait_us",
+                "Age of the oldest waiting request by class in microseconds.",
+            ),
+        ] {
+            metric(out, key, "gauge", description);
+        }
+        for (name, pool) in &self.pools {
+            if let Some(scheduler) = pool.scheduler() {
+                let (active, queued, oldest) = scheduler.snapshot();
+                for class in Class::ALL {
+                    let i = class as usize;
+                    let class = class.label();
+                    for (key, value) in [
+                        ("class_running", active[i] as u64),
+                        ("class_queued", queued[i] as u64),
+                        ("class_oldest_wait_us", oldest[i]),
+                    ] {
+                        let _ = writeln!(
+                            out,
+                            r#"lakespace_gateway_pool_{key}{{pool="{name}",class="{class}"}} {value}"#
+                        );
+                    }
+                }
+            }
+        }
+        metric(
+            out,
+            "background_limit",
+            "gauge",
+            "Target concurrent analytical and heavy statements in adaptive pools.",
+        );
+        for (name, p) in &self.pools {
+            if let Some(limit) = p.scheduler().and_then(Scheduler::background_limit) {
+                let _ = writeln!(
+                    out,
+                    "lakespace_gateway_pool_background_limit{{pool=\"{name}\"}} {limit}"
+                );
+            }
         }
         metric(
             out,
@@ -680,7 +948,7 @@ mod tests {
             move |end| {
                 seen.lock().unwrap().push(match end {
                     End::Done => "done",
-                    End::Failed(_) => "failed",
+                    End::Failed(..) => "failed",
                     End::Stopped(r) => r,
                 })
             }

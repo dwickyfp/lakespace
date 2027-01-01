@@ -579,39 +579,12 @@ fn spark_connect_reads_under_the_asserted_role() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the catalog stack (engine/catalog-stack)"]
 async fn spark_connect_reads_iceberg_v3_under_the_policy() {
-    use ::iceberg::Catalog;
     use ::iceberg::spec::FormatVersion;
-    use lakespace_iceberg::{StorageProfiles, catalog};
-    use lakespace_iceberg_write::intent::IntentStore;
-    use lakespace_iceberg_write::rest::RestCommitPort;
-    use lakespace_iceberg_write::txn::Coordinator;
-    use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER, WRITER};
+    use lakespace_testkit::catalog_stack::{CatalogStack, PLANNER};
     use lakespace_testkit::write_support::{WRITE_NS, fresh_table};
 
     let stack = CatalogStack::load();
-    let writer = catalog::connect(&stack.catalog_config(WRITER))
-        .await
-        .unwrap();
-    let c = Coordinator {
-        port: Arc::new(
-            RestCommitPort::connect(&stack.catalog_config(WRITER))
-                .await
-                .unwrap(),
-        ),
-        store: IntentStore::postgres(&stack.engine_db_config())
-            .await
-            .unwrap(),
-        profiles: StorageProfiles::new()
-            .with_profile("lake_write", stack.vended_profile(WRITER, None)),
-        profile: "lake_write".into(),
-    };
-    let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-    if !writer.namespace_exists(&ns).await.unwrap() {
-        writer
-            .create_namespace(&ns, Default::default())
-            .await
-            .unwrap();
-    }
+    let (writer, c, _) = crate::writes::write_fixture(&stack).await;
     let name = format!("spark_{}", uuid::Uuid::now_v7().simple());
     fresh_table(&writer, &name, FormatVersion::V3).await;
     super::iceberg_stack::append(&c, &format!("{WRITE_NS}.{name}"), 0..8).await;

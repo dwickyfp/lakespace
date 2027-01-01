@@ -22,6 +22,7 @@ use tonic::Code;
 use tonic::transport::Channel;
 
 mod changes;
+mod cluster;
 mod composite_join;
 mod ctas;
 mod distributed;
@@ -38,6 +39,23 @@ mod transaction_rows;
 mod transaction_stream;
 mod transactions;
 mod types;
+mod workers;
+
+fn spawn_worker(role: &str, config: &Path, log: &Path) -> Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lakespace-gateway"))
+        .args([role, "--config"])
+        .arg(config)
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("lakespace-worker"), "{role} did not start");
+    child
+}
 
 fn dir() -> PathBuf {
     let d = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1211,7 +1229,7 @@ mod iceberg_stack {
     use lakespace_testkit::catalog_stack::{CatalogStack, MAINTENANCE, PLANNER, WRITER};
     use lakespace_testkit::write_support::{WRITE_NS, fresh_table, orders};
 
-    const LAKE_WRITE: &str = "lake_write";
+    use crate::writes::{LAKE_WRITE, ensure_write_namespace, write_fixture, writer_coordinator};
 
     pub(super) async fn append(c: &Coordinator, table: &str, ids: std::ops::Range<i64>) -> i64 {
         let mut txn = c.begin(table, "append").await.unwrap();
@@ -2489,29 +2507,7 @@ mod iceberg_stack {
         use lakespace_testkit::write_support::{fresh_partitioned_table, pred};
 
         let stack = CatalogStack::load();
-        let writer = catalog::connect(&stack.catalog_config(WRITER))
-            .await
-            .unwrap();
-        let c = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(WRITER))
-                    .await
-                    .unwrap(),
-            ),
-            store: IntentStore::postgres(&stack.engine_db_config())
-                .await
-                .unwrap(),
-            profiles: StorageProfiles::new()
-                .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-            profile: LAKE_WRITE.into(),
-        };
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        let (writer, c, _) = write_fixture(&stack).await;
         let name = format!("upkeep_{}", uuid::Uuid::now_v7().simple());
         let parted = format!("{name}_p");
         let ident = fresh_table(&writer, &name, FormatVersion::V3).await;
@@ -3021,13 +3017,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let stage = format!("{schema}.landing");
         let settings = serde_json::json!({
@@ -3272,13 +3262,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let function = format!("{schema}.add_one");
         let settings = serde_json::json!({
@@ -3475,13 +3459,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let stage = format!("{schema}.landing");
         let other = format!("{schema}.elsewhere");
@@ -3854,13 +3832,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        let ns = ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let stage = format!("{schema}.drops");
         let inside = format!("{schema}.inside");
@@ -4582,30 +4554,7 @@ mod iceberg_stack {
     #[ignore = "needs the catalog stack (engine/catalog-stack)"]
     async fn the_gateway_reads_iceberg_tables_with_vended_credentials() {
         let stack = CatalogStack::load();
-        let writer = catalog::connect(&stack.catalog_config(WRITER))
-            .await
-            .unwrap();
-        let c = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(WRITER))
-                    .await
-                    .unwrap(),
-            ),
-            store: IntentStore::postgres(&stack.engine_db_config())
-                .await
-                .unwrap(),
-            profiles: StorageProfiles::new()
-                .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-            profile: LAKE_WRITE.into(),
-        };
-        // A fresh stack has no namespace yet.
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        let (writer, c, _) = write_fixture(&stack).await;
         let name = format!("gateway_{}", uuid::Uuid::now_v7().simple());
         fresh_table(&writer, &name, FormatVersion::V3).await;
         let table = format!("{WRITE_NS}.{name}");
@@ -5171,13 +5120,7 @@ mod iceberg_stack {
             profiles,
             profile: LAKE_WRITE.into(),
         };
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let name = format!("stream_{}", uuid::Uuid::now_v7().simple());
         let ident = fresh_table(&writer, &name, FormatVersion::V3).await;
         let table = format!("{WRITE_NS}.{name}");
@@ -5592,29 +5535,7 @@ mod iceberg_stack {
     #[ignore = "needs the catalog stack (engine/catalog-stack)"]
     async fn insert_commits_one_snapshot_under_the_write_privileges() {
         let stack = CatalogStack::load();
-        let writer = catalog::connect(&stack.catalog_config(WRITER))
-            .await
-            .unwrap();
-        let c = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(WRITER))
-                    .await
-                    .unwrap(),
-            ),
-            store: IntentStore::postgres(&stack.engine_db_config())
-                .await
-                .unwrap(),
-            profiles: StorageProfiles::new()
-                .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-            profile: LAKE_WRITE.into(),
-        };
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        let (writer, c, ns) = write_fixture(&stack).await;
         let base = format!("insert_{}", uuid::Uuid::now_v7().simple());
         // A database of its own: a gateway of another test serving "lake"
         // would claim this test's refreshes and refuse its principals.
@@ -6473,13 +6394,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let suffix = uuid::Uuid::now_v7().simple().to_string();
         let table = format!("{schema}.landed_{suffix}");
@@ -6653,13 +6568,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let suffix = uuid::Uuid::now_v7().simple().to_string();
         let copied = format!("{schema}.copied_{suffix}");
@@ -7075,13 +6984,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let name = format!("{schema}.nightly");
         let mut grants = vec![serde_json::json!({"privilege":"create task","on":schema})];
@@ -7600,19 +7503,7 @@ mod iceberg_stack {
         use arrow::datatypes::Int64Type;
         use lakespace_iceberg_write::actions::{RowPredicate, delete_cow, delete_mor};
 
-        let writer = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(WRITER))
-                    .await
-                    .unwrap(),
-            ),
-            store: IntentStore::postgres(&stack.engine_db_config())
-                .await
-                .unwrap(),
-            profiles: StorageProfiles::new()
-                .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-            profile: LAKE_WRITE.into(),
-        };
+        let writer = writer_coordinator(stack).await;
         let (_, physical_source) = source.split_once('.').unwrap();
         query(owner, &format!("CREATE TABLE {source} (amount BIGINT)"))
             .await
@@ -7933,29 +7824,7 @@ mod iceberg_stack {
     #[ignore = "needs the catalog stack (engine/catalog-stack)"]
     async fn a_consuming_insert_moves_the_stream_offset_once() {
         let stack = CatalogStack::load();
-        let writer = catalog::connect(&stack.catalog_config(WRITER))
-            .await
-            .unwrap();
-        let c = Coordinator {
-            port: Arc::new(
-                RestCommitPort::connect(&stack.catalog_config(WRITER))
-                    .await
-                    .unwrap(),
-            ),
-            store: IntentStore::postgres(&stack.engine_db_config())
-                .await
-                .unwrap(),
-            profiles: StorageProfiles::new()
-                .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-            profile: LAKE_WRITE.into(),
-        };
-        let ns = ::iceberg::NamespaceIdent::new(WRITE_NS.into());
-        if !writer.namespace_exists(&ns).await.unwrap() {
-            writer
-                .create_namespace(&ns, Default::default())
-                .await
-                .unwrap();
-        }
+        let (writer, c, _) = write_fixture(&stack).await;
         let base = format!("consume_{}", uuid::Uuid::now_v7().simple());
         let (src_name, dst_name, feed_name) = (
             format!("{base}_src"),

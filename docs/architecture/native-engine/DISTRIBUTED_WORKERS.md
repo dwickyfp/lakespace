@@ -1,6 +1,7 @@
 # Distributed workers
 
-Status: **opt-in, single host tested.** The gateway can send eligible reads to
+**Distributed execution is opt-in.** The single-host measurements below
+predate the unified executable. The gateway can send eligible reads to
 a cluster of `lakespace-worker` processes (a Ballista 56 scheduler and
 executors with LakeSpace's codecs). Without `distributed` in the gateway
 configuration, every statement runs on the gateway, as on `main`.
@@ -8,6 +9,13 @@ Nothing here establishes cross-host high availability, autoscaling or a
 production sign-off for W5 or R14.
 
 ## Parts
+
+Build `lakespace-gateway` once. The scheduler and executors run that exact
+executable in separate processes with their own configuration and credentials.
+For a Cargo build, run `lakespace-gateway scheduler --config <file>` or
+`lakespace-gateway executor --config <file>`. The container image keeps
+`/usr/local/bin/lakespace-worker` as a symlink for the commands below.
+The worker alias requires an explicit role.
 
 | Part | Where | Role |
 |---|---|---|
@@ -117,7 +125,7 @@ In-process cluster (`lakespace-iceberg-write` test `ballista_scaling`,
 | 4 executors | 572 ms | 1.78× |
 
 Separate worker processes, client straight to the scheduler
-(`lakespace-worker` test `cluster::executors_join_a_running_cluster`,
+(now `lakespace-gateway` test `binary::cluster::executors_join_a_running_cluster`,
 16 million rows in 64 files, 2 slots per executor, median of 3; executors
 added one at a time to the running cluster):
 
@@ -155,7 +163,7 @@ shown by these numbers. Raw output of both runs (each test prints one JSON line)
 | `lakespace-sql` `plan::cluster::tests` | Eligibility: standard operators go, an uncarried function, an unpinnable input, a transaction and a table-less query stay; a refusing cluster leaves the statement local |
 | `lakespace-gateway` `config::tests::a_cluster_names_its_scheduler_and_configured_databases` | Configuration checks |
 | `lakespace-worker` unit tests | Worker configuration: profiles, refused static keys, no credential in output |
-| `lakespace-worker` `cluster::executors_join_a_running_cluster` (catalog stack) | Separate scheduler and executor processes; an executor added during a query takes tasks |
+| `lakespace-gateway` `binary::cluster::executors_join_a_running_cluster` (catalog stack) | Separate scheduler and executor processes; an executor added during a query takes tasks |
 | `lakespace-gateway` `binary::distributed::reads_run_on_a_cluster_of_worker_processes` (catalog stack) | Flight SQL through the gateway to worker processes: rows, row filter and mask, executor evidence, a new executor used by later queries without restarts, local fallback during scheduler loss and a fresh executor scan on the same session after same-address scheduler replacement |
 | `lakespace-gateway` `binary::distributed::timeout_and_disconnect_each_free_the_only_running_executor_slot` (catalog stack) | A blocked catalog response holds the only executor slot. After disconnect or pool timeout, a second scan must return the expected rows on that executor before the response is released. |
 | `lakespace-gateway` `binary::distributed::scheduler_loss_during_a_blocked_scan_returns_one_complete_result_and_rejoins` (catalog stack) | Kill the scheduler before the first batch while the only executor waits for catalog access. One Flight request must return the full aggregate within 15 seconds. After replacement, a scan of a second table must run on the original executor within 45 seconds on the same client session. |
@@ -165,9 +173,8 @@ Run the catalog-stack tests with the stack from `engine/catalog-stack`:
 
 ```sh
 cd engine
-cargo build --release -p lakespace-worker
 cargo test --release -p lakespace-gateway --test it -- --ignored --nocapture binary::distributed::
-cargo test --release -p lakespace-worker --test it -- --ignored --nocapture
+cargo test --release -p lakespace-gateway --test it -- --ignored --nocapture binary::cluster::
 ```
 
 ## Open
