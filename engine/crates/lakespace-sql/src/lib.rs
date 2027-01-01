@@ -20,6 +20,7 @@ pub mod legacy;
 pub mod parser;
 pub mod plan;
 pub mod prepare_timing;
+pub mod semantic_compile;
 pub mod types;
 pub mod validate;
 

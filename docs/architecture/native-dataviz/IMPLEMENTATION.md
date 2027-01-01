@@ -537,9 +537,9 @@ parameter values still require their separate redaction acceptance; no complete
 source-confidentiality claim follows from this LakeSpace history correction.
 
 Semantic authoring now reuses `SemanticViewService.get_version_for_agent` and
-`SemanticCompiler`, with the published view ID/version/fingerprint and current
+`SemanticCompiler` (a client of the engine's `CompileSemanticPlan`), with the published view ID/version/fingerprint and current
 caller checks. Typed selections name dimensions, metrics and declared filters.
-The compiler owns joins, grain, fanout and multi-fact rules; the shared dataset
+The engine's semantic compiler owns joins, grain, fanout and multi-fact rules; the shared dataset
 analyzer derives output types and binds physical dependencies. Field identities
 include the model pin and physical dependencies, and numeric dimensions retain
 their declared role. No model copy, generated SQL or invented Ontology release

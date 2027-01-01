@@ -203,6 +203,7 @@ impl LakeSpaceParser {
         let (tokens, type_refs) = rewrite_complex_types(&self.dialect, tokens)?;
         let tokens = rewrite_offset_durations(tokens);
         let (tokens, stage_reads) = rewrite_stage_reads(&self.dialect, tokens)?;
+        let tokens = rewrite_diffs(&self.dialect, tokens)?;
         let tokens = rewrite_merge_by_name(tokens)?;
         let mut parser = Parser::new(&self.dialect).with_tokens_with_locations(tokens);
         let mut out = Vec::new();
@@ -792,6 +793,110 @@ fn rewrite_merge_by_name(mut tokens: Vec<TokenWithSpan>) -> Result<Vec<TokenWith
             }
         }
         i += 1;
+    }
+    Ok(tokens)
+}
+
+/// The alias `DIFF(a, b) KEY (k)` gives its first input in the upstream AST.
+pub const DIFF_FROM: &str = "lakespace$diff$from";
+/// The alias it gives its second input.
+pub const DIFF_TO: &str = "lakespace$diff$to";
+
+/// Replaces each `DIFF (a, b) KEY (k, ...)` after `FROM` or `JOIN` by the
+/// derived table `(SELECT k, ... FROM a AS lakespace$diff$from, b AS
+/// lakespace$diff$to)`, which the planner expands once it knows both
+/// inputs' columns ([`crate::plan`], `diff`). Each input is a table, with
+/// `AT`/`BEFORE` if wanted, or a query in parentheses.
+fn rewrite_diffs(
+    dialect: &LakeSpaceDialect,
+    mut tokens: Vec<TokenWithSpan>,
+) -> Result<Vec<TokenWithSpan>> {
+    let mut i = 0;
+    while i < tokens.len() {
+        let after_from = is_word(&tokens[i], "DIFF")
+            && prev_non_ws(&tokens, i)
+                .is_some_and(|p| is_word(&tokens[p], "FROM") || is_word(&tokens[p], "JOIN"));
+        let open = next_non_ws(&tokens, i + 1).filter(|&o| tokens[o].token == Token::LParen);
+        let (true, Some(open)) = (after_from, open) else {
+            i += 1;
+            continue;
+        };
+        let close = matching_paren(&tokens, open)
+            .ok_or_else(|| syntax_at(&tokens[open], "DIFF has no closing )"))?;
+        let Some(key) = next_non_ws(&tokens, close + 1).filter(|&k| is_word(&tokens[k], "KEY"))
+        else {
+            return Err(syntax_at(
+                &tokens[i],
+                "DIFF (a, b) is followed by KEY (column, ...)",
+            ));
+        };
+        let key_open = next_non_ws(&tokens, key + 1)
+            .filter(|&o| tokens[o].token == Token::LParen)
+            .ok_or_else(|| syntax_at(&tokens[key], "KEY is followed by (column, ...)"))?;
+        let key_close = matching_paren(&tokens, key_open)
+            .ok_or_else(|| syntax_at(&tokens[key_open], "KEY has no closing )"))?;
+        // The inputs: split at the one comma outside parentheses.
+        let mut depth = 0usize;
+        let mut commas = vec![];
+        for (p, t) in tokens.iter().enumerate().take(close).skip(open + 1) {
+            match t.token {
+                Token::LParen => depth += 1,
+                Token::RParen => depth -= 1,
+                Token::Comma if depth == 0 => commas.push(p),
+                _ => {}
+            }
+        }
+        let [comma] = commas.as_slice() else {
+            return Err(syntax_at(
+                &tokens[open],
+                "DIFF takes two inputs: DIFF (a, b)",
+            ));
+        };
+        let from = tokens[open + 1..*comma].to_vec();
+        let to = tokens[comma + 1..close].to_vec();
+        if !from.iter().any(|t| !is_ws(t)) || !to.iter().any(|t| !is_ws(t)) {
+            return Err(syntax_at(
+                &tokens[open],
+                "DIFF takes two inputs: DIFF (a, b)",
+            ));
+        }
+        let keys = tokens[key_open + 1..key_close].to_vec();
+        {
+            let mut p = Parser::new(dialect).with_tokens_with_locations(keys.clone());
+            let parsed = p.parse_comma_separated(|p| p.parse_identifier());
+            let rest = p.peek_token();
+            let names = keys
+                .iter()
+                .all(|t| matches!(t.token, Token::Word(_) | Token::Comma) || is_ws(t));
+            if !names || parsed.is_err() || rest.token != Token::EOF {
+                return Err(syntax_at(
+                    &tokens[key_open],
+                    "KEY takes column names: KEY (column, ...)",
+                ));
+            }
+        }
+        let span = Span::new(tokens[i].span.start, tokens[key_close].span.end);
+        let words = |sql: &str| -> Vec<TokenWithSpan> {
+            Tokenizer::new(dialect, sql)
+                .tokenize_with_location()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|mut t| {
+                    t.span = span;
+                    t
+                })
+                .collect()
+        };
+        let mut with = words("(SELECT ");
+        with.extend(keys);
+        with.extend(words(" FROM "));
+        with.extend(from);
+        with.extend(words(&format!(" AS \"{DIFF_FROM}\" , ")));
+        with.extend(to);
+        with.extend(words(&format!(" AS \"{DIFF_TO}\" )")));
+        let len = with.len();
+        tokens.splice(i..=key_close, with);
+        i += len;
     }
     Ok(tokens)
 }

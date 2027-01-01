@@ -1124,6 +1124,16 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// The first input of `DIFF (a, b) KEY (...)` (the parser names it).
+    fn diff_input(&self, a: &Option<TableAlias>, span: Span) -> Result<()> {
+        match a {
+            Some(a) if a.name.value.eq_ignore_ascii_case(crate::parser::DIFF_FROM) => {
+                gate("query.diff", self.release, pos(span))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn opt_alias(&mut self, a: &Option<TableAlias>) -> Result<()> {
         match a {
             Some(a) => self.table_alias(a),
@@ -1307,6 +1317,7 @@ impl Validator<'_> {
                     }
                 }
                 self.sample(sample, span, args.is_none())?;
+                self.diff_input(alias, span)?;
                 if let Some(TableFunctionArgs { args, settings }) = args {
                     if settings.is_some() {
                         return Err(not_lakespace(span, "SETTINGS"));
@@ -1324,6 +1335,7 @@ impl Validator<'_> {
                 sample,
             } => {
                 self.sample(sample, span, false)?;
+                self.diff_input(alias, span)?;
                 self.query(subquery)?;
                 self.opt_alias(alias)
             }

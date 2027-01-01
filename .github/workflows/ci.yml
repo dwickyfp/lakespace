@@ -77,6 +77,35 @@ jobs:
             python .github/scripts/rebrand_guard.py
           fi
 
+  single-engine-guard:
+    # One engine (AGENTS.md "One engine"): no SQL parser, planner or embedded
+    # engine in the app or frontend, no Java outside the listed test oracles
+    # and no JVM in an image, no commit that asks CI to skip it, and no new
+    # SQL compiler, planner or feature switch outside the engine (both counted
+    # against a baseline that may only go down).
+    name: Single-engine guard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Guard tests
+        run: python -m unittest discover -s .github/scripts -p 'test_single_engine_guard.py'
+      - name: One engine
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            python .github/scripts/single_engine_guard.py --base "$BASE" --commits "$BASE..$HEAD"
+          else
+            python .github/scripts/single_engine_guard.py
+          fi
+
   w5-readiness:
     # W5 go/no-go report (scripts/w5_readiness.py): each prerequisite of the
     # cutover plan as done, open with its remaining step, or waiting on the
@@ -1109,6 +1138,8 @@ jobs:
         run: bash deploy/production/local/check-upgrade-guards.sh
       - name: PostgreSQL 18 to 18 upgrade keeps data and passwords
         run: bash deploy/production/check-postgres-upgrade.sh
+      - name: Secrets backup and restore keep the keys (OPS-2)
+        run: bash deploy/production/check-backup-secrets.sh
 
   production-full-stack:
     name: Production full-stack startup and gateway AI (${{ matrix.compose }})

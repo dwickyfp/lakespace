@@ -87,6 +87,10 @@ SELECT COUNT(*) AS waiting FROM orders_changes;
   `WHERE`) still consumes everything it read.
 - Two statements never consume the same changes. The second one is refused
   and, run again, reads only the newer changes.
+- If LakeSpace stops while an insert consumes a stream, the stream waits up
+  to two minutes for that insert. The next insert then finishes the earlier
+  one's work: the bookmark moves if its rows were saved and stays if they
+  were not, so no change is skipped or read twice.
 - `UPDATE`, `DELETE`, `MERGE` and `INSERT OVERWRITE` cannot read a stream.
 - Each stream has its own bookmark. If two processes need the same changes,
   give each its own stream on the table.

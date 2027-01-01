@@ -774,6 +774,8 @@ table_ref    ::= object_name [ time_travel | changes_clause ] [ sample_clause ] 
                | TABLE '(' model_function ')' [ alias ]                   -- §2.6
                | stage_ref [ '(' FORMAT '=>' format_spec ')' ] [ alias ]  -- pipelines.md
                | SEMANTIC_VIEW '(' semantic_view_query ')' [ alias ]       -- §3.4
+               | DIFF '(' diff_input ',' diff_input ')'
+                   KEY '(' list(column_name) ')' [ alias ]                 -- §2.7
 
 -- source: query.md#2-from-items
 alias        ::= [ AS ] identifier [ '(' list(identifier) ')' ]
@@ -845,6 +847,9 @@ model_function ::= FORECAST '(' MODEL '=>' model_ref ',' HORIZON '=>' integer_li
 
 -- source: query.md#26-model-functions-v1
 model_ref      ::= identifier | string_literal
+
+-- source: query.md#27-data-diff-v1
+diff_input ::= object_name [ time_travel ] | '(' query ')'
 
 -- source: query.md#3-expressions-v1
 expr ::= literal | parameter | column_ref | '(' expr ')' | '(' query ')'

@@ -135,6 +135,7 @@ def test_drill_across_refuses_an_unshared_dimension_and_comparisons():
         ({"top_n_per_group": SemanticTopN(2, ("city",), "total_revenue")}, "partitions"),
     ],
 )
+@pytest.mark.requires_gateway
 def test_invalid_v2_plans_are_rejected(fields, message):
     plan = SemanticPlan(metrics=("total_revenue",), dimensions=("city",), **fields)
     errors = validate_plan(MODEL, plan)

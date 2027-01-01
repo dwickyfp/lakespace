@@ -187,6 +187,38 @@ with a boolean `equivalent`. Audit records the request digest.
 
 Each parsed statement includes worksheet requirements for destructive confirmation, stage export, the affected-row response and a standalone active-role change. The worksheet checks the whole script before executing any statement. It submits the original UTF-8 text for each admitted span on the same, non-renewing caller session. Session expiry ends the run. A parse failure carries a diagnostic command name drawn from grammar words. Protected commands use the app interface until their typed dispatch contracts land.
 
+## Semantic plans
+
+The `CompileSemanticPlan` Flight action is LakeSpace's only semantic
+compiler (`lakespace_sql::semantic_compile`). The app sends the semantic model
+it built from Ossie metadata and a plan; the engine answers with one SQL query
+or with why the plan does not compile. Join paths, fan-out and additivity
+rules, drill-across between facts, time grains, ranges and comparisons,
+derived metrics and typed calculations are decided there. Nothing is read or
+bound: the answer is the same under any role, and the SQL is authorized under
+the caller's session when it runs. The app asks as the syntax analysis
+service on one session it keeps per process, and caches answers by the
+request's SHA-256 and the engine's dialect.
+
+The request format is `lakespace-semantic-compile-request/1`, with `model`
+and a `mode`:
+
+- `compile` (the default): `plan` and an optional pinned `time_context`
+  (the plan's range and comparison as concrete SQL bounds). The answer holds
+  `compiled` (`sql`, `model_fingerprint`, `warnings`, `relationship_path`) or
+  `error` (`kind` and `message`). The kinds are `plan`, `fanout`,
+  `additivity`, `multi_fact` and `value`.
+- `validate`: `plan`; the answer holds `errors`, every reason the plan does
+  not fit the model.
+- `metrics`: `names`; the answer holds `metrics`, each metric's own SQL or
+  its error, in order. Model validation reads this.
+- `qualify`: `items` of `expression`, `dataset` and `resolve_fields`; the
+  answer holds `qualified`, each expression with every column qualified by its
+  dataset, or its error.
+
+The result format is `lakespace-semantic-compiled/1`, with `dialect`. A
+request is at most 4 MiB with at most 4,096 names or items.
+
 ## Semantic expressions
 
 The `AnalyzeExpressions` Flight action reads the metric and field expressions of
@@ -352,7 +384,7 @@ It signs in with a `service` assertion with the purpose `syntax_analysis` and
 the role `syntax_analysis` (`LAKESPACE_SYNTAX_ANALYSIS_ROLE`), which holds no
 privilege. The gateway needs one named active role on every session; this one
 grants nothing. On a session of that purpose, the gateway answers only
-`AnalyzeExpressions`, `AnalyzeJoins`, `AnalyzeAuditText` and `CloseSession`. It refuses every other Flight and
+`AnalyzeExpressions`, `AnalyzeJoins`, `AnalyzeAuditText`, `CompileSemanticPlan` and `CloseSession`. It refuses every other Flight and
 Spark Connect request with `PERMISSION_DENIED` and an audit record with the
 reason `syntax_analysis_only`. The engine bootstrap adds the service to the
 operator policy file when the file does not name it. A governance script holds

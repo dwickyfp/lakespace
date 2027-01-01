@@ -14,7 +14,7 @@ architecture: [arch-20](../../arch-20-lakespace-notebook.md) (written in phase 8
 | OpenSandbox egress sidecar | `release-1.3.1` | `opensandbox/egress@sha256:a3d30246…f54d` |
 | Python SDK | `opensandbox==1.2.0`, `opensandbox-code-interpreter==1.2.0` | `backend/uv.lock` |
 | Runtime base | `python:3.12.16-slim-trixie` (3.12.16) | `sha256:df5f432e…6f3d76` |
-| DuckDB | 2.0.0, extensions `mysql_scanner f7fc0d4271`, `parquet`, `json` | `docker/notebook-runtime/requirements.lock` |
+| DuckDB | 2.0.1, extensions `mysql_scanner`, `parquet`, `json` installed at image build (the build log lists their versions) | `docker/notebook-runtime/requirements.lock` |
 | Kernel stack | `jupyter_server 2.21.1`, `ipykernel 7.4.0` | same lock |
 
 The lock is universal and hash-pinned (`docker/notebook-runtime/lock.sh`).

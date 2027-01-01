@@ -38,6 +38,7 @@ async def run(provider, registry, question):
     return "".join(frames).replace(" ", "")
 
 
+@pytest.mark.requires_gateway
 async def test_a_period_that_has_not_started_is_answered_without_a_query(monkeypatch):
     plan = {**PLAN, "time": {"dimension": "order_date", "grain": None, "range": "2026-12",
                              "compare": None}}

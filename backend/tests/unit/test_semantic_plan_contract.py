@@ -180,6 +180,7 @@ async def test_legacy_verified_query_endpoint_points_to_semantic_view_draft():
 
 
 @pytest.mark.parametrize("supports_schema", [True, False])
+@pytest.mark.requires_gateway
 async def test_generator_shares_contract_with_provider_and_runtime(supports_schema):
     from app.modules.agents.semantic.model_planner import generate_plan
 

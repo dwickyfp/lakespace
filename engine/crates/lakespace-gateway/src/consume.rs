@@ -28,7 +28,7 @@
 //!    running (its lease has not run out and its transaction is still open
 //!    or unrecorded) is left alone: `LAKESPACE_CATALOG_CONFLICT`.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use lakespace_iceberg_write::intent::TxnState;
@@ -41,10 +41,12 @@ use crate::objects::{BatchClaim, BatchState, Claimed, ObjectCatalog, StreamBatch
 /// commit completes (comma-separated batch IDs).
 pub const MARKER: &str = "lakespace.stream-batches";
 
-/// How long a claim holds its streams before another statement may take
-/// its statement to be gone. Longer than the longest statement the
-/// workload pools let run.
-pub const BATCH_LEASE: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a claim holds its streams without a renewal before another
+/// statement may take its statement to be gone. A running statement renews
+/// it every quarter of this ([`keep_claimed`]), so a statement of any
+/// length keeps its claim, while the claim of a process that stopped is
+/// recovered within this time instead of holding the stream for hours.
+pub const BATCH_LEASE: Duration = Duration::from_secs(2 * 60);
 
 /// This process, as the holder of the batches it claims.
 pub static HOLDER: LazyLock<String> = LazyLock::new(|| {
@@ -94,6 +96,48 @@ pub async fn claim(
         }
     }
     Err(held())
+}
+
+/// Renews the claim on `batches` while it is held: dropping it stops the
+/// renewals (the statement finished, failed or was cancelled, or its
+/// process stopped), and the lease then runs out `lease` after the last
+/// one. A renewal that fails is tried again at the next turn; the claim
+/// stays safe without it, since a statement whose lease ran out can no
+/// longer record or commit its write (see [`resolve`]).
+#[must_use = "the claim is renewed only while this is held"]
+pub struct Renewal(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for Renewal {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Starts renewing `batches` for `lease` every quarter of it. Nothing to
+/// renew for a statement that consumes no stream.
+pub fn keep_claimed(
+    objects: Arc<ObjectCatalog>,
+    batches: &[StreamBatch],
+    lease: Duration,
+) -> Renewal {
+    if batches.is_empty() {
+        return Renewal(None);
+    }
+    let ids: Vec<String> = batches.iter().map(|b| b.batch_id.clone()).collect();
+    let every = lease / 4;
+    Renewal(Some(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(every).await;
+            match objects.renew_batches(&ids, &HOLDER, lease).await {
+                Ok(n) if n as usize == ids.len() => {}
+                // Completed or released: nothing left to hold.
+                Ok(_) => return,
+                Err(e) => log::warn!("stream batches {ids:?}: lease not renewed: {e}"),
+            }
+        }
+    })))
 }
 
 /// Resolves a batch another statement left claimed, with every batch of

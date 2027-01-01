@@ -40,6 +40,7 @@ def test_an_empty_result_or_an_empty_column_looks_empty():
     assert not looks_empty(["city", "revenue"], [["Jakarta", 0]])
 
 
+@pytest.mark.requires_gateway
 def test_window_plans_read_the_first_and_last_day_of_the_metric_with_its_governed_filters():
     first, last = window_plans(plan())
     assert first["metrics"] == ["total_revenue"] and first["dimensions"] == []
@@ -141,6 +142,7 @@ async def test_semantic_query_reports_a_period_outside_the_data(monkeypatch):
     assert all(call.kwargs["role"] == "analyst" for call in execute.await_args_list)
 
 
+@pytest.mark.requires_gateway
 async def test_semantic_query_refuses_a_period_that_has_not_started(monkeypatch):
     future = {**plan("2026-12").as_dict(), "dimensions": [], "named_filters": []}
     tool, _provider, execute = setup_tool(monkeypatch, future)

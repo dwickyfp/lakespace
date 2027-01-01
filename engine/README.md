@@ -201,6 +201,11 @@ Warnings from the engine go to standard error, one line each;
   `metadata_disk_cache_hits` for metadata read from the disk tier,
   `data_cache_hits` and `data_cache_misses` for 256 KiB Parquet data blocks,
   `decoded_cache_hits` and `decoded_cache_misses` for decoded column chunks,
+  `decoded_fill_waits` for row groups that waited for another scan already
+  decoding the same chunks (`decoded_fill_wait_timeouts` and
+  `decoded_fill_wait_misses` for waits that ran out or still had to decode,
+  `decoded_fill_wait_micros` for the time) and `decoded_fill_unshared` for
+  row groups decoded without a shared turn because 256 scans already waited,
   `dynamic_rows_pruned` for rows of decoded chunks a join's keys dropped in
   the scan, `dynamic_filter_rows` and `dynamic_filter_micros` for the rows
   those filters were evaluated on and the time it took,

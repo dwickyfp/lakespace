@@ -500,7 +500,7 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 - [ ] FEAT-9: G19/I2 branch dan tag Iceberg, write-audit-publish (pipeline menulis ke branch, tes dijalankan, publikasi ke main kalau lolos)
 - [ ] FEAT-10: I1 lingkungan dev berbasis branch (`CREATE ENVIRONMENT dev FROM main`, `PROMOTE ENVIRONMENT`)
-- [ ] FEAT-11: I3 DIFF data bawaan (`SELECT * FROM DIFF(...) KEY (...)`)
+- [x] FEAT-11: I3 DIFF data bawaan. `SELECT * FROM DIFF(a, b) KEY (k)` dijabarkan planner Rust menjadi FULL JOIN pada kunci, dengan `diff$action`, nilai baru (lama untuk DELETE) dan `diff$changed`. Tiap input bisa tabel, tabel dengan AT/BEFORE atau query; grant dan kebijakan role berlaku per input (NSQL-QRY-020, [tes sesi](engine/crates/lakespace-sql/tests/it/diff.rs)). Contoh /docs dijalankan oleh job docs-examples di CI.
 - [ ] FEAT-12: I5 tes pipeline di SQL dan CLI (`CREATE TEST ... FOR STREAM PIPELINE`, JUnit XML)
 - [ ] FEAT-13. I14 masih memerlukan alur pengembangan lokal satu executable tanpa Docker. Penyatuan peran mesin di `dfb9573e` belum menyediakan seluruh layanan lokal.
 - [ ] FEAT-14: G7 proyek transformasi dengan Git dan CI (adapter dbt lewat protokol MySQL sebagai langkah cepat)
@@ -604,11 +604,11 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 
 - [x] #906 membagi indeks menjadi 64 bagian untuk mengurangi perebutan mutex global.
 - [x] #906 mempertahankan file yang masih dipakai saat EXPIRE. Jika inventaris gagal dibaca, seluruh lokasi masih dapat dikeluarkan.
-- [ ] [Dekode serentak](engine/crates/lakespace-iceberg/src/decoded.rs) menunggu pengisian oleh pembaca lain hingga satu detik. Ukur berapa kali pembaca akhirnya membaca sendiri dan biaya I/O saat banyak sesi.
-- [ ] [Cache daftar berkas](engine/crates/lakespace-iceberg/src/planner.rs) memakai lokasi metadata dan ID snapshot, maksimal 64 entri. Periksa pembacaan sesudah commit baru serta pembacaan historis yang masih terikat ke snapshot lama.
-- [ ] Periksa pemulihan batch konsumsi milik proses mati selama [lease enam jam](engine/crates/lakespace-gateway/src/consume.rs). Pastikan offset hanya maju sekali setelah hasil commit diketahui.
+- [x] [Dekode serentak](engine/crates/lakespace-iceberg/src/decoded.rs) menunggu pengisian oleh pembaca lain hingga satu detik. Counter baru `decoded_fill_waits`, `decoded_fill_wait_timeouts`, `decoded_fill_wait_misses`, `decoded_fill_wait_micros` dan `decoded_fill_unshared` mencatatnya. Dengan batas 32 penunggu, 64 dan 128 sesi dingin pada satu row group mendekodenya 8 kali. Batas naik ke 256, dan uji 1 sampai 256 sesi kini mendekode sekali tanpa timeout atau pembacaan ulang.
+- [x] [Cache daftar berkas](engine/crates/lakespace-iceberg/src/planner.rs) kini memakai manifest list dan ID snapshot, maksimal 64 entri. [Uji fixture](engine/crates/lakespace-iceberg/tests/it/read_caches.rs) memastikan baca terkini sesudah commit memakai snapshot baru beserta deletion vector-nya. Time travel lewat metadata yang lebih baru tidak membaca manifest lagi dan merencanakan berkas yang sama.
+- [x] Lease [batch konsumsi](engine/crates/lakespace-gateway/src/consume.rs) turun dari enam jam ke dua menit dan diperbarui tiap 30 detik selama statement berjalan. Stream milik proses mati kini dipulihkan dalam satu lease. [Uji stack](engine/crates/lakespace-gateway/tests/it/consume.rs) memeriksa klaim yang diperbarui tetap bertahan, klaim yang berhenti dipulihkan, dan empat pemulih serentak memajukan offset satu kali.
 - [x] #910 mengizinkan perubahan yang menunggu setelah compaction gagal.
-- [ ] Ukur durasi [antrean ulang task](backend/app/modules/task_orchestration/worker_service.py) yang memproses kandidat satu per satu. Periksa pengiriman ganda dan efek yang sudah terjadi saat worker mati.
+- [x] [Antrean ulang task](backend/app/modules/task_orchestration/worker_service.py) dulu memproses kandidat satu per satu: delapan run 0,2 detik butuh 1,6 detik, dan run panjang menahan pass berikutnya. Kini kandidat berjalan berdampingan dalam slot eksekusi (0,4 detik pada empat slot). Satu pass menunggu paling lama satu interval, dan run yang masih berjalan tidak digerakkan dua kali. Pengiriman ganda tetap dicegah oleh klaim graph run berbasis generasi lease.
 
 ### STAB-2: pembatalan job Ballista
 
@@ -619,12 +619,13 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 ### STAB-3: kebenaran setelah upgrade
 
 - [x] #893 dan #882 mencatat 22/22 di semua jalur SF1 yang diuji. #893 juga memverifikasi 22/22 di SF5.
-- [ ] [Versi yang dikunci](engine/Cargo.toml) adalah Ballista 56.0.0 dan DataFusion 56.1.0. Evaluasi versi Ballista berikutnya yang kompatibel dengan uji hasil lokal dan terdistribusi.
+- [ ] [Versi yang dikunci](engine/Cargo.toml) adalah Ballista 56.0.0 dan DataFusion 56.1.0. Per 1 Januari 2027 keduanya versi terbaru di crates.io, jadi belum ada upgrade. Evaluasi versi Ballista berikutnya saat rilis, dengan uji hasil lokal dan terdistribusi.
 
 ### STAB-4: bug upstream yang memengaruhi kita
 
 - [x] [DataFusion #25244](https://github.com/apache/datafusion/issues/25244) ditutup pada 15 September 2026. Isu ini menyangkut filter yang jatuh pada kolom lain dengan nama sama.
-- [ ] Gunakan kasus kolom bernama sama di [PERF-2](#perf-2-read-path-fase-2) untuk memeriksa hasil pada versi yang dikunci. Pertahankan pembatasan pushdown sampai hasil dan biaya jalur terkait diketahui.
+- [x] Pada DataFusion 56.1 yang dikunci, [uji fixture](engine/crates/lakespace-iceberg/tests/it/read_caches.rs) `join_filters_follow_columns_with_the_same_name` memeriksa filter dinamis join pada dua sisi tabel yang sama, termasuk sisi yang menukar `id` dan `qty` di bawah nama satu sama lain. Filter sampai di scan dan kedua jawaban sama dengan hasil yang dihitung langsung.
+- [ ] Pertahankan pembatasan pushdown sampai biaya jalur terkait diukur di [PERF-2](#perf-2-read-path-fase-2).
 
 ### STAB-5: tes terdistribusi multi-host
 
@@ -698,12 +699,14 @@ setiap lingkungan.
 
 - [ ] Untuk deployment lama, ikuti [prosedur upgrade](scripts/postgres-upgrade.sh) saat layanan berhenti. `pg_upgrade` menyalin data ke volume baru dan mempertahankan volume PG17.
 - [ ] Untuk stack lokal yang masih memakai PG17, gunakan alur `upgrade` di [skrip lokal](scripts/prod-local-up.sh).
-- [ ] Setelah yakin, putuskan kapan volume PG17 boleh dilepas (hapus data butuh persetujuan Wave)
+- [x] [`postgres-release-pg17.sh`](scripts/postgres-release-pg17.sh) menyiapkan pelepasan: memeriksa versi, cluster 18 yang berhenti bersih dan tidak ada container yang memakai volume, lalu mengarsipkan volume 17 terenkripsi sebelum menghapusnya. Tanpa `POSTGRES_RELEASE_CONFIRM` skrip tidak menghapus apa pun. [Cek CI](deploy/production/check-postgres-upgrade.sh) mengujinya pada volume sekali pakai, termasuk pemulihan dari arsip.
+- [ ] Lepas volume PG17 di deployment (hapus data butuh persetujuan Wave)
 
 ### OPS-2: backup kunci
 
-- [ ] Backup file kunci notifikasi (`LAKESPACE_NOTIFICATION_KEY_FILE`, secret `gateway_notification_key`) bersama database; tanpa kunci itu URL webhook tidak bisa dibuka
-- [ ] Backup kunci cache (`LAKESPACE_CACHE_KEY_FILE`) dan cek bahwa `init-secrets.sh` tidak membuatnya ulang
+- [x] [`backup-secrets.sh`](deploy/production/backup-secrets.sh) mencadangkan `secrets/` terenkripsi, termasuk `gateway_notification_key` dan `gateway_cache_key`. Skrip memverifikasi dan memulihkan berkas yang hilang tanpa menimpa yang berbeda. [Cek CI](deploy/production/check-backup-secrets.sh) menguji passphrase salah, arsip rusak, pemulihan pemilik dan mode, serta penolakan kunci yang berbeda.
+- [x] Cek CI yang sama menjalankan `init-secrets.sh` dua kali dan memastikan kunci cache dan notifikasi tidak dibuat ulang.
+- [ ] Jalankan backup ini di deployment bersama checkpoint off-host setiap malam (perlu operator).
 
 ### OPS-3: RustFS 1.1.0
 
@@ -714,7 +717,7 @@ setiap lingkungan.
 ### OPS-4: upgrade yang tersisa
 
 - [ ] Evaluasi upgrade iceberg-rust dari revisi `1d4c20a0` yang [dikunci](engine/Cargo.toml). Periksa kompatibilitas katalog dan cache (#3784 dan #3870).
-- [ ] [Runtime notebook](docker/notebook-runtime/requirements.lock) mengunci DuckDB 2.0.0 dan [benchmark](backend/tests/benchmark/engine/README.md) memakai 2.0.1. Evaluasi upgrade notebook secara terpisah dari core SQL.
+- [x] [Runtime notebook](docker/notebook-runtime/requirements.lock) naik ke DuckDB 2.0.1, sama dengan [benchmark](backend/tests/benchmark/engine/README.md). Hanya DuckDB yang berubah di lock.
 
 ### OPS-5: frontend setelah upgrade besar
 
