@@ -101,6 +101,25 @@ pub struct Coordinator {
     /// The plans of this instance's recorded queries still running, for
     /// their progress; a query's final counts go to its record.
     live: std::sync::Mutex<BTreeMap<Uuid, StatementPlan>>,
+    /// This instance's statements waiting for their pool's admission
+    /// (state `queued`): kept in memory only, since a statement is recorded
+    /// once it is admitted ([`Coordinator::begin`]).
+    queued: std::sync::Mutex<BTreeMap<Uuid, QueryRow>>,
+}
+
+/// A statement waiting for its pool's admission, listed by `SHOW QUERIES`
+/// as `queued` until it is dropped: once admitted, refused or cancelled.
+pub struct Queued {
+    coordinator: Arc<Coordinator>,
+    query_id: Uuid,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.coordinator.queued.lock() {
+            q.remove(&self.query_id);
+        }
+    }
 }
 
 impl std::fmt::Debug for Coordinator {
@@ -126,6 +145,20 @@ fn draining() -> LakeSpaceError {
         "this gateway is stopping and takes no new statement",
     )
     .with_hint("try again; another gateway instance serves new statements")
+}
+
+/// `queued` (newest first) before `recorded`, without a statement that was
+/// recorded while it was listed, at most `limit` rows.
+fn with_queued(queued: Vec<QueryRow>, recorded: Vec<QueryRow>, limit: usize) -> Vec<QueryRow> {
+    let seen: std::collections::BTreeSet<&str> =
+        recorded.iter().map(|r| r.query_id.as_str()).collect();
+    let mut rows: Vec<QueryRow> = queued
+        .into_iter()
+        .filter(|r| !seen.contains(r.query_id.as_str()))
+        .collect();
+    rows.extend(recorded);
+    rows.truncate(limit);
+    rows
 }
 
 /// Audits each statement a start or a stop closed.
@@ -156,6 +189,7 @@ impl Coordinator {
             writes: None,
             fenced: Notify::new(),
             live: Default::default(),
+            queued: Default::default(),
         })
     }
 
@@ -179,6 +213,7 @@ impl Coordinator {
             writes,
             fenced: Notify::new(),
             live: Default::default(),
+            queued: Default::default(),
         });
         if let (Some(log), Some(rx)) = (log, rx) {
             tokio::spawn(writer(log.clone(), rx));
@@ -254,6 +289,55 @@ impl Coordinator {
             return;
         }
         notified.await;
+    }
+
+    /// Lists `b` as `queued` while it waits for its pool's admission; the
+    /// entry goes when the returned guard is dropped.
+    pub fn queue(self: &Arc<Self>, b: &Begin<'_>) -> Queued {
+        let started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_default();
+        if let Ok(mut q) = self.queued.lock() {
+            q.insert(
+                b.query_id,
+                QueryRow {
+                    query_id: b.query_id.to_string(),
+                    user: b.principal.to_owned(),
+                    role: b.role.to_owned(),
+                    pool: b.pool.to_owned(),
+                    kind: b.kind.as_str().to_owned(),
+                    state: "queued".to_owned(),
+                    error_code: None,
+                    reason: None,
+                    started_at_ms,
+                    finished_at_ms: None,
+                    statistics: None,
+                    function_calls: None,
+                },
+            );
+        }
+        Queued {
+            coordinator: self.clone(),
+            query_id: b.query_id,
+        }
+    }
+
+    /// This instance's queued statements, of `user` when given, newest
+    /// first.
+    fn queued_rows(&self, user: Option<&str>) -> Vec<QueryRow> {
+        let mut rows: Vec<QueryRow> = self
+            .queued
+            .lock()
+            .map(|q| {
+                q.values()
+                    .filter(|r| user.is_none_or(|u| r.user == u))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.started_at_ms));
+        rows
     }
 
     /// Records a statement as running before it runs. Refused while
@@ -379,17 +463,26 @@ impl Coordinator {
 
     /// The newest `limit` records, of `user` when given; the ends recorded
     /// so far are written first. `LAKESPACE_FEATURE_UNSUPPORTED` without records.
+    /// This instance's queued statements come first, as the newest.
     pub async fn records(&self, user: Option<&str>, limit: usize) -> Result<Vec<QueryRow>> {
         let log = self.log.as_ref().ok_or_else(no_records)?;
         self.flush().await;
-        log.list(user, limit).await
+        let recorded = log.list(user, limit).await?;
+        Ok(with_queued(self.queued_rows(user), recorded, limit))
     }
 
-    /// The record of `query_id`, if there is one.
+    /// The record of `query_id`, if there is one, or its queued entry.
     pub async fn record(&self, query_id: Uuid) -> Result<Option<QueryRow>> {
         let log = self.log.as_ref().ok_or_else(no_records)?;
         self.flush().await;
-        log.get(query_id).await
+        match log.get(query_id).await? {
+            Some(row) => Ok(Some(row)),
+            None => Ok(self
+                .queued
+                .lock()
+                .ok()
+                .and_then(|q| q.get(&query_id).cloned())),
+        }
     }
 
     /// Waits until every end recorded so far is written.
@@ -563,5 +656,71 @@ mod tests {
         let plain = Coordinator::without_records();
         plain.listening();
         assert_eq!(plain.ready(), Ok(()));
+    }
+
+    fn row(id: &str, user: &str, state: &str, at: i64) -> QueryRow {
+        QueryRow {
+            query_id: id.into(),
+            user: user.into(),
+            role: "analyst".into(),
+            pool: "default".into(),
+            kind: "read".into(),
+            state: state.into(),
+            error_code: None,
+            reason: None,
+            started_at_ms: at,
+            finished_at_ms: None,
+            statistics: None,
+            function_calls: None,
+        }
+    }
+
+    #[test]
+    fn queued_statements_are_listed_while_they_wait_and_by_their_user() {
+        let c = Coordinator::without_records();
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let first = c.queue(&begin(a));
+        let mut other = begin(b);
+        other.principal = "bob";
+        let second = c.queue(&other);
+        let all = c.queued_rows(None);
+        assert_eq!(all.len(), 2);
+        assert!(
+            all.iter()
+                .all(|r| r.state == "queued" && r.pool == "default")
+        );
+        let alices = c.queued_rows(Some("alice"));
+        assert_eq!(alices.len(), 1);
+        assert_eq!(alices[0].query_id, a.to_string());
+        assert_eq!(
+            (alices[0].role.as_str(), alices[0].kind.as_str()),
+            ("analyst", "read")
+        );
+        // Admitted, refused or cancelled: no longer queued.
+        drop(first);
+        assert_eq!(c.queued_rows(Some("alice")), vec![]);
+        drop(second);
+        assert!(c.queued_rows(None).is_empty());
+    }
+
+    #[test]
+    fn queued_rows_come_first_once_and_within_the_limit() {
+        let queued = vec![
+            row("q2", "alice", "queued", 30),
+            row("q1", "alice", "queued", 20),
+        ];
+        let recorded = vec![
+            row("q1", "alice", "running", 20),
+            row("r1", "alice", "succeeded", 10),
+        ];
+        let ids = |rows: Vec<QueryRow>| rows.into_iter().map(|r| r.query_id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(with_queued(queued.clone(), recorded.clone(), 10)),
+            ["q2", "q1", "r1"]
+        );
+        // q1 is listed once, as its record says now.
+        let rows = with_queued(queued.clone(), recorded.clone(), 10);
+        assert_eq!(rows[1].state, "running");
+        assert_eq!(ids(with_queued(queued, recorded, 1)), ["q2"]);
     }
 }
