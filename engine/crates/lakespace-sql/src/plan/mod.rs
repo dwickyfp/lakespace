@@ -87,6 +87,7 @@ mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
 pub mod stages;
+mod star_order;
 pub mod streams;
 mod strings;
 pub mod tasks;
@@ -271,7 +272,7 @@ impl LakeSpaceSession {
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
             .with_optimizer_rules(early_dimension::optimizer_rules(
-                semi_joins::optimizer_rules(Optimizer::new().rules),
+                star_order::optimizer_rules(semi_joins::optimizer_rules(Optimizer::new().rules)),
             ))
             .with_physical_optimizer_rules(semi_build::install(join_filters::optimizer_rules(
                 PhysicalOptimizer::new().rules,
