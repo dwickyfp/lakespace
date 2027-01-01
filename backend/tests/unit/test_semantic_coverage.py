@@ -78,6 +78,7 @@ def test_a_comparison_baseline_before_the_data_is_a_gap():
     assert "2026-05-01 to 2026-11-04" in gap.detail("net_revenue")
 
 
+@pytest.mark.requires_gateway
 def test_a_period_that_has_not_started_has_no_data_yet():
     assert "after today (2026-11-08)" in future_period(plan("2026-12"), date(2026, 11, 8))
     assert future_period(plan("2026-11"), date(2026, 11, 8)) is None

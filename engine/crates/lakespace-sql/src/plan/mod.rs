@@ -32,6 +32,7 @@ mod ctas;
 mod data_policies;
 mod datetime;
 pub mod ddl;
+mod diff;
 pub mod discovery;
 pub mod distributed;
 pub mod dml;
@@ -936,6 +937,9 @@ impl LakeSpaceSession {
         mut query: Query,
         params: &Parameters,
     ) -> Result<LogicalPlan> {
+        if diff::contains(&query) {
+            return self.plan_diffing(stmt, query, params).await;
+        }
         let travels = travel::lower(&mut query).map_err(|e| e.at_if_unset(Some(stmt.position)))?;
         if travels.is_empty() {
             return self.plan_lowered(stmt, query).await;
@@ -957,6 +961,28 @@ impl LakeSpaceSession {
             let _ = schema.deregister_table(&name);
         }
         planned
+    }
+
+    /// [`Self::plan_traveling`] for a query with a `DIFF`: expands each,
+    /// innermost first ([`diff`]), planning each input as the query would
+    /// plan it, with its own point in history. Boxed here, so a query
+    /// without one keeps a small future and frame.
+    fn plan_diffing<'a>(
+        &'a self,
+        stmt: &'a ParsedStatement,
+        mut query: Query,
+        params: &'a Parameters,
+    ) -> futures::future::BoxFuture<'a, Result<LogicalPlan>> {
+        Box::pin(async move {
+            while let Some(job) = diff::find(&query) {
+                let from = self.plan_traveling(stmt, job.old_probe()?, params).await?;
+                let to = self.plan_traveling(stmt, job.new_probe()?, params).await?;
+                diff::apply(&mut query, &job, from.schema(), to.schema())
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+            }
+            diff::check_expanded(&query).map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+            self.plan_traveling(stmt, query, params).await
+        })
     }
 
     /// Registers each time-travel table of a statement as `t<N>` of the

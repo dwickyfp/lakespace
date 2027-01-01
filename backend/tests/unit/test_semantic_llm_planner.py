@@ -344,6 +344,7 @@ def test_top_n_in_each_group_is_a_per_group_ranking_not_a_flat_limit():
     assert unclear == plan
 
 
+@pytest.mark.requires_gateway
 def test_a_raw_date_column_is_dropped_when_the_user_asked_for_a_total():
     from app.modules.agents.semantic.planning import SemanticPlan, SemanticTime
     from app.modules.agents.tools.semantic_query import reconcile_with_frame
@@ -387,6 +388,7 @@ def test_a_limit_without_an_order_ranks_by_the_first_metric():
     assert "ORDER BY `total_revenue` DESC\nLIMIT 3" in sql
 
 
+@pytest.mark.requires_gateway
 def test_a_malformed_frame_keeps_only_valid_fields():
     frame = IntentFrame.from_dict({
         "language": "ja", "range": "the month before", "compare": "month_over_month",

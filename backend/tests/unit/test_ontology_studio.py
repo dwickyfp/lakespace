@@ -227,6 +227,7 @@ async def test_missions_record_business_anchors_once(mission_io):
     assert again.revision == anchored.revision
 
 
+@pytest.mark.requires_gateway
 async def test_a_governed_result_with_business_context_anchors_the_mission(monkeypatch):
     monkeypatch.setattr(business_results.mission_service, "record_anchor", AsyncMock())
     record = AsyncMock()

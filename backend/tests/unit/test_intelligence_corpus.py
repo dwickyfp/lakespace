@@ -85,6 +85,7 @@ def test_qualified_dimension_alias_survives_grouping_and_ordering():
     assert "ORDER BY `orders.city` ASC" in compiled.sql
 
 
+@pytest.mark.requires_gateway
 def test_scripted_planner_uses_only_supplied_catalog_and_rejects_ambiguity():
     from tests.benchmark.business_intelligence.scripted_planner import plan_from_catalog
 
