@@ -1,23 +1,18 @@
 # TASK_ENHANCEMENT: pekerjaan yang belum selesai dan yang perlu direview
 
-Pemeriksaan terakhir mencakup `main` di `3a46202` setelah penggabungan #921.
-Dua issue yang ditinjau adalah [#349](https://github.com/dwickyfp/lakespace/issues/349)
-untuk Q18 dan [#385](https://github.com/dwickyfp/lakespace/issues/385) untuk
-perubahan skema tabel yang memiliki kebijakan akses.
+**Tinjauan 1 Januari 2027** mencakup `main` hingga
+[`dfb9573e`](https://github.com/dwickyfp/lakespace/commit/dfb9573e6484727096d5455d05eb5f5a7a61ddd8).
+P0 rekayasa, dua butir P1 SQL dan kueri P2 `SEMANTIC_VIEW` sudah selesai
+sesuai cakupannya. Bukti untuk target SF5, beban serentak dan kesiapan
+produksi masih terbuka.
 
-Cara membaca:
+Centang hanya langkah yang sudah punya bukti. Kotak kosong juga mencakup
+langkah parsial, bersyarat dan ditunda. Satu fitur bisa memiliki beberapa
+langkah. Keputusan REV-1 sampai REV-13 menetapkan syarat atau pilihan desain.
+Catat hasil implementasi dan pengukuran secara terpisah beserta PR, commit
+atau ID pengujian. Tandai angka perkiraan secara eksplisit.
 
-- `- [ ]` belum dikerjakan, `- [x]` sudah selesai (dicantumkan hanya kalau
-  membantu konteks).
-- REV-1 sampai REV-13 mencatat keputusan. Implementasi dan hasil tes
-  punya status terpisah.
-- Tiap butir punya ID (misalnya `PERF-3`) supaya bisa dirujuk di PR dan chat.
-- Angka benchmark selalu menyebut run atau PR asalnya. Angka tanpa run adalah
-  perkiraan dan ditulis sebagai perkiraan.
-
-Cara memperbarui: centang langkah di PR yang menyelesaikannya, tulis nomor PR
-di kolom status, dan hapus butir yang sudah selesai seluruhnya. Sumber yang
-lebih rinci tetap pemiliknya:
+Rujukan utama untuk rincian teknis dan pengujian ada di
 [PERFORMANCE_HISTORY](docs/architecture/native-engine/PERFORMANCE_HISTORY.md),
 [ADAPTIVE_ENGINE_REVIEW](docs/architecture/native-engine/ADAPTIVE_ENGINE_REVIEW.md),
 [DELIVERY_STATUS_AND_QA_BACKLOG](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md)
@@ -33,14 +28,31 @@ identitas pemanggil. Dukungan MCP bawaan memerlukan opsi `fastapi[mcp]`.
 
 ## Prioritas setelah penggabungan PR
 
-1. Lanjutkan QA fitur yang masih terbuka di STAB-6.
-2. Ukur throughput RustFS sebelum memilih ukuran permintaan dan lanjutkan PERF-2.
-3. Saat lingkungan produksi tersedia, jalankan [validasi produksi](#validasi-produksi-di-luar-p0).
+1. **[PERF-2](#perf-2-read-path-fase-2)**. Ukur ukuran permintaan RustFS,
+   pemangkasan baris sebelum agregasi dan pemindaian berulang. Pilih satu
+   perubahan berdasarkan biaya terbesar yang terukur.
+2. **[PERF-5](#perf-5-cold-read-cache-off-dan-margin-sf5)**. Bandingkan
+   perubahan itu dengan baseline pada host yang sama. Syarat REV-13 berlaku
+   untuk jalur Iceberg dengan cache produk dan StarRocks native.
+3. **[PERF-9](#perf-9-beban-campuran-dan-pemulihan)**. Pastikan dashboard
+   responsif, kueri berat mendapat giliran dan penggunaan CPU serta memori
+   terkendali. Luluskan 32 sesi SF5 sebelum menilai batas 64 sesi dan SF10.
+
+Lanjutkan [STAB-6](#stab-6-qa-fitur-menyeluruh) sepanjang pekerjaan ini.
+[Validasi produksi](#validasi-produksi-di-luar-p0) menunggu lingkungan yang sesuai.
+
+### Yang sudah masuk ke main
+
+| Lingkup | Bukti di repositori | Batas bukti |
+|---|---|---|
+| Satu executable mesin SQL | [Cargo](engine/Cargo.toml), [peran proses](engine/crates/lakespace-gateway/src/main.rs) dan [image](docker/lakespace-gateway.Dockerfile) memakai `lakespace-gateway` untuk gateway, scheduler dan executor. `lakespace-worker` adalah pustaka dan nama symlink di image. | Setiap proses punya sumber daya sendiri. Server HTTP tetap terpisah. FEAT-13 masih memerlukan alur lokal tanpa Docker. |
+| Pengendalian beban | [Pool](engine/crates/lakespace-gateway/src/pools.rs) memilih FIFO secara bawaan atau [penjadwalan per statement](engine/crates/lakespace-gateway/src/admission.rs) dengan `class_slots`. Satu akun dapat menjalankan kelas kueri berbeda. | Konfigurasi kelas dan aturan [optimasi lokal](engine/crates/lakespace-gateway/src/local_optimizer.rs) perlu diuji pada beban sasaran sebelum dijadikan bawaan. |
+| Bukti kinerja | [Pengukur beban](backend/tests/benchmark/engine/tpch_load.py) dan [pembaca audit](backend/tests/benchmark/engine/tpch_memory.py) mencatat hasil, waktu antre, tekanan memori dan pemulihan. | Pemeriksaan akhir `dfb9573e` bersifat statis. Pengukuran [kandidat sebelumnya](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#mixed-flight-sql-load-on-local-parquet) masih memakai Parquet lokal. |
 
 ## Status P2 SQL · 30 Desember 2026
 
-**NSQL-QRY-019 selesai di `feat/p2-semantic-view-sql`.** Basis
-branch `b3045d4`. Kueri `SEMANTIC_VIEW` memakai versi aktif yang diterbitkan
+**NSQL-QRY-019 masuk ke `main` melalui [`5c1491f1`](https://github.com/dwickyfp/lakespace/commit/5c1491f10d3b7bd718289d543d10233635b6f291).**
+Kueri `SEMANTIC_VIEW` memakai versi aktif yang diterbitkan
 dari UI atau Ossie. FastAPI memeriksa visibilitas dan versi. Rust memeriksa
 akses, menyusun join, menerapkan filter dan mask, lalu menghitung metrik.
 
@@ -62,7 +74,7 @@ akses, menyusun join, menerapkan filter dan mask, lalu menghitung metrik.
 
 ## Status P1 SQL · 30 Desember 2026
 
-**Dua butir P1 SQL selesai di branch `feat/p1-sql-correctness`.**
+**Dua butir P1 SQL masuk ke `main` melalui [`b3045d4d`](https://github.com/dwickyfp/lakespace/commit/b3045d4da00863308bb493261b09c1e4a8bf0c45).**
 Cakupan mengikuti dua baris di
 [backlog SQL](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#native-sql-dialect-delivery-order).
 Validasi memakai satu host terisolasi dengan gateway, worker Ballista,
@@ -224,7 +236,7 @@ cache plan 333 → 227 ms planning per pass, jawaban 22/22 sama.
 - [x] Planning lebih murah, filter split, cache plan; CI hijau
 - [x] REV-1 — Review kunci dan aturan akses selesai untuk #893. Otorisasi tetap berjalan pada setiap statement.
 - [x] #893 menggabungkan blok cold sampai 8 MiB dan membaca satu rentang berikutnya secara paralel. Prefetch row group tetap aktif.
-- [ ] Ukur ulang throughput RustFS per ukuran request (sudah RustFS 1.1.0) sebelum memilih ukuran gabungan
+- [ ] Ukur throughput RustFS 1.1.0 per ukuran permintaan sebelum mengubah batas penggabungan. Bandingkan blok 256 KiB, ukuran antara dan batas saat ini 8 MiB pada objek dan konkurensi yang sama. Catat byte yang dibaca, jumlah permintaan, p95 dan CPU. Lihat [desain cache](docs/architecture/native-engine/DATA_CACHE_DESIGN.md).
 - [x] #893 mengukur SF1 A/B, SF5 TPC-H dan SSB. Hasil akhir tercatat di PERFORMANCE_HISTORY.
 - [x] Entri desain fase 1 di PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN pada #893. Hasil terbaru ada di PERF-1.
 - [x] #893 sudah digabung.
@@ -291,20 +303,27 @@ run 52501400143.
 
 ### PERF-2: read path fase 2
 
-Apa: dua perubahan besar dari rencana riset read path, setelah fase 1.
+Mulai dari [pengukuran RustFS](#pr-2-893-read-path-fase-1) dan profil Q17,
+Q21 serta Q18. Bandingkan plan fisik dan selisih [penghitung per kueri](engine/crates/lakespace-iceberg/src/io_stats.rs)
+pada snapshot, role dan proyeksi yang sama.
 
-- [ ] Kamus sampai akhir eksekusi: GROUP BY, join dan perbandingan di atas kode kamus, string baru dibuat saat hasil keluar; kamus global per kolom per snapshot dibuat saat compaction (sasaran Q1, Q7, Q12, Q21, Q16; perkiraan 15–30% di query string)
-- [ ] Filter keanggotaan (hash set atau Bloom) dari join ke scan, termasuk semi dan anti join, adaptif seperti StarRocks: dibuang kalau tidak memangkas, maksimal tiga (sasaran Q21, Q17, Q20, Q2; perkiraan Q21 775 → sekitar 500 ms)
-- [ ] Satu scan untuk tabel yang dibaca berkali-kali dalam satu query (Q21 tiga kali, Q15 dan Q17 dua kali)
-- [ ] Layout data: compaction mengurutkan tabel besar menurut kolom tanggal, statistik per page di writer (Q6, Q12, Q14, Q15, juga cold)
-- [ ] Cek apakah filter dinamis lintas kunci join dari DataFusion 56 sudah sampai ke scan cache kita
-- [ ] Satu benchmark fase (format sama dengan PR-2)
+- [x] [Pembaca cache](engine/crates/lakespace-iceberg/src/decoded.rs) mempertahankan kamus per potongan untuk string dengan paling banyak 256 nilai berbeda. Filter satu kolom yang sesuai dapat dievaluasi sekali per nilai.
+- [ ] Ukur biaya pelebaran di Q1, Q7, Q12, Q16 dan Q21. Jika dominan, bandingkan `GROUP BY`, join dan perbandingan dengan kode kamus sampai hasil akhir. Rancangan kamus global per kolom dan snapshot saat compaction masih terbuka.
+- [x] [Aturan join](engine/crates/lakespace-sql/src/plan/join_filters.rs) membatasi filter dinamis ke jalur agregasi berkelompok. [Aturan lokal](engine/crates/lakespace-gateway/src/grouped_filter.rs) memakai kembali ekspresi yang sudah dipetakan DataFusion. Untuk Iceberg dengan cache dekode aktif, pembaca cache tetap menangani filter.
+- [ ] Buktikan pemetaan kunci pada Q17 lewat plan dan angka `dynamic_filter_rows`, `dynamic_rows_pruned`, `row_groups_pruned_dynamic` dan `dynamic_filter_micros`. Sertakan kolom bernama sama dan proyeksi yang bertukar urutan. [Kasus TopK](engine/crates/lakespace-iceberg/tests/it/read_caches.rs) memeriksa filter di scan, sedangkan kasus join di sana memeriksa hasil.
+- [ ] Pada Q21, Q17, Q20 dan Q2, ukur manfaat maksimal tiga filter keanggotaan adaptif (hash set atau Bloom). Periksa arah semi/anti join, NULL dan duplikat. Pertahankan baris yang wajib keluar dari anti join. Hentikan filter yang tidak menghemat biaya.
+- [x] [Pemakaian ulang SUM](engine/crates/lakespace-gateway/src/aggregate_reuse.rs) tersedia untuk pola semi join tertentu. Pada Iceberg, identitas objek dan binding lengkap termasuk snapshot harus cocok.
+- [ ] Hitung scan dan byte aktual untuk Q21, Q15 dan Q17. Uji berbagi scan yang tersisa dengan proyeksi, filter dan izin yang setara. Ukur juga memori yang tertahan.
+- [x] [Writer](engine/crates/lakespace-iceberg-write/src/files.rs) mengaktifkan statistik per halaman dan indeks offset. [Compaction](engine/crates/lakespace-iceberg-write/src/compaction.rs) mendukung pengurutan berdasarkan kunci.
+- [ ] Bandingkan layout saat ini dengan urutan tanggal pada Q6, Q12, Q14 dan Q15. Ukur halaman yang dilewati, waktu cold, biaya tulis ulang serta kesetaraan baris pada snapshot lama dan baru.
+- [ ] Jalankan benchmark fase dengan format berpasangan [#893](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#read-path-phase-1-893). Gunakan hasilnya untuk menilai [PERF-5](#perf-5-cold-read-cache-off-dan-margin-sf5).
 
 ### PERF-3: read path fase 3
 
 - [ ] Desimal 64-bit di agregasi atas data cache: SUM dan AVG di atas integer ringkas tanpa Decimal128 (Q1, Q6, Q14, Q19; perkiraan 5–15%), dengan bukti presisi dan overflow
 - [ ] Benchmark ulang lalu putuskan langkah berikutnya
-- [ ] Kompilasi query (gaya Umbra) tidak disarankan sekarang; catat kalau berubah
+
+Kompilasi kueri gaya Umbra ditunda. Tinjau kembali hanya jika profil baru mendukungnya.
 
 ### PERF-4: query yang masih kalah
 
@@ -320,14 +339,24 @@ Dari run final #870, SF5 cache on, satu pass warm:
 | Q21 | 775 vs 616 ms | Lineitem tiga kali, 93,7 juta baris keluar scan, tanpa filter dinamis semi/anti |
 
 - [x] #893 mengukur ulang Q1–Q22. Q7, Q9, Q12, Q19 dan Q20 kalah dari native di enam percobaan SF5.
-- [ ] Q18: [issue #349](https://github.com/dwickyfp/lakespace/issues/349), sekitar 1,6× referensi Parquet di SF1; cari penyebab dominan dengan bukti plan (urutan join, sisi build, repartition), lalu perbaiki atau catat sebagai diterima, dan tutup issue-nya
+- [x] GitHub menandai [isu Q18 #349](https://github.com/dwickyfp/lakespace/issues/349) selesai pada 30 Desember 2026.
+  [Plan #806](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#semi-and-anti-joins-below-inner-joins-2026-12-15-merged)
+  menunjukkan join penuh sebelum penyaringan. Setelah [semi join dipindahkan](engine/crates/lakespace-sql/src/plan/semi_joins.rs),
+  hanya 57 baris `orders` yang masuk ke join dengan `customer` dan `lineitem` di SF1.
+  Uji A/B #818 (`49561645430`) mencatat penurunan dari 316 ke 207 ms.
+  Kesetaraan dengan referensi Parquet #349 tidak diukur di uji itu.
+  Biaya agregasi Q18 serentak di SF5 masih dilacak di [R14](#perf-7-sisa-review-mesin-adaptif).
 - [ ] Q12 dan Q17 di SF1 (selisih 2–11 ms) dicek ulang setelah cache plan
 
 ### PERF-5: cold read, cache off dan margin SF5
 
-- [ ] Percepat cold read SF5. Pada tiga percobaan akhir #893, LakeSpace membutuhkan 11,23–12,16 detik dan native 7,09–8,25 detik.
+**REV-13 belum terbukti.** Pada [tiga percobaan terakhir #893](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#final-paired-measurements-at-b476b6f0),
+22/22 jawaban cocok. Geomean warm 1,011–1,061× dan cold 0,747–0,766×.
+Tak satu pun dari enam percobaan dalam dua run memenuhi kedua sasaran.
+
+- [ ] Percepat cold read SF5. Pada tiga percobaan akhir #893, LakeSpace membutuhkan 11,23–12,16 detik dan native 7,09–8,25 detik. Pisahkan waktu katalog, baca objek dan dekode.
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
-- [ ] Penuhi REV-13. Belum ada dari enam percobaan #893 yang mencapai kedua sasaran. Geomean warm pada tiga percobaan akhir 1,011–1,061×.
+- [ ] Penuhi REV-13 dalam dua run terpisah. Di tiap run, cocokkan 22/22 jawaban tanpa cache hasil. Hitung waktu StarRocks native dibagi LakeSpace pada host, data dan batas sumber daya yang sama. Geomean warm harus > 1,5×, geomean cold dan rasio total cold masing-masing ≥ 1×. Laporkan per kueri, CPU, RSS puncak, I/O dan spill. Tiga percobaan dalam satu run hanya mewakili satu run.
 - [ ] Perkecil selisih SSB SF5 warm. Pada #893 semua 13 hasil benar, cache gateway 5,58 detik dan DuckDB Parquet 2,55 detik.
 - [ ] Skala lebih besar dan beban lain: TPC-H di atas SF5, TPC-DS penuh (sekarang subset SF1 Q3, Q52, Q55, Q96), ClickBench
 
@@ -344,23 +373,50 @@ Dari [ADAPTIVE_ENGINE_REVIEW](docs/architecture/native-engine/ADAPTIVE_ENGINE_RE
 - [ ] R09/R10: histogram dan umpan balik skew untuk estimasi; pemilihan join di SF5
 - [ ] R12 umpan balik runtime (setelah R02/R09)
 - [ ] R13 hash join yang bisa spill (hanya kalau ada OOM yang terulang)
-- [ ] R14 agregasi (hanya kalau profil menunjukkannya)
+- [ ] R14. [SUM parsial lokal](engine/crates/lakespace-gateway/src/run_sum.rs) sudah tersedia untuk kunci bersebelahan. Ukur CPU, reservasi dan spill tahap akhir Q18 saat kueri berjalan bersamaan. Periksa hasil untuk kunci berulang lintas batch dan partisi.
 - [ ] R16 fast scan untuk tabel dengan delete file (setelah filter posisi terverifikasi)
-- [ ] R17 bloom filter saat tulis (ukur pruning page index di SSB dulu)
+- [ ] R17. Ukur pemangkasan lewat indeks halaman di SSB sebelum menambah Bloom filter saat tulis. Tindak lanjut FEAT-30 memakai hasil yang sama.
 - [ ] R18 matriks layout file di workflow Benchmarks sebelum mengubah default
 - [ ] R19–R21 clustering dan compaction lanjutan
 - [ ] R22/R24 biaya scan memakai biaya delete dan laju decode terukur
 - [ ] R23 batas ukuran untuk memilih eksekusi terdistribusi (butuh benchmark multi-worker)
 - [ ] R25–R27 (butuh job Benchmarks multi-host)
 - [ ] M03/M04 MERGE: spill terbatas dan eksekusi terdistribusi dengan pemulihan satu commit
-- [ ] M05 mode adaptif untuk MERGE tanpa mode, transaksi dan biaya tidak pasti
+- [ ] M05. Pemilihan adaptif sudah mencakup sebagian `UPDATE` dan `DELETE` satu berkas. Lanjutkan untuk `MERGE` tanpa mode eksplisit, transaksi dan biaya tidak pasti.
 - [ ] M06/M07 ambang compaction (setelah M05)
 - [ ] Workstream A (R28–R32, A01, A02), digantungkan pada sisa selisih yang terukur
 
 ### PERF-8: biaya tetap per statement
 
-- [ ] `check_round_trip` di `planner.rs` menserialisasi tiap task ke JSON per statement (sekitar 1 ms); putuskan apakah dipertahankan sebagai cek kebenaran
-- [ ] Sisa planning warm 12–17 ms: insert `gateway_queries` di PG sekitar 1,3 ms, satu lookup sekitar 1,7 ms, Polaris 304 sekitar 3,5 ms; satu koneksi PG dengan RwLock di ObjectCatalog membuat variasi kecil
+- [ ] Ukur biaya [pemeriksaan per rentang](engine/crates/lakespace-iceberg/src/planner.rs) saat membuat plan baru dan saat plan dapat dipakai kembali. Pertahankan jaminan kesetaraan [task Iceberg](engine/crates/lakespace-iceberg/src/task.rs) pada setiap perubahan.
+- [ ] Pisahkan biaya pencatatan `gateway_queries` di PostgreSQL, lookup katalog, respons 304 Polaris dan waktu tunggu kunci pada plan warm. Bandingkan hit dan miss cache plan dengan snapshot dan hak akses yang sama.
+
+### PERF-9: beban campuran dan pemulihan
+
+[Panduan Flight SQL](backend/tests/benchmark/engine/README.md#optional-mixed-flight-sql-load)
+dan [kriteria penerimaan](backend/tests/benchmark/engine/tpch_load.py)
+menentukan cara mengukur. Ulangi profil akun bersama dan akun terpisah.
+Pada setiap skala, bandingkan konfigurasi bawaan, FIFO dengan jumlah slot
+yang sama dan penjadwal berbasis kelas. Gunakan data, host dan batas sumber
+daya yang sama. Nonaktifkan cache jawaban. Nilai tiap fase secara terpisah.
+Periksa kebenaran kueri pemulihan setelah setiap fase.
+
+Pada [uji Parquet lokal](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#mixed-flight-sql-load-on-local-parquet)
+120 detik di SF5 dengan 32 sesi, p95 dashboard 1,192 detik memenuhi batas,
+tetapi satu Q21 kehabisan waktu di antrean. Di SF10 dengan 8 sesi, p95
+tunggu masuk dashboard hanya 5 µs, sedangkan p95 menuju batch pertama
+1,208 detik. Pisahkan dua masalah ini saat menguji Iceberg di `main`.
+
+- [x] Pengukur mencatat p95 dari pengiriman sampai hasil diterima, penolakan, kemajuan tiap kelas, CPU, RSS, spill dan kueri pemeriksaan setelah antrean kosong. Hasil uji dengan jumlah permintaan tetap berguna untuk diagnosis.
+- [ ] **SF5, 1 lalu 8 sesi.** Semua permintaan benar, setiap sesi terlayani dan semua kelas menyelesaikan pekerjaan. Pada 8 sesi, minimal 100 hasil dashboard benar dengan p95 ≤ 1 detik.
+- [ ] **SF5, 32 sesi.** Pertahankan syarat semua sesi dan kelas, tanpa penolakan atau timeout. Minimal 100 hasil dashboard benar dengan p95 ≤ 2 detik dan p95 kueri berat ≤ 120 detik. Pisahkan waktu antre Q21 dari waktu eksekusi Q18.
+- [ ] **SF5, 64 sesi.** Ukur batas dan pemulihan setelah 32 sesi lulus. Semua kelas tetap maju. Setiap kegagalan harus cocok dengan penolakan antrean terukur (`queue_full` atau `queue_timeout`). Kueri pemeriksaan harus benar dalam ≤ 2 detik setelah dikirim. Laporkan jeda sebelum pengirimannya terpisah.
+- [ ] **SF10.** Ulangi urutan 1, 8, 32, 64 sesi. Periksa waktu menuju batch pertama pada agregasi bulanan `orders` di 8 sesi sebelum menaikkan beban.
+- [ ] Untuk setiap skala yang lulus, catat hasil uji laju tetap 50/80/100/120% dari throughput acuan dan uji durasi panjang pada tingkat stabil. Periksa CPU per hasil, memori setelah antrean kosong, spill, I/O dan kemajuan kueri berat.
+
+Jika suatu fase gagal, catat `limited_at` dan hentikan kenaikan beban.
+Angka p95 hanya mencakup permintaan yang selesai dengan benar. Baca bersama
+jumlah permintaan yang gagal dan jumlah sesi terlayani.
 
 ---
 
@@ -391,12 +447,14 @@ terlambat lagi dengan tenggat yang sama. Tes itu gagal juga di PostgreSQL
 
 #### FEAT-2: notifikasi email lewat SMTP
 
-Apa: integrasi notifikasi tipe email selain webhook. Pengujian dimulai setelah I9 lulus. Target lama di backend
-(`config_task_notifications`) tetap tersimpan tanpa pengiriman otomatis.
+Prasyarat I9 lulus di #904. [Pengiriman engine](engine/crates/lakespace-gateway/src/notifications.rs)
+memakai webhook. Target lama di backend (`config_task_notifications`)
+tetap tersimpan tanpa pengiriman otomatis.
 
 - [x] REV-3 — Mulai setelah I9 lulus. Uji dulu dengan server SMTP lokal penampung pesan. Produksi tetap nonaktif sampai operator mengatur relay TLS dan daftar penerima.
 - [ ] Rancangan: `TYPE = EMAIL`, kredensial SMTP terenkripsi, daftar alamat yang diizinkan
 - [ ] Putuskan nasib target notifikasi lama di backend (pindahkan atau pensiunkan)
+- [ ] Implementasikan pengiriman dan uji dengan penampung SMTP lokal. Periksa penolakan alamat di luar daftar dan kegagalan relay tanpa mencatat rahasia.
 
 #### FEAT-3: hak akses ALERT yang belum dilayani
 
@@ -424,8 +482,8 @@ Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
 
 #### FEAT-6: G6 MERGE lanjutan
 
-- [ ] `MERGE` dengan evolusi skema
-- [ ] `WHEN NOT MATCHED BY SOURCE` (sudah dicadangkan sebagai fase 2 di registry fitur)
+- [ ] `MERGE` dengan evolusi skema. `SCHEMA_EVOLUTION` pada stream pipeline berlaku untuk target pipeline.
+- [ ] `WHEN NOT MATCHED BY SOURCE` masih tercantum sebagai fase 2 di [tata bahasa DML](docs/architecture/native-engine/grammar/dml.md). P0 hanya menutup kasus `MERGE` yang tercantum di registri.
 
 #### FEAT-7: I6 replay dan backfill pipeline
 
@@ -433,7 +491,7 @@ Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
 
 #### FEAT-8: G3 monitor kualitas dan anomali per tabel
 
-- [ ] Volume, null rate dan freshness per snapshot; memakai ulang `CREATE MODEL TYPE=ANOMALY`
+- [ ] Gabungkan volume, tingkat NULL dan kesegaran per snapshot dengan `CREATE MODEL TYPE=ANOMALY`. Pakai ulang pengukuran kesegaran per tabel dari FEAT-1.
 
 ### Tahap 3: alur dev ke prod
 
@@ -441,15 +499,15 @@ Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
 - [ ] FEAT-10: I1 lingkungan dev berbasis branch (`CREATE ENVIRONMENT dev FROM main`, `PROMOTE ENVIRONMENT`)
 - [ ] FEAT-11: I3 DIFF data bawaan (`SELECT * FROM DIFF(...) KEY (...)`)
 - [ ] FEAT-12: I5 tes pipeline di SQL dan CLI (`CREATE TEST ... FOR STREAM PIPELINE`, JUnit XML)
-- [ ] FEAT-13: I14 mode dev lokal satu binary tanpa Docker
+- [ ] FEAT-13. I14 masih memerlukan alur pengembangan lokal satu executable tanpa Docker. Penyatuan peran mesin di `dfb9573e` belum menyediakan seluruh layanan lokal.
 - [ ] FEAT-14: G7 proyek transformasi dengan Git dan CI (adapter dbt lewat protokol MySQL sebagai langkah cepat)
 - [ ] FEAT-15: G4 lanjutan, SQL scripting (DECLARE, IF, LOOP) dan stored procedure
 
 ### Tahap 4: keterbukaan dan lineage
 
 - [ ] FEAT-16: G13 katalog Iceberg REST untuk Spark, Trino, DuckDB dengan kredensial per tabel; tabel berkebijakan baris/masking hanya lewat view aman
-- [ ] FEAT-17: G24/I16 Flight SQL/ADBC publik, protokol PostgreSQL, REST SQL API, SDK Python, CLI, server MCP yang patuh role
-- [ ] FEAT-18: G15/I4 lineage per kolom, ekspor OpenLineage, `SHOW IMPACT OF ...`
+- [ ] FEAT-17. G24/I16. Gunakan kembali [Flight SQL](engine/crates/lakespace-gateway/src/flight.rs) dan pemeriksaan identitas yang ada. Tuntaskan kontrak publik Flight SQL/ADBC, protokol PostgreSQL, REST SQL API, SDK Python, CLI dan server MCP yang patuh role.
+- [ ] FEAT-18. G15/I4. Lanjutkan [lineage sumber per statement](engine/crates/lakespace-gateway/src/lineage.rs) ke lineage per kolom, ekspor OpenLineage dan `SHOW IMPACT OF ...`.
 - [ ] FEAT-19: I7 data contract sebagai objek
 - [ ] FEAT-20: G14 tag di SQL, kebijakan berbasis tag, saran klasifikasi PII
 
@@ -500,7 +558,8 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 - [ ] FEAT-34: I15 database contoh bawaan (TPC-H, SSB, data docs)
 - [x] FEAT-35: `AI_EMBED` disebut di /docs (halaman AI providers) tapi tidak ada di engine: docs diperbaiki (tujuh fungsi yang bisa dipanggil, baris `AI_EMBED` hanya menyimpan model embedding)
 - [ ] FEAT-35b: fungsi SQL `AI_EMBED` sungguhan, dikerjakan bersama tipe VECTOR (FEAT-24)
-- [ ] Ditunda tanpa rencana: data sharing (G16), baca Delta dan Hudi
+
+**Ditunda tanpa jadwal** — Data sharing (G16) serta pembacaan Delta dan Hudi.
 
 ---
 
@@ -529,8 +588,8 @@ Pembersihan orphan dan TTL baris tetap manual sesuai keputusan Wave.
 ### LIM-4: governance
 
 - [x] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385) — Gateway memeriksa skema pada pembaruan policy store walaupun revisi PostgreSQL tetap. Kompilasi lama tidak dapat menimpa hasil yang lebih baru. Uji Iceberg menolak akses setelah nama kolom bermasker berubah dan kembali memberi hasil bermasker setelah nama dipulihkan, tanpa restart. Lihat [policy store](docs/architecture/native-engine/POLICY_STORE.md).
-- [ ] Tinjau cakupan grant yang tersisa, terutama ALERT (FEAT-3). R2 selesai. Policy store PG sudah menerapkan row access dan masking.
-- [ ] `SHOW QUERIES` baru menampilkan statement setelah diterima pool; statement yang mengantre belum bisa ditemukan ID-nya
+- [ ] Tinjau cakupan grant yang tersisa. Hak ALERT dilacak di FEAT-3. R2 selesai. Policy store PG sudah menerapkan row access dan masking.
+- [ ] Tampilkan ID statement yang sedang mengantre di `SHOW QUERIES` dengan pemeriksaan hak akses. [Flight SQL](engine/crates/lakespace-gateway/src/flight.rs) mencatat penerimaan atau penolakan, tetapi `coordinator.begin` masih dipanggil setelah izin pool diberikan.
 
 ---
 
@@ -542,11 +601,11 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 
 - [x] #906 membagi indeks menjadi 64 bagian untuk mengurangi perebutan mutex global.
 - [x] #906 mempertahankan file yang masih dipakai saat EXPIRE. Jika inventaris gagal dibaca, seluruh lokasi masih dapat dikeluarkan.
-- [ ] Single-flight decode menunggu paling lama 1 detik lalu membaca sendiri
-- [ ] Cache file hidup di planner (64 snapshot) dicek ulang terhadap commit baru
-- [ ] Lease batch konsumsi 6 jam untuk batch milik proses yang mati
+- [ ] [Dekode serentak](engine/crates/lakespace-iceberg/src/decoded.rs) menunggu pengisian oleh pembaca lain hingga satu detik. Ukur berapa kali pembaca akhirnya membaca sendiri dan biaya I/O saat banyak sesi.
+- [ ] [Cache daftar berkas](engine/crates/lakespace-iceberg/src/planner.rs) memakai lokasi metadata dan ID snapshot, maksimal 64 entri. Periksa pembacaan sesudah commit baru serta pembacaan historis yang masih terikat ke snapshot lama.
+- [ ] Periksa pemulihan batch konsumsi milik proses mati selama [lease enam jam](engine/crates/lakespace-gateway/src/consume.rs). Pastikan offset hanya maju sekali setelah hasil commit diketahui.
 - [x] #910 mengizinkan perubahan yang menunggu setelah compaction gagal.
-- [ ] Requeue yang berjalan serial
+- [ ] Ukur durasi [antrean ulang task](backend/app/modules/task_orchestration/worker_service.py) yang memproses kandidat satu per satu. Periksa pengiriman ganda dan efek yang sudah terjadi saat worker mati.
 
 ### STAB-2: pembatalan job Ballista
 
@@ -557,23 +616,31 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 ### STAB-3: kebenaran setelah upgrade
 
 - [x] #893 dan #882 mencatat 22/22 di semua jalur SF1 yang diuji. #893 juga memverifikasi 22/22 di SF5.
-- [ ] Ballista masih 56.0.0 (versi terbaru) sementara DataFusion 56.1; naikkan saat Ballista 56.1 keluar
+- [ ] [Versi yang dikunci](engine/Cargo.toml) adalah Ballista 56.0.0 dan DataFusion 56.1.0. Evaluasi versi Ballista berikutnya yang kompatibel dengan uji hasil lokal dan terdistribusi.
 
 ### STAB-4: bug upstream yang memengaruhi kita
 
-- [ ] Filter dinamis bergantung pada filter pushdown DataFusion yang punya bug terbuka (apache/datafusion#25244); pantau dan hapus jalan pintas kalau ada
+- [x] [DataFusion #25244](https://github.com/apache/datafusion/issues/25244) ditutup pada 15 September 2026. Isu ini menyangkut filter yang jatuh pada kolom lain dengan nama sama.
+- [ ] Gunakan kasus kolom bernama sama di [PERF-2](#perf-2-read-path-fase-2) untuk memeriksa hasil pada versi yang dikunci. Pertahankan pembatasan pushdown sampai hasil dan biaya jalur terkait diketahui.
 
 ### STAB-5: tes terdistribusi multi-host
 
 - [x] REV-6 — Jalankan setelah hasil satu host benar dan stabil, saat tersedia dua host uji terisolasi atau lebih. Uji kegagalan executor dan pemulihan sebelum klaim HA.
 - [ ] Siapkan job Benchmarks multi-host (juga syarat R23 dan R25–R27)
-- [ ] Single-host tidak membuktikan HA lintas host; jangan diklaim
+
+Proses yang berjalan pada satu host hanya membuktikan pemulihan di host itu.
+Pengalihan lintas host produksi dilacak di [validasi produksi](#validasi-produksi-di-luar-p0).
 
 ### STAB-6: QA fitur menyeluruh
 
-[FEATURE_QA.csv](docs/architecture/production-refactor/FEATURE_QA.csv) memiliki
-750 baris. Jumlah sel NOT_RUN untuk happy_path 680, invalid_input 736,
-authorization 128 dan dependency_failure 735. Pengujian parsial tetap dicatat terpisah.
+[Matriks QA](docs/architecture/production-refactor/FEATURE_QA.csv) mencatat
+750 baris dan 2.279 sel `NOT_RUN` pada empat dimensi. Satu baris dapat
+memiliki beberapa sel terbuka. Hasil parsial, gagal dan pengecualian pemilik
+tetap mengikuti [catatan QA](docs/architecture/production-refactor/DELIVERY_STATUS_AND_QA_BACKLOG.md#whole-feature-qa-still-outstanding).
+
+| Dimensi | Skenario normal | Input tidak valid | Otorisasi | Kegagalan dependensi |
+|---|---:|---:|---:|---:|
+| Sel `NOT_RUN` | 680 | 736 | 128 | 735 |
 
 - [ ] Identitas dan governance: login/logout, perubahan role bersamaan, masking/filter, audit, akses lintas user
 - [ ] Data/SQL: Explorer, DDL/DML, view, stage, katalog, Pipes, proxy MySQL, termasuk kasus izin dan kegagalan dependensi
@@ -588,9 +655,9 @@ authorization 128 dan dependency_failure 735. Pengujian parsial tetap dicatat te
 - [x] Agen menunggu PostgreSQL mencatat permintaan sebelum menampilkan kartu.
   Izin percakapan berlaku setelah proses pemilik berhasil mengambil persetujuan.
   Proses lain atau proses yang masa sewanya habis tidak bisa mengambilnya.
-- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang. Saat ini
-  persetujuan kedaluwarsa saat masa sewa habis. Agen menolak melanjutkan
-  tindakan yang ditandai tidak aman untuk diulang.
+- [ ] Pulihkan giliran agen yang dijeda setelah proses dimulai ulang.
+  [Persetujuan](backend/app/modules/assistant/consent.py) kedaluwarsa saat
+  masa sewa habis. Pastikan pemulihan tidak menggandakan efek tindakan agen.
 
 ### STAB-7: tes yang tidak stabil
 
@@ -622,10 +689,12 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### OPS-1: upgrade PostgreSQL 17 ke 18 untuk deployment lama
 
-#889 sudah di main. Deployment yang dibuat sebelumnya perlu langkah manual.
+Perangkat upgrade #889 ada di `main`. Periksa versi per deployment sebelum
+menjalankan langkah manual. Status di bawah memerlukan bukti dari operator
+setiap lingkungan.
 
-- [ ] Jalankan `scripts/postgres-upgrade.sh` (pg_upgrade mode copy) di tiap deployment lama sebelum start; volume PG17 tetap utuh dan read-only
-- [ ] Untuk stack lokal: `scripts/prod-local-up.sh upgrade`
+- [ ] Untuk deployment lama, ikuti [prosedur upgrade](scripts/postgres-upgrade.sh) saat layanan berhenti. `pg_upgrade` menyalin data ke volume baru dan mempertahankan volume PG17.
+- [ ] Untuk stack lokal yang masih memakai PG17, gunakan alur `upgrade` di [skrip lokal](scripts/prod-local-up.sh).
 - [ ] Setelah yakin, putuskan kapan volume PG17 boleh dilepas (hapus data butuh persetujuan Wave)
 
 ### OPS-2: backup kunci
@@ -635,18 +704,19 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 
 ### OPS-3: RustFS 1.1.0
 
-- [ ] Upgrade di tempat; tidak bisa downgrade, jadi backup dulu
-- [ ] RustFS 1.1 mengembalikan 403 untuk key yang tidak ada tanpa ListBucket (rustfs#9569); cek kebijakan bucket di deployment
+- [x] [Compose satu host](deploy/production/compose.yaml) dan [multi-node](deploy/production/compose.multi-node.yaml) sudah mengunci image RustFS 1.1.0.
+- [ ] Cadangkan data sebelum upgrade di tempat pada deployment lama. Catat versi yang benar-benar berjalan. Downgrade tidak didukung.
+- [ ] Periksa kebijakan bucket di deployment. Kunci objek yang tidak ada dapat menghasilkan 403 bila pemanggil tidak memiliki `ListBucket`. Lihat [RustFS #9569](https://github.com/rustfs/rustfs/pull/9569).
 
 ### OPS-4: upgrade yang tersisa
 
-- [ ] iceberg-rust ke versi terbaru dari main (ada perubahan katalog dan cache yang breaking, #3784 dan #3870)
-- [ ] DuckDB di runtime notebook masih 2.0.0 (lock dengan hash), benchmark sudah 2.0.1
+- [ ] Evaluasi upgrade iceberg-rust dari revisi `1d4c20a0` yang [dikunci](engine/Cargo.toml). Periksa kompatibilitas katalog dan cache (#3784 dan #3870).
+- [ ] [Runtime notebook](docker/notebook-runtime/requirements.lock) mengunci DuckDB 2.0.0 dan [benchmark](backend/tests/benchmark/engine/README.md) memakai 2.0.1. Evaluasi upgrade notebook secara terpisah dari core SQL.
 
 ### OPS-5: frontend setelah upgrade besar
 
 - [ ] Periksa manual alur Dialog biasa setelah upgrade. #911 sudah menguji pembukaan ulang AlertDialog di Chromium.
-- [ ] `@hookform/resolvers` ditahan di 7.0.35 karena `minimumReleaseAge` pnpm; naikkan saat sudah cukup umur
+- [ ] [Lockfile](frontend/pnpm-lock.yaml) masih memakai `@hookform/resolvers` 7.0.35. Tinjau upgrade yang memenuhi `minimumReleaseAge` pnpm.
 
 ### OPS-6: ukuran disk cache data per host
 
@@ -686,7 +756,7 @@ fixture Iceberg Java sebagai pembaca referensi. Engine tetap Rust.
 - [x] #897 tercantum di panduan Tasks dan referensi SQL.
 - [ ] Pengetahuan Astro untuk alert, notifikasi dan pipeline events
 - [x] Perbaiki `AI_EMBED` di halaman AI providers (FEAT-35)
-- [ ] Dokumen riset fitur: baris I10 dan I9 diperbarui setelah merge
+- [ ] Cocokkan baris I10 dan I9 pada dokumen riset eksternal dengan #897 dan #904. Status pembaruan dokumen eksternal belum terverifikasi.
 
 ### DOC-3: kesehatan kode
 

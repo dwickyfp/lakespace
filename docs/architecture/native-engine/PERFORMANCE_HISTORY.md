@@ -13,6 +13,9 @@ form described in [How to add an entry](#how-to-add-an-entry).
 
 ## How to read the numbers
 
+These conventions apply to the standard CI comparison. Local experiments
+and larger scale factors specify their own data path, host and repeat count.
+
 - The benchmark is TPC-H at scale factor 1 in CI (job `engine-tpch`, artifact
   `tpch-sf1-gateway`). Each query runs one cold pass and 5 warm passes, one
   statement at a time. Every answer is checked against DuckDB; a run that
@@ -101,6 +104,7 @@ overlap, so neither is a fraction of client elapsed time.
 
 | Date | Run | Commit | LakeSpace cache off, warm | LakeSpace cache on, warm | StarRocks on Iceberg | StarRocks native | DuckDB on Iceberg | Geomean vs native (off / on) |
 |---|---|---|---:|---:|---:|---:|---:|---|
+| 2027-01-01 | [Local Parquet, SF5 warm 44.02 → 40.83 s and mixed SF5/SF10](#mixed-flight-sql-load-on-local-parquet) | 5c1491f1 + experimental tree b44885f2 | — | — | — | — | — | — |
 | 2026-12-28 | 52310782359 (#875, disk tier on by default) | 6a11cc73a | 8.91 s | 1.47 s | 12.00 s | 2.44 s | 20.11 s | 0.268 / 1.626 |
 | 2026-12-28 | local SF1, cloud host (#870 final) | 870d4e1 | 8.30 s | 1.82 s | 11.74 s | 2.90 s | not run (Trino 23.62 s, 21 queries) | 0.337 / 1.554 |
 | 2026-12-28 | local SF1, cloud host (#870) | 3aa823e | 8.03 s | 1.33 s | 9.89 s | 2.38 s | not run (Trino 18.65 s, 21 queries) | 0.279 / 1.659 |
@@ -129,6 +133,68 @@ the runs that added them. The DuckDB track exists only from #792, so runs on
 branches cut before #792 merged don't have it.
 
 ## Entries
+
+### Mixed Flight SQL load on local Parquet
+
+On 1 January 2027 the local operator experiment used base `5c1491f1`
+and tree `b44885f2b8d10de8c9bb9617cb42c7189beda3c3`. The
+[later merge](https://github.com/dwickyfp/lakespace/commit/dfb9573e6484727096d5455d05eb5f5a7a61ddd8)
+includes further changes to admission, diagnostics and worker startup.
+The measurements below apply only to that earlier experimental tree.
+The Iceberg cache and native comparison columns above are blank because
+these runs used local Parquet. They cannot establish REV-13.
+
+**Serial SF5.** Runs `serialA5`, `serialB5`, `serialB5r` and `serialA5r`
+compared the same build with `local_shared_build` and `local_run_sum`
+both disabled (A) or both enabled (B). Each pass ran the 22 queries once
+with best-effort cold reads and three times warm. All 352 attempts matched
+the result contract. The mean of the two warm totals per mode fell from
+44.02 s to 40.83 s. The mean first-pass total fell from 46.80 s to 44.53 s.
+In the separate focused A/B/B/A measurements in `operators.csv`, Q18
+median CPU time fell from 10.255 s to 5.040 s. Q21 median elapsed time
+rose from 3,701 ms to 3,728 ms. These trials changed both rules together.
+
+**Concurrent requests.** One AMD EPYC 9V74 host provided 4 vCPUs and 16 GiB of RAM.
+The gateway used an 8 GiB pool, two local partitions, adaptive admission
+and 3/4/9 class slots. The `both` profile enabled both operator rules
+alongside the local join and reuse settings in the experiment. Each
+authenticated session ran one request at a time. The mix was 12 dashboard,
+5 analytical and 3 heavy requests per 20, with seed `20261130`.
+The table reports p95 in milliseconds for correct responses only.
+CPU seconds include work during drain. RSS is the sampled process peak.
+
+| Run in `mixed.csv` | SF | Sessions | Accounts | Correct / sent | Dashboard p95 | Heavy p95 | CPU seconds | RSS GiB | Queue timeouts |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| `both_5_timeds` | 5 | 1 | shared | 126/126 | 224 | 4,777 | 240.21 | 1.11 | 0 |
+| `both_5_timeds` | 5 | 8 | shared | 264/264 | 675 | 35,351 | 492.17 | 2.55 | 0 |
+| `both_5_timeds` | 5 | 32 | shared | 303/304 | 1,192 | 88,066 | 578.40 | 3.75 | 1 |
+| `both_5_seriess` | 5 | 32 | shared | 200/200 | 1,461 | 84,681 | 385.92 | 3.15 | 0 |
+| `both_5_seriesd` | 5 | 32 | distinct | 198/200 | 1,716 | 78,636 | 363.47 | 3.31 | 2 |
+| `both_5_seriess` | 5 | 64 | shared | 174/200 | 3,272 | 68,299 | 267.71 | 4.33 | 26 |
+| `both_10_seriess` | 10 | 8 | shared | 200/200 | 1,234 | 80,860 | 820.28 | 3.80 | 0 |
+
+The 120-second SF5 series stopped at 32 sessions. All 182 dashboard
+requests completed, but one Q21 waited 30.031 s for admission and timed
+out. During that wait, 90 samples showed a median of 13 running and
+19 queued requests. The gateway averaged 3.79 vCPUs. Across the phase,
+Q18 accounted for 32.1% of summed successful stream durations. The
+streams overlap, so this share cannot be read as CPU usage or as the
+fraction of the Q21 delay attributable to Q18.
+
+The shared-account 200-request series reached 64 sessions and its
+recovery probe took 121 ms. The fixed-count SF10 series stopped at eight
+sessions because dashboard p95 exceeded 1 s. For these dashboard requests,
+p95 admission wait was 5 µs and p95 time to first batch was 1.208 s.
+Profile the scan and aggregation before changing queue limits for SF10.
+
+Open-loop and sustained load checks remain outstanding.
+The [mixed-load procedure](../../../backend/tests/benchmark/engine/README.md#optional-mixed-flight-sql-load)
+defines the separate Iceberg run to perform on the current build.
+
+The archived local evidence bundle `LakeSpace-Operators-SF5-evidence-5c1491f1.zip`
+has SHA-256 `e79d4be2c2b395e1dd6a46e4317ec1c3292abb8e7fc83650cfddfdf487ab395c`.
+It includes `mixed.csv`, `impact.csv`, `operators.csv`, `waiting-window.csv`,
+`stream-times.csv` and the experiment recipe.
 
 ### Read path, phase 1 (#893)
 
@@ -1330,12 +1396,13 @@ across windows and a required key failure after the first window.
 
 ## Open risks
 
-- Every number above comes from single runs on shared runners; per-query
-  times move ±10% or more between runs.
+- On shared runners, per-query times can move ±10% or more between runs.
+  Keep local diagnostics separate from paired Iceberg comparisons.
 - The defaults chosen in A3 (Snappy, 128 Ki-row groups) make files larger on
   disk. The size difference is not measured yet.
-- Dynamic filter pushdown depends on DataFusion's filter pushdown, which
-  has an open upstream bug (apache/datafusion#25244).
+- [DataFusion #25244](https://github.com/apache/datafusion/issues/25244)
+  is closed. Check remapping with same-named columns and reordered
+  projections on the pinned engine before widening pushdown eligibility.
 - On one cloud host, the final #870 measurement (`870d4e1`) gave warm
   native-to-LakeSpace geometric mean ratios of 1.554 at SF1 and 1.216
   at SF5. Six SF5 queries were still slower. Newer CI results above use
@@ -1345,10 +1412,12 @@ across windows and a required key failure after the first window.
 
 ## Planned
 
-Use the [performance backlog](../../../TASK_ENHANCEMENT.md#3-performa)
-to track read-path work. The next comparisons cover encoded columns through
-execution, join filters at scan time and reuse of repeated scans. Check all
-22 answers before comparing warm and cold timings.
+Use [PERF-2](../../../TASK_ENHANCEMENT.md#perf-2-read-path-fase-2) to
+measure object read sizes, column widening, filter placement and repeated
+scans. Verify all 22 answers before comparing cold and warm timings against
+StarRocks native under [PERF-5](../../../TASK_ENHANCEMENT.md#perf-5-cold-read-cache-off-dan-margin-sf5).
+Report [mixed-load acceptance](../../../TASK_ENHANCEMENT.md#perf-9-beban-campuran-dan-pemulihan)
+separately, including queue timeouts and recovery.
 
 ## How to add an entry
 
