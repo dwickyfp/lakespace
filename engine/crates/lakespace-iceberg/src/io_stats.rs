@@ -125,6 +125,20 @@ pub enum Counter {
     /// Conversion time summed over batches and partitions, excluding unchanged arrays.
     DecodedDecimalWidenNanos,
     DecodedOtherWidenNanos,
+    /// Row groups whose missing chunks another scan was already decoding,
+    /// so this scan waited for it instead of reading them itself.
+    DecodedFillWaits,
+    /// Of those waits, the ones whose one-second bound ran out first.
+    DecodedFillWaitTimeouts,
+    /// Of those waits, the ones that still had chunks to decode afterwards
+    /// (the leader failed, was cancelled, or its chunks were not kept).
+    DecodedFillWaitMisses,
+    /// Time spent in those waits (microseconds, summed across scans).
+    DecodedFillWaitMicros,
+    /// Row groups with missing chunks that decoded them without a shared
+    /// turn because the fill table was full (32 waiters on one chunk set, or
+    /// 256 chunk sets decoding at once): the same chunks may be read twice.
+    DecodedFillUnshared,
     /// Live data files an UPDATE, DELETE or MERGE read, and those it skipped
     /// because their statistics show that no row matches.
     MutationFilesRead,
@@ -135,7 +149,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    pub const ALL: [Counter; 53] = [
+    pub const ALL: [Counter; 58] = [
         Counter::CatalogLoads,
         Counter::MetadataReads,
         Counter::ManifestListReads,
@@ -184,6 +198,11 @@ impl Counter {
         Counter::DecodedWidenBytes,
         Counter::DecodedDecimalWidenNanos,
         Counter::DecodedOtherWidenNanos,
+        Counter::DecodedFillWaits,
+        Counter::DecodedFillWaitTimeouts,
+        Counter::DecodedFillWaitMisses,
+        Counter::DecodedFillWaitMicros,
+        Counter::DecodedFillUnshared,
         Counter::MutationFilesRead,
         Counter::MutationFilesPruned,
         Counter::DateFilterEstimates,
@@ -242,6 +261,11 @@ impl Counter {
             Counter::DecodedWidenBytes => "decoded_widen_bytes",
             Counter::DecodedDecimalWidenNanos => "decoded_decimal_widen_nanos",
             Counter::DecodedOtherWidenNanos => "decoded_other_widen_nanos",
+            Counter::DecodedFillWaits => "decoded_fill_waits",
+            Counter::DecodedFillWaitTimeouts => "decoded_fill_wait_timeouts",
+            Counter::DecodedFillWaitMisses => "decoded_fill_wait_misses",
+            Counter::DecodedFillWaitMicros => "decoded_fill_wait_micros",
+            Counter::DecodedFillUnshared => "decoded_fill_unshared",
             Counter::MutationFilesRead => "mutation_files_read",
             Counter::MutationFilesPruned => "mutation_files_pruned",
             Counter::DateFilterEstimates => "date_filter_estimates",

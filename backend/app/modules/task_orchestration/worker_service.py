@@ -77,6 +77,11 @@ class WorkerService:
             raise ValueError("max_concurrent_graph_runs must be positive")
         self._max_concurrent_graph_runs = configured
         self._execution_slots = asyncio.Semaphore(configured)
+        #: Runs the reconciler is driving, by graph run id. A pass starts
+        #: each candidate once and never waits longer than one interval for
+        #: them, so a long run does not hold back the next pass's heartbeat
+        #: recovery, and the next pass skips a run still being driven.
+        self._reconciling: dict[str, asyncio.Task[None]] = {}
 
     async def run_once(self, *, block_ms: int = 100) -> int:
         """One cycle: drain new + claimed deliveries. Returns jobs processed."""
@@ -106,13 +111,26 @@ class WorkerService:
         settled_ok = await self._settle_abandoned_runs()
         report = await self._reconciler.scan()
         candidates = [*report.pending_graph_runs, *report.abandoned_graph_runs]
+        started: list[asyncio.Task[None]] = []
         for graph_run_id in dict.fromkeys(candidates):
+            if graph_run_id in self._reconciling:
+                continue
             run = await self._repository.get_graph_run(graph_run_id)
             if run is None:
                 continue
             if run.get("state") in {"success", "failed", "cancelled"}:
                 continue
-            await self._requeue(run)
+            # Candidates run side by side, each within the worker's execution
+            # slots; driving them one after another made a pass last as long
+            # as all of them together.
+            task = asyncio.create_task(
+                self._requeue_tracked(graph_run_id, run),
+                name=f"lakespace-graph-run-reconcile-{graph_run_id}",
+            )
+            self._reconciling[graph_run_id] = task
+            started.append(task)
+        if started:
+            await asyncio.wait(started, timeout=max(self._reconcile_interval, 0.0) or None)
         from app.modules.agents.learning_work import enqueue_pending_learning
 
         try:
@@ -222,7 +240,7 @@ class WorkerService:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(stop_event.wait(), timeout=0.1)
         finally:
-            in_flight = [reconcile_task, *active.values()]
+            in_flight = [reconcile_task, *active.values(), *self._reconciling.values()]
             done, pending = await asyncio.wait(
                 in_flight,
                 timeout=max(0.0, settings.WORKER_SHUTDOWN_GRACE_SECONDS),
@@ -372,6 +390,18 @@ class WorkerService:
                 WORKER_ACTIVE.dec()
                 WORKER_JOBS.labels(status=status).inc()
                 WORKER_JOB_DURATION.labels(status=status).observe(time.perf_counter() - started)
+
+    async def _requeue_tracked(self, graph_run_id: str, run: dict[str, Any]) -> None:
+        """Drive one reconciled run, then let the next pass take it again."""
+        try:
+            await self._requeue(run)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A transient failure leaves the run non-terminal for the next pass.
+            logger.exception("reconciling graph run %s failed; retrying next pass", graph_run_id)
+        finally:
+            self._reconciling.pop(graph_run_id, None)
 
     async def _requeue(self, run: dict[str, Any]) -> None:
         """Re-run a graph from durable state, without the stream.

@@ -5415,6 +5415,8 @@ impl TableWrite for IcebergDdl {
                 .map_err(|_| unavailable("load the table"))?;
             claim_consumed(writer, table, &sink.metadata().uuid().to_string(), consumes).await?
         };
+        let _renewal =
+            consume::keep_claimed(writer.objects.clone(), &claimed, consume::BATCH_LEASE);
         let mut txn = match c.begin_append_for(&name, &bound_uuid).await {
             Ok(Some(txn)) => txn,
             Ok(None) => {

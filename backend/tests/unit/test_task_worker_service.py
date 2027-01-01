@@ -235,3 +235,133 @@ class TestBoundedGraphConcurrency:
             worker.release.set()
             stop.set()
             await asyncio.wait_for(loop, timeout=2)
+
+
+class TestReconcileRequeue:
+    """STAB-1: how long a reconcile pass takes to re-drive its candidates."""
+
+    @staticmethod
+    def _reconciler(pending: list[str]):
+        class Reconciler(FakeReconciler):
+            async def settle_abandoned_runs(self):
+                from app.modules.task_orchestration.reconciler import AbandonedSettleReport
+
+                return AbandonedSettleReport(settled=[])
+
+            async def scan(self):
+                from app.modules.task_orchestration.reconciler import ReconcileReport
+
+                return ReconcileReport(pending_graph_runs=list(pending))
+
+        return Reconciler()
+
+    @staticmethod
+    def _no_learning(monkeypatch):
+        import app.modules.agents.learning_work as learning
+
+        async def no_learning(**kwargs):
+            return None
+
+        monkeypatch.setattr(learning, "enqueue_pending_learning", no_learning)
+
+    async def test_candidates_are_driven_side_by_side_within_the_slots(self, monkeypatch):
+        self._no_learning(monkeypatch)
+        runs = [_run(f"r{i}", f"g{i}", "pending") for i in range(8)]
+        repo = FakeRepository(runs, [])
+
+        class SlowWorker:
+            def __init__(self) -> None:
+                self.running = 0
+                self.peak = 0
+
+            async def handle(self, job):
+                self.running += 1
+                self.peak = max(self.peak, self.running)
+                await asyncio.sleep(0.2)
+                self.running -= 1
+                repo.runs[job.graph_run_id]["state"] = "success"
+                return GraphState.SUCCESS
+
+        worker = SlowWorker()
+        service = WorkerService(
+            repo,
+            executor=None,
+            consumer=None,  # type: ignore[arg-type]
+            reconciler=self._reconciler([r["id"] for r in runs]),
+            reconcile_interval=5,
+            max_concurrent_graph_runs=4,
+        )
+        service._worker = worker  # type: ignore[assignment]
+        started = asyncio.get_running_loop().time()
+        assert await service.reconcile_once() is True
+        elapsed = asyncio.get_running_loop().time() - started
+        # One after another, eight 0.2 s runs took 1.6 s; four slots take two
+        # rounds.
+        assert all(r["state"] == "success" for r in repo.runs.values())
+        assert worker.peak == 4
+        assert elapsed < 0.8, elapsed
+        assert service._reconciling == {}
+
+    async def test_a_long_run_neither_holds_the_pass_nor_is_driven_twice(self, monkeypatch):
+        self._no_learning(monkeypatch)
+        repo = FakeRepository([_run("long", "g", "pending")], [])
+        release = asyncio.Event()
+
+        class HeldWorker:
+            def __init__(self) -> None:
+                self.driven: list[str] = []
+
+            async def handle(self, job):
+                self.driven.append(job.graph_run_id)
+                await release.wait()
+                repo.runs[job.graph_run_id]["state"] = "success"
+                return GraphState.SUCCESS
+
+        worker = HeldWorker()
+        service = WorkerService(
+            repo,
+            executor=None,
+            consumer=None,  # type: ignore[arg-type]
+            reconciler=self._reconciler(["long"]),
+            reconcile_interval=0.05,
+        )
+        service._worker = worker  # type: ignore[assignment]
+        # Each pass returns after one interval although the run still runs,
+        # and the next pass leaves the run to the task already driving it.
+        for _ in range(3):
+            await asyncio.wait_for(service.reconcile_once(), timeout=1)
+        assert worker.driven == ["long"]
+        assert set(service._reconciling) == {"long"}
+        release.set()
+        await asyncio.wait_for(service._reconciling["long"], timeout=1)
+        assert service._reconciling == {}
+        assert repo.runs["long"]["state"] == "success"
+
+    async def test_a_failed_requeue_is_retried_by_the_next_pass(self, monkeypatch):
+        self._no_learning(monkeypatch)
+        repo = FakeRepository([_run("flaky", "g", "pending")], [])
+
+        class FlakyWorker:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def handle(self, job):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("metadata unavailable")
+                repo.runs[job.graph_run_id]["state"] = "success"
+                return GraphState.SUCCESS
+
+        worker = FlakyWorker()
+        service = WorkerService(
+            repo,
+            executor=None,
+            consumer=None,  # type: ignore[arg-type]
+            reconciler=self._reconciler(["flaky"]),
+            reconcile_interval=1,
+        )
+        service._worker = worker  # type: ignore[assignment]
+        await service.reconcile_once()
+        assert repo.runs["flaky"]["state"] == "pending"
+        await service.reconcile_once()
+        assert (worker.calls, repo.runs["flaky"]["state"]) == (2, "success")

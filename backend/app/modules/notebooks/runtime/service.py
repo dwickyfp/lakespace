@@ -428,7 +428,7 @@ class NotebookRuntimeService:
             "base": [
                 {"name": name, "version": version}
                 for name, version in (
-                    ("duckdb", "2.0.0"), ("pandas", "3.1.1"), ("polars", "2.1.0"),
+                    ("duckdb", "2.0.1"), ("pandas", "3.1.1"), ("polars", "2.1.0"),
                     ("pyarrow", "26.0.1"), ("numpy", "2.5.4"), ("matplotlib", "3.11.2"),
                 )
             ],

@@ -233,11 +233,28 @@ the new volume, and the 17 volume is read but not changed. A second run finds
 the finished upgrade and does nothing. Then start the new release as usual.
 
 The 17 volumes are the copy to go back to: the previous release, started on
-them, runs as before. Keep them until the stack has run on PostgreSQL 18,
-then remove them with the stack stopped (`docker volume rm
-lakespace_metadata_db lakespace_catalog_db`); Compose creates them again
-empty, which the start check ignores. `scripts/prod-local-up.sh upgrade` does
-the upgrade for the local stack.
+them, runs as before. Keep them until the stack has run on PostgreSQL 18 and
+the owner agrees to release them. Then run `docker compose down` (without
+`-v`) and release each one with
+[`scripts/postgres-release-pg17.sh`](../../scripts/postgres-release-pg17.sh):
+
+```sh
+POSTGRES_RELEASE_OLD_VOLUME=lakespace_metadata_db \
+POSTGRES_RELEASE_NEW_VOLUME=lakespace_metadata_db_pg18 \
+POSTGRES_RELEASE_ARCHIVE=/backups/metadata_db-pg17.tar.enc \
+LAKESPACE_BACKUP_PASSPHRASE_FILE=/root/lakespace-backup-pass \
+  sudo -E scripts/postgres-release-pg17.sh          # checks only, exit 3
+# ... the same with POSTGRES_RELEASE_CONFIRM=lakespace_metadata_db to release it
+```
+
+It checks that the 17 volume holds PostgreSQL 17, the 18 volume a cleanly
+stopped PostgreSQL 18 cluster and that no container uses either. Only with
+`POSTGRES_RELEASE_CONFIRM` set to the volume's name does it write the 17
+volume into an encrypted archive, read the archive back and then remove the
+volume. `scripts/postgres-release-pg17.sh restore` brings an archive back
+into a new volume. Compose creates the 17 volumes again empty, which the
+start check ignores. `scripts/prod-local-up.sh upgrade` does the upgrade for
+the local stack.
 
 ### RustFS 1.1.0
 
@@ -347,6 +364,36 @@ writes every secret that can be random. Each file belongs to the one
 container user that reads it and is mode 600; certificates are mode 644. It
 never prints a value and never replaces an existing file. Keep the directory
 in the deployment's off-host backup: a lost key cannot be recovered.
+
+### Back up the secrets
+
+No database dump or checkpoint holds `secrets/`. Back it up with every
+off-host checkpoint ([engine README](../../engine/README.md#keep-a-copy-off-the-host)),
+above all `gateway_notification_key`, without which the webhook URLs in the
+engine database stay sealed, and `gateway_cache_key`:
+
+```sh
+# A passphrase of 16 characters or more, kept apart from the archives.
+sudo LAKESPACE_BACKUP_PASSPHRASE_FILE=/root/lakespace-backup-pass \
+  sh backup-secrets.sh backup /srv/lakespace /backups/secrets-$(date +%F).enc
+# Checks the archive opens and matches the running deployment (exit 2 names
+# each file that is missing or differs).
+sudo LAKESPACE_BACKUP_PASSPHRASE_FILE=/root/lakespace-backup-pass \
+  sh backup-secrets.sh verify /backups/secrets-<date>.enc /srv/lakespace
+# After losing the host: puts back every missing file with its owner and mode.
+sudo LAKESPACE_BACKUP_PASSPHRASE_FILE=/root/lakespace-backup-pass \
+  sh backup-secrets.sh restore /backups/secrets-<date>.enc /srv/lakespace
+```
+
+[`backup-secrets.sh`](backup-secrets.sh) encrypts the archive (AES-256,
+PBKDF2) and records each file's owner, mode and SHA-256; a wrong
+passphrase or a damaged archive is refused. It never prints a secret.
+`restore` only adds missing files: a file that differs from the backup stops
+it before anything is written. Restore the secrets before running
+`init-secrets.sh` on a new host, because `init-secrets.sh` creates a new
+random key for every missing file and never replaces one that exists.
+Take the archive in the same maintenance window as the checkpoint, so the
+notification key matches the engine database it restores with.
 
 | Secret | Owner (uid) | Holds |
 |---|---|---|
@@ -600,9 +647,12 @@ services after rotation.
 - Acceptance on the production host is part of the W5 go decision.
 - Redis is one instance. The app reads one `REDIS_URL`, so critical state and
   caches cannot be split yet.
-- Backups: the metadata database, the catalog and engine databases, the lake and
-  `secrets/` need off-host copies and a tested restore. That runbook is
-  separate.
+- Backups: `lakespace-dr` copies the catalog and engine databases and the
+  lake off the host and restores them ([engine README](../../engine/README.md#run-a-recovery-drill));
+  `backup-secrets.sh` backs up `secrets/`. The metadata database still needs
+  its own off-host dump (`backend/scripts/verify_metadata_restore_drill.py`
+  checks a restore), and a timed restore at production size on a separate
+  host is still open (TASK_ENHANCEMENT OPS-7).
 
 
 ### Upgrading writable gateway catalogs

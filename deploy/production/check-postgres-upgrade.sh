@@ -17,7 +17,7 @@ old="pgup-check-old-$suffix" new="pgup-check-new-$suffix" net="pgup-check-$suffi
 work=$(mktemp -d)
 cleanup() {
   docker rm -f "pgup17-$suffix" "pgup18-$suffix" "pgupguard-$suffix" >/dev/null 2>&1 || true
-  docker volume rm "$old" "$new" "pgup-check-empty-$suffix" >/dev/null 2>&1 || true
+  docker volume rm "$old" "$new" "pgup-check-empty-$suffix" "pgup-check-restored-$suffix" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -91,4 +91,41 @@ if docker exec -e PGPASSWORD=wrong "pgup18-$suffix" psql -h 127.0.0.1 -U check_a
   echo "check-postgres-upgrade: a wrong password was accepted" >&2; exit 1
 fi
 [ "$(docker run --rm --entrypoint cat -v "$old:/v:ro" "$pg18" /v/PG_VERSION)" = 17 ]
+
+echo "check-postgres-upgrade: releasing the 17 volume waits for a stopped stack and a confirmation"
+od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/passphrase"
+release() {
+  local want=$1 got=0
+  shift
+  env POSTGRES_RELEASE_OLD_VOLUME="$old" POSTGRES_RELEASE_NEW_VOLUME="$new" \
+    POSTGRES_RELEASE_ARCHIVE="$work/pg17.tar.enc" LAKESPACE_BACKUP_PASSPHRASE_FILE="$work/passphrase" \
+    "$@" bash "$repo/scripts/postgres-release-pg17.sh" >"$work/release.log" 2>&1 || got=$?
+  [ "$got" -eq "$want" ] || { echo "release: expected exit $want, got $got" >&2; cat "$work/release.log" >&2; exit 1; }
+}
+# PostgreSQL 18 still runs on the new volume.
+release 1 POSTGRES_RELEASE_CONFIRM="$old"
+docker stop "pgup18-$suffix" >/dev/null
+# Stopped containers still hold both volumes.
+release 1 POSTGRES_RELEASE_CONFIRM="$old"
+grep -q "docker compose down" "$work/release.log"
+docker rm "pgup17-$suffix" "pgup18-$suffix" "pgupguard-$suffix" >/dev/null
+# Every check passes, but without the volume's name nothing is removed.
+release 3
+release 3 POSTGRES_RELEASE_CONFIRM=wrong
+docker volume inspect "$old" >/dev/null
+[ ! -e "$work/pg17.tar.enc" ]
+release 0 POSTGRES_RELEASE_CONFIRM="$old"
+if docker volume inspect "$old" >/dev/null 2>&1; then
+  echo "check-postgres-upgrade: the 17 volume was not removed" >&2; exit 1
+fi
+! grep -aq "note 42" "$work/pg17.tar.enc"
+echo "check-postgres-upgrade: the archive brings the 17 cluster back"
+env POSTGRES_RELEASE_ARCHIVE="$work/pg17.tar.enc" LAKESPACE_BACKUP_PASSPHRASE_FILE="$work/passphrase" \
+  POSTGRES_RELEASE_RESTORE_VOLUME="pgup-check-restored-$suffix" \
+  bash "$repo/scripts/postgres-release-pg17.sh" restore >/dev/null
+docker run -d --name "pgup17-$suffix" --network "$net" \
+  -v "pgup-check-restored-$suffix:/var/lib/postgresql/data" "$pg17" >/dev/null
+wait_ready "pgup17-$suffix"
+restored=$(sql "pgup17-$suffix" "SELECT count(*), md5(string_agg(body, ',' ORDER BY id)) FROM notes")
+[ "$restored" = "$before" ] || { echo "check-postgres-upgrade: restored data differs" >&2; exit 1; }
 echo "check-postgres-upgrade: ok"

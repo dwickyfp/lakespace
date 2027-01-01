@@ -291,3 +291,180 @@ async fn a_crash_before_the_sink_commit_moves_nothing() {
     })
     .await;
 }
+
+/// STAB-1: a running statement renews its claim, so a short lease never
+/// takes its stream from it; once its process stops renewing, the next
+/// statement recovers the stream within one lease instead of hours.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn a_renewed_claim_holds_and_a_stopped_one_is_recovered_within_its_lease() {
+    with_schema(|stack, schema| async move {
+        let objects = std::sync::Arc::new(app(&stack, &schema).await);
+        let c = writer_coordinator(&stack).await;
+        let (sink_name, sink_uuid) = sink(&stack).await;
+        let src = objects.create(&table("orders")).await.unwrap();
+        let feed = objects
+            .create(&stream("feed", &src, Some(10)))
+            .await
+            .unwrap();
+        let claim = BatchClaim {
+            stream_id: feed.id.clone(),
+            revision: 1,
+            start: Some(10),
+            end: Some(12),
+        };
+        let lease = Duration::from_secs(2);
+
+        // Claimed, transaction recorded, rows written; the statement keeps
+        // running for three leases while it renews.
+        let running = consume::claim(
+            &objects,
+            &c,
+            std::slice::from_ref(&claim),
+            &sink_uuid,
+            lease,
+        )
+        .await
+        .unwrap();
+        let renewal = consume::keep_claimed(objects.clone(), &running, lease);
+        let (txn, _) = write(&c, &objects, &sink_name, &running, 0..3).await;
+        tokio::time::sleep(lease * 3).await;
+        let e = consume::claim(
+            &objects,
+            &c,
+            std::slice::from_ref(&claim),
+            &sink_uuid,
+            lease,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::CatalogConflict, "{e}");
+        let batch = objects
+            .stream_batch(&running[0].batch_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.state, BatchState::Claimed);
+        assert!(!batch.lease_expired);
+
+        // The process stops: no more renewals. Within one lease (and a
+        // renewal period) the next statement aborts the stopped write,
+        // releases its batch and claims the same range.
+        drop(renewal);
+        drop(txn);
+        tokio::time::sleep(lease + lease / 2).await;
+        let next = consume::claim(
+            &objects,
+            &c,
+            std::slice::from_ref(&claim),
+            &sink_uuid,
+            lease,
+        )
+        .await
+        .unwrap();
+        assert_eq!(next[0].start_snapshot_id, Some(10));
+        let released = objects
+            .stream_batch(&running[0].batch_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(released.state, BatchState::Aborted);
+        let s = objects.stream(&feed.id).await.unwrap().unwrap();
+        assert_eq!((s.offset_snapshot_id, s.revision), (Some(10), 1));
+        assert!(snapshots(&c, &sink_name).await.is_empty());
+        // A renewal of a batch another statement released renews nothing.
+        assert_eq!(
+            objects
+                .renew_batches(
+                    std::slice::from_ref(&running[0].batch_id),
+                    &consume::HOLDER,
+                    lease
+                )
+                .await
+                .unwrap(),
+            0
+        );
+        consume::release(&objects, &next).await;
+    })
+    .await;
+}
+
+/// STAB-1: a committed write whose process stopped before it moved the
+/// offset is resolved by whichever statement comes next, and two that come
+/// at once move the offset once between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn concurrent_recoveries_move_a_committed_offset_once() {
+    with_schema(|stack, schema| async move {
+        let objects = std::sync::Arc::new(app(&stack, &schema).await);
+        let c = std::sync::Arc::new(writer_coordinator(&stack).await);
+        let (sink_name, sink_uuid) = sink(&stack).await;
+        let src = objects.create(&table("orders")).await.unwrap();
+        let feed = objects
+            .create(&stream("feed", &src, Some(10)))
+            .await
+            .unwrap();
+        let claim = |revision, start, end| BatchClaim {
+            stream_id: feed.id.clone(),
+            revision,
+            start: Some(start),
+            end: Some(end),
+        };
+        let lease = Duration::from_secs(1);
+        let batches = consume::claim(&objects, &c, &[claim(1, 10, 12)], &sink_uuid, lease)
+            .await
+            .unwrap();
+        let (mut txn, change) = write(&c, &objects, &sink_name, &batches, 0..3).await;
+        assert_eq!(
+            c.commit(&mut txn, change).await.unwrap().state,
+            TxnState::Done
+        );
+        // The process stops after its commit and its lease runs out.
+        tokio::time::sleep(lease * 2).await;
+
+        let racers = (0..4).map(|_| {
+            let (objects, c, sink_uuid) = (objects.clone(), c.clone(), sink_uuid.clone());
+            let claim = claim(1, 10, 13);
+            tokio::spawn(async move {
+                consume::claim(
+                    &objects,
+                    &c,
+                    std::slice::from_ref(&claim),
+                    &sink_uuid,
+                    lease,
+                )
+                .await
+            })
+        });
+        for r in futures::future::join_all(racers).await {
+            // Each read the old offset: refused after the recovery.
+            let e = r.unwrap().unwrap_err();
+            assert!(
+                matches!(
+                    e.code,
+                    ErrorCode::CatalogConflict | ErrorCode::SerializationConflict
+                ),
+                "{e}"
+            );
+        }
+        let s = objects.stream(&feed.id).await.unwrap().unwrap();
+        assert_eq!((s.offset_snapshot_id, s.revision), (Some(12), 2));
+        assert_eq!(
+            objects
+                .stream_batch(&batches[0].batch_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            BatchState::Done
+        );
+        assert_eq!(snapshots(&c, &sink_name).await.len(), 1);
+        // The next read at the moved offset claims after it.
+        let next = consume::claim(&objects, &c, &[claim(2, 12, 13)], &sink_uuid, lease)
+            .await
+            .unwrap();
+        assert_eq!(next[0].start_snapshot_id, Some(12));
+        consume::release(&objects, &next).await;
+    })
+    .await;
+}

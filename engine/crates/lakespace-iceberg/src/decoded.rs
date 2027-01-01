@@ -959,6 +959,10 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     })
 }
 
+/// How long a scan waits for another scan decoding the same chunks before
+/// it decodes them itself.
+const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The pieces of row group `rg` of an opened range: each projected column
 /// from the decoded cache or decoded whole and kept, then the scan's
 /// predicate and dynamic filters drop rows before the batches go up.
@@ -1001,27 +1005,46 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
     let mut leader = None;
     if let Some(&first) = missing.first()
         && let Some(chunk) = key(first)
-        && let Some(turn) = fills::claim(opened.scope, chunk, &missing)
     {
-        match turn {
-            fills::Turn::Read(guard) => leader = Some(guard),
-            fills::Turn::Wait(mut done) => {
-                // A paused upstream consumer may stop polling the leader.
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(1), done.changed()).await;
+        match fills::claim(opened.scope, chunk, &missing) {
+            // The fill table is full: decode without a shared turn.
+            None => add(Counter::DecodedFillUnshared, 1),
+            Some(turn) => {
+                let waited = matches!(turn, fills::Turn::Wait(_));
+                match turn {
+                    fills::Turn::Read(guard) => leader = Some(guard),
+                    fills::Turn::Wait(mut done) => {
+                        add(Counter::DecodedFillWaits, 1);
+                        let started = std::time::Instant::now();
+                        // A paused upstream consumer may stop polling the leader.
+                        if tokio::time::timeout(FILL_WAIT, done.changed())
+                            .await
+                            .is_err()
+                        {
+                            add(Counter::DecodedFillWaitTimeouts, 1);
+                        }
+                        add(
+                            Counter::DecodedFillWaitMicros,
+                            started.elapsed().as_micros() as u64,
+                        );
+                    }
+                }
+                for (slot, &c) in arrays.iter_mut().zip(columns) {
+                    if slot.is_none() {
+                        *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
+                    }
+                }
+                missing.retain(|c| {
+                    columns
+                        .iter()
+                        .zip(&arrays)
+                        .any(|(col, a)| col == c && a.is_none())
+                });
+                if waited && !missing.is_empty() {
+                    add(Counter::DecodedFillWaitMisses, 1);
+                }
             }
         }
-        for (slot, &c) in arrays.iter_mut().zip(columns) {
-            if slot.is_none() {
-                *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
-            }
-        }
-        missing.retain(|c| {
-            columns
-                .iter()
-                .zip(&arrays)
-                .any(|(col, a)| col == c && a.is_none())
-        });
     }
     let hits = arrays.iter().filter(|a| a.is_some()).count();
     add(Counter::DecodedCacheHits, hits as u64);
@@ -1163,8 +1186,12 @@ mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
 
+    /// Tests that read the process-wide fill counters run one at a time.
+    static FILL_COUNTERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn concurrent_cold_scans_share_the_decoded_chunk() {
+        let _counters = FILL_COUNTERS.lock().await;
         use datafusion::parquet::arrow::ArrowWriter;
         use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
         use std::collections::HashSet;
@@ -1242,6 +1269,109 @@ mod tests {
         }
         io_cache::evict_file(path);
         assert_eq!((decoded, kept.len()), (1, 1));
+    }
+
+    /// One cold row group read by `sessions` scans started together: the
+    /// fill counters and how many times the row group was decoded. Every scan
+    /// gets the right rows whether it led, waited or read alone.
+    async fn cold_sessions(sessions: usize) -> [u64; 5] {
+        use datafusion::parquet::arrow::ArrowWriter;
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        let path = format!("memory://warehouse/sessions{sessions}/file.parquet");
+        let file_io = FileIOBuilder::new(Arc::new(MemoryStorageFactory))
+            .with_prop(
+                io_cache::COVERS_PROP,
+                format!("memory://warehouse/sessions{sessions}"),
+            )
+            .build();
+        let n = 262_144;
+        let ids = Int64Array::from_iter_values((0..n).map(|i| i * 7919 % 1_000_003));
+        let batch = RecordBatch::try_from_iter([("id", Arc::new(ids) as ArrayRef)]).unwrap();
+        let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        let data = writer.into_inner().unwrap();
+        let size = data.len() as u64;
+        file_io
+            .new_output(&path)
+            .unwrap()
+            .write(data.into())
+            .await
+            .unwrap();
+        io_cache::note_data_file(&path, size);
+        let shared = Arc::new(Shared {
+            file_io: PartitionIo {
+                io: file_io,
+                bytes: Arc::default(),
+                vended: None,
+                by_name: None,
+            },
+            table_schema: batch.schema(),
+            output: batch.schema(),
+            pruning: None,
+            dynamic: vec![],
+            dynamic_rows: None,
+            static_rows: None,
+            batch_size: n as usize,
+            footer_hint: 65536,
+        });
+        let counters = [
+            Counter::DecodedFillWaits,
+            Counter::DecodedFillWaitTimeouts,
+            Counter::DecodedFillWaitMisses,
+            Counter::DecodedFillUnshared,
+            Counter::RowsDecoded,
+        ];
+        let before = counters.map(crate::io_stats::get);
+        let barrier = Arc::new(tokio::sync::Barrier::new(sessions));
+        let jobs = (0..sessions).map(|_| {
+            let (shared, barrier, path) = (shared.clone(), barrier.clone(), path.clone());
+            tokio::spawn(async move {
+                barrier.wait().await;
+                let range = Range {
+                    path,
+                    size,
+                    start: 0,
+                    length: size,
+                };
+                range_batches(&shared, &range).await.unwrap()
+            })
+        });
+        for pieces in futures::future::try_join_all(jobs).await.unwrap() {
+            let rows: usize = pieces.iter().map(|p| p.rows).sum();
+            assert_eq!(rows, n as usize);
+            let got = cast(&pieces[0].arrays[0], &DataType::Int64).unwrap();
+            assert_eq!(got.as_ref(), batch.column(0).as_ref());
+        }
+        io_cache::evict_file(&path);
+        let after = counters.map(crate::io_stats::get);
+        let d = |i: usize| after[i] - before[i];
+        [d(0), d(1), d(2), d(3), d(4) / n as u64]
+    }
+
+    /// STAB-1: how often concurrent cold scans end up decoding a chunk
+    /// themselves. Up to 256 waiters share one leader's decode; past that a
+    /// scan decodes alone (`decoded_fill_unshared`). With 32 waiters, 64
+    /// and 128 sessions decoded the chunk 8 times. Run with `--nocapture`
+    /// for the table.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn many_sessions_share_one_decode_up_to_the_waiter_limit() {
+        let _counters = FILL_COUNTERS.lock().await;
+        eprintln!("sessions waits timeouts wait_misses unshared decodes");
+        for sessions in [1, 8, 32, 64, 128, 256] {
+            let [waits, timeouts, misses, unshared, decodes] = cold_sessions(sessions).await;
+            eprintln!("{sessions} {waits} {timeouts} {misses} {unshared} {decodes}");
+            // Nothing here fails or stalls, so a waiter always finds the
+            // leader's chunks.
+            assert_eq!((timeouts, misses), (0, 0), "{sessions} sessions");
+            // Only the leader and the scans that found no shared turn
+            // decode; the rest wait or hit the cache.
+            assert!(
+                decodes >= 1 && decodes <= 1 + unshared,
+                "{sessions}: {decodes}"
+            );
+            assert!(waits < sessions as u64, "{sessions}: {waits}");
+            assert_eq!((unshared, decodes), (0, 1), "{sessions} sessions");
+        }
     }
 
     #[test]

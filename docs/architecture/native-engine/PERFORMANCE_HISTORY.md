@@ -169,6 +169,34 @@ The second comparison ran on a quieter host than the first, so compare the
 ratios, not the totals. The CI same-run A/B and the SF5 run at the end of
 this work are recorded with the final benchmark.
 
+### Shared decodes under many cold sessions (STAB-1, 2027-01-01)
+
+A scan that finds another scan already decoding the same chunks of a row
+group waits for it (up to one second) instead of decoding them again. Up
+to 32 scans could wait on one leader; past that, each later scan decoded
+the chunks itself. The new counters `decoded_fill_waits`,
+`decoded_fill_wait_timeouts`, `decoded_fill_wait_misses`,
+`decoded_fill_wait_micros` and `decoded_fill_unshared` measure it
+(the `lakespace_gateway_scan_io_total` kinds in the [engine README](../../../engine/README.md#run-the-gateway)).
+
+One cold row group of 262,144 `BIGINT` values, read by N scans started
+together on 8 worker threads (unit test
+`many_sessions_share_one_decode_up_to_the_waiter_limit`, memory storage):
+
+| Sessions | Decodes with 32 waiters | Decodes with 256 waiters |
+|---:|---:|---:|
+| 1, 8, 32 | 1 | 1 |
+| 64 | 8 | 1 |
+| 128 | 8 | 1 |
+| 256 | — | 1 |
+
+No wait ran out and no waiter had to decode afterwards. The limit is now
+256 waiters per chunk set (and 256 chunk sets filling at once). A serial
+TPC-H run never waits, so the change shows only with concurrent sessions.
+The serial path stayed within noise: the pull request's same-run SF1 A/B
+gave 1.024, and three paired SF1 trials (Benchmarks run 53156699718, warm 5)
+gave 1.007, 1.029 and 0.999.
+
 ### Pool defaults from measured options
 
 On 1 January 2027, #924 measured the 17 workload pool options that
