@@ -468,7 +468,7 @@ impl Sessions {
                 statistics.register(Arc::new(lakespace_iceberg::selectivity::OrderedDates));
                 let mut builder = SessionStateBuilder::new_from_existing(state);
                 if self.cluster.is_none() {
-                    builder = crate::local_optimizer::configure(&pool, builder, &mut config);
+                    builder = crate::local_optimizer::configure(builder);
                 }
                 let reserve = pool.sort_spill_reservation(config.target_partitions());
                 config.options_mut().execution.sort_spill_reservation_bytes = reserve;
@@ -497,7 +497,7 @@ impl Sessions {
             id,
             principal,
             asserted,
-            local_target: (self.cluster.is_none() && pool.pressure_cpus.is_some())
+            local_target: (self.cluster.is_none() && pool.pressure_cpus().is_some())
                 .then(|| lakespace.context().copied_config().target_partitions()),
             lakespace: tokio::sync::Mutex::new(lakespace),
             transaction_connection: Mutex::default(),

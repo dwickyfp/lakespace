@@ -1082,8 +1082,6 @@ def parse_args() -> argparse.Namespace:
                         help="after serial tracks, run signed concurrent readers on Iceberg")
     parser.add_argument("--mixed-memory", action="store_true",
                         help="profile local memory in mixed load (8 GiB pool unless configured)")
-    parser.add_argument("--mixed-compact-sort-views", action="store_true",
-                        help="compact sparse strings before full sorts after local hash joins")
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--mixed-seconds", type=int, metavar="SECONDS",
                         help="duration per closed-loop phase (default 120)")
@@ -1094,33 +1092,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mixed-identity", choices=("shared", "distinct"),
                         help="sign separate sessions as one or distinct readers (default distinct)")
     parser.add_argument("--mixed-slots", nargs=3, type=int, metavar=("SHORT","NORMAL","HEAVY"),
-                        help="opt in to statement scheduling for mixed load only")
-    parser.add_argument("--mixed-adaptive", action="store_true",
-                        help="adapt background admissions within --mixed-slots")
-    parser.add_argument("--mixed-local-partitions", type=int, metavar="LIMIT",
-                        help="cap local target partitions per query for mixed load only")
-    parser.add_argument("--mixed-join-reduction", action="store_true",
-                        help="try early local dimension joins and larger bounded dynamic filters")
-    parser.add_argument("--mixed-early-admission", action="store_true",
-                        help="adapt background admission when dashboard requests queue")
-    parser.add_argument("--mixed-pressure-partitions", action="store_true",
-                        help="limit local background query partitions under load")
-    parser.add_argument("--mixed-max-interactive", type=int, metavar="LIMIT",
-                        help="cap active interactive grants in the adaptive mixed pool")
-    parser.add_argument("--mixed-single-partition-background", action="store_true",
-                        help="use one local target partition when background grants saturate CPUs")
-    parser.add_argument("--mixed-grouped-join-filter", action="store_true",
-                        help="apply eligible dynamic join filters before grouping")
-    parser.add_argument("--mixed-local-shared-build", action="store_true",
-                        help="share narrow local hash builds across eligible probe partitions")
-    parser.add_argument("--mixed-local-run-sum", action="store_true",
-                        help="combine adjacent decimal SUM states during local partial aggregation")
-    parser.add_argument("--mixed-aggregate-reuse", action="store_true",
-                        help="reuse eligible grouped sums within one query")
-    parser.add_argument("--mixed-early-dimension", action="store_true",
-                        help="try local early dimension joins independently")
-    parser.add_argument("--mixed-large-join-filters", action="store_true",
-                        help="try larger bounded dynamic filters independently")
+                        help="interactive, analytical and heavy places of the mixed pool "
+                             "(default: 16 places split 3:3:2)")
     parser.add_argument("--mixed-soak", type=int, metavar="SECONDS",
                         help="with --mixed-load, soak at the highest stable level")
     parser.add_argument("--ballista", type=int, default=0, metavar="EXECUTORS",
@@ -1161,20 +1134,6 @@ def parse_args() -> argparse.Namespace:
                 levels=(args.mixed_level,) if args.mixed_level else LEVELS,
                 identity=args.mixed_identity,
                 memory_diagnostics=args.mixed_memory,
-                compact_sort_views=args.mixed_compact_sort_views,
-                adaptive_admission=args.mixed_adaptive,
-                local_query_partitions=args.mixed_local_partitions,
-                local_join_reduction=args.mixed_join_reduction,
-                early_admission=args.mixed_early_admission,
-                pressure_partitions=args.mixed_pressure_partitions,
-                max_interactive=args.mixed_max_interactive,
-                single_partition_background=args.mixed_single_partition_background,
-                grouped_join_filter=args.mixed_grouped_join_filter,
-                local_shared_build=args.mixed_local_shared_build,
-                local_run_sum=args.mixed_local_run_sum,
-                aggregate_reuse=args.mixed_aggregate_reuse,
-                early_dimension=args.mixed_early_dimension,
-                large_join_filters=args.mixed_large_join_filters,
             )
         except ValueError as error:
             parser.error(str(error))

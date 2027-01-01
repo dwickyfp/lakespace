@@ -1,5 +1,8 @@
-//! Optional per-statement admission. Class shares are scheduling hints only.
+//! Per-statement admission. Class shares are scheduling hints only.
 //! Every class uses the same pool, identity, deadline and memory accounting.
+//! The interactive share is reserved for short reads, background classes
+//! lend each other spare places, and the background target follows the
+//! pool's memory and spill pressure and waiting interactive reads.
 use datafusion::sql::sqlparser::ast::{
     Expr, GroupByExpr, Query, Select, TableFactor, Visit, Visitor,
 };
@@ -138,8 +141,8 @@ impl Pressure {
 #[derive(Default)]
 struct Adaptive {
     pressure: Pressure,
-    // When enabled, react to demand before a slow interactive stream ends.
-    early: Option<Pressure>,
+    // React to interactive demand before a slow interactive stream ends.
+    early: Pressure,
     // Short bounded feedback loop. Repeated slow interactive requests reduce the
     // background target. Idle resets it.
     delays: u8,
@@ -155,7 +158,7 @@ fn remember(keys: &mut VecDeque<u64>, key: u64) {
 }
 
 pub(crate) struct Scheduler {
-    sample: Option<Box<dyn Fn() -> Pressure + Send + Sync>>,
+    sample: Box<dyn Fn() -> Pressure + Send + Sync>,
     state: Mutex<State>,
     hasher: RandomState,
 }
@@ -169,48 +172,35 @@ struct Waiter {
 struct State {
     shares: [usize; 3],
     active: [usize; 3],
-    max_interactive: Option<usize>,
-    single_partition_background: bool,
     queues: [VecDeque<Waiter>; 3],
     next: u64,
     turn: usize,
     slow: VecDeque<u64>,
-    adaptive: Option<Adaptive>,
+    adaptive: Adaptive,
 }
 
 impl State {
     fn refresh(&mut self, pressure: Pressure) {
-        if let Some(a) = &mut self.adaptive {
-            a.pressure = pressure;
-            if self.active == [0; 3] && self.queues.iter().all(VecDeque::is_empty) {
-                a.delays = 0;
-            }
+        let idle = self.active == [0; 3] && self.queues.iter().all(VecDeque::is_empty);
+        let a = &mut self.adaptive;
+        a.pressure = pressure;
+        if idle {
+            a.delays = 0;
         }
     }
 
-    fn interactive_share(&self) -> usize {
-        self.max_interactive
-            .map_or(self.shares[0], |limit| limit.min(self.shares[0]))
-    }
-
-    // A cap below the original interactive share must not strand the
-    // difference. A cap above it still permits borrowing, subject to the
-    // two protected background grants and the original pool capacity.
     fn background_capacity(&self) -> usize {
-        self.shares.iter().sum::<usize>() - self.interactive_share()
+        self.shares.iter().sum::<usize>() - self.shares[0]
     }
 
     fn update_demand(&mut self, released: bool) {
-        let interactive_share = self.interactive_share();
-        let Some(Adaptive {
-            early: Some(level),
+        let interactive_share = self.shares[0];
+        let Adaptive {
+            early: level,
             pressure,
             delays,
             ..
-        }) = &mut self.adaptive
-        else {
-            return;
-        };
+        } = &mut self.adaptive;
         let waiting = self.queues[0].front();
         // Half of the slow-stream threshold leaves time to run the query.
         let demand = if waiting.is_some_and(|w| w.since.elapsed() >= Duration::from_millis(500)) {
@@ -237,91 +227,70 @@ impl State {
     }
 
     /// A target for future admissions. Active grants are never revoked.
-    fn background_limit(&self) -> Option<usize> {
-        let a = self.adaptive.as_ref()?;
-        // Protect a burst if short reads have borrowed slots, or if a
-        // capped reader has to wait. Keep one grant per background class,
-        // and let the normal age rule win once a waiter is old enough.
-        // This only affects new grants. A grant already sent is irrevocable.
-        if a.early.is_some()
-            && (self.active[0] > self.shares[0]
-                || (self.max_interactive.is_some() && !self.queues[0].is_empty()))
+    fn background_limit(&self) -> usize {
+        // Protect a burst if short reads have borrowed slots. Keep one
+        // grant per background class, and let the normal age rule win once
+        // a waiter is old enough. This only affects new grants. A grant
+        // already sent is irrevocable.
+        if self.active[0] > self.shares[0]
             && !self.queues[1..]
                 .iter()
                 .any(|q| q.front().is_some_and(|w| w.since.elapsed() >= AGE))
         {
-            return Some(2);
+            return 2;
         }
         let normal = self.background_capacity();
-        let pressure = if let Some(level) = a.early {
-            level
-        } else if a.delays >= 2 {
-            a.pressure.max(Pressure::Elevated)
-        } else {
-            a.pressure
-        };
-        Some(match pressure {
+        match self.adaptive.early {
             Pressure::Low => normal,
             Pressure::Elevated => (normal * 3 / 4).max(2),
             Pressure::High => (normal / 2).max(2),
-        })
+        }
     }
 
     fn observe(&mut self, key: u64, elapsed: Duration) {
         let expensive = elapsed >= Duration::from_secs(2);
-        if let Some(a) = &mut self.adaptive {
-            if elapsed >= Duration::from_secs(1) {
-                a.delays = (a.delays + 1).min(4);
-            } else {
-                a.delays = a.delays.saturating_sub(1);
-            }
-            // Never learn a statement's intrinsic cost from a busy pool.
-            if a.pressure != Pressure::Low || self.active.iter().sum::<usize>() > 0 {
-                return;
-            }
-            let previous = a.suspects.iter().position(|&k| k == key);
-            if let Some(pos) = previous {
-                a.suspects.remove(pos);
-            } else if expensive {
-                remember(&mut a.suspects, key);
-                return;
-            }
+        let busy = self.active.iter().sum::<usize>() > 0;
+        let a = &mut self.adaptive;
+        if elapsed >= Duration::from_secs(1) {
+            a.delays = (a.delays + 1).min(4);
+        } else {
+            a.delays = a.delays.saturating_sub(1);
+        }
+        // Never learn a statement's intrinsic cost from a busy pool.
+        if a.pressure != Pressure::Low || busy {
+            return;
+        }
+        let previous = a.suspects.iter().position(|&k| k == key);
+        if let Some(pos) = previous {
+            a.suspects.remove(pos);
+        } else if expensive {
+            remember(&mut a.suspects, key);
+            return;
         }
         if expensive && !self.slow.contains(&key) {
             remember(&mut self.slow, key);
         }
     }
 
-    // Protect at least one slot per class, even during pressure. With
-    // adaptation, reserve the interactive share and let analytical and
-    // heavy lend each other spare capacity up to the current target.
+    // Protect at least one slot per class, even during pressure. Reserve
+    // the interactive share and let analytical and heavy lend each other
+    // spare capacity up to the current target.
     fn available(&self, i: usize) -> bool {
         // Both direct arrivals and dispatcher notifications pass this
         // check under the same lock. No extra semaphore or second queue.
-        if i == 0
-            && self
-                .max_interactive
-                .is_some_and(|limit| self.active[0] >= limit)
-        {
-            return false;
-        }
-        if i != 0
-            && let Some(limit) = self.background_limit()
-        {
-            if !self.queues[0].is_empty()
-                && self.active[i] >= self.shares[i]
-                && self.adaptive.as_ref().is_some_and(|a| a.early.is_some())
-            {
+        if i != 0 {
+            if !self.queues[0].is_empty() && self.active[i] >= self.shares[i] {
                 return false;
             }
             let background = self.active[1].max(1) + self.active[2].max(1);
-            let busy = self.active[0].saturating_sub(self.interactive_share());
+            let busy = self.active[0].saturating_sub(self.shares[0]);
             return self.active[i] == 0
-                || (background < limit && background + busy < self.background_capacity());
+                || (background < self.background_limit()
+                    && background + busy < self.background_capacity());
         }
         let used: usize = self.active.iter().map(|n| (*n).max(1)).sum();
         let capacity: usize = self.shares.iter().sum();
-        self.active[i] == 0 || (used < capacity && (i == 0 || self.active[i] <= self.shares[i]))
+        self.active[0] == 0 || used < capacity
     }
 
     fn choose(&mut self) -> Option<usize> {
@@ -331,18 +300,16 @@ impl State {
         if !eligible.contains(&true) {
             return None;
         }
-        if self.adaptive.is_some() {
-            if eligible[0] && self.active[0] < self.shares[0] {
-                return Some(0);
-            }
-            // A shrinking target can put *both* classes below their
-            // nominal shares. Age wins before lending in either direction.
-            if let Some(oldest) = (1..3)
-                .filter(|&i| eligible[i] && self.queues[i][0].since.elapsed() >= AGE)
-                .min_by_key(|&i| self.queues[i][0].since)
-            {
-                return Some(oldest);
-            }
+        if eligible[0] && self.active[0] < self.shares[0] {
+            return Some(0);
+        }
+        // A shrinking target can put *both* classes below their nominal
+        // shares. Age wins before lending in either direction.
+        if let Some(oldest) = (1..3)
+            .filter(|&i| eligible[i] && self.queues[i][0].since.elapsed() >= AGE)
+            .min_by_key(|&i| self.queues[i][0].since)
+        {
+            return Some(oldest);
         }
         let owner = (0..3).any(|i| eligible[i] && self.active[i] < self.shares[i]);
         let ready = |i: usize| eligible[i] && (!owner || self.active[i] < self.shares[i]);
@@ -389,56 +356,24 @@ impl Refusal {
 }
 
 impl Scheduler {
-    pub(crate) fn new(shares: [u32; 3]) -> Self {
+    /// `sample` reads this pool's memory and spill pressure.
+    pub(crate) fn new(
+        shares: [u32; 3],
+        sample: impl Fn() -> Pressure + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            sample: None,
+            sample: Box::new(sample),
             hasher: RandomState::new(),
             state: Mutex::new(State {
                 shares: shares.map(|x| x as usize),
                 active: [0; 3],
-                max_interactive: None,
-                single_partition_background: false,
                 queues: Default::default(),
                 next: 0,
                 turn: 0,
                 slow: VecDeque::new(),
-                adaptive: None,
+                adaptive: Adaptive::default(),
             }),
         }
-    }
-    pub(crate) fn adaptive(
-        shares: [u32; 3],
-        sample: impl Fn() -> Pressure + Send + Sync + 'static,
-    ) -> Self {
-        let mut scheduler = Self::new(shares);
-        scheduler.sample = Some(Box::new(sample));
-        scheduler.lock().adaptive = Some(Adaptive::default());
-        scheduler
-    }
-
-    pub(crate) fn adaptive_early(
-        shares: [u32; 3],
-        sample: impl Fn() -> Pressure + Send + Sync + 'static,
-    ) -> Self {
-        let scheduler = Self::adaptive(shares, sample);
-        if let Some(a) = &mut scheduler.lock().adaptive {
-            a.early = Some(Pressure::Low);
-        }
-        scheduler
-    }
-
-    /// Limits are fixed before the pool publishes the scheduler.
-    pub(crate) fn with_limits(
-        self,
-        max_interactive: Option<u32>,
-        single_partition_background: bool,
-    ) -> Self {
-        {
-            let mut state = self.lock();
-            state.max_interactive = max_interactive.map(|n| n as usize);
-            state.single_partition_background = single_partition_background;
-        }
-        self
     }
 
     /// Active grants include notified waiters that have yet to resume.
@@ -454,13 +389,13 @@ impl Scheduler {
         (state.active, queued, ages)
     }
 
-    pub(crate) fn background_limit(&self) -> Option<usize> {
+    pub(crate) fn background_limit(&self) -> usize {
         self.lock().background_limit()
     }
 
     // The runtime may take locks of its own. Sample outside the queue lock.
     fn pressure(&self) -> Pressure {
-        self.sample.as_ref().map(|f| f()).unwrap_or_default()
+        (self.sample)()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -491,12 +426,10 @@ impl Scheduler {
         let pressure = self.pressure();
         let (mut ticket, waiting) = {
             let mut state = self.lock();
-            if state.adaptive.is_some() {
-                state.refresh(pressure);
-                state.update_demand(false);
-                // On recovery, queued work precedes a new arrival.
-                state.dispatch();
-            }
+            state.refresh(pressure);
+            state.update_demand(false);
+            // On recovery, queued work precedes a new arrival.
+            state.dispatch();
             let immediate = state.queues[i].is_empty() && state.available(i);
             if !immediate && state.queues.iter().map(VecDeque::len).sum::<usize>() >= limit {
                 return Err(Refusal::Full);
@@ -570,9 +503,7 @@ impl Ticket {
             if state.active[1] + state.active[2] == 0 {
                 return normal;
             }
-        } else if state.single_partition_background
-            && state.active[1] + state.active[2] >= cpus.max(2)
-        {
+        } else if state.active[1] + state.active[2] >= cpus.max(2) {
             // Only the newly planned background read is narrowed. Avoid
             // serializing a lone reader and leave dashboard scans alone.
             return normal.min(1);
@@ -619,9 +550,14 @@ mod tests {
         Request { class, key: None }
     }
 
+    /// A scheduler whose pool is under no memory or spill pressure.
+    fn fixed(shares: [u32; 3]) -> Scheduler {
+        Scheduler::new(shares, || Pressure::Low)
+    }
+
     #[test]
     fn one_user_can_issue_all_classes() {
-        let scheduler = Scheduler::new([2, 2, 2]);
+        let scheduler = fixed([2, 2, 2]);
         for (sql, expected) in [
             (
                 "SELECT count(*), sum(total) FROM sales WHERE year_id=2026",
@@ -647,7 +583,7 @@ mod tests {
 
     #[tokio::test]
     async fn waiters_release_before_and_after_grant() {
-        let s = Arc::new(Scheduler::new([1, 1, 1]));
+        let s = Arc::new(fixed([1, 1, 1]));
         let req = request(Class::Heavy);
         let first = s.acquire(req, 0, WAIT).await.ok().unwrap();
         let mut queued = Box::pin(s.acquire(req, 1, WAIT));
@@ -664,7 +600,7 @@ mod tests {
 
     #[tokio::test]
     async fn fifo_and_timeout_leave_no_orphans() {
-        let s = Arc::new(Scheduler::new([1, 1, 1]));
+        let s = Arc::new(fixed([1, 1, 1]));
         let req = request(Class::Analytical);
         let first = s.acquire(req, 0, WAIT).await.ok().unwrap();
         assert!(matches!(
@@ -684,7 +620,7 @@ mod tests {
 
     #[tokio::test]
     async fn borrowing_keeps_both_other_classes_live() {
-        let s = Arc::new(Scheduler::new([2, 2, 2]));
+        let s = Arc::new(fixed([2, 2, 2]));
         let mut held = Vec::new();
         for _ in 0..4 {
             held.push(
@@ -708,7 +644,7 @@ mod tests {
 
     #[test]
     fn rotation_and_age_apply_within_guarantees() {
-        let s = Scheduler::new([3, 3, 2]);
+        let s = fixed([3, 3, 2]);
         let mut state = s.lock();
         let now = Instant::now();
         for (i, queue) in state.queues.iter_mut().enumerate() {
@@ -719,23 +655,31 @@ mod tests {
                 since: now,
             });
         }
-        let turns: Vec<_> = (0..6).map(|_| state.choose().unwrap()).collect();
-        assert_eq!(turns, [0, 1, 0, 2, 0, 1]);
+        // A read below its share goes first.
+        assert_eq!(state.choose(), Some(0));
+        // At its share, background classes with free shares rotate.
+        state.active = [3, 0, 0];
+        let turns: Vec<_> = (0..4).map(|_| state.choose().unwrap()).collect();
+        assert!(!turns.contains(&0), "{turns:?}");
+        assert!(turns.contains(&1) && turns.contains(&2), "{turns:?}");
+        // An aged background waiter wins.
         state.queues[2][0].since = now - Duration::from_secs(3);
         assert_eq!(state.choose(), Some(2));
-        state.active[2] = 2;
-        assert_ne!(state.choose(), Some(2));
     }
 
     #[tokio::test]
     async fn cost_observations_do_not_cross_principals_or_roles() {
-        let s = Arc::new(Scheduler::new([1, 1, 1]));
+        let s = Arc::new(fixed([1, 1, 1]));
         let sql = "SELECT COUNT(*) FROM events";
         let parsed = LakeSpaceParser::new().parse_one(sql).unwrap();
         let classify = |user: &str, role: &str| s.request(Some(&parsed), user, role, sql);
-        let mut ticket = s.acquire(classify("u", "r"), 0, WAIT).await.ok().unwrap();
-        ticket.started = Some(Instant::now() - Duration::from_secs(3));
-        drop(ticket);
+        // Only a second slow run in an idle pool demotes the read.
+        for _ in 0..2 {
+            assert_eq!(classify("u", "r").class, Class::Interactive);
+            let mut ticket = s.acquire(classify("u", "r"), 0, WAIT).await.ok().unwrap();
+            ticket.started = Some(Instant::now() - Duration::from_secs(3));
+            drop(ticket);
+        }
         assert_eq!(classify("u", "r").class.label(), "analytical");
         assert_eq!(classify("u", "other").class, Class::Interactive);
         assert_eq!(classify("v", "r").class, Class::Interactive);
@@ -760,7 +704,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let high = Arc::new(AtomicBool::new(false));
         let signal = high.clone();
-        let s = Arc::new(Scheduler::adaptive([2, 4, 2], move || {
+        let s = Arc::new(Scheduler::new([2, 4, 2], move || {
             if signal.load(Ordering::Relaxed) {
                 Pressure::High
             } else {
@@ -776,7 +720,7 @@ mod tests {
         assert!(matches!(s.acquire(h, 0, WAIT).await, Err(Refusal::Full)));
         high.store(true, Ordering::Relaxed);
         let one = s.acquire(a, 0, WAIT).await.ok().unwrap();
-        assert_eq!(s.background_limit(), Some(3));
+        assert_eq!(s.background_limit(), 3);
         assert_eq!(s.lock().active, [0, 1, 5]);
         let mut waiting = Box::pin(s.acquire(a, 1, WAIT));
         assert!(poll!(&mut waiting).is_pending());
@@ -793,10 +737,16 @@ mod tests {
         drop(held.remove(0));
         assert!(poll!(&mut waiting).is_pending());
         high.store(false, Ordering::Relaxed);
-        // A new arrival refreshes capacity, but the older waiter wins.
+        // A new arrival alone lowers no band: the pool just left pressure.
         assert!(matches!(s.acquire(h, 0, WAIT).await, Err(Refusal::Full)));
-        assert_eq!(s.background_limit(), Some(6));
-        assert_eq!(s.lock().active, [2, 2, 4]);
+        assert_eq!(s.background_limit(), 3);
+        assert_eq!(s.lock().active, [2, 1, 4]);
+        // Each released grant lowers it by one band, and the older waiter
+        // takes the place before any new arrival.
+        drop(held.remove(0));
+        assert_eq!(s.background_limit(), 4);
+        drop(held.remove(0));
+        assert_eq!(s.lock().active, [2, 2, 2]);
         drop(waiting); // cancel just after grant
         drop(one);
         drop(held);
@@ -806,7 +756,7 @@ mod tests {
 
     #[test]
     fn adaptive_capacity_protects_all_classes_without_overbooking() {
-        let s = Scheduler::adaptive([3, 4, 9], || Pressure::Low);
+        let s = Scheduler::new([3, 4, 9], || Pressure::Low);
         let mut state = s.lock();
         for pressure in [Pressure::Low, Pressure::Elevated, Pressure::High] {
             for i in 0usize..=16 {
@@ -826,9 +776,7 @@ mod tests {
                                 after[j] += 1;
                                 assert!(after.iter().map(|&n| n.max(1)).sum::<usize>() <= 16);
                                 if j > 0 && state.active[j] > 0 {
-                                    assert!(
-                                        after[1] + after[2] <= state.background_limit().unwrap()
-                                    );
+                                    assert!(after[1] + after[2] <= state.background_limit());
                                 }
                             }
                         }
@@ -840,17 +788,22 @@ mod tests {
 
     #[test]
     fn latency_feedback_recovers_and_contention_does_not_demote_reads() {
-        let s = Scheduler::adaptive([2, 3, 5], || Pressure::Low);
+        let s = Scheduler::new([2, 3, 5], || Pressure::Low);
         let mut state = s.lock();
         let lag = Duration::from_secs(3);
-        state.active = [0, 1, 1];
+        // Slow reads raise the demand while a read still runs, one band
+        // at a time, and fast ones let it fall back.
+        state.active = [1, 1, 1];
         state.observe(123, lag);
-        assert_eq!(state.background_limit(), Some(8));
+        state.update_demand(false);
+        assert_eq!(state.background_limit(), 8);
         state.observe(123, lag);
-        assert_eq!(state.background_limit(), Some(6));
+        state.update_demand(false);
+        assert_eq!(state.background_limit(), 6);
         assert!(state.slow.is_empty());
         state.observe(123, Duration::from_millis(100));
-        assert_eq!(state.background_limit(), Some(8));
+        state.update_demand(true);
+        assert_eq!(state.background_limit(), 8);
         state.active = [0; 3];
         state.refresh(Pressure::Low);
         state.observe(123, lag);
@@ -863,12 +816,12 @@ mod tests {
         for key in 1_000..1_500 {
             state.observe(key, lag);
         }
-        assert_eq!(state.adaptive.as_ref().unwrap().suspects.len(), 256);
+        assert_eq!(state.adaptive.suspects.len(), 256);
     }
 
     #[tokio::test]
     async fn adaptive_timeout_releases_exactly_one_entry() {
-        let s = Arc::new(Scheduler::adaptive([1, 1, 1], || Pressure::High));
+        let s = Arc::new(Scheduler::new([1, 1, 1], || Pressure::High));
         let h = request(Class::Heavy);
         let held = s.acquire(h, 0, WAIT).await.ok().unwrap();
         assert!(matches!(
@@ -883,7 +836,7 @@ mod tests {
 
     #[tokio::test]
     async fn early_pressure_precedes_stream_completion_and_never_revokes_grants() {
-        let s = Arc::new(Scheduler::adaptive_early([3, 4, 9], || Pressure::Low));
+        let s = Arc::new(Scheduler::new([3, 4, 9], || Pressure::Low));
         let mut heavy = Vec::new();
         for _ in 0..12 {
             heavy.push(
@@ -893,13 +846,13 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert_eq!(s.background_limit(), Some(13));
+        assert_eq!(s.background_limit(), 13);
         let interactive = request(Class::Interactive);
         let mut readers = Vec::new();
         for _ in 0..3 {
             readers.push(s.acquire(interactive, 0, WAIT).await.ok().unwrap());
         }
-        assert_eq!(s.background_limit(), Some(9));
+        assert_eq!(s.background_limit(), 9);
         let mut queued = Box::pin(s.acquire(interactive, 1, WAIT));
         assert!(poll!(&mut queued).is_pending());
         s.lock().queues[0][0].since -= WAIT;
@@ -908,17 +861,17 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        assert_eq!(s.background_limit(), Some(6));
+        assert_eq!(s.background_limit(), 6);
         let (active, waiting, ages) = s.snapshot();
         assert_eq!(active, [3, 1, 12]);
         assert_eq!(waiting, [1, 0, 0]);
         assert!(ages[0] >= 1_000_000 && ages[1..] == [0, 0]);
         drop(queued);
-        assert_eq!(s.background_limit(), Some(6));
+        assert_eq!(s.background_limit(), 6);
         drop(readers.pop());
-        assert_eq!(s.background_limit(), Some(9));
+        assert_eq!(s.background_limit(), 9);
         drop(readers.pop());
-        assert_eq!(s.background_limit(), Some(13));
+        assert_eq!(s.background_limit(), 13);
         drop((readers, last, heavy));
         assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
     }
@@ -928,7 +881,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let high = Arc::new(AtomicBool::new(true));
         let signal = high.clone();
-        let s = Arc::new(Scheduler::adaptive_early([3, 4, 9], move || {
+        let s = Arc::new(Scheduler::new([3, 4, 9], move || {
             if signal.load(Ordering::Relaxed) {
                 Pressure::High
             } else {
@@ -944,20 +897,20 @@ mod tests {
         assert!(poll!(&mut queued).is_pending());
         high.store(false, Ordering::Relaxed);
         assert!(matches!(s.acquire(h, 1, WAIT).await, Err(Refusal::Full)));
-        assert_eq!(s.background_limit(), Some(6));
+        assert_eq!(s.background_limit(), 6);
         drop(held.pop());
-        assert_eq!(s.background_limit(), Some(9));
+        assert_eq!(s.background_limit(), 9);
         assert_eq!(s.snapshot(), ([0, 0, 5], [0; 3], [0; 3]));
         drop(queued); // The grant arrived before the receiver resumed.
         assert_eq!(s.snapshot().0, [0, 0, 4]);
-        assert_eq!(s.background_limit(), Some(13));
+        assert_eq!(s.background_limit(), 13);
         drop(held);
         assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
     }
 
     #[test]
     fn queued_read_blocks_lending_but_keeps_aged_background_share() {
-        let s = Scheduler::adaptive_early([3, 4, 9], || Pressure::Low);
+        let s = Scheduler::new([3, 4, 9], || Pressure::Low);
         let mut state = s.lock();
         state.active = [7, 4, 2];
         let now = Instant::now();
@@ -982,7 +935,7 @@ mod tests {
 
     #[tokio::test]
     async fn partition_pressure_counts_the_grant_and_any_class_backlog() {
-        let s = Arc::new(Scheduler::adaptive([1, 1, 1], || Pressure::Low));
+        let s = Arc::new(Scheduler::new([1, 1, 1], || Pressure::Low));
         let read = request(Class::Interactive);
         let first = s.acquire(read, 0, WAIT).await.ok().unwrap();
         let other = s
@@ -990,7 +943,7 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        assert_eq!(s.background_limit(), Some(2));
+        assert_eq!(s.background_limit(), 2);
         assert_eq!(first.target_partitions(4, 4), 4);
         assert_eq!(other.target_partitions(2, 4), 2);
         assert_eq!(other.target_partitions(3, 4), 4);
@@ -1004,7 +957,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_reads_share_cpu_without_mutating_a_previous_budget() {
-        let s = Arc::new(Scheduler::adaptive_early([3, 4, 9], || Pressure::Low));
+        let s = Arc::new(Scheduler::new([3, 4, 9], || Pressure::Low));
         let mut live = Vec::new();
         for expected in [4, 2, 1, 1, 1] {
             let t = s
@@ -1025,7 +978,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_burst_preserves_minima_and_yields_to_an_aged_waiter() {
-        let s = Arc::new(Scheduler::adaptive_early([2, 2, 2], || Pressure::Low));
+        let s = Arc::new(Scheduler::new([2, 2, 2], || Pressure::Low));
         let mut live = Vec::new();
         for _ in 0..4 {
             live.push(
@@ -1045,7 +998,7 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        assert_eq!(s.background_limit(), Some(2));
+        assert_eq!(s.background_limit(), 2);
         let mut q = Box::pin(s.acquire(request(Class::Heavy), 1, WAIT));
         assert!(poll!(&mut q).is_pending());
         drop(live.pop());
@@ -1060,170 +1013,57 @@ mod tests {
         assert_eq!(s.snapshot().0, [3, 1, 2]);
         drop(q);
         drop((live, h, a));
-        assert_eq!(s.background_limit(), Some(4));
+        assert_eq!(s.background_limit(), 4);
         assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
     }
 
     #[tokio::test]
-    async fn interactive_limit_covers_direct_and_notified_grants() {
-        for cap in [2, 3, 4] {
-            let s = Arc::new(
-                Scheduler::adaptive_early([3, 4, 9], || Pressure::Low)
-                    .with_limits(Some(cap), false),
-            );
-            let read = request(Class::Interactive);
-            let mut running = vec![];
-            for _ in 0..cap {
-                running.push(s.acquire(read, 0, WAIT).await.ok().unwrap());
-            }
-            let mut first = Box::pin(s.acquire(read, 1, WAIT));
-            let mut next = Box::pin(s.acquire(read, 2, WAIT));
-            assert!(poll!(&mut first).is_pending());
-            assert!(poll!(&mut next).is_pending());
-            assert_eq!(s.background_limit(), Some(2));
-            assert!(matches!(s.acquire(read, 2, WAIT).await, Err(Refusal::Full)));
-            let small = s
-                .acquire(request(Class::Analytical), 0, WAIT)
-                .await
-                .ok()
-                .unwrap();
-            let heavy = s
-                .acquire(request(Class::Heavy), 0, WAIT)
-                .await
-                .ok()
-                .unwrap();
-            drop(running.pop());
-            // An unpolled notification already owns the freed slot.
-            assert_eq!(s.snapshot().0, [cap as usize, 1, 1]);
-            assert_eq!(s.snapshot().1, [1, 0, 0]);
-            assert!(poll!(&mut next).is_pending());
-            assert!(matches!(s.acquire(read, 0, WAIT).await, Err(Refusal::Full)));
-            drop(first);
-            let granted = next.await.ok().unwrap();
-            assert_eq!(s.snapshot().0, [cap as usize, 1, 1]);
-            drop((granted, running, heavy, small));
-            assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_cap_below_the_share_returns_unused_slots_and_preserves_minima() {
-        let s =
-            Arc::new(Scheduler::adaptive([3, 2, 1], || Pressure::Low).with_limits(Some(1), false));
-        assert_eq!(s.background_limit(), Some(5));
+    async fn background_width_requires_saturation() {
+        let s = Arc::new(fixed([2, 2, 3]));
         let mut live = vec![];
-        for _ in 0..4 {
-            live.push(
-                s.acquire(request(Class::Analytical), 0, WAIT)
-                    .await
-                    .ok()
-                    .unwrap(),
-            );
-        }
-        assert!(matches!(
-            s.acquire(request(Class::Analytical), 0, WAIT).await,
-            Err(Refusal::Full)
-        ));
-        for class in [Class::Heavy, Class::Interactive] {
+        for class in [Class::Heavy, Class::Heavy, Class::Analytical] {
             live.push(s.acquire(request(class), 0, WAIT).await.ok().unwrap());
         }
-        assert_eq!(s.snapshot().0, [1, 4, 1]);
-        let read = request(Class::Interactive);
-        assert!(matches!(
-            s.acquire(read, 1, Duration::from_millis(2)).await,
-            Err(Refusal::Timeout)
-        ));
-        assert_eq!(s.snapshot().1, [0; 3]);
-        assert_eq!(s.snapshot().0, [1, 4, 1]);
-        drop(live);
-        assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
-    }
-
-    #[tokio::test]
-    async fn capped_burst_relaxes_for_an_aged_background_waiter() {
-        let s = Arc::new(
-            Scheduler::adaptive_early([3, 2, 2], || Pressure::Low).with_limits(Some(2), false),
-        );
-        let mut live = vec![];
-        for class in [
-            Class::Interactive,
-            Class::Interactive,
-            Class::Analytical,
-            Class::Heavy,
-        ] {
-            live.push(s.acquire(request(class), 0, WAIT).await.ok().unwrap());
-        }
-        let mut read = Box::pin(s.acquire(request(Class::Interactive), 2, WAIT));
-        assert!(poll!(&mut read).is_pending());
-        let mut heavy = Box::pin(s.acquire(request(Class::Heavy), 2, WAIT));
-        assert!(poll!(&mut heavy).is_pending());
-        assert_eq!(s.background_limit(), Some(2));
-        {
-            let mut state = s.lock();
-            state.queues[2][0].since -= AGE;
-            state.dispatch();
-        }
-        let slot = heavy.await.ok().unwrap();
-        assert_eq!(s.snapshot().0, [2, 1, 2]);
-        assert_eq!(s.snapshot().1, [1, 0, 0]);
-        drop((read, slot, live));
-        assert_eq!(s.snapshot(), ([0; 3], [0; 3], [0; 3]));
-        assert_eq!(s.background_limit(), Some(5));
-    }
-
-    #[tokio::test]
-    async fn background_width_requires_saturation_and_opt_in() {
-        for enabled in [false, true] {
-            let s = Arc::new(Scheduler::new([2, 2, 3]).with_limits(None, enabled));
-            let mut live = vec![];
-            for class in [Class::Heavy, Class::Heavy, Class::Analytical] {
-                live.push(s.acquire(request(class), 0, WAIT).await.ok().unwrap());
-            }
-            let read = s
-                .acquire(request(Class::Interactive), 0, WAIT)
-                .await
-                .ok()
-                .unwrap();
-            assert_eq!(live[0].target_partitions(4, 4), 2);
-            let more = s
-                .acquire(request(Class::Heavy), 0, WAIT)
-                .await
-                .ok()
-                .unwrap();
-            assert_eq!(more.target_partitions(4, 4), if enabled { 1 } else { 2 });
-            assert_eq!(more.target_partitions(4, 1), 1);
-            assert_eq!(read.target_partitions(4, 4), 2);
-            drop((more, read));
-            assert_eq!(live[0].target_partitions(4, 4), 4);
-        }
+        let read = s
+            .acquire(request(Class::Interactive), 0, WAIT)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(live[0].target_partitions(4, 4), 2);
+        let more = s
+            .acquire(request(Class::Heavy), 0, WAIT)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(more.target_partitions(4, 4), 1);
+        assert_eq!(more.target_partitions(4, 1), 1);
+        assert_eq!(read.target_partitions(4, 4), 2);
+        drop((more, read));
+        assert_eq!(live[0].target_partitions(4, 4), 4);
     }
 
     #[test]
-    fn a_new_grant_respects_the_cap_and_never_consumes_another_class_minimum() {
-        for cap in 1..=6 {
-            let scheduler =
-                Scheduler::adaptive([3, 2, 3], || Pressure::Low).with_limits(Some(cap), false);
-            let mut state = scheduler.lock();
-            for active_reads in 0..=cap as usize {
-                for analytical in 0..=8 {
-                    for heavy in 0..=8 {
-                        state.active = [active_reads, analytical, heavy];
-                        let used = state.active.iter().map(|n| (*n).max(1)).sum::<usize>();
-                        if used > 8 {
+    fn a_new_grant_never_overbooks_or_consumes_another_class_minimum() {
+        let scheduler = fixed([3, 2, 3]);
+        let mut state = scheduler.lock();
+        for reads in 0..=8 {
+            for analytical in 0..=8 {
+                for heavy in 0..=8 {
+                    state.active = [reads, analytical, heavy];
+                    let used = state.active.iter().map(|n| (*n).max(1)).sum::<usize>();
+                    if used > 8 {
+                        continue;
+                    }
+                    for i in 0..3 {
+                        if state.active[i] == 0 {
+                            assert!(state.available(i));
+                        }
+                        if !state.available(i) {
                             continue;
                         }
-                        for i in 0..3 {
-                            if state.active[i] == 0 {
-                                assert!(state.available(i));
-                            }
-                            if !state.available(i) {
-                                continue;
-                            }
-                            let mut after = state.active;
-                            after[i] += 1;
-                            assert!(after[0] <= cap as usize);
-                            assert!(after.into_iter().map(|n| n.max(1)).sum::<usize>() <= 8);
-                        }
+                        let mut after = state.active;
+                        after[i] += 1;
+                        assert!(after.into_iter().map(|n| n.max(1)).sum::<usize>() <= 8);
                     }
                 }
             }

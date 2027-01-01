@@ -2982,3 +2982,21 @@ fn snowflake_array_and_semistructured_functions() {
         ErrorCode::SyntaxError
     );
 }
+
+/// Every session plans with the early dimension join and the semi-join
+/// build orientation; neither is a per-pool option.
+#[test]
+fn every_session_has_the_join_reordering_rules() {
+    let s = LakeSpaceSession::new();
+    let state = s.context().state();
+    let logical: Vec<_> = state.optimizers().iter().map(|r| r.name()).collect();
+    assert_eq!(logical.last(), Some(&"lakespace_early_dimension"));
+    let physical: Vec<_> = state
+        .physical_optimizers()
+        .iter()
+        .map(|r| r.name())
+        .collect();
+    let at = |name: &str| physical.iter().position(|n| *n == name).unwrap();
+    assert_eq!(at("lakespace_semi_build"), at("join_selection") + 1);
+    assert!(at("lakespace_semi_build") < at("EnsureRequirements"));
+}

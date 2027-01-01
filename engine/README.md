@@ -390,134 +390,68 @@ Warnings from the engine go to standard error, one line each;
   statement of one session waits for that session's previous one, so a
   session whose unread result holds the pool's only place cannot run
   another until it reads or drops it.
-- Optional pool scheduling. Omit `class_slots` for FIFO. For example, a pool
-  with `max_concurrent` 8 can set `"class_slots": [3, 3, 2]`. The three
-  positive shares must sum to the limit. Interactive, analytical and heavy
-  requests share the same memory budget and waiting limit. Each class keeps
-  one protected slot. A busy class can borrow unused places, up to one
-  extra for analytical or heavy. Queues are FIFO per class. Unmet shares
-  take priority, then waiters aged two seconds, then a 3:2:1 rotation.
-  Flight SQL reads use query shape, including table count, nesting and
-  simple aggregates. An interactive read holding its slot at least two
-  seconds loses priority for the same principal, role and SQL. The pool
-  retains up to 256 process-local hashes. Unclassified work enters the
-  analytical queue. Inspector statements retain their separate admission.
-  This experimental option changes no grants. On uneven loads, dashboards
-  can meet their latency target while longer queries time out. Keep FIFO
-  until completion rates and latency meet the deployment's requirements
-  for every class under sustained load.
-- `adaptive_admission` is an experimental, default-off option requiring
-  `class_slots`. It holds the interactive share for short work. Analytical
-  and heavy work may lend each other unused places, always keeping one
-  place each. The oldest background waiter aged at least two seconds takes
-  precedence over further lending. A running statement keeps its slot.
-  - At acquisition and release the scheduler samples this pool's reserved
-    and spilled bytes. It targets 75% of background places at two-thirds
-    memory usage or spill reaching the smaller of 10% of memory and half
-    the disk quota. At 80% memory or spill reaching the smaller of one
-    sixth of memory and 75% of disk, it targets half. Targets round down
-    with a minimum of two. These are local signals, independent of RSS.
-  - Interactive slot holds of at least one second add a point, shorter
-    holds subtract one (range 0 to 4, reset on idle). Two points apply
-    at least the first reduction. Only two holds of two seconds or more
-    for a given hash, ending at low pressure with no other active slots
-    and no intervening fast observation under those conditions, demote
-    a read. The two hash histories are bounded to 256 entries each.
-    The same queue limit and deadline apply. Observe the sampled target
-    with `lakespace_gateway_pool_background_limit`.
-- Local pools can set `local_query_partitions` (1 to 1024) to cap the
-  initial per-session DataFusion target partition count. The default
-  leaves it unchanged. Fewer partitions may slow a single active query.
-  With `local_join_reduction` enabled, the optimizer tries a filtered
-  dimension earlier in a chain of inner equijoins and allows dynamic
-  filters of up to 2,048 keys and 512 KiB. The original join, duplicate
-  multiplicity and qualified column order must be preserved. This is
-  experimental. An equality predicate need not be selective on all data.
-  Both options leave distributed sessions unchanged.
-- The following experimental pool settings are disabled by default.
-  - `early_admission` requires `adaptive_admission`. A full interactive
-    share or an interactive waiter reduces the background target. A waiter
-    aged 500 ms triggers the stronger reduction on the next scheduler
-    update. While interactive work borrows places above its share, new
-    background grants target one slot per background class. A background
-    waiter aged at least two seconds restores the usual pressure target on
-    the next update. The underlying pressure level falls at most one step
-    per release until idle. This never interrupts admitted work.
-  - `pressure_partitions` requires `class_slots`. On admission, when
-    the number of active grants reaches the available CPU count or there
-    are waiters, local analytical and heavy reads outside transactions
-    target at most two partitions. A single interactive read with active
-    background work uses the same ceiling under pressure. With multiple
-    active interactive grants, each newly admitted interactive read targets
-    the available CPU count divided by the number of such grants, rounded
-    down to at least one. A lone read keeps the initial target. These
-    budgets can only decrease the session target and apply to a single
-    local read outside a transaction, including physical plan cache lookup.
-    This setting does not enforce an operating system CPU quota.
-  - `max_interactive` is optional and requires `adaptive_admission`.
-    Set it between 1 and `max_concurrent` minus two to cap simultaneous
-    interactive grants, including notified waiters. All users of a pool
-    share the same limit. Excess statements wait in the existing queue
-    with the same deadline and refusal reasons. A cap below the configured
-    interactive share makes the unused difference available to background
-    work. A higher cap still permits borrowing. With `early_admission`,
-    a queued interactive read in a capped pool also triggers the temporary
-    two-place background target until the queue clears or the background
-    age rule applies. Neither condition revokes an active grant.
-  - `single_partition_background` requires `pressure_partitions`. If the
-    number of active analytical and heavy grants reaches the available
-    CPU count (at least two grants), a newly admitted local background
-    read outside a transaction targets one partition. Interactive plans
-    and plans already in progress are unaffected by this option. A single
-    target partition may change the join strategy and increase latency.
-  - `early_dimension` and `large_join_filters` select the two parts of
-    `local_join_reduction` separately. Early dimension selection also
-    recognizes a right-hand alias and two literal equality alternatives
-    on the same qualified column. It can reverse a partitioned hash
-    anti-join between a filtered scan and a semi-join over an inner join
-    when both existence checks have a residual inequality. This uses the
-    semi-join as the build side. It preserves the residual and output
-    schema, skips null-aware joins and can cost more on unselective data.
-  - `grouped_join_filter` can apply a hash join's existing dynamic filter
-    to rows before a grouped decimal average. Only a direct integer
-    equijoin, a proven row bound and a matching scan predicate qualify.
-    The final join still checks the result. Iceberg scans with deletes,
-    additional predicates or decoded caching are excluded.
-  - `local_shared_build` lets two to four local probe partitions share
-    one DataFusion hash table for eligible inner, left semi and left anti
-    joins. The build must project at most four columns from an earlier
-    join, with a direct integer equality key. Eligible probes read a
-    scan, optionally through a filter. Inner joins require that filter.
-    Semi and anti joins retain their residual inequality. The rule runs
-    after join selection and before distribution. It skips null-aware
-    joins and respects disabled join reordering. It can save a large
-    probe shuffle but can also serialize a large build. Check reservations,
-    CPU and stream time under mixed load before choosing it.
-  - `local_run_sum` replaces an eligible local partial hash aggregate
-    above a bounded scan. Each contiguous group in a batch emits a partial
-    decimal sum. The ordinary final aggregate merges repeated groups
-    within and across batches and partitions. The group must be one
-    direct Int64 key. The only aggregate must be a plain SUM on a direct
-    Decimal128 column with precision at most 28 and nonnegative scale.
-    Ordered and distinct aggregates, filtered aggregates and grouping
-    sets retain their existing plans. A pass over the keys counts runs
-    before reserving temporary buffers against the pool. If every row
-    starts a new run or the reservation fails for lack of memory, each
-    row supplies a widened state without copying either column buffer.
-    No sort order is required. Keys scattered across many runs can
-    increase the number of states sent to the final aggregate.
-  - Both `local_shared_build` and `local_run_sum` recognize DataFusion
-    data sources and local LakeSpace Iceberg reads. Iceberg still applies
-    the snapshot, deletes and scan filters. Iceberg scans marked for
-    writes are excluded. These rules are disabled by default and are
-    never installed for distributed sessions.
-  - `aggregate_reuse` can carry a qualifying decimal sum through inner
-    joins and merge it once per matching row. Both fact reads must have
-    the same Iceberg binding and projection. There is no shared result
-    between queries. For immutable benchmark files only, a static gateway
-    may also set `immutable_parquet_reuse` with this option. The operator
-    must ensure all files stay unchanged for the full run. A shared
-    Parquet provider alone cannot guarantee snapshot identity.
+- Pool scheduling. A pool of three or more places admits by class:
+  interactive, analytical and heavy. `class_slots` sets the three shares
+  (positive, summing to `max_concurrent`); without it they are split 3:3:2
+  (6, 6 and 4 for the built-in 16). A pool of one or two places admits in
+  arrival order. Every class shares the pool's memory, spill, queue length
+  and deadline, and inspector statements keep their separate admission.
+  - Flight SQL reads are classed by query shape (table count, nesting and
+    simple aggregates); unclassified work is analytical. A read that holds
+    its place two seconds or more twice in an idle pool becomes analytical
+    for the same principal, role and SQL (up to 256 process-local hashes).
+  - The interactive share is reserved for interactive reads, which may
+    also borrow free places. Analytical and heavy work lend each other
+    unused places, always keeping one place each. Unmet shares go first,
+    then waiters aged two seconds, then a 3:2:1 rotation. A running
+    statement keeps its place.
+  - The background target follows this pool's reserved and spilled bytes:
+    75% of background places at two-thirds memory or spill reaching the
+    smaller of 10% of memory and half the disk quota, half at 80% memory or
+    spill reaching the smaller of a sixth of memory and 75% of disk, at
+    least two. A full interactive share or an interactive waiter lowers it
+    the same way; one aged 500 ms lowers it to half. While interactive
+    reads borrow beyond their share, new background grants keep one place
+    per class until a background waiter is two seconds old. The level
+    falls one step per released grant. Observe it with
+    `lakespace_gateway_pool_background_limit`.
+  - Local reads outside transactions get a planning width from the load:
+    when active grants reach the CPU count or statements wait, background
+    reads and a lone interactive read beside background work target two
+    partitions; several interactive reads split the CPUs between them; a
+    new background read targets one partition once background grants alone
+    reach the CPU count (at least two). A lone read keeps its width. This
+    never raises a session's width and is not an operating system CPU quota.
+  - Measured on TPC-H SF1 and SF5 Parquet with 32 Flight SQL sessions on
+    four CPUs (2027-01-01): against arrival order with the same 16 places,
+    dashboard p95 fell from 1.7 s to 0.4 s at SF1 and from 11 s to 1 s at
+    SF5, throughput rose 12 to 20%, and at SF5 the memory refusals arrival
+    order produced (5 to 6 of 200 requests) did not occur. See
+    `docs/architecture/native-engine/PERFORMANCE_HISTORY.md`.
+- Every plan joins a dimension with an equality filter before a chain of
+  inner joins expands its input (TPC-H Q7), and builds an anti-join with a
+  residual inequality from the filtered semi-join before it rather than
+  from another scan of the fact table (Q21). Both keep every join, its
+  duplicates and the output columns, and skip aliases, policy filters,
+  outer and null-aware joins.
+- Local plans (a gateway without a cluster) also get three rules that read
+  the gateway's scan types. Iceberg still applies the snapshot, deletes and
+  scan filters, and scans marked for writes are left alone.
+  - An existing hash join's dynamic filter is applied to the rows below a
+    grouped decimal average when a direct integer equijoin, a proven row
+    bound and a matching scan predicate qualify (TPC-H Q17). The join still
+    checks every row; Iceberg scans with deletes, other predicates or
+    decoded caching are left alone.
+  - With two to four target partitions, probe partitions share one hash
+    table for an eligible inner, left semi or left anti join whose build
+    projects at most four columns from an earlier join on a direct integer
+    key and whose probe reads a scan (inner joins only through a filter).
+    It skips null-aware joins and respects disabled join reordering.
+  - A partial hash aggregate of one plain decimal `SUM` (precision up to
+    28) grouped by one direct Int64 key over a scan emits one partial sum
+    per run of equal keys in a batch; the final aggregate merges them
+    (TPC-H Q18). It reserves its buffers against the pool and falls back to
+    one state per row when a batch has no runs or memory is short.
 - A `statement` event for a streaming read describes preparation. Correlate
   its query ID with `statement_stream` for the terminal row-stream outcome.
   Stream duration starts when rows are held. Admission and post-admission
@@ -526,9 +460,8 @@ Warnings from the engine go to standard error, one line each;
   batch and maximum poll duration describe the root stream. They do not
   measure CPU across child tasks. A refused admission emits a separate
   `statement_admission` event with the query ID and queue reason.
-- Set `memory_diagnostics` to `true` on an individual pool for a bounded
-  investigation. It defaults to `false`. The Flight audit then adds `memory`
-  on a stream's terminal event or a failed preparation. These counters cover
+- The Flight audit adds `memory` on a stream's terminal event or a failed
+  preparation. These counters cover
   local observed plans. They exclude remote workers, process RSS, the data
   cache and the operating system's page cache. A statement without an observed
   plan has no operator counters.
@@ -544,16 +477,8 @@ Warnings from the engine go to standard error, one line each;
     are present when the error matches a unique entry among the 32 most recent
     refusals. A pool sample can change concurrently. It cannot establish the
     exact share available to a consumer at the time of its request.
-  - Diagnostic output uses fixed categories and counters. Keep gateway audit
-    logs private and turn the option off for performance measurements.
-- `compact_sort_views` defaults to `false` per pool. On a local gateway it
-  inserts a copy step only where a full sort directly consumes a hash join.
-  It considers top-level Utf8View columns retaining at least 1 MiB of data
-  buffers and copies when the estimated new views and payload fit in one
-  quarter of those bytes. A refused temporary reservation leaves that column
-  unchanged. The sort retains its normal memory and spill limits. This trades
-  CPU for a smaller reservation on sparse results. Verify the trade-off on
-  the intended mix before enabling it. Cluster sessions skip this rule.
+  - The output uses fixed categories and counters. Keep gateway audit logs
+    private.
 - Cancelling: Flight SQL `CancelFlightInfo` (and the older `CancelQuery`
   action) with a statement's `FlightInfo` cancels it from any session of
   the same principal while its rows are kept or being read. Kept rows are

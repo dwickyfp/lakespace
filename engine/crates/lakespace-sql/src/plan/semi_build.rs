@@ -9,46 +9,43 @@
 
 use std::sync::Arc;
 
+use super::join_shape::{direct_keys, has_inequality, pass_through};
+
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode};
-use datafusion::common::{JoinType, NullEquality, Result};
+use datafusion::common::{JoinType, Result};
 use datafusion::config::ConfigOptions;
 use datafusion::logical_expr::Operator;
-use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{BinaryExpr, Column};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::execution_plan::Boundedness;
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
-use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 
 type Plan = Arc<dyn ExecutionPlan>;
 type Rule = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
 
-// Orient the build first, then choose whether probe streams can share
-// it. Both decisions must precede distribution and dynamic filters.
-pub(crate) fn install(rules: &mut Vec<Rule>, semi: bool, shared: bool) {
+/// Places [`SemiBuild`] right after join selection. It must precede
+/// distribution and dynamic filters, so without `EnsureRequirements` after
+/// it the rules are returned unchanged.
+pub(crate) fn install(mut rules: Vec<Rule>) -> Vec<Rule> {
     let Some(i) = rules.iter().position(|r| r.name() == "join_selection") else {
-        return;
+        return rules;
     };
     let pos = i + 1;
     if !rules[pos..]
         .iter()
         .any(|r| r.name() == "EnsureRequirements")
+        || rules.iter().any(|r| r.name() == SemiBuild.name())
     {
-        return;
+        return rules;
     }
-    if semi && !rules.iter().any(|r| r.name() == SemiBuild.name()) {
-        rules.insert(pos, Arc::new(SemiBuild));
-    }
-    if shared && !rules.iter().any(|r| r.name() == SharedBuild.name()) {
-        let after_semi = usize::from(rules[pos].name() == SemiBuild.name());
-        rules.insert(pos + after_semi, Arc::new(SharedBuild));
-    }
+    rules.insert(pos, Arc::new(SemiBuild));
+    rules
 }
 
 #[derive(Debug)]
-struct SemiBuild;
+pub(crate) struct SemiBuild;
 
 impl PhysicalOptimizerRule for SemiBuild {
     fn name(&self) -> &str {
@@ -78,46 +75,6 @@ impl PhysicalOptimizerRule for SemiBuild {
         })
         .data()
     }
-}
-
-fn pass_through(input: &Plan) -> &Plan {
-    let mut plan = input;
-    while let Some(p) = plan.downcast_ref::<ProjectionExec>() {
-        if p.fetch().is_some()
-            || !p
-                .expr()
-                .iter()
-                .all(|e| e.expr.downcast_ref::<Column>().is_some())
-        {
-            break;
-        }
-        plan = p.input();
-    }
-    plan
-}
-
-fn direct_keys(join: &HashJoinExec) -> Option<(&Column, &Column)> {
-    if join.null_aware
-        || join.null_equality() != NullEquality::NullEqualsNothing
-        || join.fetch().is_some()
-        || !join.dynamic_expressions_produced().is_empty()
-    {
-        return None;
-    }
-    let [(a, b)] = join.on() else { return None };
-    Some((a.downcast_ref::<Column>()?, b.downcast_ref::<Column>()?))
-}
-
-fn has_inequality(join: &HashJoinExec) -> bool {
-    let Some(cmp) = join
-        .filter()
-        .and_then(|f| f.expression().downcast_ref::<BinaryExpr>())
-    else {
-        return false;
-    };
-    *cmp.op() == Operator::NotEq
-        && cmp.left().downcast_ref::<Column>().is_some()
-        && cmp.right().downcast_ref::<Column>().is_some()
 }
 
 fn eligible(join: &HashJoinExec) -> bool {
@@ -160,91 +117,12 @@ fn eligible(join: &HashJoinExec) -> bool {
             .is_some_and(|j| *j.join_type() == JoinType::Inner && j.fetch().is_none())
 }
 
-#[derive(Debug)]
-struct SharedBuild;
-
-impl PhysicalOptimizerRule for SharedBuild {
-    fn name(&self) -> &str {
-        "lakespace_shared_build"
-    }
-    fn schema_check(&self) -> bool {
-        true
-    }
-    fn optimize(&self, plan: Plan, config: &ConfigOptions) -> Result<Plan> {
-        if !config.optimizer.join_reordering
-            || !(2..=4).contains(&config.execution.target_partitions)
-        {
-            return Ok(plan);
-        }
-        plan.transform_up(|node| {
-            let Some(join) = node.downcast_ref::<HashJoinExec>() else {
-                return Ok(Transformed::no(node));
-            };
-            if !can_share(join) {
-                return Ok(Transformed::no(node));
-            }
-            let shared = join
-                .builder()
-                .with_partition_mode(PartitionMode::CollectLeft)
-                .build()?;
-            if shared.schema() != node.schema() {
-                return Ok(Transformed::no(node));
-            }
-            Ok(Transformed::yes(Arc::new(shared) as Plan))
-        })
-        .data()
-    }
-}
-
-// This is a cost heuristic, not a cardinality assumption. Limit it to
-// narrow integer-key join outputs probing a scan. In particular, do not
-// change arbitrary outer, null-aware or top-k joins, or swap either side.
-fn can_share(join: &HashJoinExec) -> bool {
-    use arrow::datatypes::DataType;
-    if *join.partition_mode() != PartitionMode::Partitioned
-        || !matches!(join.left().boundedness(), Boundedness::Bounded)
-        || !matches!(join.right().boundedness(), Boundedness::Bounded)
-        || join.left().schema().fields().len() > 4
-    {
-        return false;
-    }
-    let Some((a, b)) = direct_keys(join) else {
-        return false;
-    };
-    let Some(previous) = pass_through(join.left()).downcast_ref::<HashJoinExec>() else {
-        return false;
-    };
-    if !matches!(previous.join_type(), JoinType::Inner | JoinType::LeftSemi)
-        || previous.fetch().is_some()
-    {
-        return false;
-    }
-    let Ok(key_type @ (DataType::Int32 | DataType::Int64)) = a.data_type(&join.left().schema())
-    else {
-        return false;
-    };
-    if b.data_type(&join.right().schema()).ok() != Some(key_type) {
-        return false;
-    }
-    let right = pass_through(join.right());
-    let filter = right.downcast_ref::<FilterExec>();
-    let supported = match join.join_type() {
-        JoinType::Inner => join.filter().is_none() && filter.is_some(),
-        JoinType::LeftSemi | JoinType::LeftAnti => has_inequality(join),
-        _ => false,
-    };
-    if !supported || filter.is_some_and(|f| f.fetch().is_some()) {
-        return false;
-    }
-    let scan = filter.map_or(right, |f| pass_through(f.input()));
-    crate::local_optimizer::is_read_scan(scan.as_ref())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{Int64Array, RecordBatch};
     use arrow::compute::concat_batches;
+    use datafusion::common::NullEquality;
     use datafusion::physical_expr::expressions::col;
     use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
     use datafusion::physical_plan::{collect, joins::utils::JoinFilter};
@@ -289,21 +167,10 @@ mod tests {
 
     #[test]
     fn placed_once_before_distribution() {
-        let mut rules = PhysicalOptimizer::new().rules;
-        install(&mut rules, true, false);
-        install(&mut rules, false, true);
-        install(&mut rules, true, true);
-        assert_eq!(
-            rules
-                .iter()
-                .filter(|r| r.name() == SharedBuild.name())
-                .count(),
-            1
-        );
+        let rules = install(install(PhysicalOptimizer::new().rules));
         let loc = |name: &str| rules.iter().position(|r| r.name() == name).unwrap();
         assert_eq!(loc(SemiBuild.name()), loc("join_selection") + 1);
-        assert_eq!(loc(SemiBuild.name()) + 1, loc(SharedBuild.name()));
-        assert!(loc(SharedBuild.name()) < loc("EnsureRequirements"));
+        assert!(loc(SemiBuild.name()) < loc("EnsureRequirements"));
         assert_eq!(
             rules
                 .iter()
@@ -311,71 +178,6 @@ mod tests {
                 .count(),
             1
         );
-    }
-
-    #[tokio::test]
-    async fn shared_build_preserves_join_filter_and_respects_parallelism() -> Result<()> {
-        let ctx = SessionContext::new();
-        let input = rows(
-            &ctx,
-            vec![Some(1), Some(1), Some(2), None],
-            vec![Some(2), Some(3), None, Some(4)],
-        )
-        .await?;
-        let other = rows(
-            &ctx,
-            vec![Some(1), Some(2), Some(2)],
-            vec![Some(2), None, Some(5)],
-        )
-        .await?;
-        let left = join(input.clone(), other.clone(), JoinType::Inner)?;
-        for kind in [JoinType::LeftSemi, JoinType::LeftAnti, JoinType::Inner] {
-            let right = if kind == JoinType::Inner {
-                Arc::new(FilterExec::try_new(
-                    Arc::new(BinaryExpr::new(
-                        col("k", &other.schema())?,
-                        Operator::Lt,
-                        col("v", &other.schema())?,
-                    )),
-                    other.clone(),
-                )?) as Plan
-            } else {
-                other.clone()
-            };
-            let original = join(left.clone(), right, kind)?;
-            let mut options = ConfigOptions::default();
-            options.execution.target_partitions = 2;
-            let shared = SharedBuild.optimize(original.clone(), &options)?;
-            assert_eq!(
-                *shared
-                    .downcast_ref::<HashJoinExec>()
-                    .unwrap()
-                    .partition_mode(),
-                PartitionMode::CollectLeft
-            );
-            assert_eq!(original.schema(), shared.schema());
-            let mut results = Vec::new();
-            for plan in [original.clone(), shared] {
-                let mut result = vec![];
-                for b in collect(plan, ctx.task_ctx()).await? {
-                    let keys = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
-                    let values = b.column(1).as_any().downcast_ref::<Int64Array>().unwrap();
-                    result.extend(keys.iter().zip(values.iter()));
-                }
-                result.sort();
-                results.push(result);
-            }
-            assert_eq!(results[0], results[1]);
-            for (n, reorder) in [(1, true), (8, true), (2, false)] {
-                options.execution.target_partitions = n;
-                options.optimizer.join_reordering = reorder;
-                assert!(Arc::ptr_eq(
-                    &SharedBuild.optimize(original.clone(), &options)?,
-                    &original
-                ));
-            }
-        }
-        Ok(())
     }
 
     #[tokio::test]
