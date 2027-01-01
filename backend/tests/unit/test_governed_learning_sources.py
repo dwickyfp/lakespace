@@ -120,6 +120,7 @@ def test_shapes_drop_literals_sql_bodies_and_unrecognized_concepts():
     assert module.safe_shape({"metrics": ["private_unknown_metric"]}, context) is None
 
 
+@pytest.mark.requires_gateway
 async def test_published_verified_query_source_never_exposes_sql_or_question(monkeypatch):
     setup(monkeypatch)
     definition = {

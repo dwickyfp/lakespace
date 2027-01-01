@@ -61,6 +61,7 @@ async def test_a_plan_without_metrics_stays(monkeypatch):
     ground.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_the_model_is_sent_to_the_official_view_before_anything_runs(monkeypatch):
     tool, provider, execute = setup_tool(monkeypatch, _plan())
     monkeypatch.setattr(

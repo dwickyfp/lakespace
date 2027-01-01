@@ -1,0 +1,30 @@
+# Exceptions to the single-engine guard (.github/scripts/single_engine_guard.py).
+# Every entry says why it is not a second engine.
+
+[[java]]
+path = "engine/fixtures/iceberg-java/"
+reason = "Iceberg Java oracle: CI compares the engine's Iceberg files with the reference implementation. Test-only, never in an image."
+
+[[java]]
+path = "backend/tests/integration/clients/"
+reason = "JDBC client probe: checks that a Java MySQL client can talk to the proxy. Test-only."
+
+[[java]]
+path = "backend/tests/integration/functional_sql/"
+reason = "Reads function lists from a reference server for the conformance corpus. Test-only."
+
+[[second_engine]]
+item = "backend/app/modules/assistant/ui_layout.py::class _Parser"
+reason = "Parses the assistant's UI layout markup, not SQL."
+
+[[second_engine]]
+item = "backend/app/modules/viz/openui_nodes.py::class _Parser"
+reason = "Parses OpenUI node markup for charts, not SQL."
+
+[[second_engine]]
+item = "backend/app/modules/assistant/intelligence.py::class ContextCompiler"
+reason = "Assembles the assistant's prompt context, not SQL."
+
+[[second_engine]]
+item = "backend/app/modules/agents/semantic/compiler.py::class SemanticCompiler"
+reason = "A client: it sends the plan to the engine's CompileSemanticPlan and maps the answer."

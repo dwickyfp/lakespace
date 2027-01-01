@@ -22,9 +22,11 @@ the gateway is not ready or refuses the configured time zone.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
@@ -419,6 +421,13 @@ class LakeSpaceSession:
             )
         except AnalysisFormatError:
             raise EngineQueryError("The engine's audit text could not be read") from None
+
+    async def compile_semantic_plan(self, body: bytes) -> dict[str, Any]:
+        """The gateway's semantic compilation (``CompileSemanticPlan``)."""
+        try:
+            return await self._run(partial(GatewaySession.compile_semantic_plan, body=body))
+        except AnalysisFormatError:
+            raise EngineQueryError("The engine's semantic compilation could not be read") from None
 
     async def check_autopilot_sandbox(self, principal: str, role: str, database: str) -> None:
         await self._run(partial(GatewaySession.check_autopilot_sandbox, principal=principal,
@@ -946,6 +955,52 @@ class LakeSpaceEngine:
     def __init__(self, client: GatewayClient, key: AssertionKey) -> None:
         self._client = client
         self._key = key
+        self._syntax_lock = threading.Lock()
+        self._syntax: LakeSpaceSession | None = None
+
+    def syntax_call(self, call: Callable[[GatewaySession], _T]) -> _T:
+        """Run one syntax-only call on this process's held syntax analysis session.
+
+        Syntax analysis reads no catalog and no data and answers the same
+        under any role, so one session of the syntax analysis service serves
+        the whole process instead of a sign-in per answer. The session renews
+        itself when the gateway expires it and is opened again once when the
+        gateway no longer knows it. Calls are serialized on the session.
+        """
+        from app.core.config import settings
+
+        with self._syntax_lock:
+            for attempt in (0, 1):
+                if self._syntax is None:
+                    try:
+                        self._syntax = self._open_service(
+                            settings.LAKESPACE_SYNTAX_ANALYSIS_PRINCIPAL,
+                            settings.LAKESPACE_SYNTAX_ANALYSIS_ROLE, SYNTAX_ANALYSIS, None,
+                        )
+                    except AssertionRefused:
+                        raise ServicePrincipalRefused(
+                            "This service principal cannot sign in as asked"
+                        ) from None
+                    except GatewaySignInRefused:
+                        raise EngineIdentityRefused() from None
+                    except GatewayFailure as failure:
+                        raise _engine_error(failure) from None
+                held = self._syntax
+                try:
+                    try:
+                        return call(held._gateway)
+                    except GatewaySessionExpired:
+                        held._renew()
+                        return call(held._gateway)
+                except GatewaySignInRefused:
+                    raise EngineIdentityRefused() from None
+                except GatewayFailure as failure:
+                    self._syntax = None
+                    with contextlib.suppress(GatewayFailure):
+                        held.handle.close()
+                    if attempt:
+                        raise _engine_error(failure) from None
+            raise AssertionError("unreachable")
 
     async def serving(self) -> bool:
         """Whether the gateway answers its ``Ready`` action now, without a session."""

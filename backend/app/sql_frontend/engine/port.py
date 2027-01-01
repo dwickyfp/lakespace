@@ -247,6 +247,16 @@ class EngineSession(Protocol):
         """
         ...
 
+    async def compile_semantic_plan(self, body: bytes) -> dict[str, Any]:
+        """The engine's compilation of a semantic plan (``CompileSemanticPlan``).
+
+        The engine is the only semantic compiler: ``body`` carries the model,
+        the plan and any pinned time context, and the answer holds the SQL
+        or the reason it does not compile. Nothing is read. On an engine
+        whose ``analyzes_statements`` is false it raises ``AnalysisUnavailable``.
+        """
+        ...
+
     def wire_values(self, enabled: bool) -> AbstractContextManager[bool]:
         """While active, results keep the engine's wire encoding for a MySQL-wire client.
 

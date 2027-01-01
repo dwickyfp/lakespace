@@ -127,6 +127,7 @@ async def test_natural_guidance_uses_validated_fallback_and_required_filters(mon
         {"sql": "SELECT * FROM payroll"},
     ],
 )
+@pytest.mark.requires_gateway
 async def test_invalid_fallback_never_executes(monkeypatch, patch):
     tool, _, execute = setup_tool(monkeypatch, {**generated_plan(), **patch})
     outcome = await tool.run(

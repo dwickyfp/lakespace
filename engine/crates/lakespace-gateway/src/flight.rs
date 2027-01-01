@@ -1795,12 +1795,14 @@ impl FlightSqlService for FlightSqlGateway {
                 | crate::analyze::ANALYZE_EXPRESSIONS
                 | crate::analyze::ANALYZE_JOINS
                 | crate::analyze::ANALYZE_AUDIT_TEXT
+                | crate::analyze::COMPILE_SEMANTIC_PLAN
         ) {
             let structural = action == crate::analyze::AUTOPILOT_STRUCTURE;
             let verify = action == crate::analyze::VERIFY_SEMANTIC;
             let expressions = action == crate::analyze::ANALYZE_EXPRESSIONS;
             let joins = action == crate::analyze::ANALYZE_JOINS;
             let audit_text = action == crate::analyze::ANALYZE_AUDIT_TEXT;
+            let semantic = action == crate::analyze::COMPILE_SEMANTIC_PLAN;
             let event = if structural {
                 "autopilot_structure"
             } else if expressions {
@@ -1809,6 +1811,8 @@ impl FlightSqlService for FlightSqlGateway {
                 "analyze_joins"
             } else if audit_text {
                 "analyze_audit_text"
+            } else if semantic {
+                "compile_semantic_plan"
             } else if verify {
                 "verify_semantic_query"
             } else {
@@ -1817,7 +1821,7 @@ impl FlightSqlService for FlightSqlGateway {
             let session = self.any_session(request.metadata())?;
             refuse_metrics_only(&session)?;
             // Syntax-only actions: they read no catalog and no data.
-            if !expressions && !joins && !audit_text {
+            if !expressions && !joins && !audit_text && !semantic {
                 refuse_syntax_only(&session)?;
             }
             let analysed = {
@@ -1830,6 +1834,8 @@ impl FlightSqlService for FlightSqlGateway {
                     crate::analyze::joins_request(&request.get_ref().body)
                 } else if audit_text {
                     crate::analyze::audit_text_request(&request.get_ref().body)
+                } else if semantic {
+                    crate::analyze::semantic_compile_request(&request.get_ref().body)
                 } else if verify
                     && session
                         .asserted
@@ -2015,6 +2021,10 @@ impl FlightSqlService for FlightSqlGateway {
             Ok(ActionType {
                 r#type: crate::analyze::ANALYZE_STATEMENTS.into(),
                 description: "Parses, validates and classifies a script without running it".into(),
+            }),
+            Ok(ActionType {
+                r#type: crate::analyze::COMPILE_SEMANTIC_PLAN.into(),
+                description: "Compile a semantic plan over a semantic model into SQL".into(),
             }),
             Ok(ActionType {
                 r#type: crate::analyze::ANALYZE_AUDIT_TEXT.into(),

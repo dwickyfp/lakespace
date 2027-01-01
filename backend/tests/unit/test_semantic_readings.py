@@ -74,6 +74,7 @@ def test_a_plan_from_before_readings_still_passes_the_contract():
     assert stored["readings"] == []
 
 
+@pytest.mark.requires_gateway
 def test_a_reading_must_name_a_selected_metric_and_real_alternatives():
     model = two_revenues()
     wrong = SemanticPlan.from_dict(_plan(readings=[
@@ -127,6 +128,7 @@ async def test_a_presentation_request_never_blocks_the_data(monkeypatch):
     assert execute.await_count >= 1
 
 
+@pytest.mark.requires_gateway
 async def test_a_measure_no_metric_fits_is_still_asked_back(monkeypatch):
     missing = {"text": "payroll", "type_hint": "metric", "material": True}
     tool, _provider, execute = setup_tool(

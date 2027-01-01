@@ -123,16 +123,21 @@ def _no_app_grammar(value):
     raise AssertionError("the app grammar read an expression on the LakeSpace engine")
 
 
-async def test_columns_qualify_from_the_gateways_spans(engine) -> None:
+async def test_columns_are_read_from_the_gateways_spans(engine) -> None:
     await syntax.analyze_expressions([RATIO, WIDE])
-    assert qualify_expression(RATIO, "orders") == (
-        "SUM(`orders`.`amount`) / COUNT(DISTINCT `o`.`id`)"
-    )
-    # Byte spans become character offsets.
-    assert qualify_expression(WIDE, "d") == "concat('é', `d`.`x`)"
     assert referenced_datasets(RATIO, "orders") == {"orders", "o"}
     assert engine.asked == [[RATIO, WIDE]]
     assert engine.signed_in == [("svc_syntax", "syntax_analysis", "syntax_analysis")]
+
+
+@pytest.mark.requires_gateway
+def test_the_engine_qualifies_columns_with_their_dataset() -> None:
+    assert qualify_expression(RATIO, "orders") == (
+        "SUM(`orders`.`amount`) / COUNT(DISTINCT `o`.`id`)"
+    )
+    # The engine's byte spans survive text outside ASCII.
+    assert qualify_expression(WIDE, "d") == "concat('é', `d`.`x`)"
+    assert aggregate_columns(QUALIFIED, "d", None) == [{("d", "x")}, {("d", "y")}]
 
 
 def test_sync_code_asks_for_an_answer_it_lacks(engine) -> None:
@@ -146,7 +151,6 @@ async def test_metric_components_and_aggregate_columns_read_the_aggregates(engin
     await syntax.analyze_expressions([NET, RATIO, QUALIFIED])
     assert metric_components(NET) == ("sum(gross-fee)", ["sum(gross)", "sum(fee)"])
     assert metric_components(RATIO) == (None, ["sum(amount)", "count(distincto.id)"])
-    assert aggregate_columns(QUALIFIED, "d", None) == [{("d", "x")}, {("d", "y")}]
 
 
 @pytest.mark.parametrize(

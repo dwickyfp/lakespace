@@ -119,6 +119,7 @@ async def test_invalid_previous_plan_is_ignored(monkeypatch):
     assert payload["previous_plan"] is None
 
 
+@pytest.mark.requires_gateway
 async def test_unresolved_concept_becomes_a_clarification_not_a_query(monkeypatch):
     tool, _provider, execute = setup_tool(monkeypatch, _plan(unresolved_concepts=[
         {"text": "payroll", "type_hint": "metric", "material": True},
@@ -132,6 +133,7 @@ async def test_unresolved_concept_becomes_a_clarification_not_a_query(monkeypatc
     execute.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_a_plan_that_names_nothing_asks_instead_of_failing(monkeypatch):
     # Seen live: for "show sales by supplier name" the model left every field empty.
     tool, provider, execute = setup_tool(monkeypatch, _plan(metrics=[]))
@@ -155,6 +157,7 @@ async def test_invalid_model_plan_gets_one_internal_repair(monkeypatch):
     assert len(answer_queries(execute)) == 1
 
 
+@pytest.mark.requires_gateway
 async def test_second_invalid_model_plan_is_a_recoverable_plan_error(monkeypatch):
     bad = _plan(metrics=["gross_merchandise"])
     tool, provider, execute = setup_tool(monkeypatch, bad, bad)
@@ -467,6 +470,7 @@ async def test_a_question_naming_one_views_metric_queries_that_view(monkeypatch)
     assert (await tool._resolve_model(context, question))["semantic_model_id"] == "outlet_stock"
 
 
+@pytest.mark.requires_gateway
 async def test_the_first_query_runs_early_only_from_a_usable_turn_plan(monkeypatch):
     from app.modules.agents.semantic import access
 
