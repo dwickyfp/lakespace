@@ -312,74 +312,10 @@ class SemanticGraph:
 
 
 def validate_plan(model: SemanticModelIR, plan: SemanticPlan) -> list[str]:
-    errors: list[str] = []
-    if type(plan.distinct) is not bool:
-        errors.append("distinct must be a boolean.")
-    elif plan.distinct and (
-        not plan.dimensions or plan.metrics or plan.calculations or plan.transforms
-        or plan.having or plan.top_n_per_group
-    ):
-        errors.append("distinct requires a dimension-only projection.")
-    material_unresolved = [item.text for item in plan.unresolved_concepts if item.material]
-    if material_unresolved:
-        errors.append("Unresolved material concepts: " + ", ".join(material_unresolved))
-    for name in plan.metrics:
-        if model.metric(name) is None:
-            errors.append(f"Unknown metric {name!r}.")
-    for name in plan.dimensions:
-        field = model.field(name)
-        if field is None or field.kind.value != "dimension":
-            errors.append(f"Unknown dimension {name!r}.")
-    for reading in plan.readings:
-        if reading.metric not in plan.metrics:
-            errors.append(
-                f"The reading of {reading.text!r} names {reading.metric!r}, which is not a "
-                "selected metric."
-            )
-        for name in reading.alternatives:
-            if model.metric(name) is None:
-                errors.append(f"Unknown alternative metric {name!r}.")
-    for item in plan.filters:
-        if model.field(item.field) is None:
-            errors.append(f"Unknown filter field {item.field!r}.")
-        if item.operator not in {
-            "=", "!=", ">", ">=", "<", "<=", "IN", "NOT IN", "LIKE", "IS NULL", "IS NOT NULL"
-        }:
-            errors.append(f"Unsupported filter operator {item.operator!r}.")
-    for name in plan.named_filters:
-        if model.named_filter(name) is None:
-            errors.append(f"Unknown named filter {name!r}.")
-    if plan.time and model.field(plan.time.dimension) is None:
-        errors.append(f"Unknown time dimension {plan.time.dimension!r}.")
-    if plan.time and plan.time.compare:
-        try:
-            TimeComparison(plan.time.compare)
-        except ValueError:
-            errors.append(f"Unsupported time comparison {plan.time.compare!r}.")
-    selected = set(plan.metrics)
-    for condition in plan.having:
-        if condition.metric not in selected:
-            errors.append(f"having uses {condition.metric!r}, which is not a selected metric.")
-        if condition.operator not in HAVING_OPERATORS:
-            errors.append(f"Unsupported having operator {condition.operator!r}.")
-        if isinstance(condition.value, bool) or not isinstance(condition.value, int | float):
-            errors.append("having compares a metric with a number.")
-    for transform in plan.transforms:
-        if transform.metric not in selected:
-            errors.append(f"Transform uses {transform.metric!r}, which is not a selected metric.")
-        if transform.kind not in TRANSFORM_KINDS:
-            errors.append(f"Unsupported transform {transform.kind!r}.")
-        if transform.kind == "running_total" and not (plan.time and plan.time.grain):
-            errors.append("running_total needs a time grain to order by.")
-    if plan.top_n_per_group is not None:
-        top = plan.top_n_per_group
-        if top.metric not in selected:
-            errors.append("top_n_per_group ranks by a metric that is not selected.")
-        if not top.partition_by or not set(top.partition_by) < set(plan.dimensions):
-            errors.append(
-                "top_n_per_group partitions by some, but not all, selected dimensions."
-            )
-    return errors
+    """Every reason the plan does not fit the model, as the engine's compiler reads it."""
+    from app.modules.agents.semantic.compiler import engine_validate
+
+    return engine_validate(model, plan)
 
 
 _DATE_SPAN = re.compile(r"(\d{4})-(\d{2})-(\d{2})\.\.(\d{4})-(\d{2})-(\d{2})")

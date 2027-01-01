@@ -387,6 +387,130 @@ pub fn expressions_request(body: &[u8]) -> Result<(Value, AnalysisDigest), Statu
     ))
 }
 
+/// The `CompileSemanticPlan` action: the engine's only semantic compiler
+/// ([`lakespace_sql::semantic_compile`]) over a model the app built.
+///
+/// Request (`lakespace-semantic-compile-request/1`) with `mode`:
+/// * `compile` (default): `plan` and an optional pinned `time_context`; the
+///   answer is `{"compiled": {sql, model_fingerprint, warnings,
+///   relationship_path}}` or `{"error": {kind, message}}`.
+/// * `validate`: `plan`; the answer is `{"errors": [...]}`.
+/// * `metrics`: `names`; the answer is `{"metrics": [{"sql"} | {"error"}]}`
+///   in order, each metric's own SQL as a query would select it.
+/// * `qualify`: `items` of `{expression, dataset, resolve_fields}`; the answer
+///   is `{"qualified": [{"sql"} | {"error"}]}` in order.
+///
+/// Result format `lakespace-semantic-compiled/1`. Nothing is read: any role
+/// gets the same answer, and the SQL it returns is authorized when it runs.
+pub const COMPILE_SEMANTIC_PLAN: &str = "CompileSemanticPlan";
+pub const SEMANTIC_COMPILE_REQUEST_FORMAT: &str = "lakespace-semantic-compile-request/1";
+pub const SEMANTIC_COMPILED_FORMAT: &str = "lakespace-semantic-compiled/1";
+/// Models are bounded like a resolved semantic view.
+const MAX_SEMANTIC_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SEMANTIC_ITEMS: usize = 4096;
+
+#[derive(Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SemanticMode {
+    #[default]
+    Compile,
+    Validate,
+    Metrics,
+    Qualify,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QualifyItem {
+    expression: String,
+    dataset: String,
+    #[serde(default)]
+    resolve_fields: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticCompileRequest {
+    format: String,
+    #[serde(default)]
+    mode: SemanticMode,
+    model: lakespace_sql::semantic_compile::ir::Model,
+    #[serde(default)]
+    plan: Option<lakespace_sql::semantic_compile::plan::Plan>,
+    #[serde(default)]
+    time_context: Option<lakespace_sql::semantic_compile::TimeContext>,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    items: Vec<QualifyItem>,
+}
+
+fn sql_or_error(result: Result<String, lakespace_sql::semantic_compile::CompileError>) -> Value {
+    match result {
+        Ok(sql) => json!({"sql": sql}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+pub fn semantic_compile_request(body: &[u8]) -> Result<(Value, AnalysisDigest), Status> {
+    use lakespace_sql::semantic_compile as semantic;
+    if body.len() > MAX_SEMANTIC_REQUEST_BYTES {
+        return Err(Status::invalid_argument(
+            "the semantic plan request is too large",
+        ));
+    }
+    let r: SemanticCompileRequest = serde_json::from_slice(body).map_err(|e| {
+        Status::invalid_argument(format!(
+            "the body is not a {SEMANTIC_COMPILE_REQUEST_FORMAT} request: {e}"
+        ))
+    })?;
+    if r.format != SEMANTIC_COMPILE_REQUEST_FORMAT {
+        return Err(Status::invalid_argument(format!(
+            "the request format is not {SEMANTIC_COMPILE_REQUEST_FORMAT}"
+        )));
+    }
+    if r.names.len() > MAX_SEMANTIC_ITEMS || r.items.len() > MAX_SEMANTIC_ITEMS {
+        return Err(Status::invalid_argument(format!(
+            "at most {MAX_SEMANTIC_ITEMS} names or items"
+        )));
+    }
+    let needs_plan = matches!(r.mode, SemanticMode::Compile | SemanticMode::Validate);
+    if needs_plan && r.plan.is_none() {
+        return Err(Status::invalid_argument("the request has no plan"));
+    }
+    let mut answer = match r.mode {
+        SemanticMode::Validate => {
+            json!({"errors": semantic::validate(&r.model, r.plan.as_ref().expect("plan"))})
+        }
+        SemanticMode::Metrics => json!({"metrics": r.names.iter()
+            .map(|name| sql_or_error(semantic::metric_sql(&r.model, name)))
+            .collect::<Vec<_>>()}),
+        SemanticMode::Qualify => json!({"qualified": r.items.iter()
+            .map(|i| sql_or_error(semantic::qualify(&r.model, &i.expression, &i.dataset, i.resolve_fields)))
+            .collect::<Vec<_>>()}),
+        SemanticMode::Compile => {
+            let request = semantic::Request {
+                model: r.model,
+                plan: r.plan.expect("plan"),
+                time_context: r.time_context,
+            };
+            match semantic::compile(&request) {
+                Ok(compiled) => json!({"compiled": compiled}),
+                Err(e) => json!({"error": e}),
+            }
+        }
+    };
+    answer["format"] = json!(SEMANTIC_COMPILED_FORMAT);
+    answer["dialect"] = json!(lakespace_sql::expression::DIALECT);
+    Ok((
+        answer,
+        AnalysisDigest {
+            sha256: hex(&Sha256::digest(body)),
+            statements: 1,
+        },
+    ))
+}
+
 pub const ANALYZE_JOINS: &str = "AnalyzeJoins";
 pub const JOINS_REQUEST_FORMAT: &str = "lakespace-joins-request/1";
 pub const JOINS_FORMAT: &str = "lakespace-joins/1";

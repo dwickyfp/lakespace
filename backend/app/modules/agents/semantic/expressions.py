@@ -111,28 +111,13 @@ def _gateway_structure(value: str) -> ExpressionStructure:
 
 
 def qualify_expression(value: str, dataset: str, model: Any = None) -> str:
-    structure = parse_expression(value)
-    replacements: list[tuple[int, int, str]] = []
-    for column in structure.columns:
-        if len(column.parts) == 2:
-            reference_dataset, reference_field = column.parts
-            replacement = ".".join(quote_identifier(part) for part in column.parts)
-        elif len(column.parts) == 1:
-            reference_dataset, reference_field = dataset, column.parts[0]
-            replacement = quote_identifier(dataset) + "." + quote_identifier(reference_field)
-        else:
-            raise SemanticPlanError("Semantic columns require a dataset and field.")
-        if model is not None:
-            source = model.dataset(reference_dataset)
-            if source is None:
-                raise SemanticPlanError("Expression references an unavailable dataset.")
-            field = source.field(reference_field)
-            if field is not None and field.expression.strip("`") != reference_field:
-                replacement = "(" + qualify_expression(field.expression, reference_dataset) + ")"
-        replacements.append((column.start, column.end, replacement))
-    for start, end, replacement in sorted(set(replacements), reverse=True):
-        value = value[:start] + replacement + value[end:]
-    return value
+    """Every column qualified by its dataset, as the engine's compiler qualifies it.
+
+    With a model, a computed field is replaced by its own qualified expression.
+    """
+    from app.modules.agents.semantic.compiler import engine_qualify
+
+    return engine_qualify(value, dataset, model)
 
 
 

@@ -97,6 +97,7 @@ async def test_model_revoked_during_inspection_discards_schema(semantic):
     assert semantic.execute.await_count == 1
 
 
+@pytest.mark.requires_gateway
 async def test_unknown_metric_is_rejected_by_shared_compiler(semantic):
     request = semantic.request.model_copy(update={
         "source": semantic.request.source.model_copy(update={"metrics": ("missing",)})

@@ -314,6 +314,7 @@ def test_fanout_validator_rejects_one_to_many_and_unknown_cardinality():
         )
 
 
+@pytest.mark.requires_gateway
 def test_additivity_rules_reject_invalid_dimensions_and_time():
     base = sales_model()
     non_additive = replace(

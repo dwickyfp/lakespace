@@ -37,6 +37,7 @@ mod row_change;
 mod schedule;
 mod schemas;
 mod semantic;
+mod semantic_compile;
 mod session;
 mod sql_functions;
 mod stage_reads;

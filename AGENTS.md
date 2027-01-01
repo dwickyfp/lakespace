@@ -167,6 +167,45 @@ requires verification/reconciliation, not automatic replay of a mutation.
   Kubernetes or separate hosts without an approved scope change. Single-host
   operation does not establish cross-host HA or enterprise isolation.
 
+### One engine
+
+LakeSpace has one engine: the Rust engine in `engine/`, served by
+`lakespace-gateway`. This rule is not waived by a deadline, a benchmark or a
+prototype.
+
+- The engine's crates own everything that decides what SQL means or produces
+  it: parsing, validation, binding, type coercion, rewriting, semantic
+  compilation (`lakespace_sql::semantic_compile`, served as
+  `CompileSemanticPlan`), query planning and execution, governance
+  (privileges, row filters, masks), plan and result caching, and catalog
+  resolution.
+- The app (`backend/`) and the frontend are clients. They build requests from
+  their own data (a semantic model, a plan, a chart definition), send them to
+  the gateway and show the answer. They do not parse SQL, generate SQL from a
+  model, apply a policy or keep a second copy of an engine rule. Control
+  metadata queries against PostgreSQL are not engine SQL and stay in the app.
+- Before adding logic that reads or writes SQL meaning, find its engine owner
+  and extend it there. When the app needs an answer the engine does not give
+  yet, add a gateway action that reads no data (like `AnalyzeExpressions` and
+  `CompileSemanticPlan`) or SQL the engine runs, and call it. Do not add a
+  Python or TypeScript fallback.
+- No SQL parser, planner or embedded engine in the app or frontend
+  dependencies (`sqlglot`, `duckdb`, `node-sql-parser`, ...). Benchmarks and
+  the notebook runtime may use other engines as baselines or user tools.
+- No Java in the product. The Iceberg Java oracle and the JDBC client probes
+  are CI test fixtures only; no image installs a JVM.
+- Every commit on `main` runs CI: no `[skip ci]` or similar markers.
+- Features are active by default (see Product behavior): no new enable,
+  experimental or opt-in switch.
+
+CI's single-engine guard (`.github/scripts/single_engine_guard.py`) fails a
+change that adds an engine dependency, Java outside the test fixtures, a JVM
+in an image, a commit that skips CI, or a new SQL compiler, planner, parser
+or feature switch outside the engine. The compilers and switches that exist
+today are counted in `.github/single-engine-guard/baseline.json`, which may
+only go down; an exception needs its reason in
+`.github/single-engine-guard/allowlist.toml`.
+
 ### Shared extension points
 
 - Find the existing owner before adding infrastructure. A new app or feature
@@ -280,6 +319,7 @@ behavior gates; focused tests do not replace applicable suites.
 
 | Change | Required checks |
 | --- | --- |
+| Single-engine rule, guard or a new client of the engine | Single-engine guard and its tests; the engine owner's own tests |
 | Instructions or engineering docs only | Diff, local links, source-backed claims, hierarchy and task routing; application suites are not required for prose alone |
 | User docs | Execute applicable examples live; docs browser tests; view `/docs` |
 | Backend code | Unit/coverage, agent scorecard, changed-file Ruff and full-application mypy |

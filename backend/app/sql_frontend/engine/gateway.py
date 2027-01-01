@@ -88,6 +88,12 @@ from app.sql_frontend.engine.joins import (
     joins_request,
     parse_joins,
 )
+from app.sql_frontend.engine.semantic import (
+    ACTION as SEMANTIC_COMPILE_ACTION,
+)
+from app.sql_frontend.engine.semantic import (
+    COMPILED_FORMAT as SEMANTIC_COMPILED_FORMAT,
+)
 
 _SQL = "type.googleapis.com/arrow.flight.protocol.sql."
 #: The ``lakespace-*`` metadata the gateway sets on an error status.
@@ -863,6 +869,30 @@ class GatewaySession:
             dialect=dialect,
             statements=tuple(a if a is not None else _TOO_LONG_STATEMENT for a in answers),
         )
+
+    def compile_semantic_plan(self, body: bytes) -> dict[str, Any]:
+        """The engine's compilation of one semantic plan (``CompileSemanticPlan``).
+
+        ``body`` is a ``lakespace-semantic-compile-request/1`` document. The
+        answer holds ``compiled``, ``error`` or, for a validation,
+        ``errors``. Nothing is read: the answer is the same under any role.
+        """
+
+        def ask() -> list:
+            return list(self._client._flight.do_action(
+                flight.Action(SEMANTIC_COMPILE_ACTION, body), self._options(),
+            ))
+
+        results = self._client._call(ask, first=True)
+        if len(results) != 1:
+            raise AnalysisFormatError("the gateway answered no semantic compilation")
+        try:
+            payload = json.loads(results[0].body.to_pybytes())
+        except ValueError as exc:
+            raise AnalysisFormatError("the gateway's semantic compilation is not JSON") from exc
+        if not isinstance(payload, dict) or payload.get("format") != SEMANTIC_COMPILED_FORMAT:
+            raise AnalysisFormatError("the gateway's semantic compilation has another format")
+        return payload
 
     def analyze_audit_text(self, statements: Sequence[str]) -> tuple[str | None, ...]:
         """Each stored statement's literal-free text, or ``None`` for "Statement hidden".

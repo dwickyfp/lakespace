@@ -79,6 +79,7 @@ def test_version_2_parses_and_compiles_overall_and_by_city():
     assert "shipping_city" in by_city
 
 
+@pytest.mark.requires_gateway
 def test_a_distinct_count_without_allowed_dimensions_would_refuse_a_breakdown():
     """Why customer_count carries average_order_value's dimension list."""
     definition = edited(V1)

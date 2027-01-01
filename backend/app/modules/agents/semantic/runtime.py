@@ -270,7 +270,7 @@ class SemanticValidation:
 
 def validate_semantic_model_ir(model: SemanticModelIR) -> SemanticValidation:
     """Validate cross-object references that Ossie shape validation cannot."""
-    from app.modules.agents.semantic.derived import compile_metric_expression
+    from app.modules.agents.semantic.compiler import engine_metric_sql
     from app.modules.agents.semantic.ir import FieldKind
 
     errors: list[str] = []
@@ -304,10 +304,11 @@ def validate_semantic_model_ir(model: SemanticModelIR) -> SemanticValidation:
             field = model.field(metric.default_time_dimension)
             if field is None or not field.is_time:
                 errors.append(f"Metric {metric.name!r} has an invalid default time dimension.")
-        try:
-            compile_metric_expression(model, metric)
-        except ValueError as exc:
-            errors.append(f"Metric {metric.name!r}: {exc}")
+    names = tuple(metric.name for metric in model.metrics)
+    for name, compiled in zip(names, engine_metric_sql(model, names) if names else (),
+                              strict=True):
+        if isinstance(compiled, ValueError):
+            errors.append(f"Metric {name!r}: {compiled}")
     for hierarchy in model.hierarchies:
         if len(hierarchy.dimensions) < 2 or len(set(hierarchy.dimensions)) != len(
             hierarchy.dimensions

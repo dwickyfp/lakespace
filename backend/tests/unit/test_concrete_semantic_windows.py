@@ -78,6 +78,7 @@ def test_range_grammar_uses_injected_clock(value):
     assert fixed.current.start < fixed.current.end <= now
 
 
+@pytest.mark.requires_gateway
 def test_clock_and_context_mismatch_fail_closed():
     with pytest.raises(SemanticPlanError):
         resolve_execution_time("current_month", now=datetime(2026, 10, 4), timezone="UTC")

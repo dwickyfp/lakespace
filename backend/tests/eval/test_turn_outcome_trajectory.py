@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from app.modules.assistant import human_input
 from app.modules.assistant.events_v2 import StudioStreamEncoder, parse_frame
 from app.modules.assistant.human_input import request_human_input_tool
@@ -60,6 +62,7 @@ def _registry(*tools: Any) -> ToolRegistry:
     return registry
 
 
+@pytest.mark.requires_gateway
 async def test_governance_005_a_source_outside_the_catalog_is_a_limitation(monkeypatch):
     """rebench governance-005: Google Ads spend is not in the Semantic View. The
     stream said ``clarification``; the outcome says what it was."""
