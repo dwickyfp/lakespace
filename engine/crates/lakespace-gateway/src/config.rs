@@ -361,55 +361,12 @@ pub struct PoolConfig {
     pub name: String,
     /// Statements running at once (1 to 1024).
     pub max_concurrent: u32,
-    /// Optional interactive, analytical and heavy shares, in that order.
-    /// All positive, with sum equal to max_concurrent. Absent keeps FIFO.
+    /// Interactive, analytical and heavy shares, in that order: all
+    /// positive, with sum equal to max_concurrent. Absent, a pool of three
+    /// or more places splits them 3:3:2, and a smaller pool admits in
+    /// arrival order.
     #[serde(default)]
     pub class_slots: Option<[u32; 3]>,
-    /// Adapt background admissions within class_slots using this pool's usage.
-    #[serde(default)]
-    pub adaptive_admission: bool,
-    /// Apply queue pressure at admission instead of waiting for completions.
-    #[serde(default)]
-    pub early_admission: bool,
-    /// Cap the local planning budget of busy background reads at two partitions.
-    #[serde(default)]
-    pub pressure_partitions: bool,
-    /// Hard limit on interactive grants within an adaptive pool. Includes
-    /// notified waiters that have not resumed yet. No limit by default.
-    #[serde(default)]
-    pub max_interactive: Option<u32>,
-    /// Plan new local background reads with one target partition when
-    /// concurrent background grants alone reach the available CPU count.
-    #[serde(default)]
-    pub single_partition_background: bool,
-    /// Allow only the local filtered-dimension join rule.
-    #[serde(default)]
-    pub early_dimension: bool,
-    /// Allow only the higher bounded in-list thresholds for local joins.
-    #[serde(default)]
-    pub large_join_filters: bool,
-    /// Evaluate eligible dynamic join keys before a local grouped aggregate.
-    #[serde(default)]
-    pub grouped_join_filter: bool,
-    /// Share a narrow build across local probe partitions on eligible joins.
-    #[serde(default)]
-    pub local_shared_build: bool,
-    /// Combine adjacent decimal SUM states in local partial aggregation.
-    #[serde(default)]
-    pub local_run_sum: bool,
-    /// Reuse identical grouped SUM states on eligible local inner joins.
-    #[serde(default)]
-    pub aggregate_reuse: bool,
-    /// Fixture-only assertion. All static Parquet inputs are immutable for the
-    /// gateway's lifetime. Without it reuse requires a pinned Iceberg binding.
-    #[serde(default)]
-    pub immutable_parquet_reuse: bool,
-    /// Upper bound for local execution partitions. Never increases parallelism.
-    #[serde(default)]
-    pub local_query_partitions: Option<usize>,
-    /// Enable early dimension joins and bounded dynamic filtering locally.
-    #[serde(default)]
-    pub local_join_reduction: bool,
     /// Statements waiting for a place, beyond which a statement is refused.
     #[serde(default)]
     pub queue_len: u32,
@@ -419,12 +376,6 @@ pub struct PoolConfig {
     /// Memory the pool's running statements share (at least 16 MiB); a
     /// statement spills or fails past it.
     pub memory_bytes: u64,
-    /// Include per-statement local reservation and spill counters in audit events.
-    #[serde(default)]
-    pub memory_diagnostics: bool,
-    /// Compact sparse UTF-8 views between local hash joins and full sorts.
-    #[serde(default)]
-    pub compact_sort_views: bool,
     /// Spill file space the pool's statements share; 0 disables spilling.
     #[serde(default)]
     pub spill_bytes: u64,
@@ -993,54 +944,6 @@ impl GatewayConfig {
             if p.name.is_empty() || !pools.insert(p.name.as_str()) {
                 return Err(format!(
                     "workload pool {:?} is empty or listed twice",
-                    p.name
-                ));
-            }
-            if p.immutable_parquet_reuse && (!p.aggregate_reuse || self.coordinator.is_some()) {
-                return Err(format!(
-                    "workload pool {}: immutable_parquet_reuse requires aggregate_reuse and a static gateway",
-                    p.name
-                ));
-            }
-            if p.early_admission && !p.adaptive_admission {
-                return Err(format!(
-                    "workload pool {}: early_admission requires adaptive_admission",
-                    p.name
-                ));
-            }
-            if let Some(limit) = p.max_interactive
-                && (!p.adaptive_admission
-                    || limit == 0
-                    || limit > p.max_concurrent.saturating_sub(2))
-            {
-                return Err(format!(
-                    "workload pool {}: max_interactive requires adaptive_admission and a limit from 1 to max_concurrent minus two",
-                    p.name
-                ));
-            }
-            if p.single_partition_background && !p.pressure_partitions {
-                return Err(format!(
-                    "workload pool {}: single_partition_background requires pressure_partitions",
-                    p.name
-                ));
-            }
-            if p.pressure_partitions && p.class_slots.is_none() {
-                return Err(format!(
-                    "workload pool {}: pressure_partitions requires class_slots",
-                    p.name
-                ));
-            }
-            if p.adaptive_admission && p.class_slots.is_none() {
-                return Err(format!(
-                    "workload pool {}: adaptive_admission requires class_slots",
-                    p.name
-                ));
-            }
-            if let Some(limit) = p.local_query_partitions
-                && !(1..=1024).contains(&limit)
-            {
-                return Err(format!(
-                    "workload pool {}: local_query_partitions must be 1 to 1024",
                     p.name
                 ));
             }
@@ -1638,30 +1541,14 @@ mod tests {
             let bad = pool("default", &format!(r#", "class_slots": {slots}"#));
             assert!(GatewayConfig::parse(&file(&[bad], "")).is_err());
         }
+        // The former experimental switches are unknown fields now.
         for extra in [
             r#", "adaptive_admission": true"#,
-            r#", "early_admission": true"#,
-            r#", "immutable_parquet_reuse": true"#,
-            r#", "pressure_partitions": true"#,
-            r#", "single_partition_background": true"#,
-            r#", "class_slots": [2,1,1], "max_interactive": 1"#,
-            r#", "class_slots": [2,1,1], "adaptive_admission": true, "max_interactive": 0"#,
-            r#", "class_slots": [2,1,1], "adaptive_admission": true, "max_interactive": 3"#,
-            r#", "local_query_partitions": 0"#,
-            r#", "local_query_partitions": 1025"#,
+            r#", "memory_diagnostics": true"#,
+            r#", "local_join_reduction": true"#,
         ] {
             assert!(GatewayConfig::parse(&file(&[pool("default", extra)], "")).is_err());
         }
-        let adaptive = pool(
-            "default",
-            r#", "class_slots": [2,1,1], "adaptive_admission": true, "local_query_partitions": 2, "local_join_reduction": true"#,
-        );
-        assert!(GatewayConfig::parse(&file(&[adaptive], "")).is_ok());
-        let capped = pool(
-            "default",
-            r#", "class_slots": [2,1,1], "adaptive_admission": true, "max_interactive": 2, "pressure_partitions": true, "single_partition_background": true"#,
-        );
-        assert!(GatewayConfig::parse(&file(&[capped], "")).is_ok());
         let split = pool("default", r#", "class_slots": [2, 1, 1]"#);
         assert!(GatewayConfig::parse(&file(&[split], "")).is_ok());
         let good = [

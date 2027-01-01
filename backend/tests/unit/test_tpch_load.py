@@ -219,7 +219,7 @@ def test_overload_requires_attributed_rejection_and_fast_recovery():
         assert not load.acceptance({"closed-64": phase | {key: value}})["64"]
 
 
-def test_fixed_count_and_independent_switches_cli(monkeypatch):
+def test_fixed_count_cli(monkeypatch):
     base = ["tpch", "--out", "/tmp/x"]
     for invalid in (
         "--mixed-count 200",
@@ -230,34 +230,44 @@ def test_fixed_count_and_independent_switches_cli(monkeypatch):
         "--mixed-load --mixed-count 200 --mixed-soak 1",
         "--mixed-load --mixed-level 32 --mixed-soak 1",
         "--mixed-load --mixed-level 64",
-        "--mixed-load --mixed-early-admission",
-        "--mixed-load --mixed-pressure-partitions",
-        "--mixed-load --mixed-single-partition-background",
-        "--mixed-load --mixed-slots 3 4 9 --mixed-max-interactive 3",
-        "--mixed-load --mixed-slots 3 4 9 --mixed-adaptive --mixed-max-interactive 0",
-        "--mixed-load --mixed-slots 3 4 9 --mixed-adaptive --mixed-max-interactive 15",
-        "--mixed-early-dimension",
-        "--mixed-grouped-join-filter",
-        "--mixed-large-join-filters",
-        "--mixed-aggregate-reuse",
     ):
         monkeypatch.setattr(sys, "argv", base + invalid.split())
         with pytest.raises(SystemExit):
             tpch.parse_args()
     opts = "--mixed-load --mixed-count 200 --mixed-identity shared --mixed-level 32"
-    opts += " --mixed-slots 3 4 9 --mixed-adaptive --mixed-early-admission"
-    opts += " --mixed-pressure-partitions --mixed-grouped-join-filter --mixed-aggregate-reuse"
-    opts += " --mixed-early-dimension --mixed-large-join-filters"
-    opts += " --mixed-max-interactive 3 --mixed-single-partition-background"
+    opts += " --mixed-slots 3 4 9"
     monkeypatch.setattr(sys, "argv", base + opts.split())
     args = tpch.parse_args()
     assert args.mixed_count == 200 and args.mixed_seconds is None
     assert args.mixed_identity == "shared" and args.mixed_level == 32
-    assert args.mixed_early_admission and args.mixed_pressure_partitions
-    assert args.mixed_max_interactive == 3 and args.mixed_single_partition_background
-    assert args.mixed_grouped_join_filter and args.mixed_aggregate_reuse
-    assert args.mixed_early_dimension and args.mixed_large_join_filters
-    assert not args.mixed_join_reduction
+    assert args.mixed_slots == [3, 4, 9]
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--mixed-adaptive",
+        "--mixed-early-admission",
+        "--mixed-pressure-partitions",
+        "--mixed-single-partition-background",
+        "--mixed-max-interactive 3",
+        "--mixed-local-partitions 2",
+        "--mixed-join-reduction",
+        "--mixed-early-dimension",
+        "--mixed-large-join-filters",
+        "--mixed-grouped-join-filter",
+        "--mixed-local-shared-build",
+        "--mixed-local-run-sum",
+        "--mixed-aggregate-reuse",
+        "--mixed-compact-sort-views",
+    ],
+)
+def test_the_gateway_has_no_pool_switches_left_to_try(monkeypatch, flag):
+    # Class scheduling and the measured join rules are the gateway's
+    # default now; the switches that tried them are gone.
+    monkeypatch.setattr(sys, "argv", ["tpch", "--out", "/tmp/x", "--mixed-load", *flag.split()])
+    with pytest.raises(SystemExit):
+        tpch.parse_args()
 
 
 def test_count_phase_limits_attempts_including_refusals(monkeypatch, tmp_path):
@@ -517,13 +527,6 @@ def test_progression_requires_gate_and_shared_identity_uses_unique_sessions(
         count=200 if diagnostics else None,
         seconds=None if diagnostics else 300,
         soak=0 if diagnostics else 1800,
-        adaptive_admission=True,
-        early_admission=True,
-        pressure_partitions=True,
-        max_interactive=2,
-        single_partition_background=True,
-        grouped_join_filter=True,
-        early_dimension=True,
     )
     assert list(summary["phases"]) == phases
     assert summary["complete"] == (fail_at is None)
@@ -533,14 +536,11 @@ def test_progression_requires_gate_and_shared_identity_uses_unique_sessions(
     assert {t["principal"] for t in tokens} == {user["name"] for user in config["users"]}
     assert {t["role"] for t in tokens} == {"load_reader"}
     pool = config["pools"][0]
-    assert pool["early_admission"] and pool["pressure_partitions"] and pool["grouped_join_filter"]
-    assert pool["max_interactive"] == summary["max_interactive"] == 2
-    assert pool["single_partition_background"] and summary["single_partition_background"]
-    assert (
-        pool["early_dimension"]
-        and "large_join_filters" not in pool
-        and "aggregate_reuse" not in pool
-    )
+    assert pool["class_slots"] == summary["class_slots"] == [3, 4, 9]
+    assert set(pool) == {
+        "name", "max_concurrent", "queue_len", "queue_timeout_ms", "memory_bytes",
+        "spill_bytes", "class_slots",
+    }
     assert pool["max_concurrent"] == 16 and pool["queue_timeout_ms"] == 30_000
     if not fail_at and not diagnostics:
         assert all(summary["acceptance"].values()) and summary["highest_stable"] == 32
@@ -567,30 +567,15 @@ def test_class_slots_cli_is_opt_in(monkeypatch):
     assert parsed.mixed_slots == [4, 4, 2] and parsed.mixed_seconds == 300
 
 
-@pytest.mark.parametrize(
-    "flag",
-    [
-        "--mixed-memory",
-        "--mixed-compact-sort-views",
-        "--mixed-local-shared-build",
-        "--mixed-local-run-sum",
-    ],
-)
-def test_mixed_memory_options_are_independent_and_explicit(monkeypatch, flag):
+def test_mixed_memory_option_is_explicit(monkeypatch):
     args = ["tpch", "--out", "/tmp/x"]
     monkeypatch.setattr(sys, "argv", args)
-    parsed = tpch.parse_args()
-    assert not parsed.mixed_memory and not parsed.mixed_compact_sort_views
-    assert not parsed.mixed_local_shared_build and not parsed.mixed_local_run_sum
-    monkeypatch.setattr(sys, "argv", args + [flag])
+    assert not tpch.parse_args().mixed_memory
+    monkeypatch.setattr(sys, "argv", args + ["--mixed-memory"])
     with pytest.raises(SystemExit):
         tpch.parse_args()
-    monkeypatch.setattr(sys, "argv", args + ["--mixed-load", flag])
-    parsed = tpch.parse_args()
-    assert parsed.mixed_local_shared_build == (flag == "--mixed-local-shared-build")
-    assert parsed.mixed_local_run_sum == (flag == "--mixed-local-run-sum")
-    assert parsed.mixed_memory == (flag == "--mixed-memory")
-    assert parsed.mixed_compact_sort_views == (flag == "--mixed-compact-sort-views")
+    monkeypatch.setattr(sys, "argv", args + ["--mixed-load", "--mixed-memory"])
+    assert tpch.parse_args().mixed_settings.memory_diagnostics
 
 
 @pytest.mark.parametrize("key", ["queued", "running", "spill_bytes", "memory_bytes"])
@@ -688,53 +673,18 @@ def test_memory_receipts_reject_unknown_names_and_non_numeric_fields():
         assert "sensitive" not in str(e.value)
 
 
-def test_mixed_adaptation_and_local_optimizer_are_opt_in(monkeypatch, tmp_path):
-    args = ["tpch", "--out", "/tmp/x"]
-    monkeypatch.setattr(sys, "argv", args)
-    parsed = tpch.parse_args()
-    assert not parsed.mixed_adaptive and not parsed.mixed_join_reduction
-    assert parsed.mixed_local_partitions is None
-    for options in (
-        ["--mixed-load", "--mixed-adaptive"],
-        ["--mixed-local-partitions", "2"],
-        ["--mixed-load", "--mixed-local-partitions", "0"],
-        ["--mixed-load", "--mixed-local-partitions", "1025"],
-        ["--mixed-join-reduction"],
-    ):
-        monkeypatch.setattr(sys, "argv", args + options)
-        with pytest.raises(SystemExit):
-            tpch.parse_args()
-    flags = "--mixed-load --mixed-slots 3 4 9 --mixed-adaptive"
-    flags += " --mixed-local-partitions 2 --mixed-join-reduction"
-    monkeypatch.setattr(sys, "argv", args + flags.split())
-    parsed = tpch.parse_args()
-    assert parsed.mixed_slots == [3, 4, 9] and parsed.mixed_adaptive
-    assert parsed.mixed_local_partitions == 2 and parsed.mixed_join_reduction
-    assert parsed.mixed_max_interactive is None and not parsed.mixed_single_partition_background
-    for invalid in ({"adaptive_admission": True}, {"local_query_partitions": 0}):
-        with pytest.raises(ValueError):
-            load.run({}, tmp_path / "never", "s", queries(), **invalid)
-        assert not (tmp_path / "never").exists()
-
-
 @pytest.mark.parametrize(
-    ("config", "enabled"),
+    "options",
     [
-        ({"tables": [{"name": "facts"}]}, False),
-        ({}, True),
-        ({"coordinator": {}, "tables": [{"name": "facts"}]}, True),
+        {"adaptive_admission": True},
+        {"max_interactive": 2},
+        {"local_query_partitions": 2},
+        {"aggregate_reuse": True, "immutable_parquet_reuse": True},
     ],
 )
-def test_immutable_fixture_reuse_is_explicit_and_local(tmp_path, config, enabled):
-    with pytest.raises(ValueError, match="static fixture"):
-        load.run(
-            config,
-            tmp_path / "never",
-            "s",
-            queries(),
-            aggregate_reuse=enabled,
-            immutable_parquet_reuse=True,
-        )
+def test_removed_pool_options_are_refused_before_launch(tmp_path, options):
+    with pytest.raises(TypeError):
+        load.run({}, tmp_path / "never", "s", queries(), **options)
     assert not (tmp_path / "never").exists()
 
 
@@ -762,21 +712,3 @@ def test_run_queue_counts_only_matching_threads_and_never_exports_ids(tmp_path):
     write("456", 50, 1800, 4000)
     assert queue.read() == delta
     assert load.RunQueue(tmp_path).read()["sched_wait_ns"] == 0
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"max_interactive": 2},
-        {"shares": [2, 1, 1], "max_interactive": 1},
-        {"shares": [2, 1, 1], "adaptive_admission": True, "max_interactive": 3},
-        {"shares": [2, 1, 1], "adaptive_admission": True, "max_interactive": 0},
-        {"shares": [2, 1, 1], "adaptive_admission": True, "max_interactive": True},
-        {"shares": [2, 1, 1], "single_partition_background": True},
-    ],
-)
-def test_mixed_cpu_controls_reject_invalid_limits_before_start(tmp_path, options):
-    out = tmp_path / "never"
-    with pytest.raises(ValueError):
-        load.run({}, out, "s", queries(), **options)
-    assert not out.exists()

@@ -163,15 +163,13 @@ heavy queries (Q9/Q17/Q18/Q21). KPI answers are compared exactly after
 canonicalization. TPC-H queries keep their existing order and value contracts.
 Cached results are disabled and any result hit fails the run.
 
-Use `--mixed-slots 3 3 2` to test an eight-slot pool on the mixed track only.
-The three shares are interactive, analytical and heavy. The benchmark uses an
-8 GiB memory pool, 16 GiB spill limit, 64 waiting places and 30 s queue timeout.
-The gateway classifies each statement independently of the benchmark labels.
-Omitting the option preserves the gateway pool settings. The local SF5
-Parquet screen on four CPUs found queue timeouts at 32 sessions with every
-class split tested, including splits that met the dashboard latency target.
-Treat these settings as experimental. Compare against an
-equal total FIFO pool as well as the product default.
+The mixed gateway gets a 16-place pool with an 8 GiB memory pool, 16 GiB
+spill limit, 64 waiting places and 30 s queue timeout. The gateway schedules
+every pool of three or more places by class (see the engine README); use
+`--mixed-slots 3 3 2` to set the interactive, analytical and heavy shares,
+which sets the pool size to their sum. The gateway classifies each statement
+independently of the benchmark labels. Omitting the option keeps the 3:3:2
+split of 16 places.
 
 Closed-loop phases use 1, 8, 32 and 64 clients for 120 seconds per level.
 Use `--mixed-seconds 300` for a longer sample. Through 32 sessions, every
@@ -197,64 +195,13 @@ state and limits. Keep individual trials and compare resource costs only
 when the completed work matches.
 
 For local operator-level investigation add `--mixed-memory` to `--mixed-load`.
-Without a preset pool or class shares this selects FIFO with 16 running places,
-8 GiB memory, 16 GiB spill, 64 waiting places and a 30 second queue timeout.
-It enables memory diagnostics only on the mixed gateway. Each phase writes
-`memory.jsonl` with the zero-based index of the matching entry in
-`requests.jsonl`. Admission refusals have no stream. An arrival without a free
-client never reaches the gateway. Duplicate or missing audit events fail the
-diagnostic. A reservation refusal may lead to a successful spill. Only a
-terminal error counts as a failed query. Use a separate uninstrumented run
-under the same limits for timing.
-
-To test local physical operators independently, use
-`--mixed-local-shared-build` for narrow hash builds or
-`--mixed-local-run-sum` for partial decimal sums over adjacent keys.
-Both require `--mixed-load` and default to off. They only affect local
-gateway execution, including read-only Iceberg scans and local Parquet
-fixtures. The shared build heuristic targets two to four partitions.
-The sum rule tolerates unsorted keys and can increase
-exchange volume on scattered data. Keep input files, active slots,
-time limits and target partitions identical between trials. Check
-`EXPLAIN ANALYZE` for the probe exchanges and `RunSumExec` before
-attributing a timing change to either option. Use separate processes
-for memory diagnostics and latency measurements.
-
-Use `--mixed-compact-sort-views` independently to evaluate the local
-hash-join to full-sort optimization. It has the same pool settings as
-`--mixed-memory` and leaves profiling off unless both flags are given.
-Compare only runs with identical data, pool limits and scheduling. The
-serial and distributed tracks are unchanged.
-
-For mixed-load experiments, add `--mixed-adaptive` together with
-`--mixed-slots SHORT NORMAL HEAVY`. Compare to the same split without
-adaptation and FIFO with the same total places. The summary reports
-sampled minimum and maximum background admission targets when present.
-Use `--mixed-early-admission` with `--mixed-adaptive` to react to queued
-dashboard requests. When dashboard reads borrow more than their share,
-the temporary background target falls to two until an aged waiter or the
-end of the burst restores the regular target. With `--mixed-slots`,
-`--mixed-pressure-partitions` limits busy local background reads to two
-target partitions. Concurrent interactive reads share a CPU-based planning
-budget. A single interactive read competing with busy background work
-also targets at most two. The explicit `--mixed-local-partitions LIMIT`
-(1 to 1024) remains an upper bound.
-
-For an adaptive pool, `--mixed-max-interactive LIMIT` caps simultaneous
-interactive grants. It requires `--mixed-adaptive` and a positive limit
-leaving at least two slots for other classes. A lower cap can move time
-from execution to the queue. Measure client latency including that wait.
-With `--mixed-pressure-partitions`, independently test
-`--mixed-single-partition-background` to target one partition for new
-local background reads when background grants alone reach the available
-CPU count, with a minimum of two grants. Both options are off by default.
-
-For example, hold `--mixed-load --mixed-count 200 --mixed-level 32
---mixed-slots 3 4 9 --mixed-adaptive --mixed-early-admission
---mixed-pressure-partitions` constant. Compare a control without a cap
-with limits 2, 3 and 4, then vary only the background setting for the
-same limit. Repeat with both values of `--mixed-identity` and check
-progress, rejection reasons, memory and spill alongside p95 latency.
+The gateway always reports per-statement memory counters in its audit log;
+this option reads them. Each phase writes `memory.jsonl` with the zero-based
+index of the matching entry in `requests.jsonl`. Admission refusals have no
+stream. An arrival without a free client never reaches the gateway.
+Duplicate or missing audit events fail the diagnostic. A reservation refusal
+may lead to a successful spill. Only a terminal error counts as a failed
+query.
 
 Where Linux provides per-thread `schedstat`, `resources.jsonl` also
 records cumulative phase-local `sched_cpu_ns`, runnable `sched_wait_ns`
@@ -264,18 +211,10 @@ and can exceed wall time. Zero wait can reflect disabled kernel accounting.
 Compare with gateway CPU ticks, cgroup throttling and admission times.
 These counters cannot attribute a thread's wait to a specific query.
 
-Test `--mixed-early-dimension` and `--mixed-large-join-filters` separately.
-`--mixed-join-reduction` continues to enable both. Use
-`--mixed-grouped-join-filter` for eligible joins before grouping and
-`--mixed-aggregate-reuse` for eligible repeated sums.
-The CLI never opts into immutable static Parquet reuse. A local fixture
-using the Python harness directly can set `immutable_parquet_reuse=True`
-only with aggregate reuse and unchanging, verified files for the entire run.
-These flags leave serial execution unchanged. Start with all options off,
-keep timeout, queue, data, memory and client settings identical, and
-check rejection counts, per-class progress, CPU, spill and recovery
-alongside client latency. A shorter dashboard p95 with queue timeouts
-at 32 sessions still fails the mixed-load objective.
+Keep timeout, queue, data, memory and client settings identical between
+trials, and check rejection counts, per-class progress, CPU, spill and
+recovery alongside client latency. A shorter dashboard p95 with queue
+timeouts at 32 sessions still fails the mixed-load objective.
 
 At phase end the harness waits up to two seconds for outstanding cleanup and
 records `pool_after_drain`. Slots and queue must be empty. Pool memory and

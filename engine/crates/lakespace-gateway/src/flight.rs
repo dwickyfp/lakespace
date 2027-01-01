@@ -156,7 +156,7 @@ pub(crate) fn session_record<'a>(
 pub(crate) struct StatementContext {
     pub(crate) role: String,
     trace: Option<StatementTrace>,
-    memory: Option<Arc<MemoryProfile>>,
+    memory: Arc<MemoryProfile>,
 }
 
 impl StatementContext {
@@ -171,7 +171,7 @@ impl StatementContext {
                 .unwrap_or(&session.principal.role)
                 .to_owned(),
             trace,
-            memory: session.pool.memory_diagnostics.then(Arc::default),
+            memory: Arc::default(),
         }
     }
 }
@@ -194,7 +194,7 @@ pub(crate) fn statement_done(
         query_id,
         trace: context.trace.as_ref(),
         statement_text: shown.as_deref(),
-        memory: error.and(context.memory.as_ref()).map(|p| p.snapshot()),
+        memory: error.map(|_| context.memory.snapshot()),
         code: error.map(|e| e.code.as_str()),
         sqlstate: error.map(|e| e.sqlstate()),
         duration_ms: Some(elapsed.as_millis() as u64),
@@ -276,7 +276,7 @@ pub(crate) async fn in_pool<T>(
     };
     // Decide once, after admission. The budget follows only this read's
     // planning future and never mutates the signed-in session or its peers.
-    let budget = match (session.pool.pressure_cpus, session.local_target) {
+    let budget = match (session.pool.pressure_cpus(), session.local_target) {
         (Some(cpus), Some(normal))
             if statement.kind == Kind::Read
                 && !statement.control
@@ -322,12 +322,7 @@ pub(crate) async fn in_pool<T>(
             None => work.await,
         }
     };
-    let work = async {
-        match &context.memory {
-            Some(profile) => profile.scope(&id, work).await,
-            None => work.await,
-        }
-    };
+    let work = context.memory.scope(&id, work);
     let run = async {
         tokio::select! {
             biased;
@@ -1028,7 +1023,6 @@ pub(crate) fn held(
 ) -> RowStream {
     let merge = open.merge.clone();
     let admission_class = admission.class();
-    let measure = admission_class.is_some() || session.pool.memory_diagnostics;
     let execution_partitions = admission.execution_partitions;
     let ended = {
         let (metrics, session) = (metrics.clone(), session.clone());
@@ -1059,12 +1053,12 @@ pub(crate) fn held(
                 execution_partitions,
                 first_poll_us: polls.first_poll_us,
                 first_batch_us: polls.first_batch_us,
-                max_poll_us: measure.then_some(polls.max_poll_us),
-                poll_count: measure.then_some(polls.poll_count),
+                max_poll_us: Some(polls.max_poll_us),
+                poll_count: Some(polls.poll_count),
                 prepare_after_admission_us: Some(prepare_after_admission_us),
                 pool_reserved_bytes: Some(runtime.memory_pool.reserved() as u64),
                 pool_spill_bytes: Some(runtime.disk_manager.used_disk_space()),
-                memory: context.memory.as_ref().map(|p| p.snapshot()),
+                memory: Some(context.memory.snapshot()),
                 code,
                 reason,
                 ..session_record("statement_stream", result, &session, &context.role)
@@ -1073,7 +1067,7 @@ pub(crate) fn held(
             open.finish(outcome);
         }
     };
-    let rows = admission.hold_measured(stream, deadline, cancel, measure, ended);
+    let rows = admission.hold_measured(stream, deadline, cancel, true, ended);
     Box::pin(rows.map_err(move |error| merge.stop_error(error)))
 }
 

@@ -84,28 +84,22 @@ pub fn builtin_default() -> PoolConfig {
         name: DEFAULT_POOL.into(),
         max_concurrent: 16,
         class_slots: None,
-        adaptive_admission: false,
-        early_admission: false,
-        pressure_partitions: false,
-        max_interactive: None,
-        single_partition_background: false,
-        early_dimension: false,
-        large_join_filters: false,
-        grouped_join_filter: false,
-        local_shared_build: false,
-        local_run_sum: false,
-        aggregate_reuse: false,
-        immutable_parquet_reuse: false,
-        local_query_partitions: None,
-        local_join_reduction: false,
         queue_len: 64,
         queue_timeout_ms: 30_000,
         memory_bytes: builtin_memory_bytes(),
-        memory_diagnostics: false,
-        compact_sort_views: false,
         spill_bytes: 16 << 30,
         statement_timeout_ms: 0,
     }
+}
+
+/// The interactive, analytical and heavy shares of a pool without
+/// `class_slots`: 3:3:2, each at least one place. A pool of one or two
+/// places has no room to split and admits in arrival order.
+fn default_shares(max_concurrent: u32) -> Option<[u32; 3]> {
+    (max_concurrent >= 3).then(|| {
+        let share = (max_concurrent * 3 / 8).max(1);
+        [share, share, max_concurrent - 2 * share]
+    })
 }
 
 /// A pool has exactly one admission queue. The inspector's independent
@@ -132,17 +126,6 @@ pub(crate) struct Rejection {
 pub struct Pool {
     pub name: String,
     queue: Queue,
-    pub(crate) memory_diagnostics: bool,
-    pub(crate) compact_sort_views: bool,
-    pub(crate) local_query_partitions: Option<usize>,
-    pub(crate) pressure_cpus: Option<usize>,
-    pub(crate) early_dimension: bool,
-    pub(crate) large_join_filters: bool,
-    pub(crate) grouped_join_filter: bool,
-    pub(crate) local_shared_build: bool,
-    pub(crate) local_run_sum: bool,
-    pub(crate) aggregate_reuse: bool,
-    pub(crate) immutable_parquet_reuse: bool,
     queue_len: usize,
     queue_timeout: Duration,
     statement_timeout: Option<Duration>,
@@ -196,20 +179,10 @@ impl Pool {
             .map_err(|_| format!("workload pool {}: the runtime cannot start", config.name))?;
         Ok(Pool {
             name: config.name.clone(),
-            memory_diagnostics: config.memory_diagnostics,
-            compact_sort_views: config.compact_sort_views,
-            local_query_partitions: config.local_query_partitions,
-            pressure_cpus: config
-                .pressure_partitions
-                .then(|| std::thread::available_parallelism().map_or(1, usize::from)),
-            early_dimension: config.local_join_reduction || config.early_dimension,
-            large_join_filters: config.local_join_reduction || config.large_join_filters,
-            grouped_join_filter: config.grouped_join_filter,
-            local_shared_build: config.local_shared_build,
-            local_run_sum: config.local_run_sum,
-            aggregate_reuse: config.aggregate_reuse,
-            immutable_parquet_reuse: config.immutable_parquet_reuse,
-            queue: if let Some(shares) = config.class_slots {
+            queue: if let Some(shares) = config
+                .class_slots
+                .or_else(|| default_shares(config.max_concurrent))
+            {
                 let runtime = runtime.clone();
                 let disk = config.spill_bytes;
                 let sample = move || {
@@ -220,17 +193,7 @@ impl Pool {
                         disk,
                     )
                 };
-                let scheduler = if !config.adaptive_admission {
-                    Scheduler::new(shares)
-                } else if config.early_admission {
-                    Scheduler::adaptive_early(shares, sample)
-                } else {
-                    Scheduler::adaptive(shares, sample)
-                };
-                Queue::Classified(Arc::new(
-                    scheduler
-                        .with_limits(config.max_interactive, config.single_partition_background),
-                ))
+                Queue::Classified(Arc::new(Scheduler::new(shares, sample)))
             } else {
                 Queue::Fifo(Arc::new(Semaphore::new(config.max_concurrent as usize)))
             },
@@ -265,6 +228,13 @@ impl Pool {
             &self.control_running,
             Duration::ZERO,
         ))
+    }
+
+    /// The CPUs a classified pool budgets local reads against. A pool that
+    /// admits in arrival order plans every read at its normal width.
+    pub(crate) fn pressure_cpus(&self) -> Option<usize> {
+        self.scheduler()
+            .map(|_| std::thread::available_parallelism().map_or(1, usize::from))
     }
 
     pub(crate) fn scheduler(&self) -> Option<&Scheduler> {
@@ -801,7 +771,7 @@ impl Pools {
             "Target concurrent analytical and heavy statements in adaptive pools.",
         );
         for (name, p) in &self.pools {
-            if let Some(limit) = p.scheduler().and_then(Scheduler::background_limit) {
+            if let Some(limit) = p.scheduler().map(Scheduler::background_limit) {
                 let _ = writeln!(
                     out,
                     "lakespace_gateway_pool_background_limit{{pool=\"{name}\"}} {limit}"
@@ -857,6 +827,25 @@ mod tests {
             })
             .unwrap(),
         )
+    }
+
+    /// Without `class_slots`, a pool of three or more places schedules by
+    /// class with a 3:3:2 split; one or two places admit in arrival order.
+    #[test]
+    fn pools_split_by_class_unless_too_small() {
+        assert_eq!(default_shares(16), Some([6, 6, 4]));
+        assert_eq!(default_shares(8), Some([3, 3, 2]));
+        assert_eq!(default_shares(3), Some([1, 1, 1]));
+        assert_eq!(default_shares(4), Some([1, 1, 2]));
+        assert_eq!(default_shares(2), None);
+        for n in 3..=1024 {
+            let shares = default_shares(n).unwrap();
+            assert!(shares.iter().all(|&s| s > 0) && shares.iter().sum::<u32>() == n);
+        }
+        assert!(pool(16, 64, 30_000).scheduler().is_some());
+        assert!(pool(16, 64, 30_000).pressure_cpus().is_some());
+        assert!(pool(2, 64, 30_000).scheduler().is_none());
+        assert!(pool(2, 64, 30_000).pressure_cpus().is_none());
     }
 
     /// A full pool queues up to its queue length; a waiter gets the first

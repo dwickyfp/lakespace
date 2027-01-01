@@ -18,7 +18,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from threading import Event
@@ -545,28 +545,9 @@ class PoolOptions:
     """The same pool settings drive the gateway configuration and its receipt."""
 
     shares: Sequence[int] | None = None
-    memory_diagnostics: bool = False
-    compact_sort_views: bool = False
-    adaptive_admission: bool = False
-    local_query_partitions: int | None = None
-    local_join_reduction: bool = False
-    early_admission: bool = False
-    pressure_partitions: bool = False
-    max_interactive: int | None = None
-    single_partition_background: bool = False
-    grouped_join_filter: bool = False
-    local_shared_build: bool = False
-    local_run_sum: bool = False
-    aggregate_reuse: bool = False
-    immutable_parquet_reuse: bool = False
-    early_dimension: bool = False
-    large_join_filters: bool = False
 
     def as_config(self) -> dict[str, Any]:
-        options = {field.name: getattr(self, field.name) for field in fields(PoolOptions)}
-        shares = options.pop("shares")
-        options["class_slots"] = list(shares) if shares is not None else None
-        return options
+        return {"class_slots": list(self.shares) if self.shares is not None else None}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -575,6 +556,8 @@ class LoadSettings(PoolOptions):
 
     seconds: int | None = None
     count: int | None = None
+    # Read the gateway's per-statement memory counters from its audit log.
+    memory_diagnostics: bool = False
     identity: str = "distinct"
     open_seconds: int = 60
     soak: int = 0
@@ -612,22 +595,6 @@ class LoadSettings(PoolOptions):
             or sum(shares) > 1024
         ):
             raise ValueError("mixed shares require three positive counts with sum at most 1024")
-        if (self.adaptive_admission or self.pressure_partitions) and shares is None:
-            raise ValueError("adaptive admission and pressure partitions require mixed shares")
-        if self.early_admission and not self.adaptive_admission:
-            raise ValueError("early admission requires adaptive admission")
-        if self.max_interactive is not None and (
-            not self.adaptive_admission
-            or shares is None
-            or type(self.max_interactive) is not int
-            or not 1 <= self.max_interactive <= sum(shares) - 2
-        ):
-            raise ValueError("interactive cap requires adaptive admission and two background slots")
-        if self.single_partition_background and not self.pressure_partitions:
-            raise ValueError("single partition background requires pressure partitions")
-        limit = self.local_query_partitions
-        if limit is not None and (type(limit) is not int or not 1 <= limit <= 1024):
-            raise ValueError("invalid local partition limit")
 
 
 def run(
@@ -648,10 +615,6 @@ def run_configured(
     shares = settings.shares
     if shares is not None and config.get("pools"):
         raise ValueError("mixed shares require no preset pools")
-    if settings.immutable_parquet_reuse and (
-        not settings.aggregate_reuse or "coordinator" in config or not config.get("tables")
-    ):
-        raise ValueError("immutable Parquet reuse requires aggregate reuse on a static fixture")
     levels = settings.levels
     identity = settings.identity
     count = settings.count
@@ -669,10 +632,8 @@ def run_configured(
         "roles": [{"name": role, "grants": [{"table": f"{schema}.{n}"} for n in t.TABLES]}],
     }
     pool = settings.as_config()
-    options = {
-        key: value for key, value in pool.items() if value is not None and value is not False
-    }
-    if shares is not None or (options and not cfg.get("pools")):
+    options = {key: value for key, value in pool.items() if value is not None}
+    if shares is not None or (settings.memory_diagnostics and not cfg.get("pools")):
         cfg["pools"] = [
             {
                 "name": "default",
@@ -685,6 +646,9 @@ def run_configured(
         ]
     if options:
         cfg["pools"] = [pool | options for pool in cfg["pools"]]
+    # The gateway schedules by class in every pool of three or more places.
+    first = (cfg.get("pools") or [{"max_concurrent": 16}])[0]
+    classified = first.get("class_slots") is not None or first["max_concurrent"] >= 3
     if "coordinator" in cfg:
         cfg["coordinator"] = cfg["coordinator"] | {"name": cfg["coordinator"]["name"] + "-mix"}
         cfg.pop("data_cache_bytes", None)
@@ -694,7 +658,12 @@ def run_configured(
         )
     summary: dict[str, Any] = {"seed": SEED, "mix": MIX, "phases": {}, "complete": False}
     summary.update(
-        pool, identity=identity, diagnostic=settings.diagnostic, count=count, levels=levels
+        pool,
+        memory_diagnostics=settings.memory_diagnostics,
+        identity=identity,
+        diagnostic=settings.diagnostic,
+        count=count,
+        levels=levels,
     )
     summary["source"] = "iceberg_data_cache" if "coordinator" in cfg else "parquet"
     path = out / "summary.json"
@@ -730,7 +699,7 @@ def run_configured(
                 count=count,
                 memory_log=out / "mixed.log" if settings.memory_diagnostics else None,
                 audit_log=out / "mixed.log",
-                classified=shares is not None,
+                classified=classified,
                 recovery_probe=True,
             )
             summary["phases"][name] = result

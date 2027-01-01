@@ -24,10 +24,8 @@
 //! [`LakeSpaceSession`]: lakespace_sql::plan::LakeSpaceSession
 
 mod admission;
-mod aggregate_reuse;
 pub mod ai_functions;
 pub mod analyze;
-mod anti_build;
 pub mod assertion;
 pub mod audit;
 pub mod auth;
@@ -46,7 +44,6 @@ pub mod impersonation;
 pub mod inspector;
 pub mod internal_databases;
 mod lineage;
-mod local_joins;
 mod local_optimizer;
 pub mod logger;
 mod merge_receipt;
@@ -66,7 +63,7 @@ mod run_sum;
 pub mod schema_version;
 mod semantic;
 pub mod sessions;
-mod sort_views;
+mod shared_build;
 pub mod source_connections;
 pub mod spark;
 pub mod stage_vending;

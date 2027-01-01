@@ -36,6 +36,7 @@ pub mod discovery;
 pub mod distributed;
 pub mod dml;
 pub mod dynamic;
+mod early_dimension;
 mod effective_access;
 pub mod events;
 mod explain;
@@ -47,6 +48,7 @@ mod functions;
 mod grants;
 pub mod internal;
 mod join_filters;
+pub mod join_shape;
 mod joined_change;
 mod keyed_rows;
 pub mod linked;
@@ -79,6 +81,7 @@ pub mod schemas;
 pub mod semantic;
 mod semantic_verification;
 mod semantics;
+mod semi_build;
 mod semi_joins;
 mod semistructured;
 pub mod sql_functions;
@@ -267,10 +270,12 @@ impl LakeSpaceSession {
             .with_expr_planners(expr_planners)
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
-            .with_optimizer_rules(semi_joins::optimizer_rules(Optimizer::new().rules))
-            .with_physical_optimizer_rules(join_filters::optimizer_rules(
-                PhysicalOptimizer::new().rules,
+            .with_optimizer_rules(early_dimension::optimizer_rules(
+                semi_joins::optimizer_rules(Optimizer::new().rules),
             ))
+            .with_physical_optimizer_rules(semi_build::install(join_filters::optimizer_rules(
+                PhysicalOptimizer::new().rules,
+            )))
             .build();
         let ctx = SessionContext::new_with_state(state);
         for f in variant::udfs()

@@ -1,12 +1,23 @@
-//! Optional local inner-join reassociation for a dimension with an equality
-//! filter. Apply the dimension before a chain of joins expands its input.
-//! Keep the full join (including duplicates), never substitute a semi join.
+//! Inner-join reassociation for a dimension with an equality filter: apply
+//! the dimension before a chain of joins expands its input (TPC-H Q7). Keep
+//! the full join (including duplicates), never substitute a semi join.
 
 use datafusion::common::tree_node::Transformed;
 use datafusion::common::{JoinConstraint, Result};
 use datafusion::logical_expr::{Expr, Join, JoinType, LogicalPlan, Operator, Projection};
 use datafusion::optimizer::{ApplyOrder, OptimizerConfig, OptimizerRule};
 use std::sync::Arc;
+
+/// DataFusion's optimizer rules with [`EarlyDimension`] last, after filter
+/// pushdown has placed each dimension's equality filter on its scan.
+pub(crate) fn optimizer_rules(
+    mut rules: Vec<Arc<dyn OptimizerRule + Send + Sync>>,
+) -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
+    if !rules.iter().any(|r| r.name() == EarlyDimension.name()) {
+        rules.push(Arc::new(EarlyDimension));
+    }
+    rules
+}
 
 #[derive(Debug)]
 pub(crate) struct EarlyDimension;
