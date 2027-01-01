@@ -25,14 +25,14 @@ use std::sync::Arc;
 
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Datum, PrimitiveArray, RecordBatch, RecordBatchOptions,
-    Scalar, UInt32Array, new_null_array,
+    Scalar, new_null_array,
 };
 use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::kernels::cmp;
-use datafusion::arrow::compute::{cast, concat, filter as filter_array, take};
+use datafusion::arrow::compute::{cast, concat, filter as filter_array};
 use datafusion::arrow::datatypes::{
     ArrowPrimitiveType, DataType, Field, Int8Type, Int16Type, Int32Type, Int64Type, Schema,
-    SchemaRef, UInt32Type,
+    SchemaRef,
 };
 use datafusion::common::ScalarValue;
 use datafusion::error::Result;
@@ -252,15 +252,8 @@ impl Split<'_> {
             .ok()?
             .into_array(distinct + 1)
             .ok()?;
-        let per_value = definite(per_value.as_boolean_opt()?);
-        let keys = cast(dict.keys(), &DataType::UInt32).ok()?;
-        let keys = keys.as_primitive::<UInt32Type>();
-        let at: UInt32Array = keys
-            .iter()
-            .map(|key| Some(key.unwrap_or(distinct as u32)))
-            .collect();
-        let keep = take(&per_value, &at, None).ok()?;
-        (keep.len() == rows).then(|| definite(keep.as_boolean()))
+        let keep = super::by_key(dict, per_value.as_boolean_opt()?)?;
+        (keep.len() == rows).then(|| definite(&keep))
     }
 
     /// `column op literal` at the column's kept width.

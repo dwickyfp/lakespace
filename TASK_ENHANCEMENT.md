@@ -355,6 +355,7 @@ Dari run final #870, SF5 cache on, satu pass warm:
 Tak satu pun dari enam percobaan dalam dua run memenuhi kedua sasaran.
 
 - [ ] Percepat cold read SF5. Pada tiga percobaan akhir #893, LakeSpace membutuhkan 11,23–12,16 detik dan native 7,09–8,25 detik. Pisahkan waktu katalog, baca objek dan dekode.
+  - 1 Januari 2027: run #924 SF5 menunjukkan cold cache 11,48 detik vs native 8,66 detik; biaya terbesar ada di pengisian pertama cache dekode (dekode grup baris utuh dan kompaksi string/desimal). Kompaksi satu lintasan dan pembacaan pertama tanpa salinan mempercepat cold SF1 lokal 3,89 → 3,46 detik lalu −6% lagi ([riwayat](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#decoded-cache-dictionary-filters-by-table-one-pass-compaction-first-reads-without-a-copy)). SF5 diukur di benchmark akhir.
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
 - [ ] Penuhi REV-13 dalam dua run terpisah. Di tiap run, cocokkan 22/22 jawaban tanpa cache hasil. Hitung waktu StarRocks native dibagi LakeSpace pada host, data dan batas sumber daya yang sama. Geomean warm harus > 1,5×, geomean cold dan rasio total cold masing-masing ≥ 1×. Laporkan per kueri, CPU, RSS puncak, I/O dan spill. Tiga percobaan dalam satu run hanya mewakili satu run.
 - [ ] Perkecil selisih SSB SF5 warm. Pada #893 semua 13 hasil benar, cache gateway 5,58 detik dan DuckDB Parquet 2,55 detik.
@@ -458,12 +459,12 @@ tetap tersimpan tanpa pengiriman otomatis.
 
 #### FEAT-3: hak akses ALERT yang belum dilayani
 
-Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
+Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 "not served yet" (#895).
 
-- [ ] `GRANT OWNERSHIP ON ALERT` di policy engine, policy store PG dan grant per object ID
-- [ ] Grant ALL dan FUTURE untuk alert di schema
-- [ ] Tes dan dokumentasi
+- [x] `GRANT OWNERSHIP ON ALERT` memindahkan pemilik di policy store PG (per object ID) dan role yang menjalankan pemeriksaan, lewat jalur task yang sama
+- [x] Grant `ALL` dan `FUTURE ALERTS IN SCHEMA | DATABASE` dicatat di policy store dan diterapkan gateway (`OPERATE`, `MONITOR`)
+- [x] Tes sesi SQL (ownership dan scope grant) serta tes grant gateway; dokumentasi SQL dan halaman /docs
 
 ### Tahap 2: kualitas data dan CDC
 
@@ -589,7 +590,7 @@ Pembersihan orphan dan TTL baris tetap manual sesuai keputusan Wave.
 
 - [x] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385) — Gateway memeriksa skema pada pembaruan policy store walaupun revisi PostgreSQL tetap. Kompilasi lama tidak dapat menimpa hasil yang lebih baru. Uji Iceberg menolak akses setelah nama kolom bermasker berubah dan kembali memberi hasil bermasker setelah nama dipulihkan, tanpa restart. Lihat [policy store](docs/architecture/native-engine/POLICY_STORE.md).
 - [ ] Tinjau cakupan grant yang tersisa. Hak ALERT dilacak di FEAT-3. R2 selesai. Policy store PG sudah menerapkan row access dan masking.
-- [ ] Tampilkan ID statement yang sedang mengantre di `SHOW QUERIES` dengan pemeriksaan hak akses. [Flight SQL](engine/crates/lakespace-gateway/src/flight.rs) mencatat penerimaan atau penolakan, tetapi `coordinator.begin` masih dipanggil setelah izin pool diberikan.
+- [x] `SHOW QUERIES` dan `DESCRIBE QUERY` menampilkan statement yang menunggu admission pool sebagai `queued`, dengan aturan `IN USER`/`IN ACCOUNT` yang sama. [Coordinator](engine/crates/lakespace-gateway/src/coordinator.rs) menyimpannya di memori sampai admission selesai, jadi jalur statement tidak menulis ke PostgreSQL tambahan. Batas: antrean instance gateway lain tidak terlihat.
 
 ---
 

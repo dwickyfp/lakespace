@@ -609,7 +609,7 @@ cancel_stmt   ::= CANCEL QUERY string_literal            -- by query ID
 - `DESC` is not an abbreviation of `DESCRIBE` (`LAKESPACE_SYNONYM_NOT_ALLOWED`).
 - Query inspector (M6-004). `SHOW QUERIES` lists statement records newest
   first, with columns `query_id`, `user_name`, `role_name`, `pool`, `kind`
-  (`read` or `write`), `state` (`running`, `succeeded`, `failed`,
+  (`read` or `write`), `state` (`queued`, `running`, `succeeded`, `failed`,
   `cancelled`, `interrupted`), `error_code`, `reason`, `started_at`,
   `finished_at`, and the counts `rows_scanned` (rows the scans produced),
   `bytes_read`, `estimated_rows` (what the scans are expected to produce in
@@ -619,7 +619,11 @@ cancel_stmt   ::= CANCEL QUERY string_literal            -- by query ID
   partitions; `NULL` for a record written before it was counted,
   NSQL-SHOW-009) and `rows_produced` (the rows the statement returned;
   `NULL` for a record written before they were counted, NSQL-SHOW-010);
-  never a statement's text. The
+  never a statement's text. A statement waiting for its pool's admission
+  on the gateway instance asked is listed first as `queued`, with
+  `started_at` the time it arrived and no counts, under the same `IN`
+  rules; `CANCEL QUERY` stops it before it runs, and once admitted it is
+  `running`. Queued statements of another instance are not listed. The
   counts are final once a query ended and so far while it runs on the
   gateway instance asked (its progress, for example "2 of about 5 rows
   scanned"); they are `NULL` for a statement without rows and for a
