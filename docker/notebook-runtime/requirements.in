@@ -2,7 +2,7 @@
 # Regenerate the lock with docker/notebook-runtime/lock.sh after editing.
 jupyter_server==2.21.1
 ipykernel==7.4.0
-duckdb==2.0.0
+duckdb==2.0.1
 pandas==3.1.1
 pyarrow==26.0.1
 polars==2.1.0

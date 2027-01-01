@@ -740,15 +740,27 @@ fn live_cache() -> &'static LiveCache {
 }
 
 /// The live data files of `snapshot`, with their split offsets and
-/// statistics. A snapshot's files never change and the metadata file names
-/// its manifests, so they are kept per (metadata file, snapshot) and read
-/// once. Also returns how many manifests this call read (none when kept).
+/// statistics. A snapshot's files never change and its manifest list
+/// names its manifests, so they are kept per (manifest list, snapshot) and
+/// read once: a later commit writes a new metadata file but keeps the
+/// manifest list of every snapshot it retains, so a historical read after
+/// it finds the files already kept, and a current read finds the new
+/// snapshot under its own key. Also returns how many manifests this call
+/// read (none when kept).
 async fn live_files(
     table: &Table,
     binding: &TableBinding,
     snapshot: &SnapshotRef,
 ) -> Result<(Arc<LiveFiles>, usize)> {
-    let key = (binding.metadata_location.clone(), snapshot.snapshot_id());
+    let list = snapshot.manifest_list();
+    let key = (
+        if list.is_empty() {
+            binding.metadata_location.clone()
+        } else {
+            list.to_string()
+        },
+        snapshot.snapshot_id(),
+    );
     if let Ok(mut cache) = live_cache().lock()
         && let Some(i) = cache.iter().position(|(k, _)| *k == key)
         && let Some(entry) = cache.remove(i)

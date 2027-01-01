@@ -7,6 +7,13 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use tokio::sync::watch;
 
 type Key = (Scope, DecodedKey, Vec<usize>);
+
+/// Scans that may wait on one leader. A waiter costs a channel receiver;
+/// past this a scan decodes the chunks itself. At 32, 64 concurrent cold
+/// scans of one row group decoded it 8 times instead of once (STAB-1).
+const WAITERS: usize = 256;
+/// Chunk sets decoding at once with a shared turn.
+const ACTIVE_FILLS: usize = 256;
 static ACTIVE: LazyLock<Mutex<HashMap<Key, watch::Sender<()>>>> = LazyLock::new(Mutex::default);
 
 pub(super) enum Turn {
@@ -34,9 +41,9 @@ pub(super) fn claim(scope: Scope, chunk: DecodedKey, columns: &[usize]) -> Optio
     let key = (scope, chunk, columns.to_vec());
     let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(signal) = active.get(&key) {
-        return (signal.receiver_count() < 32).then(|| Turn::Wait(signal.subscribe()));
+        return (signal.receiver_count() < WAITERS).then(|| Turn::Wait(signal.subscribe()));
     }
-    if active.len() >= 256 {
+    if active.len() >= ACTIVE_FILLS {
         return None;
     }
     let (signal, _) = watch::channel(());
@@ -68,7 +75,7 @@ mod tests {
         let Turn::Read(projection) = claim(credential("first"), key.clone(), &[0]).unwrap() else {
             panic!("different projection waited")
         };
-        let guards: Vec<_> = (0..31).map(|_| read()).collect();
+        let guards: Vec<_> = (0..WAITERS - 1).map(|_| read()).collect();
         assert!(claim(credential("first"), key.clone(), &[0, 1]).is_none());
         drop(guards);
         let handle = tokio::spawn(async move {

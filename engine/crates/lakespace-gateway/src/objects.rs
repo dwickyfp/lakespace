@@ -1326,6 +1326,31 @@ impl ObjectCatalog {
         .await
     }
 
+    /// Extends the lease of the batches `claimed_by` still holds to `lease`
+    /// from now, while their statement runs. Returns how many it extended:
+    /// fewer than asked once one was completed or released.
+    pub async fn renew_batches(
+        &self,
+        batch_ids: &[String],
+        claimed_by: &str,
+        lease: Duration,
+    ) -> Result<u64> {
+        let client = self.client().await?;
+        client
+            .execute(
+                &format!(
+                    "UPDATE {} SET lease_until = now() + make_interval(secs => $3), \
+                       updated_at = now() \
+                     WHERE batch_id = ANY($1::text[]::uuid[]) AND claimed_by = $2 \
+                       AND state = 'CLAIMED'",
+                    self.batches()
+                ),
+                &[&batch_ids, &claimed_by, &lease.as_secs_f64()],
+            )
+            .await
+            .map_err(pg)
+    }
+
     /// The batches whose sink transaction is `txn_id`.
     pub async fn batches_of_txn(&self, txn_id: &str) -> Result<Vec<StreamBatch>> {
         let client = self.client().await?;
