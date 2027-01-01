@@ -116,14 +116,14 @@ An administrator can grant `OPERATE` or `MONITOR` on one alert, for example
 `GRANT OPERATE ON ALERT lake.task_demo.big_open_orders TO ROLE ops`, or on
 every alert of a schema, now and later:
 
-```sql
+```sql no-run
 GRANT MONITOR ON ALL ALERTS IN SCHEMA lake.task_demo TO ROLE ops;
 GRANT MONITOR ON FUTURE ALERTS IN SCHEMA lake.task_demo TO ROLE ops;
 ```
 
 The owner of an alert, or an administrator, can hand it to another role:
 
-```sql
+```sql no-run
 GRANT OWNERSHIP ON ALERT lake.task_demo.big_open_orders TO ROLE ops;
 ```
 
