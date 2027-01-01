@@ -31,6 +31,7 @@ async def _run(provider, registry):
     ]
 
 
+@pytest.mark.requires_gateway
 async def test_unresolved_semantic_concept_finishes_as_clarification(monkeypatch):
     tool, _planner, execute = setup_tool(monkeypatch, _plan(unresolved_concepts=[
         {"text": "payroll", "type_hint": "metric", "material": True},
@@ -49,6 +50,7 @@ async def test_unresolved_semantic_concept_finishes_as_clarification(monkeypatch
     execute.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_clarification_turn_cannot_run_more_tools(monkeypatch):
     tool, _planner, execute = setup_tool(monkeypatch, _plan(unresolved_concepts=[
         {"text": "payroll", "type_hint": "metric", "material": True},
@@ -66,6 +68,7 @@ async def test_clarification_turn_cannot_run_more_tools(monkeypatch):
     execute.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_a_model_that_keeps_calling_tools_still_ends_as_the_clarification(monkeypatch):
     """A compound request the catalog cannot express in one query: the model wants
     to split it, but a clarification turn runs no more tools. It ends as the
@@ -89,6 +92,7 @@ async def test_a_model_that_keeps_calling_tools_still_ends_as_the_clarification(
     execute.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_studio_runs_the_governed_tool_itself_when_the_model_will_not(monkeypatch):
     tool, _planner, execute = setup_tool(monkeypatch, _plan(unresolved_concepts=[
         {"text": "profit margin", "type_hint": "metric", "material": True},
@@ -145,6 +149,7 @@ async def _studio_refusal(monkeypatch, final_text):
     return "".join(frames).replace(" ", ""), execute
 
 
+@pytest.mark.requires_gateway
 async def test_a_request_outside_the_catalog_ends_as_out_of_scope_not_a_failure(monkeypatch):
     joined, execute = await _studio_refusal(
         monkeypatch, "Password tidak tersedia di Semantic View `lakespace_bench_v2`.",
@@ -155,6 +160,7 @@ async def test_a_request_outside_the_catalog_ends_as_out_of_scope_not_a_failure(
     execute.assert_not_awaited()
 
 
+@pytest.mark.requires_gateway
 async def test_an_unbacked_number_after_a_failed_query_is_still_refused(monkeypatch):
     joined, _execute = await _studio_refusal(monkeypatch, "Total penjualan 1.250.000.")
     assert '"finish_reason":"out_of_scope"' not in joined
