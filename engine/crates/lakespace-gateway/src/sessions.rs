@@ -46,12 +46,20 @@ pub struct GatewaySession {
     transaction_connection: Mutex<Option<uuid::Uuid>>,
     /// The workload pool the session's statements run in.
     pub pool: Arc<Pool>,
+    /// Configured planning target only for pressure-aware, local sessions.
+    pub(crate) local_target: Option<usize>,
     results: Mutex<VecDeque<KeptRows>>,
-    /// The cancellation of each statement whose rows are kept or being
-    /// read, by handle; gone once its rows are.
-    running: Mutex<HashMap<String, Weak<Cancel>>>,
+    running: Mutex<RunningStatements>,
     prepared: Mutex<PreparedStatements>,
     expires: Instant,
+}
+
+/// Closing and registration share a lock so a caller that already has the
+/// session cannot miss the final cancellation pass.
+#[derive(Default)]
+struct RunningStatements {
+    closed: bool,
+    by_handle: HashMap<String, Weak<Cancel>>,
 }
 
 /// The prepared statements of a session, by handle, with the order they
@@ -170,11 +178,16 @@ impl GatewaySession {
             lakespace_sql::plan::transactions::TransactionRead,
         )>,
     ) {
+        let cancel = self.cancel_of(&handle);
         let evicted = {
             let Ok(mut r) = self.results.lock() else {
                 return;
             };
-            if owner.as_ref().is_some_and(|(_, t)| t.ended()) {
+            // cancel() sets the reason before locking results. It either
+            // prevents publication here or removes the newly kept rows.
+            if cancel.is_some_and(|c| c.reason().is_some())
+                || owner.as_ref().is_some_and(|(_, t)| t.ended())
+            {
                 return;
             }
             let mut out = Vec::new();
@@ -226,14 +239,23 @@ impl GatewaySession {
 
     /// Tracks the cancellation of the statement of `handle`.
     pub fn track(&self, handle: String, cancel: &Arc<Cancel>) {
-        if let Ok(mut r) = self.running.lock() {
-            r.retain(|_, c| c.strong_count() > 0);
-            r.insert(handle, Arc::downgrade(cancel));
+        let mut r = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if r.closed {
+            drop(r);
+            cancel.cancel(cancel::SESSION_CLOSED);
+            return;
         }
+        r.by_handle.retain(|_, c| c.strong_count() > 0);
+        r.by_handle.insert(handle, Arc::downgrade(cancel));
     }
 
     fn cancel_of(&self, handle: &str) -> Option<Arc<Cancel>> {
-        self.running.lock().ok()?.get(handle)?.upgrade()
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_handle
+            .get(handle)?
+            .upgrade()
     }
 
     /// Cancels the statement of `handle` for `reason`, whether its rows are
@@ -255,9 +277,12 @@ impl GatewaySession {
     /// Cancels every statement of the session that has rows left; returns
     /// how many.
     pub fn cancel_all(&self, reason: &'static str) -> usize {
-        let handles: Vec<String> = match self.running.lock() {
-            Ok(r) => r.keys().cloned().collect(),
-            Err(_) => return 0,
+        let handles: Vec<String> = {
+            let mut r = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            if reason == cancel::SESSION_CLOSED {
+                r.closed = true;
+            }
+            r.by_handle.keys().cloned().collect()
         };
         handles.iter().filter(|h| self.cancel(h, reason)).count()
     }
@@ -439,11 +464,15 @@ impl Sessions {
         if lakespace
             .with_state(|state| {
                 let mut config = state.config().clone();
-                let reserve = pool.sort_spill_reservation(config.target_partitions());
-                config.options_mut().execution.sort_spill_reservation_bytes = reserve;
                 let mut statistics = state.statistics_registry().cloned().unwrap_or_default();
                 statistics.register(Arc::new(lakespace_iceberg::selectivity::OrderedDates));
-                Ok(SessionStateBuilder::new_from_existing(state)
+                let mut builder = SessionStateBuilder::new_from_existing(state);
+                if self.cluster.is_none() {
+                    builder = crate::local_optimizer::configure(&pool, builder, &mut config);
+                }
+                let reserve = pool.sort_spill_reservation(config.target_partitions());
+                config.options_mut().execution.sort_spill_reservation_bytes = reserve;
+                Ok(builder
                     .with_statistics_registry(statistics)
                     .with_config(config)
                     .with_runtime_env(runtime)
@@ -468,11 +497,13 @@ impl Sessions {
             id,
             principal,
             asserted,
+            local_target: (self.cluster.is_none() && pool.pressure_cpus.is_some())
+                .then(|| lakespace.context().copied_config().target_partitions()),
             lakespace: tokio::sync::Mutex::new(lakespace),
             transaction_connection: Mutex::default(),
             pool,
             results: Mutex::new(VecDeque::new()),
-            running: Mutex::new(HashMap::new()),
+            running: Mutex::default(),
             prepared: Mutex::default(),
             expires: Instant::now() + self.ttl,
         });
@@ -810,6 +841,69 @@ mod tests {
         };
         let rows = admission.hold_with(Box::pin(futures::stream::pending()), None, cancel, record);
         s.keep(handle.to_owned(), Arc::new(Schema::empty()), rows);
+    }
+
+    #[test]
+    fn cancellation_before_result_publication_releases_the_grant_once() {
+        use crate::cancel::{CLIENT, SESSION_CLOSED};
+        use crate::pools::End;
+        use std::sync::mpsc::{TryRecvError, channel};
+
+        for reason in [CLIENT, SESSION_CLOSED] {
+            let live = Sessions::new(Duration::from_secs(60));
+            let token = live.open(alice(), LakeSpaceSession::new());
+            let s = live.find(&token).unwrap();
+            let weak = Arc::downgrade(&s);
+            let cancel = Arc::new(crate::cancel::Cancel::default());
+            s.track("q".into(), &cancel);
+            let admission = futures::executor::block_on(s.pool.admit()).unwrap();
+            let (tx, rx) = channel();
+            let session = s.clone();
+            let rows = admission.hold_with(
+                Box::pin(futures::stream::pending()),
+                None,
+                cancel,
+                move |end| {
+                    drop(session);
+                    tx.send(end).unwrap();
+                },
+            );
+            // Interleave cancellation after planning but before the Flight
+            // ticket is published. No client will ever poll this stream.
+            assert_eq!(live.pools().busy(), 1);
+            if reason == CLIENT {
+                assert!(live.cancel("alice", "q"));
+            } else {
+                live.close(&token).unwrap();
+            }
+            s.keep("q".into(), Arc::new(Schema::empty()), rows);
+            assert_eq!(live.pools().busy(), 0);
+            assert!(s.take("q").is_none());
+            assert_eq!(rx.try_recv(), Ok(End::Stopped(reason)));
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+            if reason == CLIENT {
+                live.close(&token).unwrap();
+            }
+            drop(s);
+            assert!(weak.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    fn closing_a_session_stops_late_registration() {
+        use crate::cancel::{Cancel, DISCONNECTED, SESSION_CLOSED};
+        let live = Sessions::new(Duration::from_secs(60));
+        let token = live.open(alice(), LakeSpaceSession::new());
+        let s = live.find(&token).unwrap();
+        s.cancel_all(DISCONNECTED);
+        let before = Arc::new(Cancel::default());
+        s.track("before".into(), &before);
+        assert_eq!(before.reason(), None);
+        live.close(&token).unwrap();
+        assert_eq!(before.reason(), Some(SESSION_CLOSED));
+        let after = Arc::new(Cancel::default());
+        s.track("after".into(), &after);
+        assert_eq!(after.reason(), Some(SESSION_CLOSED));
     }
 
     /// An expired session whose result was never read is ended: its kept

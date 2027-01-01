@@ -1,7 +1,7 @@
 //! Executors join a running cluster of separate processes.
 //!
 //! A scheduler process and one executor process start from the
-//! `lakespace-worker` binary, the scheduler as the planner principal and every
+//! `lakespace-gateway` binary, the scheduler as the planner principal and every
 //! executor as the executor principal, each with its own credential cache.
 //! A client submits one aggregation with a shuffle over an Iceberg table.
 //! Executors 2, 3 and 4 then join one at a time, the third while a query
@@ -14,29 +14,23 @@
 //! All processes share this host's CPUs, memory and disk, so the timings show
 //! how work spreads over executor processes, not cross-host scaling.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::spawn_worker;
+use super::workers::{
+    Workers, clear_evidence, executors_in, free_port, median, start_executor, start_scheduler,
+    worker_profile, write_config,
+};
+use crate::writes::orders_table;
 use ballista::prelude::SessionContextExt;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use iceberg::spec::FormatVersion;
-use iceberg::{Catalog, NamespaceIdent};
 use lakespace_iceberg::{BindOptions, LakeSpaceIcebergTableProvider, StorageProfiles, catalog};
-use lakespace_iceberg_write::intent::{IntentStore, TxnState};
-use lakespace_iceberg_write::producer::Change;
-use lakespace_iceberg_write::rest::RestCommitPort;
-use lakespace_iceberg_write::txn::Coordinator;
 use lakespace_testkit::canonical;
-use lakespace_testkit::catalog_stack::{CatalogStack, EXECUTOR, PLANNER, WRITER};
-use lakespace_testkit::write_support::*;
+use lakespace_testkit::catalog_stack::{CatalogStack, EXECUTOR, PLANNER};
 
 const LAKE: &str = "lake";
-const LAKE_WRITE: &str = "lake_write";
 const FILES: i64 = 64;
 const ROWS: i64 = 16_000_000;
 const SLOTS: usize = 2;
@@ -44,91 +38,6 @@ const REPS: usize = 3;
 const QUERY: &str = "SELECT region, qty % 10 AS bucket, COUNT(*) AS n, SUM(id) AS s, \
      AVG(qty) AS a, COUNT(DISTINCT id % 200000) AS d \
      FROM t GROUP BY region, qty % 10 ORDER BY region, bucket";
-
-/// Child processes, stopped when the test ends however it ends.
-struct Processes(Vec<(String, Child)>);
-
-impl Drop for Processes {
-    fn drop(&mut self) {
-        for (_, c) in &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-impl Processes {
-    /// Names of processes that are no longer running.
-    fn exited(&mut self) -> Vec<String> {
-        self.0
-            .iter_mut()
-            .filter_map(|(n, c)| (!matches!(c.try_wait(), Ok(None))).then(|| n.clone()))
-            .collect()
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// Writes a worker configuration (mode 600: it holds a catalog credential).
-fn write_config(dir: &Path, name: &str, config: serde_json::Value) -> PathBuf {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = dir.join(format!("{name}.json"));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
-    std::io::Write::write_all(&mut f, config.to_string().as_bytes()).unwrap();
-    path
-}
-
-/// Starts `lakespace-worker <role>` and waits for its start line.
-fn spawn(role: &str, config: &Path, log: &Path) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lakespace-worker"))
-        .args([role, "--config", config.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(log).unwrap())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.starts_with("lakespace-worker"), "{role} did not start");
-    child
-}
-
-fn executors_in(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .flat_map(|e| {
-            std::fs::read_to_string(e.path())
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                .filter_map(|v| v["executor"].as_str().map(str::to_string))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-fn clear(dir: &Path) {
-    for e in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
-        if e.path().extension().is_some_and(|x| x == "jsonl") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
 
 async fn timed(ctx: &SessionContext) -> (f64, Vec<String>) {
     let started = Instant::now();
@@ -145,117 +54,29 @@ async fn timed(ctx: &SessionContext) -> (f64, Vec<String>) {
     )
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(|a, b| a.total_cmp(b));
-    v[v.len() / 2]
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the catalog stack (engine/catalog-stack); run in release"]
 async fn executors_join_a_running_cluster() {
     let stack = CatalogStack::load();
 
-    // The table, written by the writer principal.
-    let writer = catalog::connect(&stack.catalog_config(WRITER))
-        .await
-        .unwrap();
-    let ns = NamespaceIdent::new(WRITE_NS.into());
-    if !writer.namespace_exists(&ns).await.unwrap() {
-        writer
-            .create_namespace(&ns, Default::default())
-            .await
-            .unwrap();
-    }
     let name = format!("worker_cluster_{}", uuid::Uuid::now_v7().simple());
-    fresh_table(&writer, &name, FormatVersion::V2).await;
-    let table = format!("{WRITE_NS}.{name}");
-    let c = Coordinator {
-        port: Arc::new(
-            RestCommitPort::connect(&stack.catalog_config(WRITER))
-                .await
-                .unwrap(),
-        ),
-        store: IntentStore::postgres(&stack.engine_db_config())
-            .await
-            .unwrap(),
-        profiles: StorageProfiles::new()
-            .with_profile(LAKE_WRITE, stack.vended_profile(WRITER, None)),
-        profile: LAKE_WRITE.into(),
-    };
-    let mut txn = c.begin(&table, "append").await.unwrap();
-    let mut files = Vec::new();
-    let per_file = ROWS / FILES;
-    for f in 0..FILES {
-        let from = f * per_file;
-        let batches: Vec<_> = (from..from + per_file)
-            .step_by(50_000)
-            .map(|b| orders(b..(b + 50_000).min(from + per_file)))
-            .collect();
-        files.extend(
-            c.write_local(&txn, &format!("f{f}"), false, batches)
-                .await
-                .unwrap(),
-        );
-    }
-    let r = c
-        .commit(
-            &mut txn,
-            Change {
-                added_data: files,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.state, TxnState::Done);
+    let table = orders_table(&stack, &name, ROWS, FILES).await;
 
     // Worker configurations: one principal per role, no storage key.
     let dir = lakespace_testkit::cluster::evidence_dir().join(format!("worker-cluster-{name}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let profile = |principal: &str| {
-        let rest = stack.catalog_config(principal);
-        serde_json::json!({ LAKE: {
-            "uri": rest.uri, "warehouse": rest.warehouse, "credential": rest.credential,
-            "scope": rest.scope, "lake_root": stack.lake_root(),
-            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
-        }})
-    };
-    let scheduler_port = free_port();
-    let scheduler = write_config(
-        &dir,
-        "scheduler",
-        serde_json::json!({
-            "bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-            "port": scheduler_port, "profiles": profile(PLANNER),
-        }),
-    );
-    let mut processes = Processes(vec![(
-        "scheduler".into(),
-        spawn("scheduler", &scheduler, &dir.join("scheduler.log")),
-    )]);
-    let executor_config = |i: usize| {
-        write_config(
+    let (mut processes, scheduler_port) =
+        start_scheduler(&dir, worker_profile(&stack, LAKE, PLANNER));
+    let start_executor = |processes: &mut Workers, i: usize| {
+        start_executor(
+            processes,
             &dir,
-            &format!("exec-{i}"),
-            serde_json::json!({
-                "bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-                "port": free_port(), "grpc_port": free_port(),
-                "scheduler": format!("127.0.0.1:{scheduler_port}"),
-                "executor_id": format!("exec-{i}"), "vcores": SLOTS,
-                "work_dir": dir.join(format!("work-{i}")),
-                "evidence_file": dir.join(format!("exec-{i}.jsonl")),
-                "profiles": profile(EXECUTOR),
-            }),
-        )
-    };
-    let start_executor = |processes: &mut Processes, i: usize| {
-        std::fs::create_dir_all(dir.join(format!("work-{i}"))).unwrap();
-        let child = spawn(
-            "executor",
-            &executor_config(i),
-            &dir.join(format!("exec-{i}.log")),
+            &dir,
+            scheduler_port,
+            worker_profile(&stack, LAKE, EXECUTOR),
+            i,
+            SLOTS,
         );
-        processes.0.push((format!("exec-{i}"), child));
     };
     start_executor(&mut processes, 0);
 
@@ -340,7 +161,7 @@ async fn executors_join_a_running_cluster() {
         }
         let (_, rows) = timed(&ctx).await; // warm-up, checked
         assert_eq!(rows, expected, "{executors} executor processes");
-        clear(&dir);
+        clear_evidence(&dir);
         let mut runs = Vec::new();
         for _ in 0..REPS {
             let (ms, rows) = timed(&ctx).await;
@@ -392,7 +213,7 @@ async fn executors_join_a_running_cluster() {
     // The same executor starts again and takes tasks.
     start_executor(&mut processes, 0);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    clear(&dir);
+    clear_evidence(&dir);
     for _ in 0..REPS {
         let (_, rows) = timed(&ctx).await;
         assert_eq!(rows, expected, "after exec-0 restarted");
@@ -450,9 +271,9 @@ async fn executor_sweeps_only_abandoned_shuffle_directories() {
                 "credential":"fixture:unused","lake_root":"s3://fixture/warehouse"}}
         }),
     );
-    let mut processes = Processes(vec![(
+    let mut processes = Workers(vec![(
         "executor".into(),
-        spawn("executor", &config, &root.join("executor.log")),
+        spawn_worker("executor", &config, &root.join("executor.log")),
     )]);
     let start = Instant::now();
     while old.exists() && start.elapsed() < Duration::from_secs(30) {

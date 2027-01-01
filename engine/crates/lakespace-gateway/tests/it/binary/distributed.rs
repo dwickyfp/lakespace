@@ -1,7 +1,7 @@
 //! The gateway runs reads on a cluster of `lakespace-worker` processes.
 //!
 //! Against the catalog stack: a scheduler process (planner principal) and
-//! executor processes (executor principal) from the `lakespace-worker`
+//! executor processes (executor principal) from the `lakespace-gateway`
 //! binary, and a gateway configured with `distributed`. Through Flight SQL:
 //! - an aggregation over a managed Iceberg table returns the expected rows
 //!   and its scan tasks run on the executors, not the gateway;
@@ -21,142 +21,27 @@
 //!   executor slot while a catalog read is still blocked;
 //! - timings against a gateway without `distributed`, same table and host.
 //!
-//! Build the worker first: `cargo build --release -p lakespace-worker`, then
 //! `cargo test --release -p lakespace-gateway --test it -- --ignored --nocapture binary::distributed::`.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::transactions::client;
+use super::workers::{
+    Workers, clear_evidence, executors_in, median, scans_in, start_executor, start_scheduler,
+    worker_profile, write_private,
+};
 use super::*;
+use crate::writes::{orders_table, write_fixture};
 use iceberg::spec::FormatVersion;
-use iceberg::{Catalog, NamespaceIdent};
-use lakespace_iceberg::StorageProfiles;
-use lakespace_iceberg_write::intent::{IntentStore, TxnState};
-use lakespace_iceberg_write::producer::Change;
-use lakespace_iceberg_write::rest::RestCommitPort;
-use lakespace_iceberg_write::txn::Coordinator;
 use lakespace_testkit::catalog_stack::{CatalogStack, EXECUTOR, PLANNER, WRITER};
-use lakespace_testkit::write_support::{WRITE_NS, fresh_table, orders};
+use lakespace_testkit::write_support::{WRITE_NS, fresh_table};
 use serde_json::json;
 use tokio::time::timeout;
 
 const FILES: i64 = 32;
 const ROWS: i64 = 8_000_000;
 const REPS: usize = 3;
-
-/// Worker processes, stopped however the test ends.
-struct Workers(Vec<(String, Child)>);
-
-impl Drop for Workers {
-    fn drop(&mut self) {
-        for (_, c) in &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-impl Workers {
-    fn running(&mut self, name: &str) -> bool {
-        self.0
-            .iter_mut()
-            .find(|(n, _)| n == name)
-            .is_some_and(|(_, c)| matches!(c.try_wait(), Ok(None)))
-    }
-
-    fn start_replacement(&mut self, dir: &Path) {
-        self.0.push((
-            "replacement".into(),
-            spawn_worker(
-                "scheduler",
-                &dir.join("scheduler.json"),
-                &dir.join("replacement.log"),
-            ),
-        ));
-    }
-
-    fn stop(&mut self, name: &str) {
-        if let Some((_, c)) = self.0.iter_mut().find(|(n, _)| n == name) {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-fn worker_binary() -> PathBuf {
-    let path =
-        Path::new(env!("CARGO_BIN_EXE_lakespace-gateway")).with_file_name("lakespace-worker");
-    assert!(
-        path.exists(),
-        "build the worker first: cargo build -p lakespace-worker (same profile)"
-    );
-    path
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// Mode 600: a worker configuration holds a catalog credential.
-fn write_private(path: &Path, text: &str) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    std::io::Write::write_all(&mut f, text.as_bytes()).unwrap();
-}
-
-fn spawn_worker(role: &str, config: &Path, log: &Path) -> Child {
-    let mut child = Command::new(worker_binary())
-        .args([role, "--config", config.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(log).unwrap())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.starts_with("lakespace-worker"), "{role} did not start");
-    child
-}
-
-fn scans_in(dir: &Path) -> impl Iterator<Item = serde_json::Value> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .flat_map(|e| {
-            std::fs::read_to_string(e.path())
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                .collect::<Vec<_>>()
-        })
-}
-
-fn executors_in(dir: &Path) -> BTreeSet<String> {
-    scans_in(dir)
-        .filter_map(|v| v["executor"].as_str().map(str::to_string))
-        .collect()
-}
-
-fn clear_evidence(dir: &Path) {
-    for e in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
-        if e.path().extension().is_some_and(|x| x == "jsonl") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
 
 /// `region|count|sum(id)|sum(qty)` per region of `orders(0..ROWS)`, for the
 /// regions `keep` selects, with qty read as `qty_as`.
@@ -187,88 +72,8 @@ async fn timed(c: &mut FlightSqlServiceClient<Channel>, sql: &str) -> (f64, Vec<
     (started.elapsed().as_secs_f64() * 1000.0, rows)
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(|a, b| a.total_cmp(b));
-    v[v.len() / 2]
-}
-
-async fn write_fixture(
-    stack: &CatalogStack,
-) -> (Arc<iceberg_catalog_rest::RestCatalog>, Coordinator) {
-    let writer = lakespace_iceberg::catalog::connect(&stack.catalog_config(WRITER))
-        .await
-        .unwrap();
-    let ns = NamespaceIdent::new(WRITE_NS.into());
-    if !writer.namespace_exists(&ns).await.unwrap() {
-        writer
-            .create_namespace(&ns, Default::default())
-            .await
-            .unwrap();
-    }
-    let c = Coordinator {
-        port: Arc::new(
-            RestCommitPort::connect(&stack.catalog_config(WRITER))
-                .await
-                .unwrap(),
-        ),
-        store: IntentStore::postgres(&stack.engine_db_config())
-            .await
-            .unwrap(),
-        profiles: StorageProfiles::new()
-            .with_profile("lake_write", stack.vended_profile(WRITER, None)),
-        profile: "lake_write".into(),
-    };
-    (writer, c)
-}
-
 fn profile(stack: &CatalogStack, db: &str, principal: &str) -> serde_json::Value {
-    let rest = stack.catalog_config(principal);
-    json!({ format!("lake.{db}"): {
-        "uri": rest.uri, "warehouse": rest.warehouse, "credential": rest.credential,
-        "scope": rest.scope, "lake_root": stack.lake_root(),
-        "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
-    }})
-}
-
-fn start_scheduler(dir: &Path, stack: &CatalogStack, db: &str) -> (Workers, u16) {
-    let scheduler_port = free_port();
-    let scheduler_config = dir.join("scheduler.json");
-    write_private(
-        &scheduler_config,
-        &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-                "port": scheduler_port, "profiles": profile(stack, db, PLANNER)})
-        .to_string(),
-    );
-    let workers = Workers(vec![(
-        "scheduler".into(),
-        spawn_worker("scheduler", &scheduler_config, &dir.join("scheduler.log")),
-    )]);
-    (workers, scheduler_port)
-}
-
-fn start_executor(
-    workers: &mut Workers,
-    dir: &Path,
-    scheduler_port: u16,
-    profiles: serde_json::Value,
-    i: usize,
-    vcores: usize,
-) {
-    let path = dir.join(format!("exec-{i}.json"));
-    let work = dir.join(format!("work-{i}"));
-    std::fs::create_dir_all(&work).unwrap();
-    write_private(
-        &path,
-        &json!({"bind_host": "127.0.0.1", "external_host": "127.0.0.1",
-                "port": free_port(), "grpc_port": free_port(),
-                "scheduler": format!("127.0.0.1:{scheduler_port}"),
-                "executor_id": format!("exec-{i}"), "vcores": vcores, "work_dir": work,
-                "evidence_file": dir.join("evidence").join(format!("exec-{i}.jsonl")),
-                "profiles": profiles})
-        .to_string(),
-    );
-    let child = spawn_worker("executor", &path, &dir.join(format!("exec-{i}.log")));
-    workers.0.push((format!("exec-{i}"), child));
+    worker_profile(stack, &format!("lake.{db}"), principal)
 }
 
 struct SingleSlot {
@@ -284,7 +89,7 @@ async fn single_slot(dir: &Path, cases: [&str; 2]) -> SingleSlot {
     use super::merge_recovery::Relay;
 
     let stack = CatalogStack::load();
-    let (writer, coordinator) = write_fixture(&stack).await;
+    let (writer, coordinator, _) = write_fixture(&stack).await;
     let suffix = uuid::Uuid::now_v7().simple();
     let db = format!("dist_{suffix}");
     // Each case needs a cold executor credential cache.
@@ -296,13 +101,13 @@ async fn single_slot(dir: &Path, cases: [&str; 2]) -> SingleSlot {
 
     let evidence = dir.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
-    let (mut workers, port) = start_scheduler(dir, &stack, &db);
+    let (mut workers, port) = start_scheduler(dir, profile(&stack, &db, PLANNER));
     // Only the executor uses this relay. Reaching its barrier means the
     // scheduler dispatched a real scan and the only slot is occupied.
     let relay = Relay::new(&stack.catalog_config(EXECUTOR).uri, dir);
     let mut executor = profile(&stack, &db, EXECUTOR);
     executor[format!("lake.{db}")]["uri"] = json!(relay.uri);
-    start_executor(&mut workers, dir, port, executor, 0, 1);
+    start_executor(&mut workers, dir, &evidence, port, executor, 0, 1);
 
     let path = dir.join("gateway.json");
     let tables = names.map(|name| format!("{db}.{WRITE_NS}.{name}"));
@@ -336,7 +141,7 @@ async fn single_slot(dir: &Path, cases: [&str; 2]) -> SingleSlot {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
 async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
     let dir = dir();
     let SingleSlot {
@@ -396,7 +201,7 @@ async fn timeout_and_disconnect_each_free_the_only_running_executor_slot() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
 async fn scheduler_loss_during_a_blocked_scan_returns_one_complete_result_and_rejoins() {
     let dir = dir();
     let SingleSlot {
@@ -659,40 +464,12 @@ async fn semantic_read(dir: &Path, stack: &CatalogStack, table: &str, evidence: 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the catalog stack (engine/catalog-stack) and the lakespace-worker binary"]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
 async fn reads_run_on_a_cluster_of_worker_processes() {
     let stack = CatalogStack::load();
-    let (writer, c) = write_fixture(&stack).await;
     let suffix = uuid::Uuid::now_v7().simple();
     let name = format!("distributed_{suffix}");
-    fresh_table(&writer, &name, FormatVersion::V2).await;
-    let ident = format!("{WRITE_NS}.{name}");
-    let mut txn = c.begin(&ident, "append").await.unwrap();
-    let mut files = Vec::new();
-    let per_file = ROWS / FILES;
-    for f in 0..FILES {
-        let from = f * per_file;
-        let batches: Vec<_> = (from..from + per_file)
-            .step_by(50_000)
-            .map(|b| orders(b..(b + 50_000).min(from + per_file)))
-            .collect();
-        files.extend(
-            c.write_local(&txn, &format!("f{f}"), false, batches)
-                .await
-                .unwrap(),
-        );
-    }
-    let r = c
-        .commit(
-            &mut txn,
-            Change {
-                added_data: files,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.state, TxnState::Done);
+    let ident = orders_table(&stack, &name, ROWS, FILES).await;
 
     // Workers: the scheduler as the planner principal, executors as the
     // executor principal, under the gateway's profile name for the database.
@@ -701,11 +478,12 @@ async fn reads_run_on_a_cluster_of_worker_processes() {
     let dir = dir();
     let evidence = dir.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
-    let (mut workers, scheduler_port) = start_scheduler(&dir, &stack, &db);
+    let (mut workers, scheduler_port) = start_scheduler(&dir, profile(&stack, &db, PLANNER));
     let start_executor = |workers: &mut Workers, i: usize| {
         start_executor(
             workers,
             &dir,
+            &evidence,
             scheduler_port,
             profile(&stack, &db, EXECUTOR),
             i,

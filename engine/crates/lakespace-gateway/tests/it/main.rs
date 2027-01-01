@@ -11,3 +11,4 @@ mod objects;
 mod policy_store;
 mod query_records;
 mod schema_version;
+mod writes;

@@ -1,4 +1,7 @@
 //! `lakespace-gateway --config <file>`: the LakeSpace engine gateway process.
+//! `lakespace-gateway scheduler|executor --config <file>` runs a worker
+//! process from the same executable. The image also exposes these two
+//! roles through the `lakespace-worker` symlink.
 //!
 //! Serves Flight SQL and Spark Connect (for internal notebooks, signed in
 //! by identity assertion) on the configured address, with TLS unless the
@@ -12,6 +15,7 @@
 //! level).
 
 use std::io::Write as _;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +31,7 @@ use lakespace_gateway::spark::SparkConnectGateway;
 use lakespace_gateway::static_policy::build;
 use lakespace_gateway::{FlightSqlGateway, Sessions};
 use lakespace_spark_connect::proto::spark_connect_service_server::SparkConnectServiceServer;
+use lakespace_worker::{WorkerConfig, run_executor, run_scheduler};
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 
 /// Stack of each runtime thread. Planning recurses over the plan tree, and
@@ -34,34 +39,71 @@ use tonic::transport::{Identity, Server, ServerTlsConfig};
 /// ordinary queries.
 const THREAD_STACK: usize = 16 << 20;
 
+enum Role {
+    Gateway,
+    Scheduler,
+    Executor,
+}
+
 fn main() -> ExitCode {
-    lakespace_gateway::logger::init(std::env::var("LAKESPACE_GATEWAY_LOG").ok().as_deref());
+    let mut args = std::env::args_os();
+    let worker_alias = args.next().is_some_and(|exe| {
+        Path::new(&exe)
+            .file_name()
+            .is_some_and(|name| name == "lakespace-worker")
+    });
+    let args: Vec<_> = args.collect();
+    // Resolve one role before opening any configuration. In particular, a
+    // worker command missing its role must never start a gateway.
+    let (role, path) = match args.as_slice() {
+        [flag, path] if !worker_alias && flag == "--config" => (Role::Gateway, path),
+        [role, flag, path] if role == "scheduler" && flag == "--config" => (Role::Scheduler, path),
+        [role, flag, path] if role == "executor" && flag == "--config" => (Role::Executor, path),
+        _ => {
+            if worker_alias {
+                eprintln!("usage: lakespace-worker scheduler|executor --config <file>");
+            } else {
+                eprintln!("usage: lakespace-gateway [scheduler|executor] --config <file>");
+            }
+            return ExitCode::from(2);
+        }
+    };
+    let process = match role {
+        Role::Gateway => {
+            lakespace_gateway::logger::init(std::env::var("LAKESPACE_GATEWAY_LOG").ok().as_deref());
+            "lakespace-gateway"
+        }
+        Role::Scheduler | Role::Executor => "lakespace-worker",
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(THREAD_STACK)
         .build();
     let result = match runtime {
-        Ok(rt) => rt.block_on(run()),
+        Ok(rt) => rt.block_on(run(role, Path::new(path))),
         Err(_) => Err("the runtime cannot start".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("lakespace-gateway: {e}");
+            eprintln!("{process}: {e}");
             ExitCode::from(2)
         }
     }
 }
 
-async fn run() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
-    let path = match (args.next().as_deref(), args.next(), args.next()) {
-        (Some("--config"), Some(path), None) => path,
-        _ => return Err("usage: lakespace-gateway --config <file>".into()),
-    };
-    let text = std::fs::read_to_string(&path)
+async fn run(role: Role, path: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path)
         .map_err(|_| "the configuration file cannot be read".to_owned())?;
-    let config = GatewayConfig::parse(&text)?;
+    match role {
+        Role::Gateway => serve_gateway(&text).await,
+        Role::Scheduler => run_scheduler(WorkerConfig::parse(&text)?).await,
+        Role::Executor => run_executor(WorkerConfig::parse(&text)?).await,
+    }
+}
+
+async fn serve_gateway(text: &str) -> Result<(), String> {
+    let config = GatewayConfig::parse(text)?;
     // DR-007: no engine database with migrations this build does not know.
     for db in config.coordinator.iter().map(|c| c.db.as_str()).chain(
         config
@@ -71,7 +113,7 @@ async fn run() -> Result<(), String> {
     ) {
         lakespace_gateway::schema_version::check(db, "lakespace_engine").await?;
     }
-    let built = build(&config, &text).await?;
+    let built = build(&config, text).await?;
     // The caches' memory comes out of the default pool's.
     let query_memory = lakespace_gateway::pools::Pools::default_memory(&config);
     let data_disk = config.data_disk_cache_bytes.unwrap_or(0);

@@ -287,8 +287,7 @@ impl super::LakeSpaceSession {
         ) else {
             return None;
         };
-        let state = self.ctx.state();
-        let config = state.config();
+        let config = self.read_config();
         let Some(pinned) = pinned(plan, cache.pin, config.target_partitions()) else {
             cache.plans.ineligible();
             return None;

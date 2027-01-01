@@ -55,7 +55,7 @@ impl super::LakeSpaceSession {
         let Some(history) = &self.query_history else {
             return Ok(plan);
         };
-        history.pin_reads(plan, self.ctx.state().config().target_partitions())
+        history.pin_reads(plan, self.read_config().target_partitions())
     }
 }
 

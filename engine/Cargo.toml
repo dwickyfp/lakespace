@@ -2,6 +2,9 @@
 # The lakespace-gateway image serves it; the backend reaches it over Flight SQL.
 [workspace]
 resolver = "3"
+# A plain engine build produces one executable. The HTTP front door and
+# recovery tool are separate packages. Workspace checks use --workspace.
+default-members = ["crates/lakespace-gateway"]
 members = [
   "crates/lakespace-sql",
   "crates/lakespace-iceberg",

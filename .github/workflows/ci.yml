@@ -646,8 +646,8 @@ jobs:
           git checkout -q --detach "$head_sha"
           [ "$built" = 1 ]
 
-      - name: Build the release gateway and worker
-        run: cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway -p lakespace-worker --bin lakespace-worker
+      - name: Build the release engine for gateway and worker roles
+        run: cargo build --locked --release -p lakespace-gateway --bin lakespace-gateway
 
       - name: Pull the StarRocks baseline image
         run: docker pull "$STARROCKS_IMAGE"
@@ -660,7 +660,6 @@ jobs:
         working-directory: backend
         env:
           LAKESPACE_GATEWAY_BIN: ${{ github.workspace }}/engine/target/release/lakespace-gateway
-          LAKESPACE_WORKER_BIN: ${{ github.workspace }}/engine/target/release/lakespace-worker
           LAKESPACE_INSPECT_TEST_CATALOG: ${{ github.workspace }}/engine/catalog-stack
           LAKESPACE_BENCH_PROFILE: release
           LAKESPACE_GATEWAY_BASE_BIN: ${{ github.event_name == 'pull_request' && format('{0}/lakespace-gateway-base', runner.temp) || '' }}

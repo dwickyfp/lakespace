@@ -515,8 +515,7 @@ impl LakeSpaceSession {
             count(&cache.disabled);
             return Ok(None);
         }
-        let Some((plan, key_plan)) =
-            pinned(cache, plan, self.ctx.state().config().target_partitions())
+        let Some((plan, key_plan)) = pinned(cache, plan, self.read_config().target_partitions())
         else {
             count(&cache.ineligible);
             return Ok(None);

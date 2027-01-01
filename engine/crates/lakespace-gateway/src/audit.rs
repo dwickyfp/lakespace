@@ -132,6 +132,30 @@ pub struct AuditRecord<'a> {
     pub jti: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Stream completion fields. Pool samples are shared across concurrent statements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_partitions: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_poll_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_batch_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_poll_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_class: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepare_after_admission_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_reserved_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_spill_bytes: Option<u64>,
+    /// Local plan counters only when the workload pool opts in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<lakespace_sql::plan::progress::memory::MemorySnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]

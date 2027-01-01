@@ -52,6 +52,7 @@ mod keyed_rows;
 pub mod linked;
 mod listing;
 pub mod loads;
+pub mod local_read;
 mod lower;
 pub mod maintenance;
 pub mod materialized;
@@ -489,9 +490,10 @@ impl LakeSpaceSession {
             Some(plan) => plan,
             None => frame.create_physical_plan().await?,
         };
-        let memory = Arc::new(progress::TrackedMemory::new(
-            task.runtime_env().memory_pool.clone(),
-        ));
+        let profile = progress::memory::MemoryProfile::current(&query_id);
+        let mut tracked = progress::TrackedMemory::new(task.runtime_env().memory_pool.clone());
+        tracked.profile = profile.clone();
+        let memory = Arc::new(tracked);
         let runtime = datafusion::execution::runtime_env::RuntimeEnvBuilder::from_runtime_env(
             &task.runtime_env(),
         )
@@ -504,7 +506,11 @@ impl LakeSpaceSession {
         let rows = datafusion::physical_plan::execute_stream(
             plan.clone(),
             Arc::new(task.with_runtime(runtime)),
-        )?;
+        );
+        let rows = match profile {
+            Some(p) => p.observe(plan.as_ref(), rows)?,
+            None => rows?,
+        };
         Ok(keep(rows, plan))
     }
 
@@ -2128,7 +2134,7 @@ impl LakeSpaceSession {
                             .execute_logical_plan(plan)
                             .await
                             .map_err(engine_error)?;
-                        self.observed_stream(frame, reuse.as_ref())
+                        self.observed_stream(self.budget_frame(frame), reuse.as_ref())
                             .await
                             .map_err(|e| engine_error(e).at_if_unset(Some(position)))?
                     }
