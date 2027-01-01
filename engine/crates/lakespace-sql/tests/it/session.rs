@@ -774,7 +774,10 @@ fn nsql_err_002_run_time_errors_carry_no_values() {
         .join()
         .unwrap();
     for (sql, e) in failing.iter().zip(&errors) {
-        let text = format!("{e} {}", e.hint.as_deref().unwrap_or(""));
+        // The query ID is random and may hold any digits, so it is left out.
+        let mut shown = e.clone();
+        shown.query_id = None;
+        let text = format!("{shown} {}", e.hint.as_deref().unwrap_or(""));
         assert!(
             !text.contains("secret") && !text.contains("9137"),
             "{sql}\n  {text}"
