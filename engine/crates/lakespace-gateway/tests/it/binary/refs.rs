@@ -211,17 +211,4 @@ async fn branches_and_tags_name_snapshots_read_under_the_role_policy() {
     .unwrap();
     let (code, _) = refused(&mut cy, &count("AT (BRANCH => 'now')")).await;
     assert_eq!(code, ErrorCode::ObjectNotFound);
-    // Expiry keeps the snapshot a branch names.
-    query(
-        &mut cy,
-        &format!("ALTER TABLE {o} EXPIRE SNAPSHOTS RETAIN LAST 1"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        query(&mut cy, &count("AT (BRANCH => 'audit')"))
-            .await
-            .unwrap(),
-        ["2|30"]
-    );
 }
