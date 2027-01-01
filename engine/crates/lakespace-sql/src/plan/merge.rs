@@ -867,6 +867,71 @@ impl LakeSpaceSession {
         Ok(())
     }
 
+    /// `MERGE WITH SCHEMA EVOLUTION`: adds to the target, as nullable
+    /// columns of the source's types, the source columns that an `ALL BY
+    /// NAME` clause names and the target lacks, each as `ALTER TABLE ... ADD
+    /// COLUMN` would (the `ALTER` privilege on the table). Whether it added
+    /// any. The columns stay when the write then fails.
+    async fn evolve_merge_target(
+        &self,
+        name: &ObjectName,
+        target: &[InsertColumn],
+        merge: &Merge,
+        source: &LogicalPlan,
+    ) -> Result<bool> {
+        let by_name = merge.clauses.iter().any(|c| {
+            c.clause_kind != MergeClauseKind::NotMatchedBySource
+                && matches!(
+                    &c.action,
+                    MergeAction::Update(sqlparser::ast::MergeUpdateExpr {
+                        kind: MergeUpdateKind::Wildcard,
+                        ..
+                    }) | MergeAction::Insert(sqlparser::ast::MergeInsertExpr {
+                        kind: MergeInsertKind::Wildcard,
+                        ..
+                    })
+                )
+        });
+        if !by_name {
+            return Err(LakeSpaceError::new(
+                ErrorCode::SyntaxError,
+                "MERGE WITH SCHEMA EVOLUTION needs an UPDATE ALL BY NAME or INSERT ALL BY NAME clause",
+            ));
+        }
+        let mut added = false;
+        for field in source.schema().fields() {
+            if target.iter().any(|c| &c.name == field.name()) {
+                continue;
+            }
+            let data_type = super::types::lakespace_type(field).ok_or_else(|| {
+                LakeSpaceError::new(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "source column {} has a type a table column cannot have",
+                        field.name()
+                    ),
+                )
+            })?;
+            let column = super::ddl::NewColumn {
+                name: field.name().clone(),
+                data_type,
+                nullable: true,
+                comment: None,
+                default: None,
+            };
+            self.run_table_ddl(
+                name,
+                super::ddl::Planned::Alter {
+                    if_exists: false,
+                    change: super::ddl::TableChange::AddColumn(column),
+                },
+            )
+            .await?;
+            added = true;
+        }
+        Ok(added)
+    }
+
     pub(super) async fn run_merge(
         &mut self,
         stmt: &ParsedStatement,
@@ -874,7 +939,13 @@ impl LakeSpaceSession {
         params: &Parameters,
     ) -> Result<RecordBatch> {
         let (name, target_alias) = relation(&merge.table, false)?;
-        let reference = self.full_name(name.ok_or_else(|| unsupported("a derived target"))?)?;
+        let name = name.ok_or_else(|| unsupported("a derived target"))?;
+        let reference = self.full_name(name)?;
+        if stmt.evolves_schema() && self.in_transaction() {
+            return Err(unsupported(
+                "MERGE WITH SCHEMA EVOLUTION inside a transaction",
+            ));
+        }
         let revision = self.policy.as_ref().map(|p| p.revision()).transpose()?;
         self.authorize_merge(&reference, merge).await?;
         let (_, source_alias) = relation(&merge.source, true)?;
@@ -900,7 +971,7 @@ impl LakeSpaceSession {
         } else {
             (hook.merge_target(&reference).await?, None)
         };
-        let target = target.ok_or_else(|| {
+        let mut target = target.ok_or_else(|| {
             LakeSpaceError::new(
                 ErrorCode::ObjectNotFound,
                 format!("table {reference} does not exist"),
@@ -913,6 +984,18 @@ impl LakeSpaceSession {
             .await?;
         if !consumes.is_empty() {
             return Err(unsupported("a consuming stream source"));
+        }
+        if stmt.evolves_schema()
+            && self
+                .evolve_merge_target(name, &target.columns, merge, &plan)
+                .await?
+        {
+            target = hook.merge_target(&reference).await?.ok_or_else(|| {
+                LakeSpaceError::new(
+                    ErrorCode::ObjectNotFound,
+                    format!("table {reference} does not exist"),
+                )
+            })?;
         }
         // The source as it is read: with the computed INSERT values after
         // its own columns. `plan` keeps the source's own columns for the

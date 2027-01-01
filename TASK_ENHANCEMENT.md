@@ -484,7 +484,7 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 #### FEAT-6: G6 MERGE lanjutan
 
-- [ ] `MERGE` dengan evolusi skema. `SCHEMA_EVOLUTION` pada stream pipeline berlaku untuk target pipeline.
+- [x] `MERGE WITH SCHEMA EVOLUTION INTO ...`: kolom sumber yang dibaca klausa `ALL BY NAME` dan belum ada di target ditambahkan lebih dulu seperti `ALTER TABLE ... ADD COLUMN` (hak `ALTER`, nullable). Belum di dalam `BEGIN`; kolom tetap ada bila tulisan kemudian gagal. `SCHEMA_EVOLUTION` pada stream pipeline tetap berlaku untuk target pipeline.
 - [x] `WHEN NOT MATCHED BY SOURCE [AND <kondisi>] THEN UPDATE SET | DELETE` dilayani engine: kondisi dan nilai hanya membaca baris target, writer membaca semua file target dan commit sebagai satu snapshot. Belum tersedia di dalam `BEGIN`.
 
 #### FEAT-7: I6 replay dan backfill pipeline

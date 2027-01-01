@@ -150,7 +150,7 @@ What the engine serves today is the single-table form described in §2.
 ## 4. MERGE `[v1]`
 
 ```ebnf
-merge_stmt   ::= MERGE INTO object_name [ alias ]
+merge_stmt   ::= MERGE [ WITH SCHEMA EVOLUTION ] INTO object_name [ alias ]
                  USING ( object_name [ time_travel ] | '(' query ')' ) [ alias ]
                  ON expr
                  merge_when+
@@ -188,6 +188,14 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
   `INSERT ALL BY NAME`, every `ON` key pairs columns of the same name. The
   upstream spellings `UPDATE SET *` and `INSERT *` are not LakeSpace SQL
   (`LAKESPACE_SYNONYM_NOT_ALLOWED`).
+- `WITH SCHEMA EVOLUTION` (feature `dml.merge_schema_evolution`) needs an
+  `UPDATE ALL BY NAME` or `INSERT ALL BY NAME` clause
+  (`LAKESPACE_SYNTAX_ERROR` otherwise). Before the write binds, each source
+  column without a target column of its name is added, in source order, as
+  `ALTER TABLE ... ADD COLUMN <name> <source type>` (nullable, no default):
+  the `ALTER` privilege on the target, one schema commit per column, the
+  target read again after. The added columns stay if the write then fails.
+  Refused inside a transaction (`LAKESPACE_FEATURE_UNSUPPORTED`).
 - In the served equality-key form, `UPDATE SET` values are scalar
   expressions over the matched target row and its source row (target
   columns, source columns, functions, `DEFAULT`), planned with the query

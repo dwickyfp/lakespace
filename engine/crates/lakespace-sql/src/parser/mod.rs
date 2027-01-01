@@ -377,6 +377,14 @@ fn normalize_names(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
 }
 
 impl ParsedStatement {
+    /// `MERGE WITH SCHEMA EVOLUTION`: the parser records the form among the
+    /// statement's features.
+    pub fn evolves_schema(&self) -> bool {
+        self.features
+            .iter()
+            .any(|(id, _)| *id == "dml.merge_schema_evolution")
+    }
+
     /// Canonical LakeSpace SQL for the statement: its display with complex-type
     /// references written back as LakeSpace types and `MERGE`'s wildcard
     /// actions as `ALL BY NAME`.
@@ -395,6 +403,9 @@ impl ParsedStatement {
             sql = sql
                 .replace(" THEN UPDATE SET *", " THEN UPDATE ALL BY NAME")
                 .replace(" THEN INSERT *", " THEN INSERT ALL BY NAME");
+            if self.evolves_schema() {
+                sql = sql.replacen("MERGE ", "MERGE WITH SCHEMA EVOLUTION ", 1);
+            }
         }
         sql
     }

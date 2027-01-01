@@ -235,7 +235,21 @@ fn parse_insert(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
 
 fn parse_merge(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
     let tok = p.peek_token();
-    let statement = upstream(p.parse_statement(), &tok)?;
+    // `MERGE WITH SCHEMA EVOLUTION INTO ...` (dml.md §4) adds the source
+    // columns an `ALL BY NAME` clause names and the target lacks.
+    let evolving = [(1, "WITH"), (2, "SCHEMA"), (3, "EVOLUTION")]
+        .iter()
+        .all(|(n, w)| word_upper(&p.peek_nth_token(*n)).as_deref() == Some(*w));
+    let statement = if evolving {
+        let merge_token = p.next_token();
+        for _ in 0..3 {
+            p.next_token();
+        }
+        ctx.use_feature("dml.merge_schema_evolution", &tok)?;
+        upstream(p.parse_merge(merge_token).map(Into::into), &tok)?
+    } else {
+        upstream(p.parse_statement(), &tok)?
+    };
     // `UPDATE ALL BY NAME` / `INSERT ALL BY NAME` arrive as the upstream
     // wildcard forms (see `rewrite_merge_by_name`).
     if let sqlparser::ast::Statement::Merge(merge) = &statement
