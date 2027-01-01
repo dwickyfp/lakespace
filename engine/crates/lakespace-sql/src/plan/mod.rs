@@ -46,6 +46,7 @@ mod flatten;
 pub mod freshness;
 pub mod function_calls;
 mod functions;
+mod geo;
 mod grants;
 pub mod internal;
 mod join_filters;
@@ -288,6 +289,7 @@ impl LakeSpaceSession {
             .chain(conversion::udfs())
             .chain(numeric::udfs())
             .chain(arrays::udfs())
+            .chain(geo::udfs())
             .chain(semistructured::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())

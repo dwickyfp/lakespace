@@ -92,6 +92,12 @@ chrono-tz = { version = "0.10.4", default-features = false, features = ["std"] }
 uuid = { version = "1.29", default-features = false, features = ["v4", "v7", "std"] }
 # NFC for quoted identifiers; already in the tree through url/idna.
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# GEOGRAPHY (FEAT-25): GeoRust, pure Rust. Values are WKB; geo computes.
+geo = { version = "0.34", default-features = false }
+wkb = { version = "0.9", default-features = false }
+geo-traits = { version = "0.3", default-features = true }
+wkt = { version = "0.15", default-features = false, features = ["geo-types"] }
+geojson = { version = "1.0", default-features = false, features = ["geo-types"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

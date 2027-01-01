@@ -229,6 +229,12 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   length replaces the declaration in the same commit (every stored value
   fits); narrowing a column is `LAKESPACE_TYPE_MISMATCH`. Reads still
   return these columns as `INT` and `VARCHAR`.
+- `GEOGRAPHY` columns are stored as Iceberg `binary` holding WKB, and
+  recorded in `lakespace.declared-types` the same way. Every write checks
+  that each value is WKB whose coordinates are longitude in -180..180 and
+  latitude in -90..90; anything else is `LAKESPACE_INVALID_CAST`
+  (NSQL-FN-009). Reads return the column as `GEOGRAPHY`. `GEOMETRY` is a
+  Phase 3 type and is refused with a hint to use `GEOGRAPHY`.
 - `CREATE [OR REPLACE] TABLE [IF NOT EXISTS] t CLONE s [AT | BEFORE (...)]`
   (NSQL-DDL-029) is a zero-copy clone: `t` gets new metadata and no new
   data. The manifests of the source snapshot (the current one, or the one

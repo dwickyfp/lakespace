@@ -39,6 +39,8 @@ pub enum Refusal {
     TooLong,
     /// A row that breaks a `CHECK` constraint ([`crate::checks`]).
     Check,
+    /// A `GEOGRAPHY` value that is not WKB in longitude and latitude.
+    Geography,
 }
 
 impl Refusal {
@@ -48,6 +50,7 @@ impl Refusal {
             Refusal::OutOfRange => "range",
             Refusal::TooLong => "length",
             Refusal::Check => "check",
+            Refusal::Geography => "geography",
         }
     }
 }
@@ -71,6 +74,7 @@ pub fn refusal(message: &str) -> Option<(Refusal, &str)> {
         Refusal::OutOfRange,
         Refusal::TooLong,
         Refusal::Check,
+        Refusal::Geography,
     ]
     .into_iter()
     .find(|r| r.tag() == tag)?;
@@ -163,6 +167,22 @@ fn check_declared(column: &str, declared: Declared, array: &dyn Array) -> Result
                 ));
             }
         }
+        Declared::Geography => {
+            let valid = |b: &[u8]| geography_wkb(b);
+            let ok = match array.data_type() {
+                DataType::Binary => array.as_binary::<i32>().iter().flatten().all(valid),
+                DataType::LargeBinary => array.as_binary::<i64>().iter().flatten().all(valid),
+                DataType::BinaryView => array.as_binary_view().iter().flatten().all(valid),
+                _ => true,
+            };
+            if !ok {
+                return Err(refuse(
+                    Refusal::Geography,
+                    column,
+                    "a value is not a GEOGRAPHY (WKB in longitude and latitude)",
+                ));
+            }
+        }
         Declared::Varchar(n) => {
             let n = n as usize;
             // A string of at most n bytes has at most n characters.
@@ -183,6 +203,20 @@ fn check_declared(column: &str, declared: Declared, array: &dyn Array) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether `b` is WKB whose every coordinate is a longitude (−180..180) and
+/// latitude (−90..90): what the engine's `GEOGRAPHY` functions write.
+fn geography_wkb(b: &[u8]) -> bool {
+    use geo::CoordsIter;
+    let Ok(wkb) = wkb::reader::read_wkb(b) else {
+        return false;
+    };
+    let Some(g) = geo_traits::to_geo::ToGeoGeometry::try_to_geometry(&wkb) else {
+        return false;
+    };
+    g.coords_iter()
+        .all(|c| (-180.0..=180.0).contains(&c.x) && (-90.0..=90.0).contains(&c.y))
 }
 
 fn check_keys(column: &str, map: &MapArray) -> Result<()> {
@@ -308,6 +342,28 @@ mod tests {
     fn a_slice_checks_only_its_own_maps() {
         let m = maps(&[Some(&[("k", 1), ("k", 2)]), Some(&[("a", 1)])]).finish();
         check(&batch(Arc::new(m.slice(1, 1))), &none()).unwrap();
+    }
+
+    #[test]
+    fn geography_columns_take_only_wkb_in_longitude_and_latitude() {
+        use datafusion::arrow::array::BinaryArray;
+        let declared = DeclaredTypes::from([(1, Declared::Geography)]);
+        let point = |x: f64, y: f64| {
+            let mut out = vec![1u8, 1, 0, 0, 0];
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out
+        };
+        let good = BinaryArray::from(vec![Some(point(106.8, -6.2).as_slice()), None]);
+        check(&batch(Arc::new(good)), &declared).unwrap();
+        let far = point(200.0, 0.0);
+        for bad in [b"not wkb".as_slice(), far.as_slice()] {
+            let message = rule(check(
+                &batch(Arc::new(BinaryArray::from(vec![Some(bad)]))),
+                &declared,
+            ));
+            assert_eq!(refusal(&message).map(|(r, _)| r), Some(Refusal::Geography));
+        }
     }
 
     #[test]

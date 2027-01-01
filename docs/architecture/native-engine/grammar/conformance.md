@@ -178,6 +178,7 @@ The VARIANT writer also has an independent Iceberg Java readback test.
 | NSQL-FN-006 | v1 | Volatile functions disable result reuse |
 | NSQL-FN-007 | v1 | An ambiguous overload is rejected, not resolved by a hidden cast |
 | NSQL-FN-008 | v1 | Snowflake spellings of ADR-002 §4 are accepted with Snowflake's arguments and NULL rules; other dialects' spellings stay refused |
+| NSQL-FN-009 | v1 | `GEOGRAPHY` functions build, read and measure shapes: WKT, GeoJSON and WKB forms, geodesic distance, length and area in metres, the predicates, and refusals for bad values and `GEOMETRY` |
 
 ## DML (LANG-002, LANG-005)
 

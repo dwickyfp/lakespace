@@ -19,6 +19,8 @@ pub enum Declared {
     SmallInt,
     /// Stored as `string`; at most this many characters.
     Varchar(u32),
+    /// Stored as `binary`: a WKB shape in longitude and latitude.
+    Geography,
 }
 
 impl fmt::Display for Declared {
@@ -26,6 +28,7 @@ impl fmt::Display for Declared {
         match self {
             Declared::SmallInt => f.write_str("SMALLINT"),
             Declared::Varchar(n) => write!(f, "VARCHAR({n})"),
+            Declared::Geography => f.write_str("GEOGRAPHY"),
         }
     }
 }
@@ -34,6 +37,9 @@ impl Declared {
     fn parse(text: &str) -> Option<Self> {
         if text == "SMALLINT" {
             return Some(Declared::SmallInt);
+        }
+        if text == "GEOGRAPHY" {
+            return Some(Declared::Geography);
         }
         let n = text.strip_prefix("VARCHAR(")?.strip_suffix(')')?;
         n.parse().ok().filter(|n| *n > 0).map(Declared::Varchar)
@@ -112,6 +118,14 @@ fn read_field(field: &FieldRef, types: &DeclaredTypes) -> FieldRef {
             field
                 .metadata_mut()
                 .insert("lakespace.varchar-length", n.to_string());
+            return Arc::new(field);
+        }
+        (
+            DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
+            Some(Declared::Geography),
+        ) => {
+            let mut field = field.as_ref().clone();
+            field.metadata_mut().insert("lakespace.type", "GEOGRAPHY");
             return Arc::new(field);
         }
         (DataType::Struct(fields), _) => {
