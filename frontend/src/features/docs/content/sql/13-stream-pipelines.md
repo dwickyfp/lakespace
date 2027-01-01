@@ -186,7 +186,7 @@ ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 When the target needs the sources' changes applied again, for example after
 you fixed a source's rows, replay them from an instant:
 
-```sql
+```sql waits
 ALTER STREAM PIPELINE shop_order_cities REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00Z';
 ```
 
