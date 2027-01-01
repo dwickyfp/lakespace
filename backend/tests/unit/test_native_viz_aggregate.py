@@ -45,6 +45,7 @@ def plan(req, now=None):
                           reserved_parameters={"lakespace_q0"}, now=now)
 
 
+@pytest.mark.requires_gateway
 def test_relative_windows_are_half_open_calendar_ranges():
     now = datetime(2024, 3, 1, 1, 0, tzinfo=UTC)  # already 1 March in Jakarta
     zone = "Asia/Jakarta"
@@ -68,6 +69,7 @@ def test_relative_windows_are_half_open_calendar_ranges():
     assert start.isoformat() == "2024-02-01T00:00:00+07:00"
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(("measure", "message"), [
     ({"field_id": "f_city", "aggregation": "sum"}, "numeric"),
     ({"field_id": "missing", "aggregation": "count"}, "unknown field"),
@@ -77,6 +79,7 @@ def test_invalid_measures_are_refused(measure, message):
         plan(request(measures=[measure]))
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("bad", [
     predicate("f_city", "eq", {"type": "integer", "value": "1"}),
     predicate("f_amount", "like_literal", {"type": "string", "value": "1"}),
@@ -89,6 +92,7 @@ def test_mismatched_filters_are_refused(bad):
         plan(request(measures=[{"aggregation": "count"}], filters=FilterTree(expression=bad)))
 
 
+@pytest.mark.requires_gateway
 def test_request_shape_validation():
     with pytest.raises(ValidationError):
         DatasetQueryRequest(revision=1)
@@ -100,11 +104,13 @@ def test_request_shape_validation():
         plan(request(dimensions=[{"field_id": "f_city", "date_grain": "day"}]))
 
 
+@pytest.mark.requires_gateway
 def test_distinct_values_for_filter_options():
     result = plan(request(dimensions=[{"field_id": "f_city"}], limit=200))
     assert result.sql.endswith("GROUP BY `city`\nORDER BY `d0` ASC\nLIMIT 201")
 
 
+@pytest.mark.requires_gateway
 def test_date_bounds_on_timestamps_use_the_fields_own_midnight():
     tree = FilterTree(expression={"type": "and", "children": [
         predicate("f_at", "gte", {"type": "date", "value": "2024-02-01"}),
@@ -119,6 +125,7 @@ def test_date_bounds_on_timestamps_use_the_fields_own_midnight():
     assert [spec.type for spec in result.specs] == ["timestamp", "timestamp"]
 
 
+@pytest.mark.requires_gateway
 def test_only_a_measure_filter_has_no_where_and_ranges_work():
     result = plan(
         request(
@@ -139,6 +146,7 @@ def test_only_a_measure_filter_has_no_where_and_ranges_work():
     assert "HAVING (COUNT(`qty`) BETWEEN :lakespace_q0_ AND :lakespace_q1)" in result.sql
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(
     ("expression", "measures", "message"),
     [

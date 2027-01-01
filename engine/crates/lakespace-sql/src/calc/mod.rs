@@ -7,6 +7,7 @@
 //! a calculated measure. The app asks through the `AnalyzeCalculations`
 //! gateway action and keeps no copy of these rules.
 
+pub mod aggregate;
 pub mod analyzer;
 pub mod functions;
 pub mod lower;
@@ -341,7 +342,7 @@ pub const ANSWER_FORMAT: &str = "lakespace-calculations/1";
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub format: String,
-    /// `check`, `check_all`, `measure` or `catalog`.
+    /// `check`, `check_all`, `measure`, `aggregate`, `relative_bounds` or `catalog`.
     pub mode: String,
     #[serde(default)]
     pub fields: Vec<Field>,
@@ -355,6 +356,14 @@ pub struct Request {
     pub name: Option<String>,
     #[serde(default)]
     pub aggregation: Option<String>,
+    /// For `aggregate`: the chart query to plan over the dataset.
+    #[serde(default)]
+    pub plan: Option<aggregate::Request>,
+    /// For `relative_bounds`: a relative date window and the clock.
+    #[serde(default)]
+    pub window: Option<aggregate::RelativeWindow>,
+    #[serde(default)]
+    pub now: Option<String>,
 }
 
 fn info_json(info: &CalcInfo) -> Value {
@@ -399,6 +408,22 @@ pub fn answer(request: Request) -> Result<Value, String> {
     }
     if request.mode == "catalog" {
         return Ok(json!({"catalog": catalog()}));
+    }
+    if request.mode == "relative_bounds" {
+        let window = request.window.ok_or("relative_bounds needs a window")?;
+        let now = request.now.ok_or("relative_bounds needs the clock")?;
+        let now = chrono::DateTime::parse_from_rfc3339(&now).map_err(|e| e.to_string())?;
+        return Ok(match aggregate::relative_bounds(&window, now) {
+            Ok((start, end)) => json!({"bounds": [start.to_string(), end.to_string()]}),
+            Err(e) => query_error(e),
+        });
+    }
+    if request.mode == "aggregate" {
+        let plan = request.plan.ok_or("aggregate needs a plan")?;
+        return Ok(match aggregate::plan(&plan) {
+            Ok(planned) => json!({"aggregate": planned}),
+            Err(e) => query_error(e),
+        });
     }
     let calculations =
         match Calculations::new(request.fields, request.calculations, request.constants) {

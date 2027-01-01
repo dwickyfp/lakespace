@@ -67,6 +67,7 @@ async def query_setup(setup, caller_session, inspection_request, monkeypatch):  
                            aggregates=aggregates, request=request)
 
 
+@pytest.mark.requires_gateway
 async def test_an_unchanged_source_answers_the_pinned_revision(query_setup):
     case = query_setup
     result = await case.service.query(case.user, case.document.dataset_id, case.request)
@@ -105,6 +106,7 @@ async def test_a_column_type_change_on_the_same_source_is_stale(query_setup, sou
     assert case.aggregates == [], "the aggregate must not run on a changed schema"
 
 
+@pytest.mark.requires_gateway
 async def test_a_source_changed_while_the_query_ran_discards_its_rows(
     query_setup, source,  # noqa: F811
 ):
@@ -131,6 +133,7 @@ async def test_a_query_for_another_revision_never_reaches_the_engine(query_setup
 # ── NDV-CACHE-011: admission on the query endpoint ───────────────────────
 
 
+@pytest.mark.requires_gateway
 async def test_query_capacity_refusal_precedes_metadata_and_engine_io(query_setup, monkeypatch):
     case = query_setup
     admission = QueryAdmission()
@@ -265,6 +268,7 @@ async def test_a_renamed_saved_column_is_stale_not_a_bad_request(
 # ── NDV-INTER-009: a drill into detail the role cannot read ──
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("partial", [False, True])
 async def test_a_denied_drill_detail_is_refused_without_rows(query_setup, partial):
     """The gateway denies the drilled column: the caller gets a refusal and no rows.

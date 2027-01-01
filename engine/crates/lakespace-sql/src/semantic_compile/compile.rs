@@ -1047,7 +1047,7 @@ fn literal(value: &Value) -> Result<String, CompileError> {
 
 /// Python's `str` of a float: shortest round-trip digits, `1.0` for whole
 /// numbers, exponent form outside 1e-4..1e16.
-fn python_float(f: f64) -> String {
+pub(crate) fn python_float(f: f64) -> String {
     let abs = f.abs();
     if abs != 0.0 && !(1e-4..1e16).contains(&abs) {
         let s = format!("{f:e}");

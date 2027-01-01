@@ -249,6 +249,17 @@ The request format is `lakespace-calculation-request/1`, with a `mode`:
 - `check_all`: every calculated field; `checked` lists each in order.
 - `measure`: `name` and `aggregation`; `measure` holds the SELECT
   expression (`sql`) and its `logical_type`.
+- `aggregate`: `plan`, one chart query over one dataset: the dataset's
+  authorized source query (`inner_sql`), its `fields`, the chart's `query`
+  (dimensions, measures, the filter tree, sort and page), the planning clock
+  (`now`), the parameter names already taken and, for a dashboard, its
+  calculated fields. The answer's `aggregate` holds the SQL, its `columns`
+  and `output_fields`, and the `parameters` to bind: each slot's name, type,
+  precision, scale and value. Identifiers are quoted and every filter value is
+  a parameter, never SQL text. Relative date filters are local calendar
+  windows in the filter's time zone.
+- `relative_bounds`: `window` and `now`; `bounds` is the window's half-open
+  local calendar range.
 - `catalog`: the function reference the formula editor shows.
 
 An `error` has `kind` `calculation` (the formula is invalid; `start` and

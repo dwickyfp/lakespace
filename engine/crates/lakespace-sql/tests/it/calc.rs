@@ -97,3 +97,32 @@ fn a_table_calculation_belongs_on_the_visual() {
         "Table calculations are set on the visual, not in a calculated field."
     );
 }
+
+#[test]
+fn month_shifts_keep_the_day_within_the_month() {
+    use chrono::{DateTime, NaiveDate};
+    use lakespace_sql::calc::aggregate::{RelativeWindow, relative_bounds};
+    let window = |unit: &str, mode: &str, count: i64| RelativeWindow {
+        unit: unit.into(),
+        count,
+        mode: mode.into(),
+        timezone: "UTC".into(),
+        week_start: "iso".into(),
+        fiscal_start_month: 1,
+    };
+    let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).expect("date");
+    let leap = DateTime::parse_from_rfc3339("2024-02-29T12:00:00+00:00").expect("now");
+    assert_eq!(
+        relative_bounds(&window("year", "previous", 1), leap).expect("bounds"),
+        (day(2023, 1, 1), day(2024, 1, 1))
+    );
+    assert_eq!(
+        relative_bounds(&window("month", "rolling", 12), leap).expect("bounds"),
+        (day(2023, 3, 1), day(2024, 3, 1))
+    );
+    let march = DateTime::parse_from_rfc3339("2024-03-31T12:00:00+00:00").expect("now");
+    assert_eq!(
+        relative_bounds(&window("month", "previous", 1), march).expect("bounds"),
+        (day(2024, 2, 1), day(2024, 3, 1))
+    );
+}

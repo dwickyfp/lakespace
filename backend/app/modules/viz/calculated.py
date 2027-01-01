@@ -92,19 +92,21 @@ class Calculations:
         self.formulas = {item.name: item.formula for item in calculations}
         self.constants = dict(constants or {})
 
+    def scope(self) -> dict[str, Any]:
+        """The fields, calculated fields and what-if values, as the engine reads them."""
+        return {
+            "fields": [{"name": field.name, "logical_type": field.logical_type,
+                        "source_column": field.source_column} for field in self.fields.values()],
+            "calculations": [{"name": name, "formula": formula}
+                             for name, formula in self.formulas.items()],
+            "constants": [{"name": name, "value": format(value, "f")}
+                          for name, value in self.constants.items()],
+        }
+
     def _ask(self, mode: str, **fields: Any) -> dict[str, Any]:
         from app.sql_frontend.engine.calculations import ask, request_body
 
-        answer = ask(request_body(
-            mode,
-            fields=[{"name": field.name, "logical_type": field.logical_type,
-                     "source_column": field.source_column} for field in self.fields.values()],
-            calculations=[{"name": name, "formula": formula}
-                          for name, formula in self.formulas.items()],
-            constants=[{"name": name, "value": format(value, "f")}
-                       for name, value in self.constants.items()],
-            **fields,
-        ))
+        answer = ask(request_body(mode, **self.scope(), **fields))
         error = answer.get("error")
         if isinstance(error, dict):
             message = str(error.get("message") or "The calculation is invalid.")
