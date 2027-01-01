@@ -571,7 +571,8 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 
 Dari #871 dan #888.
 
-- [ ] State agregat hanya untuk `SUM`, `COUNT`, `AVG`; `MIN`, `MAX`, `HAVING`, `SUM` atas `DOUBLE`/`REAL` dan `SCHEMA_EVOLUTION = ON` masih memakai mode `grouped` (hitung ulang grup yang tersentuh)
+- [x] State agregat mencakup `MIN`, `MAX` dan `HAVING` atas kolom hasil: nilai ekstrem disimpan beserta hitungan non-NULL; grup dihitung ulang dari sumber hanya bila baris yang dihapus memegang ekstremnya atau `HAVING` mungkin menyembunyikannya sebelumnya. Tes unit membandingkan setiap langkah dengan hitung ulang penuh; tes end to end `extremes_and_having_keep_aggregate_state` di stack katalog.
+- [ ] `SUM` atas `DOUBLE`/`REAL`, `HAVING` atas agregat yang tidak tampil, dan `SCHEMA_EVOLUTION = ON` masih `grouped` (hitung ulang grup yang tersentuh). Pipeline `grouped` yang sudah ada tetap `grouped` sampai dibuat ulang.
 - [ ] Outer join, window, subquery, `UNION`, `LIMIT` dan agregat tanpa `GROUP BY` dihitung ulang penuh
 - [ ] Pipeline membuat target sendiri; belum bisa `INTO` tabel yang sudah ada
 - [ ] Sumber harus tabel LakeSpace di database yang sama; sumber dynamic table atau pipeline lain dihitung ulang penuh

@@ -16,12 +16,20 @@
 //! sum needs: scans before it read their new snapshots, scans after it
 //! their old ones, so every changed combination of source rows is counted
 //! exactly once.
+//!
+//! `MIN` and `MAX` keep their result and a count of non-NULL values: added
+//! rows move the extreme at once. When removed rows reach the stored
+//! extreme and no added row passes it, the extreme may have gone, and the
+//! run computes that group again from the sources, as a `grouped` run
+//! would. A `HAVING` over the output columns is applied to each group's new
+//! totals; a touched group the target does not hold may have been left out
+//! by it, so the run computes it again too.
 
-use datafusion::arrow::array::Int64Array;
+use datafusion::arrow::array::{BooleanArray, Int64Array};
 use datafusion::arrow::compute::filter_record_batch;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::{Column, ScalarValue};
-use datafusion::functions_aggregate::expr_fn::{count, sum};
+use datafusion::functions_aggregate::expr_fn::{count, max, min, sum};
 use datafusion::logical_expr::{Case, Cast, lit};
 
 use super::*;
@@ -53,6 +61,28 @@ pub(crate) enum Kind {
     /// `AVG(x)` of whole numbers or decimals (an exact `DECIMAL`): hidden
     /// sum and count columns.
     Avg,
+    /// `MIN(x)`: its result column holds the least value; a hidden column
+    /// counts the non-NULL values.
+    Min,
+    /// `MAX(x)`: as `MIN`, the greatest value.
+    Max,
+}
+
+/// Whether `ty` orders as `MIN` and `MAX` compare: scalar types only.
+fn ordered(ty: &DataType) -> bool {
+    ty.is_primitive()
+        || matches!(
+            ty,
+            DataType::Boolean
+                | DataType::Utf8
+                | DataType::LargeUtf8
+                | DataType::Utf8View
+                | DataType::Binary
+                | DataType::LargeBinary
+                | DataType::BinaryView
+                | DataType::Decimal128(..)
+                | DataType::Decimal256(..)
+        )
 }
 
 /// `COUNT(*)`, as the planner spells it.
@@ -84,15 +114,17 @@ fn kind(expr: &Expr, input: &datafusion::common::DFSchema) -> Option<Kind> {
         }),
         "sum" if ty.is_integer() || matches!(ty, DataType::Decimal128(..)) => Some(Kind::Sum),
         "avg" if ty.is_integer() || matches!(ty, DataType::Decimal128(..)) => Some(Kind::Avg),
+        "min" if ordered(&ty) => Some(Kind::Min),
+        "max" if ordered(&ty) => Some(Kind::Max),
         _ => None,
     }
 }
 
 /// The aggregate `depth` nodes below the root of `plan`, and the kinds of
 /// its own (not hidden) aggregates, when the pipeline over `plan` can keep
-/// aggregate state: no `HAVING` or other filter above the aggregate, every
-/// output column the plain value of a grouping expression or an aggregate,
-/// and each `SUM` and `COUNT` among the output columns.
+/// aggregate state: at most a `HAVING` over output columns above the
+/// aggregate, every output column the plain value of a grouping expression
+/// or an aggregate, and each aggregate but `AVG` among the output columns.
 pub(crate) fn stateful(plan: &LogicalPlan) -> Option<(usize, Vec<Kind>)> {
     let chain = top_chain(plan).ok()?;
     let (last, above) = chain.split_last()?;
@@ -102,7 +134,11 @@ pub(crate) fn stateful(plan: &LogicalPlan) -> Option<(usize, Vec<Kind>)> {
     if aggregate.group_expr.is_empty() || !select_project_join(&aggregate.input) {
         return None;
     }
-    if above.iter().any(|node| {
+    let (filters, rest) = match above.split_last() {
+        Some((LogicalPlan::Filter(_), rest)) => (1, rest),
+        _ => (0, above),
+    };
+    if rest.iter().any(|node| {
         !matches!(
             node,
             LogicalPlan::Projection(_) | LogicalPlan::SubqueryAlias(_) | LogicalPlan::Sort(_)
@@ -133,7 +169,52 @@ pub(crate) fn stateful(plan: &LogicalPlan) -> Option<(usize, Vec<Kind>)> {
             return None;
         }
     }
+    if filters == 1 {
+        let names: Vec<String> = plan
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        having(&chain, &names)?;
+    }
     Some((chain.len() - 1, kinds))
+}
+
+/// The `HAVING` of `chain` (a filter right above its aggregate) over the
+/// target's columns `names`, `None` when a column it reads is not one of
+/// them; `Some(None)` without a `HAVING`.
+fn having(chain: &[&LogicalPlan], names: &[String]) -> Option<Option<Expr>> {
+    let (last, above) = chain.split_last()?;
+    let Some(LogicalPlan::Filter(filter)) = above.last() else {
+        return Some(None);
+    };
+    let sources = group_columns(chain, last.schema().fields().len());
+    let schema = last.schema().clone();
+    let mut unmapped = false;
+    let rewritten = filter
+        .predicate
+        .clone()
+        .transform_up(|e| {
+            let Expr::Column(c) = &e else {
+                return Ok(Transformed::no(e));
+            };
+            let at = schema
+                .index_of_column(c)
+                .ok()
+                .and_then(|m| sources.iter().position(|s| *s == Some(m)))
+                .and_then(|j| names.get(j));
+            match at {
+                Some(name) => Ok(Transformed::yes(column(name))),
+                None => {
+                    unmapped = true;
+                    Ok(Transformed::no(e))
+                }
+            }
+        })
+        .ok()?
+        .data;
+    (!unmapped).then_some(Some(rewritten))
 }
 
 /// The hidden columns `augment` adds for `kinds`, in order.
@@ -141,7 +222,7 @@ pub(crate) fn hidden_columns(kinds: &[Kind]) -> Vec<String> {
     let mut names = vec![ROWS.to_owned()];
     for (a, kind) in kinds.iter().enumerate() {
         match kind {
-            Kind::Sum => names.push(count_name(a)),
+            Kind::Sum | Kind::Min | Kind::Max => names.push(count_name(a)),
             Kind::Avg => {
                 names.push(sum_name(a));
                 names.push(count_name(a));
@@ -170,7 +251,7 @@ pub(crate) fn augment(
             _ => Err(engine("a stream pipeline aggregate changed")),
         };
         match kind {
-            Kind::Sum => aggr_expr.push(count(arg()?).alias(count_name(a))),
+            Kind::Sum | Kind::Min | Kind::Max => aggr_expr.push(count(arg()?).alias(count_name(a))),
             Kind::Avg => {
                 aggr_expr.push(sum(arg()?).alias(sum_name(a)));
                 aggr_expr.push(count(arg()?).alias(count_name(a)));
@@ -224,6 +305,25 @@ fn s_name(a: usize) -> String {
 fn n_name(a: usize) -> String {
     format!("lakespace$n{a}")
 }
+/// A `MIN`/`MAX`: the extreme of the added and stored values (`e`), of the
+/// removed ones (`x`), and the stored one alone (`o`).
+fn e_name(a: usize) -> String {
+    format!("lakespace$e{a}")
+}
+fn x_name(a: usize) -> String {
+    format!("lakespace$x{a}")
+}
+fn o_name(a: usize) -> String {
+    format!("lakespace$o{a}")
+}
+/// 1 on a stored group's row, 0 on the changes': whether the target held it.
+const STORED: &str = "lakespace$stored";
+/// Whether the run computes a group again from the sources.
+const REDO: &str = "lakespace$redo";
+
+fn null_of(ty: &DataType) -> Expr {
+    cast(lit(ScalarValue::Null), ty)
+}
 
 fn column(name: &str) -> Expr {
     Expr::Column(Column::new_unqualified(name))
@@ -255,6 +355,8 @@ struct Totals {
     kind: Kind,
     sum: Option<(usize, DataType)>,
     count: usize,
+    /// A `MIN`/`MAX`'s result position and type.
+    extreme: Option<(usize, DataType)>,
 }
 
 /// The change of an `aggregate` run, from the netted source changes and
@@ -299,6 +401,7 @@ pub(super) async fn change(
                     kind: *kind,
                     sum: Some((at, output.field(at).data_type().clone())),
                     count: position(&count_name(a))?,
+                    extreme: None,
                 }
             }
             Kind::Avg => {
@@ -307,15 +410,30 @@ pub(super) async fn change(
                     kind: *kind,
                     sum: Some((at, output.field(at).data_type().clone())),
                     count: position(&count_name(a))?,
+                    extreme: None,
+                }
+            }
+            Kind::Min | Kind::Max => {
+                let at = result_of(a)?;
+                Totals {
+                    kind: *kind,
+                    sum: None,
+                    count: position(&count_name(a))?,
+                    extreme: Some((at, output.field(at).data_type().clone())),
                 }
             }
             Kind::Count | Kind::CountAll => Totals {
                 kind: *kind,
                 sum: None,
                 count: result_of(a)?,
+                extreme: None,
             },
         });
     }
+    let having = having(&chain, &names).ok_or_else(|| {
+        engine("the stream pipeline HAVING reads a column the target does not hold")
+    })?;
+    let redo_needed = having.is_some() || totals.iter().any(|t| t.extreme.is_some());
     let rows_at = position(ROWS)?;
     let key_types: Vec<DataType> = keys
         .iter()
@@ -346,6 +464,11 @@ pub(super) async fn change(
                 if t.sum.is_some() {
                     aggr.push(sum(arg.clone()).alias(s_name(a)));
                 }
+                match t.kind {
+                    Kind::Min => aggr.push(min(arg.clone()).alias(e_name(a))),
+                    Kind::Max => aggr.push(max(arg.clone()).alias(e_name(a))),
+                    _ => {}
+                }
                 aggr.push(match t.kind {
                     Kind::CountAll => count_rows().alias(n_name(a)),
                     _ => count(arg).alias(n_name(a)),
@@ -367,6 +490,9 @@ pub(super) async fn change(
                 })
                 .collect();
             layout.push(signed(column(R), sign).alias(R));
+            if having.is_some() {
+                layout.push(lit(0i64).alias(STORED));
+            }
             for (a, t) in totals.iter().enumerate() {
                 if let Some((_, ty)) = &t.sum {
                     layout.push(
@@ -374,6 +500,17 @@ pub(super) async fn change(
                     );
                 }
                 layout.push(signed(column(&n_name(a)), sign).alias(n_name(a)));
+                if let Some((_, ty)) = &t.extreme {
+                    let value = cast(column(&e_name(a)), ty);
+                    let (added, removed) = if sign > 0 {
+                        (value, null_of(ty))
+                    } else {
+                        (null_of(ty), value)
+                    };
+                    layout.push(added.alias(e_name(a)));
+                    layout.push(removed.alias(x_name(a)));
+                    layout.push(null_of(ty).alias(o_name(a)));
+                }
             }
             let projected = LogicalPlanBuilder::from(grouped)
                 .project(layout)
@@ -455,11 +592,20 @@ pub(super) async fn change(
             .map(|(i, ty)| cast(column(&names[keys[i]]), ty).alias(key_name(i)))
             .collect();
         layout.push(cast(column(ROWS), &DataType::Int64).alias(R));
+        if having.is_some() {
+            layout.push(lit(1i64).alias(STORED));
+        }
         for (a, t) in totals.iter().enumerate() {
             if let Some((at, ty)) = &t.sum {
                 layout.push(coalesce(column(&names[*at]), ty).alias(s_name(a)));
             }
             layout.push(cast(column(&names[t.count]), &DataType::Int64).alias(n_name(a)));
+            if let Some((at, ty)) = &t.extreme {
+                let value = cast(column(&names[*at]), ty);
+                layout.push(value.clone().alias(e_name(a)));
+                layout.push(null_of(ty).alias(x_name(a)));
+                layout.push(value.alias(o_name(a)));
+            }
         }
         LogicalPlanBuilder::from(joined).project(layout)?.build()
     })()
@@ -477,11 +623,20 @@ pub(super) async fn change(
         )?
         .build()?;
         let mut totals_expr = vec![sum(column(R)).alias(R)];
+        if having.is_some() {
+            totals_expr.push(max(column(STORED)).alias(STORED));
+        }
         for (a, t) in totals.iter().enumerate() {
             if t.sum.is_some() {
                 totals_expr.push(sum(column(&s_name(a))).alias(s_name(a)));
             }
             totals_expr.push(sum(column(&n_name(a))).alias(n_name(a)));
+            let extreme = |e: Expr| if t.kind == Kind::Min { min(e) } else { max(e) };
+            if t.extreme.is_some() {
+                totals_expr.push(extreme(column(&e_name(a))).alias(e_name(a)));
+                totals_expr.push(extreme(column(&x_name(a))).alias(x_name(a)));
+                totals_expr.push(max(column(&o_name(a))).alias(o_name(a)));
+            }
         }
         let summed = LogicalPlanBuilder::from(unioned)
             .aggregate((0..keys.len()).map(|i| column(&key_name(i))), totals_expr)?
@@ -512,18 +667,84 @@ pub(super) async fn change(
                     result[*at] = column(&s_name(a));
                     result[t.count] = count_value;
                 }
+                Kind::Min | Kind::Max => {
+                    let (at, _) = t.extreme.as_ref().expect("an extreme keeps its value");
+                    result[*at] = Expr::Case(Case::new(
+                        None,
+                        vec![(Box::new(positive(a)), Box::new(column(&e_name(a))))],
+                        None,
+                    ));
+                    result[t.count] = count_value;
+                }
                 Kind::Count | Kind::CountAll => result[t.count] = count_value,
             }
         }
-        let result = result
+        let mut result = result
             .into_iter()
             .enumerate()
             .map(|(i, e)| e.alias(format!("lakespace$out{i}")))
             .collect::<Vec<_>>();
+        if redo_needed {
+            // A group is computed again when the target may not hold it
+            // (HAVING), or when removed values reached its extreme and no
+            // added value passed them: the extreme may have gone.
+            let mut redo = lit(false);
+            if having.is_some() {
+                redo = redo.or(datafusion::functions::core::expr_fn::coalesce(vec![
+                    column(STORED),
+                    lit(0i64),
+                ])
+                .eq(lit(0i64)));
+            }
+            for (a, t) in totals.iter().enumerate() {
+                if t.extreme.is_none() {
+                    continue;
+                }
+                let (e, x, o) = (column(&e_name(a)), column(&x_name(a)), column(&o_name(a)));
+                let kept = if t.kind == Kind::Min {
+                    e.clone().lt(x.clone())
+                } else {
+                    e.clone().gt(x.clone())
+                };
+                let lost = x
+                    .is_not_null()
+                    .and(o.is_null().or(e.is_null()).or(Expr::Not(Box::new(kept))));
+                redo = redo.or(lost);
+            }
+            result.push(redo.alias(REDO));
+        }
         LogicalPlanBuilder::from(summed).project(result)?.build()
     })()
     .map_err(lakespace_sql::plan::engine_error)?;
-    let mut found = positional(&collect(session, built).await?, output)?;
+    let collected = collect(session, built).await?;
+    let mut redo_keys = vec![];
+    let mut kept = vec![];
+    for batch in collected.into_iter().filter(|b| b.num_rows() > 0) {
+        if !redo_needed {
+            kept.push(batch);
+            continue;
+        }
+        let last = batch.num_columns() - 1;
+        let flags = batch
+            .column(last)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .ok_or_else(|| engine("the stream pipeline redo flag is not a BOOLEAN"))?
+            .clone();
+        let values = batch
+            .project(&(0..last).collect::<Vec<_>>())
+            .map_err(engine)?;
+        let flags = datafusion::arrow::compute::kernels::boolean::is_not_null(&flags)
+            .and_then(|valid| datafusion::arrow::compute::kernels::boolean::and(&valid, &flags))
+            .map_err(engine)?;
+        let redone = filter_record_batch(&values, &flags).map_err(engine)?;
+        if redone.num_rows() > 0 {
+            redo_keys.push(redone);
+        }
+        let others = datafusion::arrow::compute::kernels::boolean::not(&flags).map_err(engine)?;
+        kept.push(filter_record_batch(&values, &others).map_err(engine)?);
+    }
+    let mut found = positional(&kept, output)?;
     for (a, t) in totals.iter().enumerate() {
         if t.kind == Kind::Avg {
             let (at, _) = t.sum.as_ref().expect("an average keeps its total");
@@ -553,6 +774,36 @@ pub(super) async fn change(
         let keep = datafusion::arrow::compute::kernels::cmp::gt(counts, &Int64Array::new_scalar(0))
             .map_err(engine)?;
         rows.push(filter_record_batch(&batch, &keep).map_err(engine)?);
+    }
+    if let Some(predicate) = having {
+        let rows_now: Vec<RecordBatch> = rows.into_iter().filter(|b| b.num_rows() > 0).collect();
+        rows = if rows_now.is_empty() {
+            vec![]
+        } else {
+            let filtered = (|| -> datafusion::common::Result<LogicalPlan> {
+                LogicalPlanBuilder::scan(
+                    "lakespace$pipeline_having",
+                    provider_as_source(Arc::new(MemTable::try_new(
+                        output.clone(),
+                        vec![rows_now],
+                    )?)),
+                    None,
+                )?
+                .filter(predicate)?
+                .build()
+            })()
+            .map_err(lakespace_sql::plan::engine_error)?;
+            positional(&collect(session, filtered).await?, output)?
+        };
+    }
+    let redo_positional = positional(&redo_keys, output)?;
+    let redo_keys = key_columns(&redo_positional, keys)?
+        .into_iter()
+        .map(|b| RecordBatch::try_new(key_schema.clone(), b.columns().to_vec()).map_err(engine))
+        .collect::<LakeSpaceResult<Vec<_>>>()?;
+    if !redo_keys.is_empty() {
+        let restricted = restrict(plan, depth, &redo_keys, &key_schema)?;
+        rows.extend(positional(&collect(session, restricted).await?, output)?);
     }
     Ok(Some(KeyedChange {
         key_names,
@@ -739,14 +990,258 @@ mod tests {
     #[tokio::test]
     async fn other_aggregates_and_shapes_recompute_their_groups() {
         for sql in [
-            "SELECT k, MAX(v) FROM t GROUP BY k",
+            "SELECT k, MAX(v) + 1 FROM t GROUP BY k",
             "SELECT k, COUNT(DISTINCT v) FROM t GROUP BY k",
             "SELECT k, SUM(f) FROM t GROUP BY k",
-            "SELECT k, SUM(v) FROM t GROUP BY k HAVING SUM(v) > 1",
+            "SELECT k, SUM(v) FROM t GROUP BY k HAVING COUNT(*) > 1",
             "SELECT k, SUM(v) * 2 AS twice FROM t GROUP BY k",
             "SELECT k, COUNT(*) FROM t GROUP BY k LIMIT 3",
         ] {
             assert!(stateful(&plan(sql).await).is_none(), "{sql}");
+        }
+    }
+
+    #[tokio::test]
+    async fn extremes_and_a_having_over_output_columns_keep_state() {
+        let p = plan(
+            "SELECT k, MIN(v) AS low, MAX(f) AS high, MAX(k) AS last, COUNT(*) AS n \
+             FROM t GROUP BY k HAVING COUNT(*) > 1 AND MIN(v) < 10",
+        )
+        .await;
+        let (depth, kinds) = stateful(&p).unwrap();
+        assert_eq!(kinds, [Kind::Min, Kind::Max, Kind::Max, Kind::CountAll]);
+        let augmented = augment(&p, depth, &kinds).unwrap();
+        let names: Vec<String> = augmented
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "k",
+                "low",
+                "high",
+                "last",
+                "n",
+                ROWS,
+                "lakespace$count0",
+                "lakespace$count1",
+                "lakespace$count2"
+            ]
+        );
+        assert_eq!(stateful(&augmented).unwrap().1, kinds);
+        // The HAVING reads the target's own columns.
+        let chain = top_chain(&augmented).unwrap();
+        let out: Vec<String> = names.clone();
+        let predicate = having(&chain, &out).unwrap().unwrap();
+        let read: Vec<String> = predicate
+            .column_refs()
+            .into_iter()
+            .map(|c| c.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(read, ["low", "n"]);
+        // Without a HAVING there is none.
+        let plain = plan("SELECT k, MIN(v) FROM t GROUP BY k").await;
+        let chain = top_chain(&plain).unwrap();
+        assert!(having(&chain, &["k".into(), "m".into()]).unwrap().is_none());
+    }
+
+    fn values(batches: &[RecordBatch]) -> Vec<Vec<String>> {
+        use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+        let options = FormatOptions::default().with_null("NULL");
+        let mut rows = vec![];
+        for b in batches {
+            let formatters: Vec<_> = b
+                .columns()
+                .iter()
+                .map(|c| ArrayFormatter::try_new(c.as_ref(), &options).unwrap())
+                .collect();
+            for r in 0..b.num_rows() {
+                rows.push(formatters.iter().map(|f| f.value(r).to_string()).collect());
+            }
+        }
+        rows.sort();
+        rows
+    }
+
+    fn source(rows: &[(Option<&str>, Option<i64>, Option<&str>)]) -> RecordBatch {
+        use datafusion::arrow::array::StringArray;
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("k", DataType::Utf8, true),
+                Field::new("v", DataType::Int64, true),
+                Field::new("p", DataType::Utf8, true),
+            ])),
+            vec![
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+                )),
+                Arc::new(Int64Array::from(
+                    rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+                )),
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+                )),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// The augmented plan of `sql` over `rows` as table `t`, and its session.
+    async fn over(
+        sql: &str,
+        rows: &RecordBatch,
+    ) -> (LakeSpaceSession, LogicalPlan, usize, Vec<Kind>) {
+        let session = LakeSpaceSession::new();
+        session
+            .context()
+            .register_table(
+                "t",
+                Arc::new(MemTable::try_new(rows.schema(), vec![vec![rows.clone()]]).unwrap()),
+            )
+            .unwrap();
+        let plan = session
+            .context()
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .unwrap();
+        let (depth, kinds) = stateful(&plan).unwrap();
+        let augmented = augment(&plan, depth, &kinds).unwrap();
+        (session, augmented, depth, kinds)
+    }
+
+    /// One run from `old` to `new`: the target before and after, and the
+    /// whole query over `new`.
+    async fn run(
+        sql: &str,
+        target: Vec<RecordBatch>,
+        old: &RecordBatch,
+        new: &RecordBatch,
+    ) -> (Vec<RecordBatch>, Vec<RecordBatch>) {
+        let (session, plan, depth, kinds) = over(sql, new).await;
+        let output: SchemaRef = Arc::new(plan.schema().as_arrow().clone());
+        let Strategy::Aggregate { keys, .. } = super::super::analyze(&plan, &[], &BTreeMap::new())
+        else {
+            panic!("not aggregate");
+        };
+        let old_rows = values(std::slice::from_ref(old));
+        let new_rows = values(std::slice::from_ref(new));
+        let pick = |rows: &RecordBatch, keep: &dyn Fn(&Vec<String>) -> bool| {
+            let mut indices = vec![];
+            let mut by_row = (0..rows.num_rows())
+                .map(|i| (values(&[rows.slice(i, 1)]).remove(0), i))
+                .collect::<Vec<_>>();
+            by_row.sort();
+            for (row, i) in by_row {
+                if keep(&row) {
+                    indices.push(i as u32);
+                }
+            }
+            take_record_batch(rows, &UInt32Array::from(indices)).unwrap()
+        };
+        let removed = pick(old, &|r| !new_rows.contains(r));
+        let added = pick(new, &|r| !old_rows.contains(r));
+        let mut changed = HashMap::new();
+        changed.insert(
+            TableReference::full("lakespace", "public", "t"),
+            (
+                Delta { removed, added },
+                Arc::new(MemTable::try_new(old.schema(), vec![vec![old.clone()]]).unwrap())
+                    as Arc<dyn TableProvider>,
+            ),
+        );
+        let stored = Arc::new(MemTable::try_new(output.clone(), vec![target.clone()]).unwrap());
+        let scans = occurrences(&session, &plan);
+        let change = change(
+            &session, &plan, depth, &keys, &kinds, &scans, &changed, stored, &output,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let touched: Vec<Vec<String>> = values(&change.touched);
+        let mut after = vec![];
+        for batch in target {
+            let mut keep = vec![];
+            for i in 0..batch.num_rows() {
+                let key = values(&[batch.slice(i, 1).project(&keys).unwrap()]).remove(0);
+                if !touched.contains(&key) {
+                    keep.push(i as u32);
+                }
+            }
+            after.push(take_record_batch(&batch, &UInt32Array::from(keep)).unwrap());
+        }
+        after.extend(change.rows);
+        let whole = positional(&collect(&session, plan).await.unwrap(), &output).unwrap();
+        (after, whole)
+    }
+
+    #[tokio::test]
+    async fn extremes_and_having_follow_every_change() {
+        let sql = "SELECT k, MIN(v) AS low, MAX(p) AS high, COUNT(*) AS n, SUM(v) AS total \
+                   FROM t GROUP BY k HAVING COUNT(*) >= 2";
+        let steps = [
+            source(&[
+                (Some("a"), Some(5), Some("x")),
+                (Some("a"), Some(9), Some("y")),
+                (Some("b"), Some(1), None),
+                (None, Some(3), Some("q")),
+                (None, None, Some("r")),
+            ]),
+            // A lower value, and b reaching the HAVING.
+            source(&[
+                (Some("a"), Some(5), Some("x")),
+                (Some("a"), Some(9), Some("y")),
+                (Some("a"), Some(2), Some("z")),
+                (Some("b"), Some(1), None),
+                (Some("b"), Some(4), Some("m")),
+                (None, Some(3), Some("q")),
+                (None, None, Some("r")),
+            ]),
+            // The least and greatest values deleted.
+            source(&[
+                (Some("a"), Some(5), Some("x")),
+                (Some("a"), Some(9), Some("y")),
+                (Some("b"), Some(1), None),
+                (Some("b"), Some(4), Some("m")),
+                (None, Some(3), Some("q")),
+                (None, None, Some("r")),
+            ]),
+            // A least value deleted while a lower one arrives, a group
+            // falling below the HAVING, and only NULL values left.
+            source(&[
+                (Some("a"), Some(0), Some("a")),
+                (Some("a"), Some(9), Some("y")),
+                (Some("b"), Some(1), None),
+                (None, None, Some("q")),
+                (None, None, Some("r")),
+            ]),
+            // Every row of a group moved to another.
+            source(&[
+                (Some("c"), Some(0), Some("a")),
+                (Some("c"), Some(9), Some("y")),
+                (Some("b"), Some(1), None),
+                (Some("b"), Some(1), Some("n")),
+                (None, None, Some("q")),
+                (None, None, Some("r")),
+            ]),
+        ];
+        for sql in [
+            sql,
+            "SELECT k, MIN(v) AS low, MAX(p) AS high FROM t GROUP BY k",
+        ] {
+            let (session, plan, _, _) = over(sql, &steps[0]).await;
+            let output: SchemaRef = Arc::new(plan.schema().as_arrow().clone());
+            let mut target = positional(&collect(&session, plan).await.unwrap(), &output).unwrap();
+            for pair in steps.windows(2) {
+                let (after, whole) = run(sql, target, &pair[0], &pair[1]).await;
+                assert_eq!(values(&after), values(&whole), "{sql}");
+                target = after;
+            }
         }
     }
 

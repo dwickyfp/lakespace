@@ -311,8 +311,8 @@ impl IcebergDdl {
             if new.mode != "full" {
                 chosen = strategy.mode();
             }
-            // A GROUP BY of sums and counts keeps running totals in hidden
-            // target columns; with SCHEMA_EVOLUTION a new column would land
+            // A GROUP BY of sums, counts, extremes and a HAVING over them
+            // keeps running totals in hidden target columns; with SCHEMA_EVOLUTION a new column would land
             // after them, so it stays grouped.
             if new.mode != "full"
                 && !options.schema_evolution

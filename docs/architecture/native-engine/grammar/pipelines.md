@@ -784,11 +784,17 @@ merge-on-read commit:
   the query then runs over the new snapshots semi-joined (null-safe) to them,
   so every deterministic aggregate is exact.
 - `aggregate`: `grouped` where every aggregate is `SUM` or `AVG` of whole
-  numbers or decimals or `COUNT`, without `HAVING`, every output column a
-  grouping expression or an aggregate (each `SUM` and `COUNT` among them),
-  and `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
-  the query's own (`lakespace$rows`, and a non-NULL count per `SUM` and a
-  sum and count per `AVG`), which every read leaves out. An occurrence
+  numbers or decimals, `COUNT`, or `MIN`/`MAX` of a scalar type, any
+  `HAVING` reads only output columns, every output column is a grouping
+  expression or an aggregate (each aggregate but `AVG` among them), and
+  `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
+  the query's own (`lakespace$rows`, and a non-NULL count per `SUM`, `MIN`
+  and `MAX` and a sum and count per `AVG`), which every read leaves out.
+  A `MIN`/`MAX` takes the extreme of its stored value and the added rows';
+  a group whose removed rows reach that extreme with no added row past
+  them (and any touched group the target does not hold, under `HAVING`)
+  is computed again as `grouped` computes it. `HAVING` is applied to the
+  other groups' new totals. An occurrence
   aggregates the netted changes signed (removed rows negative), each scan's
   changed rows joining the scans before it at their new snapshots and those
   after it at their old ones, adds the totals to the touched groups' stored
