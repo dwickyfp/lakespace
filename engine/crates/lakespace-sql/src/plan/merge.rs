@@ -130,6 +130,10 @@ pub struct BoundMerge {
     pub insert: bool,
     /// Set by a conditional insert: [`INSERT_WHEN`].
     pub insert_where: Option<String>,
+    /// `WHEN NOT MATCHED BY SOURCE`: what happens to target rows no source
+    /// row matches. Its functions read the target row only and get a
+    /// source batch without columns.
+    pub not_matched_by_source: Option<MatchedAction>,
     pub source: Vec<RecordBatch>,
 }
 
@@ -340,6 +344,34 @@ impl Binding<'_> {
         }
         Ok(())
     }
+}
+
+/// `UPDATE SET` assignments as the target columns they set and their values.
+fn set_assignments<'a>(
+    target: &'a [InsertColumn],
+    assignments: &[sqlparser::ast::Assignment],
+) -> Result<Vec<(&'a InsertColumn, Expr)>> {
+    let mut assigned: Vec<(&InsertColumn, Expr)> = vec![];
+    for assignment in assignments {
+        let AssignmentTarget::ColumnName(name) = &assignment.target else {
+            return Err(unsupported("a tuple assignment"));
+        };
+        let name = plain_column(name)?;
+        if assigned.iter().any(|(c, _)| c.name == name) {
+            return Err(LakeSpaceError::new(
+                ErrorCode::AmbiguousName,
+                format!("UPDATE names column {name} twice"),
+            ));
+        }
+        let column = target.iter().find(|c| c.name == name).ok_or_else(|| {
+            LakeSpaceError::new(
+                ErrorCode::ColumnNotFound,
+                format!("the target has no column {name}"),
+            )
+        })?;
+        assigned.push((column, assigned_value(&assignment.value, column)?));
+    }
+    Ok(assigned)
 }
 
 /// The target column a source column binds to by name (`ALL BY NAME`).
@@ -716,6 +748,84 @@ impl LakeSpaceSession {
         Ok((compute, source_read, reads_target))
     }
 
+    /// Binds `WHEN NOT MATCHED BY SOURCE` clauses: their values and
+    /// conditions read the target row only.
+    async fn merge_by_source(
+        &self,
+        stmt: &ParsedStatement,
+        merge: &Merge,
+        params: &Parameters,
+        source: &DFSchema,
+        clauses: Vec<(Option<&Expr>, Matched<'_>)>,
+    ) -> Result<Option<MatchedAction>> {
+        let source_read = || {
+            LakeSpaceError::new(
+                ErrorCode::ColumnNotFound,
+                "a WHEN NOT MATCHED BY SOURCE clause reads only the target",
+            )
+            .with_hint("no source row matches these target rows")
+        };
+        if clauses.is_empty() {
+            return Ok(None);
+        }
+        let mut bound = vec![];
+        let mut conditions = vec![];
+        let mut conditioned = vec![];
+        for (k, (condition, action)) in clauses.into_iter().enumerate() {
+            if let Some(condition) = condition {
+                conditions.push(condition.clone());
+                conditioned.push(k);
+            }
+            bound.push(match action {
+                Matched::Delete => MatchedClause::Delete,
+                Matched::Update(assigned) => {
+                    let (update, used) = self
+                        .merge_update(stmt, merge, params, source, assigned)
+                        .await?;
+                    if !used.is_empty() {
+                        return Err(source_read());
+                    }
+                    MatchedClause::Update(update)
+                }
+            });
+        }
+        if conditions.is_empty() && bound.len() == 1 {
+            return Ok(Some(match bound.pop() {
+                Some(MatchedClause::Update(update)) => MatchedAction::Update(update),
+                _ => MatchedAction::Delete,
+            }));
+        }
+        let (compute, used, _) = self
+            .merge_conditions(stmt, merge, params, source, conditions)
+            .await?;
+        if !used.is_empty() {
+            return Err(source_read());
+        }
+        let count = bound.len();
+        let choose: MergeChoose = Arc::new(move |target: &RecordBatch, source: &RecordBatch| {
+            let values = compute(target, source)?
+                .iter()
+                .map(|v| cast(v, &DataType::Boolean).map_err(|e| engine_error(e.into())))
+                .collect::<Result<Vec<_>>>()?;
+            let holds =
+                |clause: usize, row: usize| match conditioned.iter().position(|&k| k == clause) {
+                    // A NULL condition does not hold.
+                    Some(at) => {
+                        let v = values[at].as_any().downcast_ref::<BooleanArray>();
+                        v.is_some_and(|v| v.is_valid(row) && v.value(row))
+                    }
+                    None => true,
+                };
+            Ok((0..target.num_rows())
+                .map(|row| (0..count).find(|&k| holds(k, row)))
+                .collect())
+        });
+        Ok(Some(MatchedAction::Clauses {
+            choose,
+            clauses: bound,
+        }))
+    }
+
     async fn authorize_merge(&self, table: &TableReference, merge: &Merge) -> Result<()> {
         let object = Securable::Table(table.clone());
         if merge.clauses.is_empty() {
@@ -726,8 +836,14 @@ impl LakeSpaceSession {
         }
         for clause in &merge.clauses {
             let privilege = match (&clause.clause_kind, &clause.action) {
-                (MergeClauseKind::Matched, MergeAction::Update(_)) => Privilege::Update,
-                (MergeClauseKind::Matched, MergeAction::Delete { .. }) => Privilege::Delete,
+                (
+                    MergeClauseKind::Matched | MergeClauseKind::NotMatchedBySource,
+                    MergeAction::Update(_),
+                ) => Privilege::Update,
+                (
+                    MergeClauseKind::Matched | MergeClauseKind::NotMatchedBySource,
+                    MergeAction::Delete { .. },
+                ) => Privilege::Delete,
                 (MergeClauseKind::NotMatched, MergeAction::Insert(_)) => Privilege::Insert,
                 _ => return Err(unsupported("this WHEN action")),
             };
@@ -823,11 +939,39 @@ impl LakeSpaceSession {
         binding.keys(&merge.on, &mut keys)?;
         // Ordered WHEN MATCHED clauses with their conditions, and the insert.
         let mut matched_clauses: Vec<(Option<&Expr>, Matched<'_>)> = vec![];
+        let mut by_source_clauses: Vec<(Option<&Expr>, Matched<'_>)> = vec![];
         let mut insert: Option<Option<&Expr>> = None;
         let mut insert_by_name = false;
         let mut insert_partial = false;
         for clause in &merge.clauses {
             let condition = clause.predicate.as_ref();
+            if clause.clause_kind == MergeClauseKind::NotMatchedBySource {
+                if by_source_clauses.last().is_some_and(|(c, _)| c.is_none()) {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::SyntaxError,
+                        "a WHEN NOT MATCHED BY SOURCE clause after one without a condition \
+                         is never used",
+                    ));
+                }
+                let action = match &clause.action {
+                    MergeAction::Delete { .. } => Matched::Delete,
+                    MergeAction::Update(action) => match &action.kind {
+                        MergeUpdateKind::Set(assignments) => {
+                            Matched::Update(set_assignments(&target.columns, assignments)?)
+                        }
+                        MergeUpdateKind::Wildcard => {
+                            return Err(LakeSpaceError::new(
+                                ErrorCode::SyntaxError,
+                                "WHEN NOT MATCHED BY SOURCE has no source row to update by name",
+                            )
+                            .with_hint("write UPDATE SET <column> = <value>"));
+                        }
+                    },
+                    _ => return Err(unsupported("this WHEN NOT MATCHED BY SOURCE action")),
+                };
+                by_source_clauses.push((condition, action));
+                continue;
+            }
             match &clause.action {
                 MergeAction::Delete { .. } | MergeAction::Update(_)
                     if matched_clauses.last().is_some_and(|(c, _)| c.is_none()) =>
@@ -854,31 +998,7 @@ impl LakeSpaceSession {
                             continue;
                         }
                     };
-                    let mut assigned: Vec<(&InsertColumn, Expr)> = vec![];
-                    for assignment in assignments {
-                        let AssignmentTarget::ColumnName(name) = &assignment.target else {
-                            return Err(unsupported("a tuple assignment"));
-                        };
-                        let name = plain_column(name)?;
-                        if assigned.iter().any(|(c, _)| c.name == name) {
-                            return Err(LakeSpaceError::new(
-                                ErrorCode::AmbiguousName,
-                                format!("UPDATE names column {name} twice"),
-                            ));
-                        }
-                        let column =
-                            target
-                                .columns
-                                .iter()
-                                .find(|c| c.name == name)
-                                .ok_or_else(|| {
-                                    LakeSpaceError::new(
-                                        ErrorCode::ColumnNotFound,
-                                        format!("the target has no column {name}"),
-                                    )
-                                })?;
-                        assigned.push((column, assigned_value(&assignment.value, column)?));
-                    }
+                    let assigned = set_assignments(&target.columns, assignments)?;
                     matched_clauses.push((condition, Matched::Update(assigned)));
                 }
                 MergeAction::Insert(action) => {
@@ -967,6 +1087,14 @@ impl LakeSpaceSession {
                 "a conditional WHEN clause inside an explicit transaction",
             ));
         }
+        if !by_source_clauses.is_empty() && context.is_some() {
+            return Err(unsupported(
+                "WHEN NOT MATCHED BY SOURCE inside an explicit transaction",
+            ));
+        }
+        let not_matched_by_source = self
+            .merge_by_source(stmt, merge, params, plan.schema(), by_source_clauses)
+            .await?;
         let mut read: Vec<usize> = vec![];
         let matched = if matched_clauses.len() == 1 && matched_clauses[0].0.is_none() {
             match matched_clauses.pop().map(|(_, m)| m) {
@@ -1130,6 +1258,7 @@ impl LakeSpaceSession {
                 matched,
                 insert,
                 insert_where,
+                not_matched_by_source,
                 source,
             };
             return self
@@ -1146,6 +1275,7 @@ impl LakeSpaceSession {
                     matched,
                     insert,
                     insert_where,
+                    not_matched_by_source,
                     source,
                 },
             )

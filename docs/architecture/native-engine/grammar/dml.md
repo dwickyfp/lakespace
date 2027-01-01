@@ -156,10 +156,12 @@ merge_stmt   ::= MERGE INTO object_name [ alias ]
                  merge_when+
 merge_when   ::= WHEN MATCHED [ AND expr ] THEN matched_action
                | WHEN NOT MATCHED [ BY TARGET ] [ AND expr ] THEN not_matched_action
-               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN matched_action      -- [P2]
+               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN by_source_action
 matched_action ::= UPDATE SET list(column_name '=' expr_or_default)
                  | UPDATE ALL BY NAME
                  | DELETE
+by_source_action ::= UPDATE SET list(column_name '=' expr_or_default)
+                   | DELETE
 not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr_or_default) ')'
                      | INSERT ALL BY NAME
 ```
@@ -202,6 +204,16 @@ not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr
   `NOT NULL` one without either is `LAKESPACE_CONSTRAINT_VIOLATION`. The list
   names every `ON` key column, whose value must be its key
   (`LAKESPACE_FEATURE_UNSUPPORTED` otherwise): the writer inserts by the key.
+- `WHEN NOT MATCHED BY SOURCE [AND <condition>] THEN UPDATE SET ... |
+  DELETE` acts on target rows that no source row matches, a target row
+  with a NULL key included. Its condition and values are planned over the
+  target row alone; a source column in them is `LAKESPACE_COLUMN_NOT_FOUND`,
+  and `UPDATE ALL BY NAME` or `INSERT` there is `LAKESPACE_SYNTAX_ERROR`.
+  The clauses are tried in order, like `WHEN MATCHED`, and a row none takes
+  is kept; they need `UPDATE` or `DELETE`. The writer reads every target
+  file for them (no key range bounds the rows they change) and commits the
+  matched, inserted and by-source changes as one snapshot. Inside `BEGIN`
+  it is `LAKESPACE_FEATURE_UNSUPPORTED`.
 - Inside `BEGIN` (§5) the served equality-key form matches the transaction's
   view of the target, including rows it inserted or changed earlier. The
   source is read once when the statement runs; its matched rows become one

@@ -5162,7 +5162,7 @@ impl TableWrite for IcebergDdl {
             let failed = failed.clone();
             Arc::new(move |target, source| apply(target, source).map_err(|e| failed.keep(e)))
         };
-        let when_matched = request.matched.map(|action| match action {
+        let action = |action: MatchedAction| match action {
             MatchedAction::Delete => WhenMatched::Delete,
             MatchedAction::Update(update) => WhenMatched::Update(kept(update.apply)),
             MatchedAction::Clauses { choose, clauses } => {
@@ -5182,7 +5182,9 @@ impl TableWrite for IcebergDdl {
                         .collect(),
                 }
             }
-        });
+        };
+        let when_matched = request.matched.map(action);
+        let when_not_matched_by_source = request.not_matched_by_source.map(action);
         use lakespace_iceberg_write::row_level::{RowLevelMode, RowLevelOp, mode_for};
         let loaded = writer
             .coordinator
@@ -5201,6 +5203,7 @@ impl TableWrite for IcebergDdl {
             when_matched,
             insert_not_matched: request.insert,
             insert_where: request.insert_where,
+            when_not_matched_by_source,
             merge_on_read: mode == RowLevelMode::MergeOnRead,
         };
         let result = match &receipt {

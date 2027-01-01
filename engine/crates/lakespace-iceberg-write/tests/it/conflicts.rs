@@ -543,6 +543,7 @@ async fn concurrent_statements_conflict_or_both_apply() {
                             when_matched: Some(WhenMatched::Update(set_from_source(&["qty"]))),
                             insert_not_matched: false,
                             insert_where: None,
+                            when_not_matched_by_source: None,
                             merge_on_read: mor,
                         },
                     )

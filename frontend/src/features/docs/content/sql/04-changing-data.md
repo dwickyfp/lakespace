@@ -203,6 +203,46 @@ order_id  customer_id  order_date  amount  status
 - Each target row may match at most one source row; otherwise the statement
   fails and changes nothing. Remove duplicates from the source first.
 
+### Change the target rows the source does not have
+
+`WHEN NOT MATCHED BY SOURCE` acts on the target rows that no source row
+matches. Use it to keep a table in step with a full snapshot of its source:
+rows that disappeared from the snapshot are removed or marked.
+
+```sql
+CREATE TABLE products (sku VARCHAR(10) NOT NULL, price DECIMAL(10,2), active BOOLEAN);
+INSERT INTO products VALUES ('A1', 10.00, TRUE), ('B2', 4.50, TRUE), ('C3', 7.25, TRUE);
+
+CREATE TABLE product_feed (sku VARCHAR(10) NOT NULL, price DECIMAL(10,2));
+INSERT INTO product_feed VALUES ('A1', 11.00), ('D4', 3.00);
+
+MERGE INTO products AS t
+USING product_feed AS s
+ON t.sku = s.sku
+WHEN MATCHED THEN UPDATE SET price = s.price, active = TRUE
+WHEN NOT MATCHED THEN INSERT (sku, price, active) VALUES (s.sku, s.price, TRUE)
+WHEN NOT MATCHED BY SOURCE AND t.price < 5 THEN DELETE
+WHEN NOT MATCHED BY SOURCE THEN UPDATE SET active = FALSE;
+
+SELECT * FROM products ORDER BY sku;
+```
+
+```text
+sku  price  active
+A1   11.00  true
+C3   7.25   false
+D4   3.00   true
+```
+
+- A `WHEN NOT MATCHED BY SOURCE` clause can `UPDATE SET` or `DELETE`. Its
+  condition and values read only the target row, since there is no source
+  row. A row no clause takes is left as it is.
+- Several of these clauses can follow each other; a row takes the first
+  whose condition holds. They need `UPDATE` or `DELETE` on the table.
+- The statement reads the whole target table, so it takes longer than a
+  `MERGE` without this clause on a large table.
+- It is not available inside `BEGIN ... COMMIT` yet.
+
 ### Match columns by name
 
 When the source uses the target's column names, you do not have to list the
