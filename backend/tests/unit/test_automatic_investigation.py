@@ -130,6 +130,7 @@ def seed():
     return InvestigationSeed(REF, plan, "revenue", ("city",), fixed, fingerprint(plan.as_dict()))
 
 
+@pytest.mark.requires_gateway
 async def test_exact_authorized_monitor_is_preferred_and_duplicates_recover(
     comparison, automatic_mission,
 ):
@@ -145,6 +146,7 @@ async def test_exact_authorized_monitor_is_preferred_and_duplicates_recover(
     assert all(user["username"] == USER["username"] for _, user in source.calls)
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("existing_monitor", [False, True])
 async def test_automatic_comparison_survives_json_persistence_and_resume(
     comparison, automatic_mission, monkeypatch, existing_monitor,
@@ -174,6 +176,7 @@ async def test_automatic_comparison_survives_json_persistence_and_resume(
     assert len([key for key in repo.rows if key[0] == "comparisons"]) == 1
 
 
+@pytest.mark.requires_gateway
 async def test_different_filters_cannot_reuse_monitor(comparison, automatic_mission):
     service, repo, _, _ = comparison
     repo.rows[("monitors", "monitor")].plan["named_filters"] = ["different"]
@@ -184,6 +187,7 @@ async def test_different_filters_cannot_reuse_monitor(comparison, automatic_miss
     assert monitor.count_column is None and not monitor.enabled
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("interrupted", [False, True])
 async def test_automatic_recovery_uses_original_monitor_after_configuration_change(
     comparison, automatic_mission, monkeypatch, interrupted,
@@ -244,6 +248,7 @@ def resume_binding(state):
     return next_user, old
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("checkpoint", ["complete", "monitor", "investigation", "news_link",
                                         "comparison_link"])
 async def test_automatic_resume_recovers_original_operation_and_interrupted_link(
@@ -333,6 +338,7 @@ async def test_automatic_resume_recovers_original_operation_and_interrupted_link
     assert len([key for key in repo.rows if key[0] == "comparisons"]) == 1
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("tamper", ["mission", "operation", "monitor_revision", "news_revision"])
 async def test_historical_scope_does_not_replace_automatic_dependency_proof(
     comparison, automatic_mission, tamper,
@@ -364,6 +370,7 @@ async def test_historical_scope_does_not_replace_automatic_dependency_proof(
     assert len([key for key in repo.rows if key[0] == "comparisons"]) == 1
 
 
+@pytest.mark.requires_gateway
 async def test_another_mission_does_not_reuse_historical_comparison(comparison, automatic_mission):
     service, repo, _, _ = comparison
     original = await service.automatic_investigation(
@@ -379,6 +386,7 @@ async def test_another_mission_does_not_reuse_historical_comparison(comparison, 
     assert len([key for key in repo.rows if key[0] == "comparisons"]) == 2
 
 
+@pytest.mark.requires_gateway
 async def test_resumed_automatic_comparison_rechecks_current_masks(comparison, automatic_mission):
     from fastapi import HTTPException
 
@@ -394,6 +402,7 @@ async def test_resumed_automatic_comparison_rechecks_current_masks(comparison, a
     assert len([key for key in repo.rows if key[0] == "comparisons"]) == 1
 
 
+@pytest.mark.requires_gateway
 async def test_interrupted_recovery_fences_binding_change_during_query(
     comparison, automatic_mission, monkeypatch,
 ):

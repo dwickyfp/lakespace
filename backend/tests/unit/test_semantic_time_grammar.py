@@ -19,10 +19,12 @@ from app.modules.agents.semantic.planning import (
 )
 from app.modules.agents.semantic.time_ranges import (
     comparison_bounds,
-    range_predicates,
     resolve_time_range,
 )
 from tests.unit.test_semantic_intelligence import sales_model
+
+#: The engine owns the range grammar, so every case asks the gateway.
+pytestmark = pytest.mark.requires_gateway
 
 TRUNC_MONTH = "DATE_TRUNC('month', CURRENT_DATE())"
 TRUNC_QUARTER = "DATE_TRUNC('quarter', CURRENT_DATE())"
@@ -74,7 +76,6 @@ TOMORROW = "DATE_ADD(CURRENT_DATE(), INTERVAL 1 DAY)"
 def test_range_resolves_to_half_open_bounds(value, start, end):
     window = resolve_time_range(value)
     assert (window.start, window.end) == (start, end)
-    assert range_predicates("`d`", value) == [f"`d` >= {start}", f"`d` < {end}"]
 
 
 @pytest.mark.parametrize(
@@ -188,3 +189,9 @@ def test_generated_plan_contract_accepts_grammar_and_rejects_unknown_ranges():
     validate_generated_plan(_plan_with_range("2025-01-01..2025-03-31"))
     with pytest.raises(SemanticPlanError, match="Unsupported time.range"):
         validate_generated_plan(_plan_with_range("last quarter-ish"))
+
+
+def test_planners_are_shown_the_engines_own_grammar_help():
+    from app.modules.agents.semantic.time_ranges import RANGE_GRAMMAR_HELP, _ask
+
+    assert _ask([{"op": "help"}]) == [RANGE_GRAMMAR_HELP]

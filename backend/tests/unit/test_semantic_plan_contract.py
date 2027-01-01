@@ -208,6 +208,7 @@ async def test_generator_shares_contract_with_provider_and_runtime(supports_sche
         await generate_plan(provider, sales_model(), {}, "Revenue", SimpleNamespace())
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(("time", "expected"), [
     # May against April, planned as one range of both months: two groups, no comparison.
     ({"range": "2026-04-01..2026-05-31", "compare": "previous_period"}, ("month", None)),

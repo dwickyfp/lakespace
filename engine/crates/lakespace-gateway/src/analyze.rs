@@ -399,6 +399,10 @@ pub fn expressions_request(body: &[u8]) -> Result<(Value, AnalysisDigest), Statu
 ///   in order, each metric's own SQL as a query would select it.
 /// * `qualify`: `items` of `{expression, dataset, resolve_fields}`; the answer
 ///   is `{"qualified": [{"sql"} | {"error"}]}` in order.
+/// * `time` (no model): `time` items asking the time-range grammar to
+///   `resolve`, say whether a range is `relative`, `compare` it, `pin` it to
+///   a clock and zone, or `harmonize` a comparison; the answer is `{"time":
+///   [{"value"} | {"error"}]}` in order.
 ///
 /// Result format `lakespace-semantic-compiled/1`. Nothing is read: any role
 /// gets the same answer, and the SQL it returns is authorized when it runs.
@@ -417,6 +421,37 @@ enum SemanticMode {
     Validate,
     Metrics,
     Qualify,
+    Time,
+}
+
+/// One question about the time-range grammar.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum TimeItem {
+    /// The range's SQL bounds and calendar shape.
+    Resolve { range: String },
+    /// Whether the range is counted from the clock.
+    Relative { range: String },
+    /// The SQL bounds of a comparison: current and prior windows.
+    Compare {
+        range: Option<String>,
+        compare: Option<String>,
+    },
+    /// The range pinned to a clock and local calendar.
+    Pin {
+        range: String,
+        compare: Option<String>,
+        now: String,
+        timezone: String,
+        fiscal_start_month: i64,
+        week_start: i64,
+    },
+    /// A comparison in the shape the compiler can answer.
+    Harmonize {
+        time: lakespace_sql::semantic_compile::plan::Time,
+    },
+    /// The grammar's one-paragraph help, as planners are shown it.
+    Help,
 }
 
 #[derive(Deserialize)]
@@ -434,7 +469,8 @@ struct SemanticCompileRequest {
     format: String,
     #[serde(default)]
     mode: SemanticMode,
-    model: lakespace_sql::semantic_compile::ir::Model,
+    #[serde(default)]
+    model: Option<lakespace_sql::semantic_compile::ir::Model>,
     #[serde(default)]
     plan: Option<lakespace_sql::semantic_compile::plan::Plan>,
     #[serde(default)]
@@ -443,6 +479,46 @@ struct SemanticCompileRequest {
     names: Vec<String>,
     #[serde(default)]
     items: Vec<QualifyItem>,
+    #[serde(default)]
+    time: Vec<TimeItem>,
+}
+
+fn time_answer(item: &TimeItem) -> Value {
+    use lakespace_sql::semantic_compile::time;
+    let result = match item {
+        TimeItem::Resolve { range } => time::resolve(range).map(|w| w.json()),
+        TimeItem::Relative { range } => Ok(json!(time::is_relative(range))),
+        TimeItem::Compare { range, compare } => {
+            time::comparison_bounds(range.as_deref(), compare.as_deref()).map(|b| json!(b))
+        }
+        TimeItem::Pin {
+            range,
+            compare,
+            now,
+            timezone,
+            fiscal_start_month,
+            week_start,
+        } => time::pin(
+            range,
+            compare.as_deref(),
+            now,
+            timezone,
+            *fiscal_start_month,
+            *week_start,
+        ),
+        TimeItem::Harmonize { time: t } => {
+            let h = time::harmonize(t);
+            Ok(
+                json!({"dimension": h.dimension, "grain": h.grain, "range": h.range,
+                      "compare": h.compare}),
+            )
+        }
+        TimeItem::Help => Ok(json!(time::RANGE_GRAMMAR_HELP)),
+    };
+    match result {
+        Ok(value) => json!({"value": value}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn sql_or_error(result: Result<String, lakespace_sql::semantic_compile::CompileError>) -> Value {
@@ -469,7 +545,10 @@ pub fn semantic_compile_request(body: &[u8]) -> Result<(Value, AnalysisDigest), 
             "the request format is not {SEMANTIC_COMPILE_REQUEST_FORMAT}"
         )));
     }
-    if r.names.len() > MAX_SEMANTIC_ITEMS || r.items.len() > MAX_SEMANTIC_ITEMS {
+    if r.names.len() > MAX_SEMANTIC_ITEMS
+        || r.items.len() > MAX_SEMANTIC_ITEMS
+        || r.time.len() > MAX_SEMANTIC_ITEMS
+    {
         return Err(Status::invalid_argument(format!(
             "at most {MAX_SEMANTIC_ITEMS} names or items"
         )));
@@ -478,19 +557,32 @@ pub fn semantic_compile_request(body: &[u8]) -> Result<(Value, AnalysisDigest), 
     if needs_plan && r.plan.is_none() {
         return Err(Status::invalid_argument("the request has no plan"));
     }
+    if r.mode != SemanticMode::Time && r.model.is_none() {
+        return Err(Status::invalid_argument("the request has no model"));
+    }
     let mut answer = match r.mode {
-        SemanticMode::Validate => {
-            json!({"errors": semantic::validate(&r.model, r.plan.as_ref().expect("plan"))})
+        SemanticMode::Time => {
+            json!({"time": r.time.iter().map(time_answer).collect::<Vec<_>>()})
         }
-        SemanticMode::Metrics => json!({"metrics": r.names.iter()
-            .map(|name| sql_or_error(semantic::metric_sql(&r.model, name)))
-            .collect::<Vec<_>>()}),
-        SemanticMode::Qualify => json!({"qualified": r.items.iter()
-            .map(|i| sql_or_error(semantic::qualify(&r.model, &i.expression, &i.dataset, i.resolve_fields)))
-            .collect::<Vec<_>>()}),
+        SemanticMode::Validate => json!({"errors": semantic::validate(
+            r.model.as_ref().expect("model"),
+            r.plan.as_ref().expect("plan")
+        )}),
+        SemanticMode::Metrics => {
+            let model = r.model.as_ref().expect("model");
+            json!({"metrics": r.names.iter()
+                .map(|name| sql_or_error(semantic::metric_sql(model, name)))
+                .collect::<Vec<_>>()})
+        }
+        SemanticMode::Qualify => {
+            let model = r.model.as_ref().expect("model");
+            json!({"qualified": r.items.iter()
+                .map(|i| sql_or_error(semantic::qualify(model, &i.expression, &i.dataset, i.resolve_fields)))
+                .collect::<Vec<_>>()})
+        }
         SemanticMode::Compile => {
             let request = semantic::Request {
-                model: r.model,
+                model: r.model.expect("model"),
                 plan: r.plan.expect("plan"),
                 time_context: r.time_context,
             };
@@ -1490,5 +1582,36 @@ mod reference_tests {
         assert_eq!(digest.statements, 2);
         assert!(audit_text_request(&body(vec!["select 1"; MAX_AUDIT_TEXTS + 1])).is_err());
         assert!(audit_text_request(br#"{"format":"x","statements":[]}"#).is_err());
+    }
+
+    #[test]
+    fn time_questions_need_no_model_and_answer_in_order() {
+        let body = json!({
+            "format": SEMANTIC_COMPILE_REQUEST_FORMAT,
+            "mode": "time",
+            "model": null,
+            "time": [
+                {"op": "relative", "range": "last_7_days"},
+                {"op": "resolve", "range": "sometime"},
+                {"op": "help"},
+            ],
+        });
+        let (answer, _) = semantic_compile_request(body.to_string().as_bytes()).expect("answer");
+        let time = answer["time"].as_array().expect("time");
+        assert_eq!(time[0], json!({"value": true}));
+        assert!(
+            time[1]["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("sometime")
+        );
+        assert_eq!(
+            time[2]["value"],
+            lakespace_sql::semantic_compile::time::RANGE_GRAMMAR_HELP
+        );
+        let compile = json!({
+            "format": SEMANTIC_COMPILE_REQUEST_FORMAT, "mode": "metrics", "names": [],
+        });
+        assert!(semantic_compile_request(compile.to_string().as_bytes()).is_err());
     }
 }

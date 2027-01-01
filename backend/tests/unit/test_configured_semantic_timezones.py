@@ -123,6 +123,7 @@ def test_comparisons_use_equal_elapsed_local_calendar_spans(
     assert "CURRENT_DATE" not in sql
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("zone", ZONES)
 @pytest.mark.parametrize("year,current_end", [(2026, "2026-03-29"), (2024, "2024-03-30")])
 def test_month_end_comparisons_clamp_to_complete_february(zone, year, current_end):
@@ -138,6 +139,7 @@ def test_month_end_comparisons_clamp_to_complete_february(zone, year, current_en
     assert "calendar_span_clamped" in fixed.warnings
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("zone", ZONES)
 def test_leap_year_comparison_keeps_prior_year_calendar_limit(zone):
     calendar = ZoneInfo(zone)
@@ -152,6 +154,7 @@ def test_leap_year_comparison_keeps_prior_year_calendar_limit(zone):
     assert "calendar_span_clamped" in fixed.warnings
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("zone,now,start,end,hours", [
     ("Europe/Berlin", "2026-03-30T12:00:00+02:00", "2026-03-28T23:00:00+00:00",
      "2026-03-29T22:00:00+00:00", 23),

@@ -116,6 +116,7 @@ def test_skip_projection_and_legacy_observations_remain_explicit():
     ), legacy).status == "unavailable"
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("intent,comparison", [
     ("ANSWER", True), ("ANSWER", False), ("ANALYZE", False), ("ANALYZE", True),
 ])
@@ -137,6 +138,7 @@ async def test_answer_lookup_and_analysis_skip_automatic_investigation(
     assert result.provider_observation is None
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("reused", [False, True])
 async def test_complete_hook_includes_mission_reauthorization_queries_and_linkage_time(
     timed, automatic_mission, monkeypatch, reused,
