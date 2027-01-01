@@ -1229,6 +1229,20 @@ mod tests {
                 (None, None, Some("q")),
                 (None, None, Some("r")),
             ]),
+            // A group below the HAVING, then without rows.
+            source(&[
+                (Some("c"), Some(0), Some("a")),
+                (Some("c"), Some(9), Some("y")),
+                (Some("b"), Some(1), None),
+                (None, None, Some("q")),
+                (None, None, Some("r")),
+            ]),
+            source(&[
+                (Some("c"), Some(0), Some("a")),
+                (Some("c"), Some(9), Some("y")),
+                (None, None, Some("q")),
+                (None, None, Some("r")),
+            ]),
         ];
         for sql in [
             sql,

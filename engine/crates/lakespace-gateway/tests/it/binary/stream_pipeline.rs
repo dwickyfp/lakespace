@@ -184,7 +184,10 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     let mark = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     tokio::time::sleep(Duration::from_millis(50)).await;
     let grouped_query = format!(
-        "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
+        // `MAX(...) + 0` keeps this pipeline `grouped`: an expression over an
+        // aggregate keeps no state.
+        "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, \
+         MAX(o.amount) + 0 AS biggest \
          FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city \
          ORDER BY c.city NULLS LAST"
     );
