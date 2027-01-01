@@ -711,9 +711,9 @@ mod tests {
         let s = Scheduler::new([3, 3, 2]);
         let mut state = s.lock();
         let now = Instant::now();
-        for i in 0..3 {
+        for (i, queue) in state.queues.iter_mut().enumerate() {
             let (grant, _rx) = oneshot::channel();
-            state.queues[i].push_back(Waiter {
+            queue.push_back(Waiter {
                 id: i as u64,
                 grant,
                 since: now,

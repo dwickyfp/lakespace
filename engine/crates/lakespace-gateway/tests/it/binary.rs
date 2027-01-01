@@ -3832,7 +3832,7 @@ mod iceberg_stack {
         let read = stack.catalog_config(PLANNER);
         let write = stack.catalog_config(WRITER);
         let writer = catalog::connect(&write).await.unwrap();
-        let ns = ensure_write_namespace(&writer).await;
+        ensure_write_namespace(&writer).await;
         let schema = format!("{db}.{WRITE_NS}");
         let stage = format!("{schema}.drops");
         let inside = format!("{schema}.inside");
