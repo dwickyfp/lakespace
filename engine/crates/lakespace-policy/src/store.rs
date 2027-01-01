@@ -78,6 +78,7 @@ pub enum ScopedKind {
     Task,
     Stage,
     Pipe,
+    Alert,
     DynamicTable,
     /// A stream is read as a table (`Object::Table`); `SELECT` on all
     /// streams of a scope reads the streams only ([`Governance::may_read_streams_in`]).
@@ -740,6 +741,7 @@ impl Governance {
             Object::Task(t) => Some((ScopedKind::Task, t)),
             Object::Stage(t) => Some((ScopedKind::Stage, t)),
             Object::Pipe(t) => Some((ScopedKind::Pipe, t)),
+            Object::Alert(t) => Some((ScopedKind::Alert, t)),
             Object::DynamicTable(t) => Some((ScopedKind::DynamicTable, t)),
             _ => None,
         };

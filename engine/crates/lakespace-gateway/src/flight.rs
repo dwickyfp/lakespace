@@ -243,6 +243,17 @@ pub(crate) async fn in_pool<T>(
     let id = statement.id.to_string();
     let cancel = statement.cancel.clone();
     session.track(id.clone(), &cancel);
+    // Listed by SHOW QUERIES as queued until admission ends.
+    let queued = (!statement.control).then(|| {
+        coordinator.queue(&Begin {
+            query_id: statement.id,
+            session_id: &session.id,
+            principal: &session.principal.user,
+            role: &context.role,
+            pool: &session.pool.name,
+            kind: statement.kind,
+        })
+    });
     let admit = async {
         if statement.control {
             session.pool.admit_control()
@@ -274,6 +285,7 @@ pub(crate) async fn in_pool<T>(
         }
         admitted = admit => admitted.map_err(tagged)?,
     };
+    drop(queued);
     // Decide once, after admission. The budget follows only this read's
     // planning future and never mutates the signed-in session or its peers.
     let budget = match (session.pool.pressure_cpus(), session.local_target) {

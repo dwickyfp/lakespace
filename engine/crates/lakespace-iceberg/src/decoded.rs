@@ -12,7 +12,8 @@
 //!   predicate excludes by their statistics, with DataFusion's own filter.
 //! - Each projected column chunk of a kept row group comes from the cache, or
 //!   is decoded whole (every row of the row group) through the same reader
-//!   as the rest of the scan, then kept.
+//!   as the rest of the scan. A decoded chunk goes up as decoded and is
+//!   compacted for the cache on the blocking pool, off the scan's path.
 //! - The scan's predicate also drops rows of each row group before the
 //!   payload columns are widened and sliced, evaluated on its own columns
 //!   only (late materialization of cached chunks). It is the same
@@ -328,7 +329,7 @@ impl RowFilter {
             && let Some(dict) = arrays[i].as_any_dictionary_opt()
             && dict.values().data_type() == self.keys.field(0).data_type()
         {
-            use datafusion::arrow::array::{UInt32Array, new_null_array};
+            use datafusion::arrow::array::new_null_array;
             let distinct = dict.values().len();
             let values = concat(&[
                 dict.values().as_ref(),
@@ -344,13 +345,7 @@ impl RowFilter {
             if per_value.data_type() != &DataType::Boolean {
                 return None;
             }
-            let keys = cast(dict.keys(), &DataType::UInt32).ok()?;
-            let keys = keys.as_primitive::<datafusion::arrow::datatypes::UInt32Type>();
-            let at: UInt32Array = keys
-                .iter()
-                .map(|k| Some(k.unwrap_or(distinct as u32)))
-                .collect();
-            let keep = datafusion::arrow::compute::take(per_value.as_ref(), &at, None).ok()?;
+            let keep: ArrayRef = Arc::new(by_key(dict, per_value.as_boolean_opt()?)?);
             return (keep.len() == rows).then_some(keep);
         }
         let mut fields = Vec::with_capacity(self.columns.len());
@@ -449,11 +444,7 @@ fn parquet(e: datafusion::parquet::errors::ParquetError) -> DataFusionError {
 /// values fit; anything else as decoded.
 fn compact(array: ArrayRef) -> ArrayRef {
     let ints: ArrayRef = match array.data_type() {
-        DataType::Decimal128(p, _) if *p <= 18 => Arc::new(
-            array
-                .as_primitive::<Decimal128Type>()
-                .unary::<_, Int64Type>(|v| v as i64),
-        ),
+        DataType::Decimal128(p, _) if *p <= 18 => return compact_decimal(&array),
         DataType::Int32 => {
             // Reduce at the stored width. Widening the entire column just
             // to find two bounds would allocate eight bytes per row.
@@ -497,6 +488,35 @@ fn compact(array: ArrayRef) -> ArrayRef {
     cast(&as64, &narrowest).unwrap_or(ints)
 }
 
+/// A decimal of at most 18 digits as its unscaled values in the narrowest
+/// integer type they fit: the bounds read from the decoded values, then one
+/// pass writing the narrow values, without an eight-byte copy in between.
+fn compact_decimal(array: &ArrayRef) -> ArrayRef {
+    use datafusion::arrow::datatypes::ArrowPrimitiveType;
+    let decimals = array.as_primitive::<Decimal128Type>();
+    let (low, high) = match (arrow_min(decimals), arrow_max(decimals)) {
+        (Some(low), Some(high)) => (low, high),
+        _ => (0, 0),
+    };
+    fn narrow<T: ArrowPrimitiveType>(
+        decimals: &PrimitiveArray<Decimal128Type>,
+        to: fn(i128) -> T::Native,
+    ) -> ArrayRef {
+        Arc::new(decimals.unary::<_, T>(to))
+    }
+    // Every value lies within [low, high], so each `as` below is exact.
+    let fits = |min: i128, max: i128| low >= min && high <= max;
+    if fits(i128::from(i8::MIN), i128::from(i8::MAX)) {
+        narrow::<Int8Type>(decimals, |v| v as i8)
+    } else if fits(i128::from(i16::MIN), i128::from(i16::MAX)) {
+        narrow::<Int16Type>(decimals, |v| v as i16)
+    } else if fits(i128::from(i32::MIN), i128::from(i32::MAX)) {
+        narrow::<Int32Type>(decimals, |v| v as i32)
+    } else {
+        narrow::<Int64Type>(decimals, |v| v as i64)
+    }
+}
+
 /// Distinct values a string chunk may have to be kept as a dictionary.
 const DICTIONARY_VALUES: usize = 256;
 
@@ -506,19 +526,89 @@ const DICTIONARY_VALUES: usize = 256;
 /// ([`RowFilter::keep`]), instead of comparing every row's bytes, and it
 /// takes about a byte a row. Any other string chunk is kept as it is.
 fn dictionary(array: ArrayRef) -> ArrayRef {
-    use std::collections::HashSet;
+    use datafusion::arrow::array::StringDictionaryBuilder;
+    use datafusion::arrow::datatypes::UInt8Type;
+    // One pass: each value is hashed once into the builder, which refuses
+    // the 257th distinct value (the key no longer fits a byte), and the
+    // chunk is then kept as it was decoded.
     let strings = array.as_string::<i32>();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for value in strings.iter().flatten() {
-        if seen.insert(value) && seen.len() > DICTIONARY_VALUES {
-            return array;
+    let mut builder = StringDictionaryBuilder::<UInt8Type>::with_capacity(
+        strings.len(),
+        DICTIONARY_VALUES,
+        DICTIONARY_VALUES * 16,
+    );
+    for value in strings.iter() {
+        match value {
+            Some(v) => {
+                if builder.append(v).is_err() {
+                    return array;
+                }
+            }
+            None => builder.append_null(),
         }
     }
-    cast(
-        &array,
-        &DataType::Dictionary(Box::new(DataType::UInt8), Box::new(DataType::Utf8)),
-    )
-    .unwrap_or(array)
+    Arc::new(builder.finish())
+}
+
+/// Each row's answer looked up by its dictionary key in `per_value`, the
+/// answer for each of the dictionary's values with one more slot last for a
+/// row without a key; a null answer stays null. One table lookup a row,
+/// written 64 rows at a time, instead of widening the keys and gathering the
+/// answers. `None` for a key type the cache does not keep.
+fn by_key(
+    dict: &dyn datafusion::arrow::array::AnyDictionaryArray,
+    per_value: &BooleanArray,
+) -> Option<BooleanArray> {
+    use datafusion::arrow::buffer::{BooleanBuffer, NullBuffer};
+    use datafusion::arrow::datatypes::{UInt8Type, UInt16Type, UInt32Type};
+    let distinct = dict.values().len();
+    if per_value.len() != distinct + 1 {
+        return None;
+    }
+    let truth: Vec<bool> = (0..=distinct)
+        .map(|i| per_value.is_valid(i) && per_value.value(i))
+        .collect();
+    let known: Vec<bool> = (0..=distinct).map(|i| per_value.is_valid(i)).collect();
+    let all_known = known.iter().all(|k| *k);
+    let keys = dict.keys();
+    // Each row's slot is its key, or the last slot for a row without one
+    // (or with a key past the dictionary, which a valid array never has).
+    fn answer<K: datafusion::arrow::datatypes::ArrowPrimitiveType>(
+        keys: &dyn Array,
+        truth: &[bool],
+        known: Option<&[bool]>,
+    ) -> Option<BooleanArray>
+    where
+        K::Native: TryInto<usize>,
+    {
+        let distinct = truth.len() - 1;
+        let keys = keys.as_primitive_opt::<K>()?;
+        let values = keys.values();
+        let nulls = keys.nulls();
+        let slot = |i: usize| -> usize {
+            if nulls.is_some_and(|n| n.is_null(i)) {
+                return distinct;
+            }
+            values[i]
+                .try_into()
+                .ok()
+                .filter(|k| *k < distinct)
+                .unwrap_or(distinct)
+        };
+        let rows = keys.len();
+        let bits = BooleanBuffer::collect_bool(rows, |i| truth[slot(i)]);
+        let valid = known
+            .map(|known| NullBuffer::new(BooleanBuffer::collect_bool(rows, |i| known[slot(i)])));
+        Some(BooleanArray::new(bits, valid))
+    }
+    let known = (!all_known).then_some(known.as_slice());
+    match keys.data_type() {
+        DataType::UInt8 => answer::<UInt8Type>(keys, &truth, known),
+        DataType::UInt16 => answer::<UInt16Type>(keys, &truth, known),
+        DataType::UInt32 => answer::<UInt32Type>(keys, &truth, known),
+        DataType::Int32 => answer::<Int32Type>(keys, &truth, known),
+        _ => None,
+    }
 }
 
 /// A kept chunk as the scan reads it ([`compact`] undone, then cast).
@@ -1006,13 +1096,17 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
             Counter::DecodedReadMicros,
             read_started.elapsed().as_micros() as u64,
         );
-        let compact_started = std::time::Instant::now();
+        // The query reads the columns as decoded: widening a compacted copy
+        // back would only undo the compaction. The cache keeps them
+        // compacted, done on the blocking pool so the scan goes on; the
+        // fill's notification waits for it, so a waiting scan finds them.
+        let mut fills = Vec::with_capacity(missing.len());
         for (i, &column) in missing.iter().enumerate() {
             let parts: Vec<&dyn Array> = decoded.iter().map(|b| b.column(i).as_ref()).collect();
-            let array = compact(match parts.as_slice() {
+            let array = match parts.as_slice() {
                 [one] => datafusion::arrow::array::make_array(one.to_data()),
                 _ => concat(&parts)?,
-            });
+            };
             if array.len() != rows {
                 return Err(DataFusionError::Internal(format!(
                     "row group {rg} of {} decoded {} rows of {rows}",
@@ -1028,15 +1122,28 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
                 *slot = Some(array.clone());
             }
             if let Some(k) = key(column) {
-                io_cache::decoded_put(&range.path, k, array);
+                fills.push((k, array));
             }
         }
-        add(
-            Counter::DecodedCompactMicros,
-            compact_started.elapsed().as_micros() as u64,
-        );
+        let path = range.path.clone();
+        let fill = move || {
+            let compact_started = std::time::Instant::now();
+            for (k, array) in fills {
+                io_cache::decoded_put(&path, k, compact(array));
+            }
+            add(
+                Counter::DecodedCompactMicros,
+                compact_started.elapsed().as_micros() as u64,
+            );
+            drop(leader);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(fill)),
+            Err(_) => fill(),
+        }
+    } else {
+        drop(leader);
     }
-    drop(leader);
     let mut arrays: Vec<ArrayRef> = arrays
         .into_iter()
         .map(|a| a.expect("every column decoded or cached"))
@@ -1142,18 +1249,26 @@ mod tests {
             })
         });
         let scans = futures::future::try_join_all(jobs).await.unwrap();
-        let mut buffers = HashSet::new();
+        // The scan that decoded the chunk reads it as decoded; every other
+        // scan waited for the one compacted copy the cache keeps, so no scan
+        // decoded it a second time.
+        let mut decoded = 0;
+        let mut kept = HashSet::new();
         for pieces in &scans {
             assert_eq!(pieces.len(), 1);
             let array = &pieces[0].arrays[0];
-            buffers.insert(array.to_data().buffers()[0].as_ptr());
+            if array.data_type() == &DataType::Int64 {
+                decoded += 1;
+            } else {
+                kept.insert(array.to_data().buffers()[0].as_ptr());
+            }
             assert_eq!(
                 cast(array, &DataType::Int64).unwrap().as_ref(),
                 batch.column(0).as_ref()
             );
         }
         io_cache::evict_file(path);
-        assert_eq!(buffers.len(), 1);
+        assert_eq!((decoded, kept.len()), (1, 1));
     }
 
     /// One cold row group read by `sessions` scans started together: the
@@ -1511,6 +1626,92 @@ mod tests {
                 "{on_dictionary:?}"
             );
         }
+    }
+
+    #[test]
+    fn key_lookup_answers_each_row_and_keeps_unknown_answers_unknown() {
+        use datafusion::arrow::array::{DictionaryArray, UInt8Array};
+        use datafusion::arrow::datatypes::UInt8Type;
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["AIR", "MAIL", "SHIP"]));
+        let keys = UInt8Array::from(vec![Some(0), Some(2), None, Some(1), Some(2)]);
+        let dict = DictionaryArray::<UInt8Type>::try_new(keys, values).unwrap();
+        // One answer per value, then the answer for a row without a value.
+        let per_value = BooleanArray::from(vec![Some(true), None, Some(true), Some(false)]);
+        let keep = by_key(&dict, &per_value).unwrap();
+        assert_eq!(
+            keep,
+            BooleanArray::from(vec![Some(true), Some(true), Some(false), None, Some(true)])
+        );
+        let on_null = BooleanArray::from(vec![false, false, false, true]);
+        assert_eq!(
+            by_key(&dict, &on_null).unwrap(),
+            BooleanArray::from(vec![false, false, true, false, false])
+        );
+        // An answer list of the wrong length is not used.
+        assert!(by_key(&dict, &BooleanArray::from(vec![true])).is_none());
+    }
+
+    #[test]
+    fn strings_with_more_distinct_values_than_a_byte_stay_plain() {
+        let few: ArrayRef = Arc::new(StringArray::from(
+            (0..1000)
+                .map(|i| (i % 7 != 3).then(|| format!("v{}", i % 5)))
+                .collect::<Vec<_>>(),
+        ));
+        let kept = dictionary(few.clone());
+        assert!(matches!(kept.data_type(), DataType::Dictionary(..)));
+        assert_eq!(widen(kept, &DataType::Utf8).unwrap().as_ref(), few.as_ref());
+        let exactly: ArrayRef = Arc::new(StringArray::from(
+            (0..256).map(|i| format!("v{i}")).collect::<Vec<_>>(),
+        ));
+        assert!(matches!(
+            dictionary(exactly).data_type(),
+            DataType::Dictionary(..)
+        ));
+        let many: ArrayRef = Arc::new(StringArray::from(
+            (0..257).map(|i| format!("v{i}")).collect::<Vec<_>>(),
+        ));
+        let kept = dictionary(many.clone());
+        assert_eq!(kept.data_type(), &DataType::Utf8);
+        assert_eq!(kept.as_ref(), many.as_ref());
+    }
+
+    #[test]
+    fn decimals_narrow_in_one_pass_and_widen_back_exactly() {
+        let cases: [(Vec<Option<i128>>, DataType); 4] = [
+            (vec![Some(0), Some(10), None, Some(-128)], DataType::Int8),
+            (vec![Some(127), Some(-129), None], DataType::Int16),
+            (
+                vec![Some(40_000), None, Some(-2_147_483_648)],
+                DataType::Int32,
+            ),
+            (
+                vec![Some(999_999_999_999_999_999), Some(-1), None],
+                DataType::Int64,
+            ),
+        ];
+        for (values, narrow) in cases {
+            let decimals: ArrayRef = Arc::new(
+                Decimal128Array::from(values)
+                    .with_precision_and_scale(18, 2)
+                    .unwrap(),
+            );
+            let kept = compact(decimals.clone());
+            assert_eq!(kept.data_type(), &narrow);
+            assert_eq!(kept.null_count(), decimals.null_count());
+            let back = widen(kept, decimals.data_type()).unwrap();
+            assert_eq!(back.as_ref(), decimals.as_ref());
+        }
+        let all_null: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![None::<i128>, None])
+                .with_precision_and_scale(12, 2)
+                .unwrap(),
+        );
+        let kept = compact(all_null.clone());
+        assert_eq!(
+            widen(kept, all_null.data_type()).unwrap().as_ref(),
+            all_null.as_ref()
+        );
     }
 }
 

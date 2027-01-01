@@ -135,6 +135,40 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Decoded cache: dictionary filters by table, one-pass compaction, first reads without a copy
+
+On 1 January 2027 the decoded column cache (`lakespace-iceberg`
+`decoded.rs`) changed in three places, all on the path TPC-H and SSB take
+through the cache:
+
+- **Filters on dictionary strings.** A filter on a string kept as a
+  dictionary is evaluated once per distinct value, as before. Each row's
+  answer is now read from a table by its one-byte key, 64 rows per word,
+  instead of widening the keys to four bytes and gathering. A null answer
+  stays null, so the filter drops the same rows.
+- **Compaction in one pass.** A string chunk becomes a dictionary in one
+  hashing pass that stops at the 257th value, instead of a counting pass and
+  a cast. A decimal of at most 18 digits narrows from its decoded values in
+  one pass, without an eight-byte copy between.
+- **First reads.** A chunk decoded on a cache miss goes to the query as
+  decoded. Its compacted copy for the cache is made on the blocking pool;
+  scans waiting for the same chunk still wait for that copy, so none
+  decodes it twice.
+
+**Measured** on one 4-CPU cloud host, local catalog stack (Polaris and
+RustFS), TPC-H SF1 on Iceberg, a fresh gateway with the product cache per
+round, one cold and three warm passes, binaries alternating. All 704 answers
+per comparison matched DuckDB.
+
+| Comparison | Rounds | Cold total, before → after | Warm total, before → after | Queries that moved |
+|---|---:|---|---|---|
+| Dictionary table and one-pass compaction vs `main` 63c1518 | 4 | 3.89 → 3.46 s (median) | 1.55 → 1.47 s | Q19 warm 67 → 40 ms, Q12 58 → 49 ms, Q19 cold 247 → 134 ms |
+| First reads without a copy, on top | 4 | 2.99 → 2.80 s | unchanged (1.22 s) | Q2, Q3, Q4 cold |
+
+The second comparison ran on a quieter host than the first, so compare the
+ratios, not the totals. The CI same-run A/B and the SF5 run at the end of
+this work are recorded with the final benchmark.
+
 ### Shared decodes under many cold sessions (STAB-1, 2027-01-01)
 
 A scan that finds another scan already decoding the same chunks of a row
@@ -158,9 +192,10 @@ together on 8 worker threads (unit test
 
 No wait ran out and no waiter had to decode afterwards. The limit is now
 256 waiters per chunk set (and 256 chunk sets filling at once). A serial
-TPC-H run never waits, so the change shows only with concurrent sessions;
-the pull request's same-run SF1 A/B checks that the serial path is
-unchanged.
+TPC-H run never waits, so the change shows only with concurrent sessions.
+The serial path stayed within noise: the pull request's same-run SF1 A/B
+gave 1.024, and three paired SF1 trials (Benchmarks run 53156699718, warm 5)
+gave 1.007, 1.029 and 0.999.
 
 ### Pool defaults from measured options
 

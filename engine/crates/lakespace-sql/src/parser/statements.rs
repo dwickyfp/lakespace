@@ -1797,6 +1797,7 @@ const PLURAL_KINDS: &[(&str, ObjectKind)] = &[
     ("TASKS", ObjectKind::Task),
     ("STAGES", ObjectKind::Stage),
     ("PIPES", ObjectKind::Pipe),
+    ("ALERTS", ObjectKind::Alert),
     ("MODELS", ObjectKind::Model),
 ];
 

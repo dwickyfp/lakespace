@@ -113,7 +113,22 @@ Who can do what:
 | Change, replace or drop it | Ownership of the alert |
 
 An administrator can grant `OPERATE` or `MONITOR` on one alert, for example
-`GRANT OPERATE ON ALERT lake.task_demo.big_open_orders TO ROLE ops`.
+`GRANT OPERATE ON ALERT lake.task_demo.big_open_orders TO ROLE ops`, or on
+every alert of a schema, now and later:
+
+```sql no-run
+GRANT MONITOR ON ALL ALERTS IN SCHEMA lake.task_demo TO ROLE ops;
+GRANT MONITOR ON FUTURE ALERTS IN SCHEMA lake.task_demo TO ROLE ops;
+```
+
+The owner of an alert, or an administrator, can hand it to another role:
+
+```sql no-run
+GRANT OWNERSHIP ON ALERT lake.task_demo.big_open_orders TO ROLE ops;
+```
+
+From its next check the alert runs under the new role. Add
+`DROP CURRENT GRANTS` to remove the grants others held on it.
 
 ## Limits and errors
 
@@ -121,8 +136,6 @@ An administrator can grant `OPERATE` or `MONITOR` on one alert, for example
   you need several statements.
 - Checks never overlap, and a failed check is not tried again: the next
   scheduled check looks again.
-- `GRANT OWNERSHIP ON ALERT` and grants on all or future alerts of a schema
-  are not available yet.
 
 | Error | What to do |
 | --- | --- |
