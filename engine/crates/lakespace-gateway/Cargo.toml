@@ -53,6 +53,8 @@ tokio-postgres = { workspace = true }
 # Verified TLS to the policy store (lakespace_control).
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
+# The platform's roots for SMTP relays, the verifier reqwest already uses.
+rustls-platform-verifier = "0.7"
 # TLS on the same rustls/aws-lc stack iceberg-rust already brings in.
 tonic = { workspace = true, features = ["tls-aws-lc"] }
 uuid = { workspace = true }

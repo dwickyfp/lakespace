@@ -267,6 +267,7 @@ async fn changes_read_only_candidate_files() {
                     when_matched: Some(WhenMatched::Delete),
                     insert_not_matched: false,
                     insert_where: None,
+                    when_not_matched_by_source: None,
                     merge_on_read: mor,
                 },
             ))

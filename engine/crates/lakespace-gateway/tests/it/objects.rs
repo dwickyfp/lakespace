@@ -72,8 +72,12 @@ const UP: &str = concat!(
     include_str!("../../migrations/0044_notifications.sql"),
     include_str!("../../migrations/0045_alerts.sql"),
     include_str!("../../migrations/0046_table_freshness.sql"),
+    include_str!("../../migrations/0047_pipeline_replay.sql"),
+    include_str!("../../migrations/0048_email_notifications.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0048_email_notifications.sql"),
+    include_str!("../../migrations/down/0047_pipeline_replay.sql"),
     include_str!("../../migrations/down/0046_table_freshness.sql"),
     include_str!("../../migrations/down/0045_alerts.sql"),
     include_str!("../../migrations/down/0044_notifications.sql"),
@@ -2365,6 +2369,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
             &[],
             Some("accountadmin"),
             None,
+            None,
             false,
         )
         .await
@@ -2376,6 +2381,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
                 "WEBHOOK",
                 &sealed,
                 &[],
+                None,
                 None,
                 None,
                 false,
@@ -2446,7 +2452,7 @@ async fn failed_task_runs_queue_one_message_to_their_integration() {
         assert!(queued().await.is_empty());
 
         // Once it may, a failure queues one message naming the run.
-        c.alter_integration("ops", None, Some(&["builder".into()]), None)
+        c.alter_integration("ops", None, Some(&["builder".into()]), None, None, None)
             .await
             .unwrap();
         let run = run_and_fail(failed.clone()).await;
@@ -2626,6 +2632,7 @@ async fn alerts_are_tasks_of_their_own_kind_and_their_messages_are_queued_once()
             &["builder".into()],
             Some("accountadmin"),
             None,
+            None,
             false,
         )
         .await
@@ -2724,6 +2731,7 @@ async fn a_late_table_is_reported_once_per_time_it_turns_late() {
             &sealed,
             &["builder".into()],
             Some("accountadmin"),
+            None,
             None,
             false,
         )

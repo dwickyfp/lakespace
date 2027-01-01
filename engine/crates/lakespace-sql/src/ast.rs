@@ -99,13 +99,18 @@ pub enum SystemProcedure {
     /// message to a notification integration (pipelines.md §5b). The
     /// engine serves it.
     SendNotification,
+    /// `SYSTEM$SEND_EMAIL('<integration>', '<recipients>', '<subject>',
+    /// '<message>')`: queues one mail to some of an email integration's
+    /// allowed recipients (ddl.md §5a). The engine serves it.
+    SendEmail,
 }
 
 impl SystemProcedure {
-    pub const ALL: [SystemProcedure; 3] = [
+    pub const ALL: [SystemProcedure; 4] = [
         SystemProcedure::CreateSemanticViewFromOssieYaml,
         SystemProcedure::ReadOssieYamlFromSemanticView,
         SystemProcedure::SendNotification,
+        SystemProcedure::SendEmail,
     ];
 
     /// The name as written, upper case.
@@ -118,13 +123,17 @@ impl SystemProcedure {
                 "SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW"
             }
             SystemProcedure::SendNotification => "SYSTEM$SEND_NOTIFICATION",
+            SystemProcedure::SendEmail => "SYSTEM$SEND_EMAIL",
         }
     }
 
     /// Whether the engine runs the procedure itself; the LakeSpace app
     /// answers the others.
     pub fn served_by_engine(self) -> bool {
-        matches!(self, SystemProcedure::SendNotification)
+        matches!(
+            self,
+            SystemProcedure::SendNotification | SystemProcedure::SendEmail
+        )
     }
 
     /// The procedure of a name, in any case.
@@ -159,7 +168,7 @@ impl Call {
                 matches!(self.arguments.get(2), Some(CallArgument::Boolean(true)))
             }
             SystemProcedure::ReadOssieYamlFromSemanticView => true,
-            SystemProcedure::SendNotification => false,
+            SystemProcedure::SendNotification | SystemProcedure::SendEmail => false,
         }
     }
 }
@@ -819,6 +828,9 @@ pub enum AlterAction {
     ResumeAfter(String),
     Suspend,
     Refresh(Option<Ident>),
+    /// `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => '<instant>'`: the
+    /// next run applies the sources' changes since the instant again.
+    Replay(String),
     AddAfter(Vec<ObjectName>),
     RemoveAfter(Vec<ObjectName>),
     ResetPassword,
@@ -1315,6 +1327,7 @@ impl fmt::Display for AlterAction {
             AlterAction::ResumeAfter(t) => write!(f, "RESUME AFTER {}", quote_string(t)),
             AlterAction::Suspend => f.write_str("SUSPEND"),
             AlterAction::Refresh(None) => f.write_str("REFRESH"),
+            AlterAction::Replay(t) => write!(f, "REPLAY FROM TIMESTAMP => {}", quote_string(t)),
             AlterAction::Refresh(Some(s)) => write!(f, "REFRESH SCHEMA {s}"),
             AlterAction::AddAfter(t) => write!(f, "ADD AFTER {}", comma(t)),
             AlterAction::RemoveAfter(t) => write!(f, "REMOVE AFTER {}", comma(t)),

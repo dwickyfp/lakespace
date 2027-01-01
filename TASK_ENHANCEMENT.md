@@ -453,9 +453,11 @@ memakai webhook. Target lama di backend (`config_task_notifications`)
 tetap tersimpan tanpa pengiriman otomatis.
 
 - [x] REV-3 — Mulai setelah I9 lulus. Uji dulu dengan server SMTP lokal penampung pesan. Produksi tetap nonaktif sampai operator mengatur relay TLS dan daftar penerima.
-- [ ] Rancangan: `TYPE = EMAIL`, kredensial SMTP terenkripsi, daftar alamat yang diizinkan
-- [ ] Putuskan nasib target notifikasi lama di backend (pindahkan atau pensiunkan)
-- [ ] Implementasikan pengiriman dan uji dengan penampung SMTP lokal. Periksa penolakan alamat di luar daftar dan kegagalan relay tanpa mencatat rahasia.
+- [x] Rancangan: `TYPE = EMAIL` dengan `SMTP_URL` (smtps:// atau smtp:// dengan STARTTLS wajib) yang disegel seperti URL webhook, `FROM_ADDRESS`, `ALLOWED_RECIPIENTS` (maks 50), dan `SYSTEM$SEND_EMAIL`. Migrasi engine 0048.
+- [x] Keputusan: target lama di backend (`config_task_notifications`) tidak dipindahkan. Engine satu-satunya jalur pengiriman; administrator membuat tujuan sebagai integrasi `WEBHOOK` atau `EMAIL`.
+- [ ] Hapus API target lama graf tugas di backend dan tabelnya (masih menyimpan target tanpa mengirim). Perlu persetujuan karena menghapus data.
+- [x] Klien SMTP di gateway Rust (tanpa crate baru selain verifier rustls yang sudah dipakai reqwest). Tes dengan penampung SMTP lokal: pengiriman, AUTH, penolakan relay (hanya langkah dan kode yang disimpan), STARTTLS wajib. Tes sesi: alamat di luar daftar ditolak sebelum antre, kata sandi relay tidak pernah tampil.
+- [ ] Uji ke relay TLS sungguhan di lingkungan operator (belum ada relay di CI).
 
 #### FEAT-3: hak akses ALERT yang belum dilayani
 
@@ -483,12 +485,12 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 #### FEAT-6: G6 MERGE lanjutan
 
-- [ ] `MERGE` dengan evolusi skema. `SCHEMA_EVOLUTION` pada stream pipeline berlaku untuk target pipeline.
-- [ ] `WHEN NOT MATCHED BY SOURCE` masih tercantum sebagai fase 2 di [tata bahasa DML](docs/architecture/native-engine/grammar/dml.md). P0 hanya menutup kasus `MERGE` yang tercantum di registri.
+- [x] `MERGE WITH SCHEMA EVOLUTION INTO ...`: kolom sumber yang dibaca klausa `ALL BY NAME` dan belum ada di target ditambahkan lebih dulu seperti `ALTER TABLE ... ADD COLUMN` (hak `ALTER`, nullable). Belum di dalam `BEGIN`; kolom tetap ada bila tulisan kemudian gagal. `SCHEMA_EVOLUTION` pada stream pipeline tetap berlaku untuk target pipeline.
+- [x] `WHEN NOT MATCHED BY SOURCE [AND <kondisi>] THEN UPDATE SET | DELETE` dilayani engine: kondisi dan nilai hanya membaca baris target, writer membaca semua file target dan commit sebagai satu snapshot. Belum tersedia di dalam `BEGIN`.
 
 #### FEAT-7: I6 replay dan backfill pipeline
 
-- [ ] `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => ...` memakai snapshot pin yang sudah ada
+- [x] `ALTER STREAM PIPELINE p REPLAY FROM TIMESTAMP => ...` (migrasi engine 0047): run `replay` membaca ulang perubahan sumber sejak snapshot pada instant itu (atau input terbit, mana yang lebih lama) dan menulis ulang key/grup yang tersentuh. Mode `aggregate`/`incremental` atau riwayat yang sudah kedaluwarsa dihitung ulang penuh. Belum diuji end to end di stack Iceberg lokal.
 
 #### FEAT-8: G3 monitor kualitas dan anomali per tabel
 
@@ -570,7 +572,8 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 
 Dari #871 dan #888.
 
-- [ ] State agregat hanya untuk `SUM`, `COUNT`, `AVG`; `MIN`, `MAX`, `HAVING`, `SUM` atas `DOUBLE`/`REAL` dan `SCHEMA_EVOLUTION = ON` masih memakai mode `grouped` (hitung ulang grup yang tersentuh)
+- [x] State agregat mencakup `MIN`, `MAX` dan `HAVING` atas kolom hasil: nilai ekstrem disimpan beserta hitungan non-NULL; grup dihitung ulang dari sumber hanya bila baris yang dihapus memegang ekstremnya atau `HAVING` mungkin menyembunyikannya sebelumnya. Tes unit membandingkan setiap langkah dengan hitung ulang penuh; tes end to end `extremes_and_having_keep_aggregate_state` di stack katalog.
+- [ ] `SUM` atas `DOUBLE`/`REAL`, `HAVING` atas agregat yang tidak tampil, dan `SCHEMA_EVOLUTION = ON` masih `grouped` (hitung ulang grup yang tersentuh). Pipeline `grouped` yang sudah ada tetap `grouped` sampai dibuat ulang.
 - [ ] Outer join, window, subquery, `UNION`, `LIMIT` dan agregat tanpa `GROUP BY` dihitung ulang penuh
 - [ ] Pipeline membuat target sendiri; belum bisa `INTO` tabel yang sudah ada
 - [ ] Sumber harus tabel LakeSpace di database yang sama; sumber dynamic table atau pipeline lain dihitung ulang penuh
