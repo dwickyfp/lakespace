@@ -329,6 +329,10 @@ impl Validator<'_> {
                 filter: Some(e), ..
             }) => self.expr(e),
             AlterAction::Table(TableAction::AddCheck { expr, .. }) => self.expr(expr),
+            AlterAction::Table(TableAction::CreateRef {
+                at: Some((_, crate::ast::Point::Timestamp(e))),
+                ..
+            }) => self.expr(e),
             _ => Ok(()),
         }
     }

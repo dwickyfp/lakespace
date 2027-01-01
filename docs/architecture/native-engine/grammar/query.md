@@ -122,6 +122,8 @@ point          ::= SNAPSHOT '=>' integer_literal
                  | TIMESTAMP '=>' expr                             -- must be TIMESTAMPTZ
                  | OFFSET '=>' signed_duration
                  | QUERY '=>' string_literal                       -- a LakeSpace query ID
+                 | BRANCH '=>' string_literal                      -- ddl.md, branches and tags
+                 | TAG '=>' string_literal
 
 changes_clause ::= CHANGES '(' MODE '=>' ( ALL | APPEND_ONLY ) ')'
                    AT '(' point ')' [ END '(' point ')' ]          -- [v1]
@@ -129,7 +131,8 @@ changes_clause ::= CHANGES '(' MODE '=>' ( ALL | APPEND_ONLY ) ')'
 
 - `AT` reads the table as of the snapshot current at that point. `BEFORE`
   reads the snapshot immediately before it. `QUERY` resolves to the snapshot
-  a past LakeSpace query read or wrote.
+  a past LakeSpace query read or wrote. `BRANCH` and `TAG` read the snapshot
+  a branch or tag of the table names ([ddl.md](ddl.md#branches-and-tags)).
 - A `TIMESTAMP` point must be a `TIMESTAMPTZ` value. A wall-clock
   `TIMESTAMP` is `LAKESPACE_TYPE_MISMATCH` with the hint
   `write TIMESTAMPTZ '... +07:00'`. A point outside retention is

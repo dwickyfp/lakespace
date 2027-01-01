@@ -69,6 +69,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-030 | v1 | `CREATE SCHEMA s2 CLONE s [AT \| BEFORE (TIMESTAMP \| OFFSET => ...)]` clones every table of `s` and makes each view again reading the clones of its sources; streams, tasks, dynamic tables and other objects are named in a notice; a failure drops `s2` again; `SNAPSHOT =>` is refused |
 | NSQL-DDL-031 | v1 | `UNDROP DATABASE d` makes the internal database dropped last under the name again, owned by the role that created it, with the schemas, tables and views its drop removed, while one of its schemas is inside its retention; a taken name or a database past retention restores nothing |
 | NSQL-DDL-032 | v1 | `UNDROP SCHEMA s` restores the schema dropped last under the name with the tables and views its `DROP SCHEMA` removed, within the schema's retention; a taken name restores nothing, and a failure part way takes back what it restored |
+| NSQL-DDL-033 | v1 | `ALTER TABLE ... CREATE BRANCH`, `CREATE TAG`, `DROP BRANCH` and `DROP TAG` name snapshots that `AT (BRANCH => ...)`, `AT (TAG => ...)` and `DIFF` read after `main` moves, listed by `SHOW BRANCHES`, kept by expiry, under the role's row filter; taken, missing, wrong-kind and `main` names are refused |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 

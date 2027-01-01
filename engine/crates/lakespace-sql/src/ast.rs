@@ -729,6 +729,10 @@ pub enum Point {
     Timestamp(Box<Expr>),
     Offset(Duration),
     Query(String),
+    /// `BRANCH => 'name'`: the head of a branch of the table.
+    Branch(String),
+    /// `TAG => 'name'`: the snapshot a tag of the table names.
+    Tag(String),
 }
 
 impl fmt::Display for Point {
@@ -738,6 +742,8 @@ impl fmt::Display for Point {
             Point::Timestamp(e) => write!(f, "TIMESTAMP => {e}"),
             Point::Offset(d) => write!(f, "OFFSET => {d}"),
             Point::Query(q) => write!(f, "QUERY => {}", quote_string(q)),
+            Point::Branch(b) => write!(f, "BRANCH => {}", quote_string(b)),
+            Point::Tag(t) => write!(f, "TAG => {}", quote_string(t)),
         }
     }
 }
@@ -864,6 +870,41 @@ pub enum TableAction {
         if_exists: bool,
         name: Ident,
     },
+    /// `CREATE [OR REPLACE] BRANCH | TAG [IF NOT EXISTS] name [AT | BEFORE
+    /// (point)] [RETAIN duration]` (grammar/ddl.md §3 (branches and tags)).
+    CreateRef {
+        kind: RefKind,
+        or_replace: bool,
+        if_not_exists: bool,
+        name: Ident,
+        /// `(before, point)`; `None` for the current snapshot.
+        at: Option<(bool, Point)>,
+        retain: Option<Duration>,
+    },
+    /// `DROP BRANCH | TAG [IF EXISTS] name`.
+    DropRef {
+        kind: RefKind,
+        if_exists: bool,
+        name: Ident,
+    },
+}
+
+/// A named reference to a snapshot of a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    /// A branch: new commits can move it.
+    Branch,
+    /// A tag: it always names one snapshot.
+    Tag,
+}
+
+impl fmt::Display for RefKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RefKind::Branch => "BRANCH",
+            RefKind::Tag => "TAG",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1292,6 +1333,37 @@ impl fmt::Display for TableAction {
             }
             TableAction::DropRowAccessPolicy(p) => write!(f, "DROP ROW ACCESS POLICY {p}"),
             TableAction::SwapWith(n) => write!(f, "SWAP WITH {n}"),
+            TableAction::CreateRef {
+                kind,
+                or_replace,
+                if_not_exists,
+                name,
+                at,
+                retain,
+            } => {
+                write!(
+                    f,
+                    "CREATE {}{kind} {}{name}",
+                    if *or_replace { "OR REPLACE " } else { "" },
+                    if *if_not_exists { "IF NOT EXISTS " } else { "" }
+                )?;
+                if let Some((before, point)) = at {
+                    write!(f, " {} ({point})", if *before { "BEFORE" } else { "AT" })?;
+                }
+                if let Some(d) = retain {
+                    write!(f, " RETAIN {d}")?;
+                }
+                Ok(())
+            }
+            TableAction::DropRef {
+                kind,
+                if_exists,
+                name,
+            } => write!(
+                f,
+                "DROP {kind} {}{name}",
+                if *if_exists { "IF EXISTS " } else { "" }
+            ),
         }
     }
 }

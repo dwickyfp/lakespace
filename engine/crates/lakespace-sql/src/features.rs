@@ -50,6 +50,7 @@ features! {
     "ddl.undrop", V1, "UNDROP", None;
     "ddl.create_or_alter", P2, "CREATE OR ALTER", Some("use CREATE OR REPLACE or ALTER");
     "ddl.clone", V1, "CLONE", None;
+    "ddl.table_refs", V1, "table BRANCH and TAG", None;
     "ddl.swap_with", P2, "SWAP WITH", None;
     "ddl.secure_view", P2, "SECURE VIEW", None;
     "ddl.linked_database", V1, "CREATE DATABASE ... FROM CONNECTION", None;

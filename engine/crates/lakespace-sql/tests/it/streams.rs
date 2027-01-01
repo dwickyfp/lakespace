@@ -316,9 +316,9 @@ impl TableDdl for Store {
             .get(&new.source.to_string())
             .cloned()
             .ok_or_else(|| not_found("source"))?;
-        let offset = match new.at {
-            Some(TravelPoint::Snapshot(s)) => s,
-            Some(TravelPoint::Instant(_)) => unreachable!(),
+        let offset = match &new.at {
+            Some(TravelPoint::Snapshot(s)) => *s,
+            Some(TravelPoint::Instant(_) | TravelPoint::Ref { .. }) => unreachable!(),
             None => c.head,
         };
         let id = format!("s{}", c.streams.len() + 1);

@@ -820,6 +820,33 @@ fn expired() -> LakeSpaceError {
     .with_hint("travel to a later point, within the table's retention")
 }
 
+/// A branch or tag change or read that does not apply, with its reason;
+/// any other failure of the catalog is not quoted.
+fn ref_kind(kind: lakespace_sql::ast::RefKind) -> lakespace_iceberg_write::refs::RefKind {
+    match kind {
+        lakespace_sql::ast::RefKind::Branch => lakespace_iceberg_write::refs::RefKind::Branch,
+        lakespace_sql::ast::RefKind::Tag => lakespace_iceberg_write::refs::RefKind::Tag,
+    }
+}
+
+fn ref_error(e: &iceberg::Error) -> LakeSpaceError {
+    let text = e.message();
+    let Some((_, why)) = text.split_once(lakespace_iceberg_write::refs::INVALID_REF) else {
+        return unavailable("change the table's branches and tags");
+    };
+    let why = why.trim_start_matches(':').trim().to_owned();
+    let code = if why.contains("already has") {
+        ErrorCode::ObjectExists
+    } else if why.contains("has no") {
+        ErrorCode::ObjectNotFound
+    } else if why.contains("no longer holds") {
+        ErrorCode::SnapshotExpired
+    } else {
+        ErrorCode::FeatureUnsupported
+    };
+    LakeSpaceError::new(code, why)
+}
+
 /// The snapshot current at `point` (with `before`, the one before it).
 fn snapshot_at(
     md: &iceberg::spec::TableMetadata,
@@ -827,6 +854,22 @@ fn snapshot_at(
     before: bool,
 ) -> LakeSpaceResult<i64> {
     let snapshot = match point {
+        TravelPoint::Ref { name, tag } => {
+            let kind = if tag {
+                lakespace_iceberg_write::refs::RefKind::Tag
+            } else {
+                lakespace_iceberg_write::refs::RefKind::Branch
+            };
+            let id = lakespace_iceberg_write::refs::snapshot_of(md, &name, kind)
+                .map_err(|e| ref_error(&e))?;
+            if before {
+                md.snapshot_by_id(id)
+                    .and_then(|s| s.parent_snapshot_id())
+                    .ok_or_else(expired)?
+            } else {
+                id
+            }
+        }
         TravelPoint::Snapshot(id) => {
             let s = md.snapshot_by_id(id).ok_or_else(expired)?;
             if before {
@@ -2900,6 +2943,35 @@ impl TableDdl for IcebergDdl {
         Err(unavailable("replace the table"))
     }
 
+    async fn table_refs(
+        &self,
+        table: &TableReference,
+    ) -> LakeSpaceResult<Vec<lakespace_sql::plan::refs::TableRef>> {
+        let (writer, ident) = self.writer(table)?;
+        let loaded = writer
+            .coordinator
+            .load(&ident)
+            .await
+            .map_err(|_| not_found(table))?;
+        let refs = lakespace_iceberg_write::refs::list(loaded.metadata())
+            .map_err(|_| unavailable("read the table's branches and tags"))?;
+        Ok(refs
+            .into_iter()
+            .map(|r| lakespace_sql::plan::refs::TableRef {
+                name: r.name,
+                kind: match r.kind {
+                    lakespace_iceberg_write::refs::RefKind::Branch => {
+                        lakespace_sql::ast::RefKind::Branch
+                    }
+                    lakespace_iceberg_write::refs::RefKind::Tag => lakespace_sql::ast::RefKind::Tag,
+                },
+                snapshot_id: r.snapshot_id,
+                committed_at_ms: r.committed_at_ms,
+                retain_ms: r.retain_ms,
+            })
+            .collect())
+    }
+
     async fn alter_table(
         &self,
         table: &TableReference,
@@ -3010,6 +3082,63 @@ impl TableDdl for IcebergDdl {
                 }
                 return Ok(());
             }
+            TableChange::CreateRef {
+                kind,
+                name: reference,
+                replace,
+                if_not_exists,
+                at,
+                before,
+                retain_ms,
+            } => {
+                let snapshot_id = match at {
+                    Some(point) => {
+                        let loaded = writer
+                            .coordinator
+                            .load(&ident)
+                            .await
+                            .map_err(|_| unavailable("load the table"))?;
+                        Some(snapshot_at(loaded.metadata(), point.clone(), *before)?)
+                    }
+                    None => None,
+                };
+                let new = lakespace_iceberg_write::refs::NewRef {
+                    name: reference.clone(),
+                    kind: ref_kind(*kind),
+                    snapshot_id,
+                    replace: *replace,
+                    if_not_exists: *if_not_exists,
+                    retain_ms: *retain_ms,
+                };
+                lakespace_iceberg_write::refs::create(&writer.coordinator, &name, &new)
+                    .await
+                    .map_err(|e| ref_error(&e))?;
+                return Ok(());
+            }
+            TableChange::DropRef {
+                kind,
+                name: reference,
+                if_exists,
+            } => {
+                let dropped = lakespace_iceberg_write::refs::drop(
+                    &writer.coordinator,
+                    &name,
+                    reference,
+                    ref_kind(*kind),
+                )
+                .await
+                .map_err(|e| ref_error(&e))?;
+                if !dropped && !if_exists {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::ObjectNotFound,
+                        format!(
+                            "table {table} has no {} {reference}",
+                            kind.to_string().to_lowercase()
+                        ),
+                    ));
+                }
+                return Ok(());
+            }
             TableChange::RenameColumn { from: column, .. } | TableChange::DropColumn(column) => {
                 checked_column(writer, table, &ident, column).await?;
             }
@@ -3058,7 +3187,9 @@ impl TableDdl for IcebergDdl {
             | TableChange::DropClusterBy
             | TableChange::PartitionBy(_)
             | TableChange::AddCheck(_)
-            | TableChange::DropConstraint { .. } => unreachable!("handled above"),
+            | TableChange::DropConstraint { .. }
+            | TableChange::CreateRef { .. }
+            | TableChange::DropRef { .. } => unreachable!("handled above"),
         };
         alter_schema(&writer.coordinator, &name, &[change])
             .await
@@ -3249,8 +3380,8 @@ impl TableDdl for IcebergDdl {
             )
             .with_hint("run the statement again"));
         }
-        let snapshot_id = match new.point {
-            Some((point, before)) => Some(snapshot_at(loaded.metadata(), point, before)?),
+        let snapshot_id = match &new.point {
+            Some((point, before)) => Some(snapshot_at(loaded.metadata(), point.clone(), *before)?),
             None => None,
         };
         let exists = match writer.catalog.table_exists(&ident).await {
@@ -4156,8 +4287,8 @@ impl TableDdl for IcebergDdl {
                 .map_err(|_| unavailable("load the table"))?
         };
         let md = loaded.metadata();
-        let offset = match new.at {
-            Some(point) => Some(snapshot_at(md, point, false)?),
+        let offset = match &new.at {
+            Some(point) => Some(snapshot_at(md, point.clone(), false)?),
             None => md.current_snapshot_id(),
         };
         let source = record(writer, &new.source, &source_ident).await?;

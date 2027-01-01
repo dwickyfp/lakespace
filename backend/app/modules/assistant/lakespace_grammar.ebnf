@@ -227,6 +227,9 @@ table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | ADD ROW ACCESS POLICY object_name ON '(' list(column_name) ')'   -- [v1]
                | DROP ROW ACCESS POLICY object_name                              -- [v1]
                | SWAP WITH object_name                                           -- [P2]
+               | CREATE [ OR REPLACE ] ( BRANCH | TAG ) [ IF NOT EXISTS ] identifier
+                   [ ( AT | BEFORE ) '(' point ')' ] [ RETAIN duration ]         -- [v1] branches and tags
+               | DROP ( BRANCH | TAG ) [ IF EXISTS ] identifier                  -- [v1] branches and tags
                | maintenance_action                                              -- maintenance.md
 
 -- source: ddl.md#3-table-v1
@@ -246,6 +249,10 @@ alter_freshness ::= ALTER TABLE object_name
 show_freshness ::= SHOW FRESHNESS [ LIKE string_literal ]
                    [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
                    [ LIMIT integer_literal ]
+
+-- source: ddl.md#branches-and-tags
+show_branches ::= SHOW BRANCHES [ LIKE string_literal ] IN TABLE object_name
+                  [ LIMIT integer_literal ]
 
 -- source: ddl.md#4-view-v1
 create_view ::= CREATE [ OR REPLACE ] [ SECURE ] VIEW [ IF NOT EXISTS ] object_name
@@ -794,6 +801,8 @@ point          ::= SNAPSHOT '=>' integer_literal
                  | TIMESTAMP '=>' expr                             -- must be TIMESTAMPTZ
                  | OFFSET '=>' signed_duration
                  | QUERY '=>' string_literal                       -- a LakeSpace query ID
+                 | BRANCH '=>' string_literal                      -- ddl.md, branches and tags
+                 | TAG '=>' string_literal
 
 -- source: query.md#21-time-travel-and-change-queries
 changes_clause ::= CHANGES '(' MODE '=>' ( ALL | APPEND_ONLY ) ')'

@@ -193,6 +193,9 @@ table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | ADD ROW ACCESS POLICY object_name ON '(' list(column_name) ')'   -- [v1]
                | DROP ROW ACCESS POLICY object_name                              -- [v1]
                | SWAP WITH object_name                                           -- [P2]
+               | CREATE [ OR REPLACE ] ( BRANCH | TAG ) [ IF NOT EXISTS ] identifier
+                   [ ( AT | BEFORE ) '(' point ')' ] [ RETAIN duration ]         -- [v1] branches and tags
+               | DROP ( BRANCH | TAG ) [ IF EXISTS ] identifier                  -- [v1] branches and tags
                | maintenance_action                                              -- maintenance.md
 column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
                 | SET NOT NULL | DROP NOT NULL
@@ -371,6 +374,46 @@ the gateway retries instead of treating a replacement as a data commit.
 role can read or alter. A target is `pending` until checked, then `on_time`
 or `late`. Each transition into `late` queues at most one notification.
 The gateway checks the integration grant again when it queues the message.
+
+### Branches and tags
+
+```ebnf
+show_branches ::= SHOW BRANCHES [ LIKE string_literal ] IN TABLE object_name
+                  [ LIMIT integer_literal ]
+```
+
+A branch or tag is a name for one snapshot of a table, kept in the table's
+Iceberg metadata beside `main`, the table itself. A tag always names the
+same snapshot; a branch is the reference that writes to a branch will move.
+Reads take them as time-travel points: `t AT (BRANCH => 'b')` reads the
+branch's head and `t AT (TAG => 'v1')` the tagged snapshot ([query.md
+§2.1](query.md#21-time-travel-and-change-queries)); `BEFORE` reads its
+parent. `DIFF` compares either with `main` ([query.md §2.7](query.md#27-data-diff-v1)),
+and `CREATE TABLE ... CLONE t AT (TAG => 'v1')` copies one.
+
+- `CREATE BRANCH | TAG name` names `main`'s current snapshot, or with `AT`
+  or `BEFORE` the snapshot at that point (`SNAPSHOT`, `TIMESTAMP`,
+  `OFFSET`, `BRANCH` or `TAG`; not `QUERY`). `RETAIN duration` lets snapshot
+  expiry drop the reference after that long; without it the reference is
+  kept until it is dropped. Names fold to lower case unless quoted.
+- While it exists, the snapshot it names and that snapshot's files are
+  kept: expiry and orphan removal keep every referenced snapshot.
+- A name already used is `LAKESPACE_OBJECT_EXISTS` (`IF NOT EXISTS` leaves
+  it; `OR REPLACE` moves a reference of the same kind). Dropping or reading
+  a name the table does not have is `LAKESPACE_OBJECT_NOT_FOUND`
+  (`DROP ... IF EXISTS` drops nothing). Naming a tag as a branch, or the
+  other way round, is `LAKESPACE_FEATURE_UNSUPPORTED`; `main` is
+  `LAKESPACE_SYNTAX_ERROR`. A snapshot the table no longer holds is
+  `LAKESPACE_SNAPSHOT_EXPIRED`.
+- Creating or dropping one takes `ALTER` on the table. Listing and reading
+  take what reading the table takes, and the role's row filters and masks
+  apply to every branch and tag read.
+- Each change is one metadata commit under the table's commit gate. Writes
+  to a branch and publishing a branch to `main` are not served yet.
+
+`SHOW BRANCHES` returns `name`, `kind` (`BRANCH` or `TAG`), `snapshot_id`,
+`committed_at` (when the snapshot was committed) and `retain_seconds`
+(`NULL`: kept until dropped), by name.
 
 ## 4. View `[v1]`
 

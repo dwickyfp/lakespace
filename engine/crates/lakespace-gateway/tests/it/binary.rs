@@ -32,6 +32,7 @@ mod joined_change;
 mod merge_authorization;
 mod merge_recovery;
 mod read_only;
+mod refs;
 mod row_change;
 mod spark_connect;
 mod stream_pipeline;

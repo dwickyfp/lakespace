@@ -911,11 +911,13 @@ fn parse_point(p: &mut Parser) -> Result<Point> {
         "TIMESTAMP" => Point::Timestamp(Box::new(parse_expr(p)?)),
         "OFFSET" => Point::Offset(properties::parse_duration(p)?),
         "QUERY" => Point::Query(parse_string(p)?),
+        "BRANCH" => Point::Branch(parse_string(p)?),
+        "TAG" => Point::Tag(parse_string(p)?),
         "STATEMENT" => return Err(synonym_stmt(&tok, "statement", "QUERY =>")),
         _ => {
             return Err(syntax_at(
                 &tok,
-                "expected SNAPSHOT, TIMESTAMP, OFFSET or QUERY",
+                "expected SNAPSHOT, TIMESTAMP, OFFSET, QUERY, BRANCH or TAG",
             ));
         }
     };
@@ -1347,6 +1349,55 @@ fn parse_table_action(p: &mut Parser, ctx: &mut Ctx) -> Result<AlterAction> {
             "expected ADD COLUMN, ADD CONSTRAINT or ADD ROW ACCESS POLICY",
         )
         .with_hint("write ADD COLUMN"));
+    } else if peek_is(p, "CREATE") {
+        ctx.use_feature("ddl.table_refs", &tok)?;
+        p.next_token();
+        let or_replace = eat_all(p, &["OR", "REPLACE"]);
+        let kind_tok = p.peek_token();
+        let kind = if eat(p, "BRANCH") {
+            RefKind::Branch
+        } else if eat(p, "TAG") {
+            RefKind::Tag
+        } else {
+            return Err(syntax_at(&kind_tok, "expected CREATE BRANCH or CREATE TAG"));
+        };
+        let if_not_exists = eat_all(p, &["IF", "NOT", "EXISTS"]);
+        let name = parse_ident(p)?;
+        let at = if eat(p, "AT") {
+            Some((false, parse_point(p)?))
+        } else if eat(p, "BEFORE") {
+            Some((true, parse_point(p)?))
+        } else {
+            None
+        };
+        let retain = if eat(p, "RETAIN") {
+            Some(properties::parse_duration(p)?)
+        } else {
+            None
+        };
+        TableAction::CreateRef {
+            kind,
+            or_replace,
+            if_not_exists,
+            name,
+            at,
+            retain,
+        }
+    } else if peek_is(p, "DROP") && (peek_nth_is(p, 1, "BRANCH") || peek_nth_is(p, 1, "TAG")) {
+        ctx.use_feature("ddl.table_refs", &tok)?;
+        p.next_token();
+        let kind = if eat(p, "BRANCH") {
+            RefKind::Branch
+        } else {
+            p.next_token();
+            RefKind::Tag
+        };
+        let if_exists = eat_all(p, &["IF", "EXISTS"]);
+        TableAction::DropRef {
+            kind,
+            if_exists,
+            name: parse_ident(p)?,
+        }
     } else if eat_all(p, &["DROP", "CONSTRAINT"]) {
         let if_exists = eat_all(p, &["IF", "EXISTS"]);
         TableAction::DropConstraint {
@@ -1557,6 +1608,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["PARAMETERS"], None),
     (&["QUERIES"], None),
     (&["TABLE", "HEALTH"], Some("maint.table_health")),
+    (&["BRANCHES"], Some("ddl.table_refs")),
 ];
 
 fn parse_show_kind(p: &mut Parser, ctx: &mut Ctx) -> Result<Vec<&'static str>> {
