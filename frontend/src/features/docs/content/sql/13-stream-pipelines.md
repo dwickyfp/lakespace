@@ -89,16 +89,17 @@ PIPELINE` shows the method LakeSpace chose as `refresh_mode`.
 
 | Query | `refresh_mode` | What each change costs |
 | --- | --- | --- |
-| `GROUP BY` over filters and inner joins, with every `GROUP BY` column and every `SUM` and `COUNT` in the result, and only `SUM`, `AVG` (of whole numbers or decimals) and `COUNT` | `aggregate` | The pipeline keeps running totals for each group and adds the totals of the changed rows to them. The sources are read only where the changed rows join them. |
-| Any other `GROUP BY` over filters and inner joins, with every `GROUP BY` column in the result | `grouped` | Only the groups the changed rows belong to are worked out again, from the whole sources. Any aggregate works, `MIN`, `MAX` and `COUNT(DISTINCT ...)` included. |
+| `GROUP BY` over filters and inner joins, with every `GROUP BY` column and every aggregate but `AVG` in the result, only `SUM`, `AVG` (of whole numbers or decimals), `COUNT`, `MIN` and `MAX`, and any `HAVING` over result columns | `aggregate` | The pipeline keeps running totals for each group and adds the totals of the changed rows to them. The sources are read only where the changed rows join them. A group is worked out again from the sources only when a deleted row held its `MIN` or `MAX`, or when `HAVING` may have left it out of the result before. |
+| Any other `GROUP BY` over filters and inner joins, with every `GROUP BY` column in the result | `grouped` | Only the groups the changed rows belong to are worked out again, from the whole sources. Any aggregate works, `COUNT(DISTINCT ...)` included. |
 | Filters and inner joins with a `PRIMARY KEY` | `keyed` | Only the result rows of the changed source rows are written. |
 | Filters over one table that only ever gets new rows | `incremental` | New rows are added. |
 | Anything else | `full` | The whole query runs again on each change. |
 
 A query with an outer join, a window function, a subquery, `UNION`, `LIMIT`,
 an aggregate without `GROUP BY`, or a source that is itself a dynamic table
-or pipeline runs as `full`. A `GROUP BY` with `HAVING`, a `SUM` of `DOUBLE`
-or `REAL` values, or `SCHEMA_EVOLUTION = ON` runs as `grouped`.
+or pipeline runs as `full`. A `HAVING` over an aggregate the result does not
+show, a `SUM` of `DOUBLE` or `REAL` values, or `SCHEMA_EVOLUTION = ON` runs
+as `grouped`.
 
 An `aggregate` pipeline stores its running totals in extra columns of its
 target whose names start with `lakespace$`. Reading the pipeline in LakeSpace
@@ -180,6 +181,25 @@ ALTER STREAM PIPELINE shop_city_revenue REFRESH;
   run, it runs the whole query.
 - `SET` takes `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and
   `CHECK_INTERVAL`.
+
+### Replay changes from a point in time
+
+When the target needs the sources' changes applied again, for example after
+you fixed a source's rows, replay them from an instant:
+
+```sql waits
+ALTER STREAM PIPELINE shop_order_cities REPLAY FROM TIMESTAMP => '2026-12-06T09:00:00Z';
+```
+
+- The next run reads every change the sources made since that instant and
+  writes the current rows of the keys or groups they touched.
+- A pipeline that keeps running totals (`refresh_mode` `aggregate`), or one
+  that only appends, runs its whole query instead, so nothing is counted
+  twice. So does a replay from before a source's oldest kept version.
+- The instant is written with its offset, such as `Z` or `+07:00`, and can't
+  be in the future. `REPLAY` needs `OPERATE` on the pipeline.
+- While a run is in progress the replay is refused. Run it again when the
+  run ends.
 
 | Property | Default | Meaning |
 | --- | --- | --- |

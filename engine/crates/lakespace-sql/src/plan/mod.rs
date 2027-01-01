@@ -2046,8 +2046,8 @@ impl LakeSpaceSession {
                 Ok(rows_of(batch))
             }
             Statement::Call(c) if c.procedure.served_by_engine() => {
-                let batch = self
-                    .send_notification(c)
+                // Boxed: the statement future stays small.
+                let batch = Box::pin(self.engine_procedure(c))
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))

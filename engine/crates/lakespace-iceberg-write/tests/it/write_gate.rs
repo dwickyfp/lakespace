@@ -169,6 +169,7 @@ fn merge_on_id(ids: &[i64], when_matched: WhenMatched, merge_on_read: bool) -> M
         when_matched: Some(when_matched),
         insert_not_matched: true,
         insert_where: None,
+        when_not_matched_by_source: None,
         merge_on_read,
     }
 }

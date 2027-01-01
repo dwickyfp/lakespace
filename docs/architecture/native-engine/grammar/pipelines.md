@@ -739,11 +739,24 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 --           CHECK_INTERVAL = duration          (default 1 SECOND)
 --           RETENTION, COMMENT
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+                         | REPLAY FROM TIMESTAMP '=>' string
 ```
 
 `ALTER STREAM PIPELINE`, `DROP STREAM PIPELINE`, `SHOW STREAM PIPELINES` and
 `DESCRIBE STREAM PIPELINE` take the pipeline by its target's name. `SET` takes
 `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and `CHECK_INTERVAL`.
+
+`REPLAY FROM TIMESTAMP => '<instant>'` (RFC 3339 with an offset, not in the
+future; `OPERATE`) queues a `replay` occurrence (migration 0047). A pending
+occurrence becomes that replay, from the earlier instant of the two; while
+one runs the replay is `LAKESPACE_SERIALIZATION_CONFLICT`, to be asked
+again. The occurrence reads each source's changes after the older of its
+published snapshot and its newest snapshot at or before the instant, and
+applies them as a `keyed` or `grouped` run: the touched keys and groups get
+their current rows. An `aggregate` or `incremental` pipeline, a source
+without a published input, or an instant older than a source's kept
+history recomputes in full. Snapshots a pipeline still reads are kept by
+the pins of §4, so expiry does not take a published input away.
 
 A stream pipeline is a dynamic table that follows its sources' commits. The
 gateway records it as a dynamic table with pipeline options
@@ -771,11 +784,17 @@ merge-on-read commit:
   the query then runs over the new snapshots semi-joined (null-safe) to them,
   so every deterministic aggregate is exact.
 - `aggregate`: `grouped` where every aggregate is `SUM` or `AVG` of whole
-  numbers or decimals or `COUNT`, without `HAVING`, every output column a
-  grouping expression or an aggregate (each `SUM` and `COUNT` among them),
-  and `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
-  the query's own (`lakespace$rows`, and a non-NULL count per `SUM` and a
-  sum and count per `AVG`), which every read leaves out. An occurrence
+  numbers or decimals, `COUNT`, or `MIN`/`MAX` of a scalar type, any
+  `HAVING` reads only output columns, every output column is a grouping
+  expression or an aggregate (each aggregate but `AVG` among them), and
+  `SCHEMA_EVOLUTION = OFF`. The target keeps hidden state columns after
+  the query's own (`lakespace$rows`, and a non-NULL count per `SUM`, `MIN`
+  and `MAX` and a sum and count per `AVG`), which every read leaves out.
+  A `MIN`/`MAX` takes the extreme of its stored value and the added rows';
+  a group whose removed rows reach that extreme with no added row past
+  them (and any touched group the target does not hold, under `HAVING`)
+  is computed again as `grouped` computes it. `HAVING` is applied to the
+  other groups' new totals. An occurrence
   aggregates the netted changes signed (removed rows negative), each scan's
   changed rows joining the scans before it at their new snapshots and those
   after it at their old ones, adds the totals to the touched groups' stored

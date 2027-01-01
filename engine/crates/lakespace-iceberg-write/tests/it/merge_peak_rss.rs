@@ -81,6 +81,7 @@ async fn merge_peak_rss() {
             when_matched: Some(WhenMatched::Update(set_from_source(&["region"]))),
             insert_not_matched: true,
             insert_where: None,
+            when_not_matched_by_source: None,
             merge_on_read: false,
         },
     )

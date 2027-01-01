@@ -64,6 +64,7 @@ pub mod schema_version;
 mod semantic;
 pub mod sessions;
 mod shared_build;
+pub mod smtp;
 pub mod source_connections;
 pub mod spark;
 pub mod stage_vending;
@@ -111,6 +112,8 @@ pub const MIGRATIONS: &[&str] = &[
     "lakespace-gateway/0044_notifications.sql",
     "lakespace-gateway/0045_alerts.sql",
     "lakespace-gateway/0046_table_freshness.sql",
+    "lakespace-gateway/0047_pipeline_replay.sql",
+    "lakespace-gateway/0048_email_notifications.sql",
 ];
 
 pub use auth::{Authenticator, Principal};

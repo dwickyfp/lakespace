@@ -701,7 +701,114 @@ fn table_name(ident: &iceberg::TableIdent) -> String {
     format!("{}.{}", ident.namespace().join("."), ident.name())
 }
 
+/// Where a replay from `from_ms` starts on one source whose history runs
+/// back from `current` through `snapshot` (its timestamp and parent): the
+/// older of `prior` and the newest snapshot at or before `from_ms`. `None`
+/// when the history ends before either (the source is read in full).
+fn replay_start(
+    current: Option<i64>,
+    prior: Option<i64>,
+    from_ms: i64,
+    snapshot: impl Fn(i64) -> Option<(i64, Option<i64>)>,
+) -> Option<i64> {
+    let mut cursor = current;
+    let mut passed_prior = false;
+    while let Some(id) = cursor {
+        let (at, parent) = snapshot(id)?;
+        passed_prior |= Some(id) == prior;
+        if at <= from_ms {
+            // The instant is after the previous input: nothing before it
+            // is replayed.
+            return if passed_prior || prior.is_none() {
+                Some(id)
+            } else {
+                prior
+            };
+        }
+        cursor = parent;
+    }
+    // The instant is older than the source's first snapshot: every change
+    // is replayed.
+    None
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::replay_start;
+
+    /// Snapshots 1 (t=10) <- 2 (t=20) <- 3 (t=30); 1 may have expired.
+    fn history(expired: bool) -> impl Fn(i64) -> Option<(i64, Option<i64>)> {
+        move |id| match id {
+            1 if !expired => Some((10, None)),
+            2 => Some((20, Some(1))),
+            3 => Some((30, Some(2))),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_replay_starts_at_the_older_of_its_instant_and_the_previous_input() {
+        let h = history(false);
+        // Before the previous input: from the snapshot at the instant.
+        assert_eq!(replay_start(Some(3), Some(3), 25, &h), Some(2));
+        assert_eq!(replay_start(Some(3), Some(3), 10, &h), Some(1));
+        // After it: from the previous input.
+        assert_eq!(replay_start(Some(3), Some(2), 35, &h), Some(2));
+        assert_eq!(replay_start(Some(3), Some(1), 25, &h), Some(1));
+        // On it.
+        assert_eq!(replay_start(Some(3), Some(2), 20, &h), Some(2));
+    }
+
+    #[test]
+    fn a_replay_past_the_history_reads_everything() {
+        // Older than the first snapshot, or than what has not expired.
+        assert_eq!(replay_start(Some(3), Some(3), 5, history(false)), None);
+        assert_eq!(replay_start(Some(3), Some(3), 15, history(true)), None);
+        assert_eq!(replay_start(None, None, 15, history(false)), None);
+    }
+}
+
 impl super::IcebergDdl {
+    /// The inputs a replay from `from_ms` reads changes after: for each
+    /// source, the older of its previous input and its last snapshot at or
+    /// before `from_ms`. A source without a previous input, or whose
+    /// history before `from_ms` has expired, reads from no snapshot, which
+    /// recomputes the pipeline in full.
+    pub(super) async fn replay_inputs(
+        &self,
+        writer: &Writer,
+        expected: &BTreeMap<TableReference, BoundSource>,
+        prepared: &PreparedRefresh,
+        mut previous: BTreeMap<String, SourceSnapshot>,
+        from_ms: i64,
+    ) -> LakeSpaceResult<BTreeMap<String, SourceSnapshot>> {
+        for (name, source) in expected {
+            let Some(prior) = previous.get_mut(&source.object_id) else {
+                continue;
+            };
+            let stamp = prepared
+                .sources
+                .get(&source.object_id)
+                .ok_or_else(crate::dynamic_refresh::unverifiable)?;
+            let (_, ident) = self.writer(name)?;
+            let table = writer
+                .coordinator
+                .load(&ident)
+                .await
+                .map_err(|_| super::unavailable("read the stream pipeline source history"))?;
+            let metadata = table.metadata();
+            if metadata.uuid().to_string() != stamp.table_uuid {
+                return Err(crate::dynamic_refresh::unverifiable());
+            }
+            prior.snapshot_id = replay_start(stamp.snapshot_id, prior.snapshot_id, from_ms, |id| {
+                metadata
+                    .snapshot_by_id(id)
+                    .map(|s| (s.timestamp_ms(), s.parent_snapshot_id()))
+            });
+        }
+        Ok(previous)
+    }
+
     /// A source table's UUID, current snapshot and schema, for a stream
     /// pipeline's check of its sources.
     pub async fn current_snapshot(
@@ -899,6 +1006,7 @@ impl super::IcebergDdl {
         output: &SchemaRef,
         options: &PipelineOptions,
         declared: &[serde_json::Value],
+        replay: bool,
     ) -> LakeSpaceResult<bool> {
         let names: Vec<&str> = declared
             .iter()
@@ -914,6 +1022,10 @@ impl super::IcebergDdl {
             strategy,
             Strategy::Keyed(_) | Strategy::Grouped { .. } | Strategy::Aggregate { .. }
         ) {
+            return Ok(false);
+        }
+        // Running totals would count the replayed changes twice.
+        if replay && matches!(strategy, Strategy::Aggregate { .. }) {
             return Ok(false);
         }
         // An aggregate run adds to the totals the visible publication left.

@@ -25,6 +25,7 @@ use lakespace_sql::plan::policy::{PolicyProvider, Privilege, Securable, TablePol
 mod merge_authorization;
 mod merge_by_name;
 mod merge_clauses;
+mod merge_evolution;
 mod merge_values;
 
 /// `owner` owns `t`; `writer` may insert into `t` and reads `src`;

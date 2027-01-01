@@ -216,8 +216,11 @@ pub(crate) fn table_for(kind: ObjectKind) -> Table {
             COMMENT,
         ],
         ObjectKind::NotificationIntegration => &[
-            ("TYPE", ValueKind::Enum(&["WEBHOOK"])),
+            ("TYPE", ValueKind::Enum(&["WEBHOOK", "EMAIL"])),
             ("URL", ValueKind::Str),
+            ("SMTP_URL", ValueKind::Str),
+            ("FROM_ADDRESS", ValueKind::Str),
+            ("ALLOWED_RECIPIENTS", ValueKind::StrList),
             ("ALLOWED_ROLES", ValueKind::NameList),
             COMMENT,
         ],

@@ -158,7 +158,8 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
         format!("INSERT INTO {orders} VALUES (10,1,100),(11,1,50),(12,2,70),(13,3,5)"),
         format!(
             "CREATE STREAM PIPELINE INTO {revenue} COMPACT_EVERY = 3 AS \
-             SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
+             SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, \
+             GREATEST(MAX(o.amount), MIN(o.amount)) AS biggest \
              FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city"
         ),
         format!(
@@ -179,8 +180,15 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     for target in [&revenue, &lines, &evolving, &frozen] {
         assert_eq!(succeeded(&pg, target, 1).await, "full", "{target}");
     }
+    // The instant a replay below starts from: after the first publications.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mark = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let grouped_query = format!(
-        "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, MAX(o.amount) AS biggest \
+        // An expression over aggregates keeps this pipeline `grouped`; the
+        // greater of a group's MAX and MIN is its MAX.
+        "SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders, \
+         GREATEST(MAX(o.amount), MIN(o.amount)) AS biggest \
          FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city \
          ORDER BY c.city NULLS LAST"
     );
@@ -293,6 +301,57 @@ async fn stream_pipelines_apply_source_changes_by_key_and_group() {
     })
     .await
     .expect("the compacted pipeline lost rows");
+
+    // REPLAY FROM TIMESTAMP: the changes since `mark` are applied again by
+    // key and by group, and the targets still equal their queries.
+    for target in [&revenue, &lines] {
+        query(
+            &mut c,
+            &format!("ALTER STREAM PIPELINE {target} REPLAY FROM TIMESTAMP => '{mark}'"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("replay {target}: {e:?}"));
+    }
+    for (target, mode) in [(&revenue, "grouped"), (&lines, "keyed")] {
+        let replayed = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let all = runs(&pg, target).await;
+                if let Some(r) = all
+                    .iter()
+                    .find(|r| r.0 == "replay" && r.1 != "pending" && r.1 != "running")
+                {
+                    return r.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await
+        .expect("the replay did not run");
+        assert_eq!(
+            (replayed.1.as_str(), replayed.2.as_deref()),
+            ("succeeded", Some(mode)),
+            "{target}: {replayed:?}"
+        );
+    }
+    assert_eq!(
+        must_read(&mut c, &read_revenue).await,
+        query(&mut c, &grouped_query).await.unwrap()
+    );
+    assert_eq!(
+        must_read(&mut c, &read_lines).await,
+        query(&mut c, &keyed_query).await.unwrap()
+    );
+    // Not an instant in the future, and not on a dynamic table.
+    assert!(
+        query(
+            &mut c,
+            &format!(
+                "ALTER STREAM PIPELINE {lines} REPLAY FROM TIMESTAMP => '2999-01-01T00:00:00Z'"
+            ),
+        )
+        .await
+        .is_err()
+    );
 
     // A new source column: ON adds it to the target, OFF leaves it out.
     query(
@@ -539,6 +598,158 @@ async fn aggregate_state_follows_every_change_of_both_sources() {
     )
     .await
     .unwrap();
+    caught_up(&mut c, &totals, &ordered).await;
+    let all = runs(&pg, &totals).await;
+    assert!(all.iter().all(|r| r.1 != "failed"), "{all:?}");
+    let modes: Vec<_> = all
+        .iter()
+        .filter(|r| r.0 == "change")
+        .map(|r| r.2.clone().unwrap_or_default())
+        .collect();
+    assert!(
+        !modes.is_empty() && modes.iter().all(|m| m == "aggregate"),
+        "{modes:?}"
+    );
+
+    query(&mut c, &format!("DROP STREAM PIPELINE {totals}"))
+        .await
+        .unwrap();
+    for table in [&orders, &customers] {
+        query(&mut c, &format!("DROP TABLE {table}")).await.unwrap();
+    }
+    drop(gateway);
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn extremes_and_having_keep_aggregate_state() {
+    let stack = CatalogStack::load();
+    let read = stack.catalog_config(PLANNER);
+    let write = stack.catalog_config(WRITER);
+    let catalog = catalog::connect(&write).await.unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !catalog.namespace_exists(&ns).await.unwrap() {
+        catalog
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let suffix = uuid::Uuid::now_v7().simple();
+    let database = format!("ext_{suffix}");
+    let schema = format!("{database}.{WRITE_NS}");
+    let orders = format!("{schema}.orders_{suffix}");
+    let customers = format!("{schema}.customers_{suffix}");
+    let totals = format!("{schema}.totals_{suffix}");
+    let settings = json!({
+        "listen": "127.0.0.1:0",
+        "coordinator": {"db":stack.engine_db_config(),"name":database},
+        "databases": [{"name": database, "iceberg": {
+            "uri": read.uri, "warehouse": read.warehouse, "credential": read.credential,
+            "scope": read.scope, "lake_root": stack.lake_root(),
+            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
+            "ddl_credential": write.credential, "engine_db": stack.engine_db_config()
+        }}],
+        "users": [
+            {"name": "owner", "salt": "0a0b", "password_sha256": password_hash("0a0b","owner-pw"),
+             "default_role": "builder", "roles": ["builder"]}
+        ],
+        "roles": [
+            {"name": "builder", "grants": [{"table": orders}, {"table": customers},
+                {"table": totals}], "privileges": [
+                {"privilege": "create", "on": schema},
+                {"privilege": "create dynamic table", "on": schema},
+                {"privilege": "ownership", "on": orders},
+                {"privilege": "ownership", "on": customers},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": totals},
+                {"kind": "dynamic_table", "privilege": "select", "on": totals},
+                {"kind": "dynamic_table", "privilege": "operate", "on": totals},
+                {"kind": "dynamic_table", "privilege": "monitor", "on": totals}
+            ]}
+        ]
+    });
+    let (pg, connection) =
+        tokio_postgres::connect(&stack.engine_db_config(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let directory = dir();
+    let config = directory.join("gateway.json");
+    let (gateway, mut c) = owner(&config, &settings).await;
+    let grouped = format!(
+        "SELECT c.city, MIN(o.amount) AS low, MAX(o.price) AS high, MAX(o.label) AS last_label, \
+         COUNT(*) AS n, SUM(o.amount) AS total \
+         FROM {orders} o JOIN {customers} c ON c.customer_id = o.customer_id GROUP BY c.city \
+         HAVING COUNT(*) >= 2"
+    );
+    let ordered = format!("{grouped} ORDER BY c.city NULLS LAST");
+    for sql in [
+        format!(
+            "CREATE TABLE {orders} (id BIGINT, customer_id BIGINT, amount BIGINT, \
+             price DECIMAL(10,2), label VARCHAR)"
+        ),
+        format!("CREATE TABLE {customers} (customer_id BIGINT, city VARCHAR)"),
+        format!("INSERT INTO {customers} VALUES (1,'Jakarta'),(2,'Bandung'),(3,NULL)"),
+        format!(
+            "INSERT INTO {orders} VALUES (10,1,100,1.50,'a'),(11,1,50,NULL,'c'),\
+             (12,2,70,2.25,'b'),(13,3,5,0.10,NULL),(14,2,NULL,NULL,'a')"
+        ),
+        format!("CREATE STREAM PIPELINE INTO {totals} AS {grouped}"),
+    ] {
+        query(&mut c, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    assert_eq!(succeeded(&pg, &totals, 1).await, "full");
+    caught_up(&mut c, &totals, &ordered).await;
+    // The state columns are the target's own: no reader sees them.
+    let described = query(&mut c, &format!("DESCRIBE STREAM PIPELINE {totals}"))
+        .await
+        .unwrap();
+    assert!(
+        described
+            .iter()
+            .any(|r| r.starts_with("refresh_mode|aggregate|")),
+        "{described:?}"
+    );
+    let row = must_read(
+        &mut c,
+        &format!("SELECT * FROM {totals} WHERE city = 'Jakarta'"),
+    )
+    .await;
+    assert_eq!(row, ["Jakarta|50|1.50|c|2|150"]);
+
+    // A new least value, the least value deleted (its group computed
+    // again), the greatest moved away, a group falling below the HAVING
+    // and one reaching it, and a change of the joined side.
+    for sql in [
+        format!("INSERT INTO {orders} VALUES (15,1,7,3.00,'d'),(16,3,NULL,NULL,'z')"),
+        format!("DELETE FROM {orders} WHERE id = 15"),
+        format!("UPDATE {orders} SET customer_id = 1 WHERE id = 12"),
+        format!("DELETE FROM {orders} WHERE id = 14"),
+        format!("UPDATE {orders} SET amount = NULL, price = NULL WHERE customer_id = 3"),
+        format!("UPDATE {customers} SET city = 'Surabaya' WHERE customer_id = 3"),
+    ] {
+        query(&mut c, &sql).await.unwrap();
+        caught_up(&mut c, &totals, &ordered).await;
+    }
+    // Both sources in one run.
+    query(&mut c, &format!("ALTER STREAM PIPELINE {totals} SUSPEND"))
+        .await
+        .unwrap();
+    for sql in [
+        format!("INSERT INTO {customers} VALUES (4,'Medan')"),
+        format!(
+            "INSERT INTO {orders} VALUES (18,4,40,4.00,'m'),(19,4,2,NULL,'n'),(20,1,1,9.00,'e')"
+        ),
+        format!("DELETE FROM {orders} WHERE id = 11"),
+        format!("UPDATE {customers} SET city = 'Bogor' WHERE customer_id = 1"),
+    ] {
+        query(&mut c, &sql).await.unwrap();
+    }
+    query(&mut c, &format!("ALTER STREAM PIPELINE {totals} RESUME"))
+        .await
+        .unwrap();
     caught_up(&mut c, &totals, &ordered).await;
     let all = runs(&pg, &totals).await;
     assert!(all.iter().all(|r| r.1 != "failed"), "{all:?}");

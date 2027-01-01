@@ -18,6 +18,11 @@
 //!   row takes the first clause whose condition holds; a row no clause
 //!   takes is not rewritten. An insert can be limited to the not-matched
 //!   source rows whose [`Merge::insert_where`] column is true.
+//! - `WHEN NOT MATCHED BY SOURCE` ([`Merge::when_not_matched_by_source`]):
+//!   a target row that matches no source row (a NULL key included) is
+//!   updated or deleted as that action says. Its functions read the target
+//!   row only: the source batch they get has no columns. Every target file
+//!   is read then, since no key range bounds the rows it changes.
 //!
 //! The source is held in memory; a distributed MERGE is later work. The
 //! range of the source's keys limits the target files read: a file whose
@@ -83,6 +88,10 @@ pub struct Merge {
     /// `WHEN NOT MATCHED AND <condition> THEN INSERT`: a boolean source
     /// column; only not-matched rows where it is true are inserted.
     pub insert_where: Option<String>,
+    /// `WHEN NOT MATCHED BY SOURCE [AND <condition>] THEN UPDATE | DELETE`:
+    /// what happens to target rows no source row matches. The functions
+    /// get a source batch with no columns and the target rows' count.
+    pub when_not_matched_by_source: Option<WhenMatched>,
     pub merge_on_read: bool,
 }
 
@@ -365,6 +374,8 @@ struct State {
     keys: Keys,
     source: Source,
     choose: Option<MergeChoose>,
+    /// The `WHEN NOT MATCHED BY SOURCE` action, as clauses.
+    by_source: Option<(Option<MergeChoose>, Vec<MatchedClause>)>,
     index: HashMap<Box<[u8]>, SourceMatch>,
     matched: Mutex<Matches>,
 }
@@ -409,12 +420,111 @@ impl State {
         Ok(chosen)
     }
 
+    /// The `WHEN NOT MATCHED BY SOURCE` clause each row of `target` (none
+    /// matched) takes.
+    fn chosen_by_source(&self, target: &RecordBatch) -> Result<Vec<Option<usize>>> {
+        let Some((choose, _)) = &self.by_source else {
+            return Ok(vec![None; target.num_rows()]);
+        };
+        let Some(choose) = choose else {
+            return Ok(vec![Some(0); target.num_rows()]);
+        };
+        let chosen = choose(target, &no_source(target.num_rows())?)?;
+        if chosen.len() != target.num_rows() {
+            return Err(err("a MERGE clause choice does not match its rows"));
+        }
+        Ok(chosen)
+    }
+
     fn violation(n: usize) -> Error {
         Error::new(
             ErrorKind::DataInvalid,
             format!("{MERGE_CARDINALITY}: a target row matches {n} source rows"),
         )
     }
+}
+
+/// A source batch without columns for `rows` target rows: what the
+/// `WHEN NOT MATCHED BY SOURCE` functions get.
+fn no_source(rows: usize) -> Result<RecordBatch> {
+    RecordBatch::try_new_with_options(
+        Arc::new(datafusion::arrow::datatypes::Schema::empty()),
+        vec![],
+        &datafusion::arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(rows)),
+    )
+    .map_err(err)
+}
+
+/// `action` as ordered clauses and the choice among them: one clause taken
+/// by every row when it has no conditions.
+fn as_clauses(action: WhenMatched) -> (Option<MergeChoose>, Vec<MatchedClause>) {
+    match action {
+        WhenMatched::Update(f) => (None, vec![MatchedClause::Update(f)]),
+        WhenMatched::Delete => (None, vec![MatchedClause::Delete]),
+        WhenMatched::Clauses { choose, clauses } => (Some(choose), clauses),
+    }
+}
+
+/// The rows of `target` that `chosen` keeps, and the new version of each,
+/// from `clauses` applied with `source` (aligned with `target`): a row no
+/// clause takes is kept as it is.
+fn apply_clauses(
+    target: &RecordBatch,
+    source: &RecordBatch,
+    chosen: &[Option<usize>],
+    clauses: &[MatchedClause],
+) -> Result<(Vec<bool>, RecordBatch)> {
+    let mut pieces: Vec<RecordBatch> = vec![target.clone()];
+    let mut at: Vec<(usize, usize)> = vec![];
+    let mut kept = Vec::with_capacity(target.num_rows());
+    let mut placed: Vec<Option<(usize, usize)>> = vec![None; target.num_rows()];
+    for (k, clause) in clauses.iter().enumerate() {
+        let rows: Vec<u32> = (0..chosen.len() as u32)
+            .filter(|&i| chosen[i as usize] == Some(k))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        if let MatchedClause::Update(f) = clause {
+            let index = UInt32Array::from(rows.clone());
+            let source = if source.num_columns() == 0 {
+                no_source(rows.len())?
+            } else {
+                take_record_batch(source, &index).map_err(err)?
+            };
+            let new = f(&take_record_batch(target, &index).map_err(err)?, &source)?;
+            let piece = pieces.len();
+            for (j, &i) in rows.iter().enumerate() {
+                placed[i as usize] = Some((piece, j));
+            }
+            pieces.push(new);
+        }
+    }
+    for (i, clause) in chosen.iter().enumerate() {
+        match clause.map(|k| &clauses[k]) {
+            Some(MatchedClause::Delete) => kept.push(false),
+            Some(MatchedClause::Update(_)) => {
+                kept.push(true);
+                at.push(placed[i].ok_or_else(|| err("an updated row has no new version"))?);
+            }
+            // Chosen by no clause now: kept as it is.
+            None => {
+                kept.push(true);
+                at.push((0, i));
+            }
+        }
+    }
+    let schema = pieces
+        .get(1)
+        .map(|b| b.schema())
+        .unwrap_or_else(|| target.schema());
+    let pieces = pieces
+        .iter()
+        .map(|b| as_target_rows(b, &schema))
+        .collect::<Result<Vec<_>>>()?;
+    let refs: Vec<&RecordBatch> = pieces.iter().collect();
+    let new = interleave_record_batch(&refs, &at).map_err(err)?;
+    Ok((kept, new))
 }
 
 /// The matched action, split for planning the rewrite.
@@ -470,7 +580,7 @@ async fn merge_with_base(
     m: Merge,
     observer: Option<Arc<dyn BeforeMergeCommit>>,
 ) -> Result<(CommitReport, u64)> {
-    if m.when_matched.is_none() && !m.insert_not_matched {
+    if m.when_matched.is_none() && !m.insert_not_matched && m.when_not_matched_by_source.is_none() {
         return Err(Error::new(
             ErrorKind::DataInvalid,
             "MERGE needs a WHEN MATCHED or a WHEN NOT MATCHED clause",
@@ -488,6 +598,7 @@ async fn merge_with_base(
     let adaptive = base.is_some()
         && !m.merge_on_read
         && !m.insert_not_matched
+        && m.when_not_matched_by_source.is_none()
         && matches!(m.when_matched, Some(WhenMatched::Delete))
         && !t
             .metadata()
@@ -518,7 +629,14 @@ async fn merge_with_base(
         converter,
     };
     let source = Source::new(m.source)?;
-    let prune = key_ranges(&keys, &source)?;
+    let by_source = m.when_not_matched_by_source.map(as_clauses);
+    // Rows outside the source's key range are the ones a WHEN NOT MATCHED
+    // BY SOURCE clause changes: every file is read.
+    let prune = if by_source.is_some() {
+        None
+    } else {
+        key_ranges(&keys, &source)?
+    };
     let index = source_index(&keys, &source)?;
     let mut source_indices = BooleanBufferBuilder::new(source.num_rows());
     source_indices.advance(source.num_rows());
@@ -538,6 +656,7 @@ async fn merge_with_base(
         keys,
         source,
         choose,
+        by_source,
         index,
         matched: Mutex::new(Matches {
             source_indices,
@@ -555,6 +674,7 @@ async fn merge_with_base(
             let mut matched = state.matched.lock().unwrap();
             let mut mask = Vec::with_capacity(b.num_rows());
             let mut hits = vec![];
+            let mut misses = vec![];
             for i in 0..b.num_rows() {
                 match state.lookup(&rows, &valid, i) {
                     Some(src) => {
@@ -565,7 +685,10 @@ async fn merge_with_base(
                         hits.push(i as u32);
                         mask.push(rewrite);
                     }
-                    None => mask.push(false),
+                    None => {
+                        misses.push(i as u32);
+                        mask.push(false);
+                    }
                 }
             }
             // Conditional clauses: only rows a clause takes are rewritten.
@@ -575,11 +698,100 @@ async fn merge_with_base(
                     mask[*i as usize] = clause.is_some();
                 }
             }
+            if state.by_source.is_some() && !misses.is_empty() {
+                let rows = take_record_batch(b, &UInt32Array::from(misses.clone())).map_err(err)?;
+                for (i, clause) in misses.iter().zip(state.chosen_by_source(&rows)?) {
+                    mask[*i as usize] = clause.is_some();
+                }
+            }
             matched.changed_targets += mask.iter().filter(|m| **m).count() as u64;
             Ok(BooleanArray::from(mask))
         })
     };
     let (update, row_rewrite): (Option<RowUpdate>, Option<RowRewrite>) = match when_matched {
+        // Rows matched and rows matched by no source row in one batch: each
+        // part with its own action, then back in the batch's order.
+        matched if state.by_source.is_some() => {
+            let matched = matched.map(|m| match m {
+                Single(Some(f)) => (None, vec![MatchedClause::Update(f)]),
+                Single(None) => (None, vec![MatchedClause::Delete]),
+                Clauses(clauses) => (state.choose.clone(), clauses),
+            });
+            let state = state.clone();
+            let rewrite: RowRewrite = Arc::new(move |target: &RecordBatch| {
+                let (rows, valid) = state.keys.of(target)?;
+                let (mut hits, mut misses) = (vec![], vec![]);
+                for i in 0..target.num_rows() {
+                    if state.lookup(&rows, &valid, i).is_some() {
+                        hits.push(i as u32);
+                    } else {
+                        misses.push(i as u32);
+                    }
+                }
+                let mut kept = vec![true; target.num_rows()];
+                let mut at: Vec<(usize, usize)> = (0..target.num_rows()).map(|i| (0, i)).collect();
+                let mut pieces = vec![target.clone()];
+                if let Some((choose, clauses)) = &matched
+                    && !hits.is_empty()
+                {
+                    let rows =
+                        take_record_batch(target, &UInt32Array::from(hits.clone())).map_err(err)?;
+                    let source = state.aligned(&rows)?;
+                    let chosen = match choose {
+                        Some(choose) => choose(&rows, &source)?,
+                        None => vec![Some(0); rows.num_rows()],
+                    };
+                    let (keep, new) = apply_clauses(&rows, &source, &chosen, clauses)?;
+                    let piece = pieces.len();
+                    let mut j = 0;
+                    for (&i, keep) in hits.iter().zip(keep) {
+                        kept[i as usize] = keep;
+                        if keep {
+                            at[i as usize] = (piece, j);
+                            j += 1;
+                        }
+                    }
+                    pieces.push(new);
+                }
+                if let Some((_, clauses)) = &state.by_source
+                    && !misses.is_empty()
+                {
+                    let rows = take_record_batch(target, &UInt32Array::from(misses.clone()))
+                        .map_err(err)?;
+                    let chosen = state.chosen_by_source(&rows)?;
+                    let (keep, new) =
+                        apply_clauses(&rows, &no_source(rows.num_rows())?, &chosen, clauses)?;
+                    let piece = pieces.len();
+                    let mut j = 0;
+                    for (&i, keep) in misses.iter().zip(keep) {
+                        kept[i as usize] = keep;
+                        if keep {
+                            at[i as usize] = (piece, j);
+                            j += 1;
+                        }
+                    }
+                    pieces.push(new);
+                }
+                let at: Vec<(usize, usize)> = at
+                    .into_iter()
+                    .zip(&kept)
+                    .filter(|(_, k)| **k)
+                    .map(|(a, _)| a)
+                    .collect();
+                let schema = pieces
+                    .get(1)
+                    .map(|b| b.schema())
+                    .unwrap_or_else(|| target.schema());
+                let pieces = pieces
+                    .iter()
+                    .map(|b| as_target_rows(b, &schema))
+                    .collect::<Result<Vec<_>>>()?;
+                let refs: Vec<&RecordBatch> = pieces.iter().collect();
+                let new = interleave_record_batch(&refs, &at).map_err(err)?;
+                Ok((BooleanArray::from(kept), new))
+            });
+            (None, Some(rewrite))
+        }
         Some(Single(Some(f))) => {
             let state = state.clone();
             let update: RowUpdate =
@@ -591,58 +803,7 @@ async fn merge_with_base(
             let rewrite: RowRewrite = Arc::new(move |target: &RecordBatch| {
                 let chosen = state.chosen(target)?;
                 let source = state.aligned(target)?;
-                // Per clause: the rows it takes, then their new versions.
-                let mut pieces: Vec<RecordBatch> = vec![target.clone()];
-                let mut at: Vec<(usize, usize)> = vec![];
-                let mut kept = Vec::with_capacity(target.num_rows());
-                let mut placed: Vec<Option<(usize, usize)>> = vec![None; target.num_rows()];
-                for (k, clause) in clauses.iter().enumerate() {
-                    let rows: Vec<u32> = (0..chosen.len() as u32)
-                        .filter(|&i| chosen[i as usize] == Some(k))
-                        .collect();
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    if let MatchedClause::Update(f) = clause {
-                        let index = UInt32Array::from(rows.clone());
-                        let new = f(
-                            &take_record_batch(target, &index).map_err(err)?,
-                            &take_record_batch(&source, &index).map_err(err)?,
-                        )?;
-                        let piece = pieces.len();
-                        for (j, &i) in rows.iter().enumerate() {
-                            placed[i as usize] = Some((piece, j));
-                        }
-                        pieces.push(new);
-                    }
-                }
-                for (i, clause) in chosen.iter().enumerate() {
-                    match clause.map(|k| &clauses[k]) {
-                        Some(MatchedClause::Delete) => kept.push(false),
-                        Some(MatchedClause::Update(_)) => {
-                            kept.push(true);
-                            at.push(
-                                placed[i]
-                                    .ok_or_else(|| err("an updated row has no new version"))?,
-                            );
-                        }
-                        // Chosen by no clause now: kept as it is.
-                        None => {
-                            kept.push(true);
-                            at.push((0, i));
-                        }
-                    }
-                }
-                let schema = pieces
-                    .get(1)
-                    .map(|b| b.schema())
-                    .unwrap_or_else(|| target.schema());
-                let pieces = pieces
-                    .iter()
-                    .map(|b| as_target_rows(b, &schema))
-                    .collect::<Result<Vec<_>>>()?;
-                let refs: Vec<&RecordBatch> = pieces.iter().collect();
-                let new = interleave_record_batch(&refs, &at).map_err(err)?;
+                let (kept, new) = apply_clauses(target, &source, &chosen, &clauses)?;
                 Ok((BooleanArray::from(kept), new))
             });
             (None, Some(rewrite))
@@ -736,6 +897,7 @@ mod tests {
             keys,
             source: Source::new(vec![source.slice(0, 19), source.slice(19, n - 19)]).unwrap(),
             choose: None,
+            by_source: None,
             index: HashMap::new(),
             matched: Mutex::new(Matches {
                 source_indices: bits,
