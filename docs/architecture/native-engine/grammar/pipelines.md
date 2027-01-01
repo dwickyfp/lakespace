@@ -663,8 +663,11 @@ send_notification_stmt ::= CALL SYSTEM$SEND_NOTIFICATION '(' string_literal ',' 
 - Privileges: `CREATE ALERT` on the schema; `OPERATE` resumes, suspends
   and executes; `MONITOR` or `OPERATE` lists it; ownership alters, replaces
   and drops it. `GRANT OPERATE | MONITOR ON ALERT a` and `GRANT CREATE
-  ALERT ON SCHEMA s` grant them; `GRANT OWNERSHIP ON ALERT` and `ALL` or
-  `FUTURE` alerts are not served yet (`LAKESPACE_FEATURE_UNSUPPORTED`).
+  ALERT ON SCHEMA s` grant them, and `GRANT OPERATE | MONITOR ON ALL | FUTURE
+  ALERTS IN SCHEMA s | DATABASE d` grants them on every alert of a scope,
+  by name in the policy store. `GRANT OWNERSHIP ON ALERT a TO ROLE r
+  [KEEP | DROP CURRENT GRANTS]` moves the alert's owner role in the policy
+  store (by object ID) and the role its checks run under, as for a task.
 - `CALL SYSTEM$SEND_NOTIFICATION('<integration>', '<message>')` queues one
   message, trimmed and at most 4000 characters, to a notification
   integration ([ddl.md](ddl.md) §5a) the active role may use; any other is

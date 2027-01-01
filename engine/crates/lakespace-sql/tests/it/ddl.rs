@@ -2361,6 +2361,32 @@ fn grant_and_revoke_of_privileges_reach_the_policy_store() {
             "analyst",
         ),
         (
+            "grant monitor on future alerts in schema sales.s to role ops",
+            true,
+            false,
+            vec!["MONITOR"],
+            GrantOn::Scope {
+                future: true,
+                kind: "alert",
+                database: "sales".into(),
+                schema: Some("s".into()),
+            },
+            "ops",
+        ),
+        (
+            "grant operate on all alerts in database sales to role ops",
+            true,
+            false,
+            vec!["OPERATE"],
+            GrantOn::Scope {
+                future: false,
+                kind: "alert",
+                database: "sales".into(),
+                schema: None,
+            },
+            "ops",
+        ),
+        (
             "grant monitor on account to role ops",
             true,
             false,

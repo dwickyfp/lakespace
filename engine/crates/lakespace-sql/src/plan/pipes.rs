@@ -315,6 +315,7 @@ impl LakeSpaceSession {
                 Securable::Table(self.full_name(name)?)
             }
             ObjectKind::Task => Securable::Task(self.full_name(name)?),
+            ObjectKind::Alert => Securable::Alert(self.full_name(name)?),
             ObjectKind::Stage => Securable::Stage(self.full_name(name)?),
             ObjectKind::DynamicTable | ObjectKind::StreamPipeline => {
                 Securable::DynamicTable(self.full_name(name)?)

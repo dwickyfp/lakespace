@@ -687,6 +687,7 @@ async fn ownership_dispatch_preserves_kind_actor_and_current_grants() {
         "stream",
         "stage",
         "task",
+        "alert",
         "dynamic table",
         "function",
     ] {

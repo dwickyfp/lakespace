@@ -458,12 +458,12 @@ tetap tersimpan tanpa pengiriman otomatis.
 
 #### FEAT-3: hak akses ALERT yang belum dilayani
 
-Apa: `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert masih ditolak
+Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 "not served yet" (#895).
 
-- [ ] `GRANT OWNERSHIP ON ALERT` di policy engine, policy store PG dan grant per object ID
-- [ ] Grant ALL dan FUTURE untuk alert di schema
-- [ ] Tes dan dokumentasi
+- [x] `GRANT OWNERSHIP ON ALERT` memindahkan pemilik di policy store PG (per object ID) dan role yang menjalankan pemeriksaan, lewat jalur task yang sama
+- [x] Grant `ALL` dan `FUTURE ALERTS IN SCHEMA | DATABASE` dicatat di policy store dan diterapkan gateway (`OPERATE`, `MONITOR`)
+- [x] Tes sesi SQL (ownership dan scope grant) serta tes grant gateway; dokumentasi SQL dan halaman /docs
 
 ### Tahap 2: kualitas data dan CDC
 
@@ -589,7 +589,7 @@ Pembersihan orphan dan TTL baris tetap manual sesuai keputusan Wave.
 
 - [x] [Issue #385](https://github.com/dwickyfp/lakespace/issues/385) — Gateway memeriksa skema pada pembaruan policy store walaupun revisi PostgreSQL tetap. Kompilasi lama tidak dapat menimpa hasil yang lebih baru. Uji Iceberg menolak akses setelah nama kolom bermasker berubah dan kembali memberi hasil bermasker setelah nama dipulihkan, tanpa restart. Lihat [policy store](docs/architecture/native-engine/POLICY_STORE.md).
 - [ ] Tinjau cakupan grant yang tersisa. Hak ALERT dilacak di FEAT-3. R2 selesai. Policy store PG sudah menerapkan row access dan masking.
-- [ ] Tampilkan ID statement yang sedang mengantre di `SHOW QUERIES` dengan pemeriksaan hak akses. [Flight SQL](engine/crates/lakespace-gateway/src/flight.rs) mencatat penerimaan atau penolakan, tetapi `coordinator.begin` masih dipanggil setelah izin pool diberikan.
+- [x] `SHOW QUERIES` dan `DESCRIBE QUERY` menampilkan statement yang menunggu admission pool sebagai `queued`, dengan aturan `IN USER`/`IN ACCOUNT` yang sama. [Coordinator](engine/crates/lakespace-gateway/src/coordinator.rs) menyimpannya di memori sampai admission selesai, jadi jalur statement tidak menulis ke PostgreSQL tambahan. Batas: antrean instance gateway lain tidak terlihat.
 
 ---
 

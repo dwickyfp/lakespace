@@ -164,6 +164,7 @@ impl LakeSpaceSession {
                     "TASKS" => "task",
                     "STAGES" => "stage",
                     "PIPES" => "pipe",
+                    "ALERTS" => "alert",
                     "MODELS" => "model",
                     _ => return Err(unsupported(format!("a privilege on all {words}"))),
                 };

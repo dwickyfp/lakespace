@@ -244,6 +244,7 @@ impl StorePolicy {
                         "task" => Some(ScopedKind::Task),
                         "stage" => Some(ScopedKind::Stage),
                         "pipe" => Some(ScopedKind::Pipe),
+                        "alert" => Some(ScopedKind::Alert),
                         "dynamic_table" => Some(ScopedKind::DynamicTable),
                         "stream" => Some(ScopedKind::Stream),
                         _ => None,
@@ -1764,7 +1765,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn all_and_future_tasks_stages_pipes_and_dynamic_tables_apply() {
+    async fn all_and_future_tasks_stages_pipes_alerts_and_dynamic_tables_apply() {
         let read =
             |scope: &str, kind: &str, schema: Option<&str>, privilege: &str| StoredPrivileges {
                 revision: 1,
@@ -1796,6 +1797,12 @@ pub(crate) mod tests {
                 "MONITOR",
                 Securable::Pipe(name.clone()),
                 Privilege::Monitor,
+            ),
+            (
+                "alert",
+                "OPERATE",
+                Securable::Alert(name.clone()),
+                Privilege::Operate,
             ),
             (
                 "stage",
@@ -1830,6 +1837,7 @@ pub(crate) mod tests {
                     let elsewhere = match &object {
                         Securable::Task(_) => Securable::Task(other.clone()),
                         Securable::Pipe(_) => Securable::Pipe(other.clone()),
+                        Securable::Alert(_) => Securable::Alert(other.clone()),
                         Securable::Stage(_) => Securable::Stage(other.clone()),
                         _ => Securable::DynamicTable(other.clone()),
                     };
