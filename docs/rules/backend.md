@@ -95,7 +95,7 @@ PostgreSQL metadata transactions, migrations and cutover are in
 - **Scope:** `backend/app/`
 - **Rule:** Code that reads or writes user data MUST go through the engine port in `backend/app/sql_frontend/engine/` (Flight SQL to `lakespace-gateway`, one session per caller identity and active role).
 - **Why:** The gateway is the only place that authorizes user data; another path skips governance.
-- **Check:** CI `gateway-e2e`; Script `backend/scripts/check_user_data_system_access.py`; Review
+- **Check:** CI `gateway-e2e`; CI `backend-static`; Script `backend/scripts/check_user_data_system_access.py`; Review
 - **Exceptions:** External catalogs a user adds read their own source through the catalog source adapters in `backend/app/modules/catalog/sources/`.
 
 ### BE-010 · asyncmy is used only by the StarRocks external catalog
@@ -131,7 +131,7 @@ PostgreSQL metadata transactions, migrations and cutover are in
 - **Scope:** `backend/app/`
 - **Rule:** A system connection MUST serve only control-plane, bootstrap and health operations, and data a caller can see MUST use the existing delegated execution path with the caller's `SecurityContext`.
 - **Why:** A system connection carries no caller governance, so caller-visible data read through it leaks across roles.
-- **Check:** Script `backend/scripts/check_user_data_system_access.py`; Review
+- **Check:** CI `backend-static`; Script `backend/scripts/check_user_data_system_access.py`; Review
 - **Exceptions:** Lines the check script allows with the `lakespace-control-plane` marker.
 - **Bad:** An assistant tool calls `execute_system(` to read a user's table.
 
@@ -628,6 +628,6 @@ PostgreSQL metadata transactions, migrations and cutover are in
 - **Level:** MUST
 - **Scope:** `backend/app/modules/assistant/tools/`, `backend/app/modules/agents/tools/`, `backend/app/modules/agents/semantic/`, `backend/app/modules/ml_engine/data/`
 - **Rule:** A change to a user-data adapter MUST pass `uv run python scripts/check_user_data_system_access.py`, run from `backend/`.
-- **Why:** The script is the repository boundary check for system shortcuts in user-data code, and no CI job runs it yet.
-- **Check:** Script `backend/scripts/check_user_data_system_access.py`
+- **Why:** The script is the repository boundary check for system shortcuts in user-data code; CI runs it in `backend-static`.
+- **Check:** CI `backend-static`; Script `backend/scripts/check_user_data_system_access.py`
 - **Exceptions:** None.
