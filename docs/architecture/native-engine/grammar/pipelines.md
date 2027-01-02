@@ -730,9 +730,14 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
                            [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
                            [ PARTITION BY '(' list(partition_transform) ')' ]
                            [ PRIMARY KEY '(' list(column_name) ')' ]
+                           [ apply_changes ]
                            expectation*
                            property*
                            AS query
+apply_changes ::= APPLY CHANGES KEYS '(' list(column_name) ')' SEQUENCE BY column_name
+                  [ APPLY AS DELETE WHEN expr ]
+                  [ COLUMNS '*' EXCEPT '(' list(column_name) ')' ]
+                  [ STORED AS SCD TYPE ( 1 | 2 ) ]
 expectation ::= CONSTRAINT name EXPECT '(' expr ')'
                 [ ON VIOLATION ( DROP ROW | FAIL | QUARANTINE INTO object_name ) ]
 -- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
@@ -744,6 +749,27 @@ expectation ::= CONSTRAINT name EXPECT '(' expr ')'
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
                          | REPLAY FROM TIMESTAMP '=>' string
 ```
+
+`apply_changes` (feature `pipeline.apply_changes`) makes the query a change
+feed. Keys, the sequence column and excepted columns name query output
+columns; the delete condition is compiled like an expectation, over the
+query's columns (excepted ones included), `NULL` meaning not a delete. It
+excludes `PRIMARY KEY`, a column list and `SCHEMA_EVOLUTION = ON`. The
+target is `lakespace_sql::plan::changes::fold` of the query, one plan of
+windows partitioned by the keys: rows with a `NULL` sequence are skipped;
+one row per key and sequence value is kept (a delete first, then the row
+last by its other columns descending, so exact repeats collapse); `TYPE 1`
+(the default) keeps the highest sequence per key unless it is a delete;
+`TYPE 2` keeps the rows that start a version (the key's first, the first
+after a delete, or one whose kept non-key, non-sequence columns differ from
+the row before by `IS NOT DISTINCT FROM`), adds `valid_from` (its sequence)
+and `valid_to` (`LEAD` of the sequence over the version-starting rows and
+deletes, `NULL` for the last) and drops deletes. Over a select, project and
+inner join query of tables the pipeline runs `keyed`: it finds the keys the
+sources' changes touch row by row, as for `PRIMARY KEY`, semi-joins the
+query to them, folds and replaces those keys' target rows. A run whose
+touched keys leave no rows and that the target holds none of records no
+change. A dynamic source or any other query is refolded in full.
 
 An `expectation` (feature `pipeline.expect`) is a condition over the
 result columns, kept with the pipeline options as LakeSpace SQL and

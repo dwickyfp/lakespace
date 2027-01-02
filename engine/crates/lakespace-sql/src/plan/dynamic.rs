@@ -36,6 +36,9 @@ pub struct PipelineOptions {
     /// The `EXPECT` conditions, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expectations: Vec<ExpectationSpec>,
+    /// `APPLY CHANGES`: the target folds the query's change rows by key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<super::changes::ChangesSpec>,
 }
 
 /// One recorded `EXPECT` of a stream pipeline: its name, its condition as
@@ -48,6 +51,61 @@ pub struct ExpectationSpec {
     /// For `quarantine`, the table (database.schema.table) failing rows go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine: Option<String>,
+}
+
+/// The table a row condition (an `EXPECT` condition, an `APPLY AS DELETE`
+/// condition) reads: the rows it is checked against, and nothing else.
+pub const ROWS: &str = "lakespace_rows";
+
+/// `condition` (LakeSpace SQL) as a `BOOLEAN` expression over rows of
+/// `rows`, whose columns it names as `ROWS.<column>`, with the schema it is
+/// planned against. It reads no table: the session that plans it holds only
+/// an empty one of `rows`.
+pub async fn row_condition(
+    condition: &str,
+    rows: &arrow::datatypes::SchemaRef,
+) -> Result<(
+    datafusion::logical_expr::Expr,
+    datafusion::common::DFSchemaRef,
+)> {
+    use datafusion::logical_expr::{ExprSchemable, LogicalPlan};
+    let session = LakeSpaceSession::new();
+    session
+        .context()
+        .register_table(
+            ROWS,
+            std::sync::Arc::new(datafusion::catalog::empty::EmptyTable::new(rows.clone())),
+        )
+        .map_err(super::engine_error)?;
+    let statement = crate::parse(&format!("SELECT ({condition}) FROM {ROWS}"))?
+        .pop()
+        .ok_or_else(|| LakeSpaceError::new(ErrorCode::SyntaxError, "an empty condition"))?;
+    crate::validate(&statement, &crate::ValidationContext::default())?;
+    let plan = session.plan(&statement).await?;
+    let LogicalPlan::Projection(projection) = &plan else {
+        return Err(LakeSpaceError::new(
+            ErrorCode::SyntaxError,
+            "it is not one condition",
+        ));
+    };
+    let ([expr], LogicalPlan::TableScan(_)) =
+        (projection.expr.as_slice(), projection.input.as_ref())
+    else {
+        return Err(LakeSpaceError::new(
+            ErrorCode::FeatureUnsupported,
+            "it reads more than the result row",
+        ));
+    };
+    let schema = projection.input.schema().clone();
+    let expr = expr.clone().unalias();
+    let ty = expr.get_type(&schema).map_err(super::engine_error)?;
+    if ty != arrow::datatypes::DataType::Boolean {
+        return Err(LakeSpaceError::new(
+            ErrorCode::TypeMismatch,
+            format!("it is {ty}, not BOOLEAN"),
+        ));
+    }
+    Ok((expr, schema))
 }
 
 /// The commits between compactions without `COMPACT_EVERY`.
@@ -105,6 +163,13 @@ impl PipelineOptions {
                 _ => rest.push(property.clone()),
             }
         }
+        if self.schema_evolution && self.changes.is_some() {
+            return Err(LakeSpaceError::new(
+                ErrorCode::FeatureUnsupported,
+                "SCHEMA_EVOLUTION is not supported on an APPLY CHANGES stream pipeline",
+            )
+            .with_hint("list the columns the target keeps in its query"));
+        }
         Ok(rest)
     }
 }
@@ -161,7 +226,23 @@ impl LakeSpaceSession {
                     check_interval: 1,
                     primary_key: spec.primary_key.iter().map(ddl::column_name).collect(),
                     expectations: vec![],
+                    changes: spec.changes.as_ref().map(super::changes::ChangesSpec::new),
                 };
+                if options.changes.is_some() {
+                    if !spec.primary_key.is_empty() {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::InvalidProperty,
+                            "an APPLY CHANGES stream pipeline takes its key from KEYS, not PRIMARY KEY",
+                        ));
+                    }
+                    if !spec.columns.is_empty() {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::InvalidProperty,
+                            "an APPLY CHANGES stream pipeline takes its columns from its query",
+                        )
+                        .with_hint("name the columns in the SELECT list"));
+                    }
+                }
                 for e in &spec.expectations {
                     let name = ddl::column_name(&e.name);
                     if options.expectations.iter().any(|x| x.name == name) {
@@ -257,6 +338,10 @@ impl LakeSpaceSession {
         let plan = self
             .plan(&crate::LakeSpaceParser::new().parse_one(&query)?)
             .await?;
+        let plan = match pipeline.as_ref().and_then(|p| p.changes.as_ref()) {
+            Some(changes) => super::changes::fold(&plan, changes).await?,
+            None => plan,
+        };
         let fields = self.dynamic_output_fields(&plan)?;
         if let Some(options) = &pipeline {
             for key in &options.primary_key {
@@ -712,6 +797,15 @@ impl LakeSpaceSession {
                 ("requested_mode", text(|r| Some(&r.requested))),
                 ("refresh_mode", text(|r| Some(&r.chosen))),
                 ("primary_key", option(|p| p.primary_key.join(", "))),
+                (
+                    "apply_changes",
+                    option(|p| {
+                        p.changes
+                            .as_ref()
+                            .map(|c| c.to_string())
+                            .unwrap_or_default()
+                    }),
+                ),
                 (
                     "expectations",
                     option(|p| {

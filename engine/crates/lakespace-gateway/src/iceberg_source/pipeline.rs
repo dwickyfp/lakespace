@@ -72,6 +72,12 @@ pub(crate) enum Strategy {
         keys: Vec<usize>,
         kinds: Vec<state::Kind>,
     },
+    /// `APPLY CHANGES`: the keys at these output positions of the change
+    /// query; each run folds the touched keys' changes again.
+    Changes {
+        key: Vec<usize>,
+        spec: lakespace_sql::plan::changes::ChangesSpec,
+    },
     /// Full recomputation, and why.
     Full(String),
 }
@@ -81,7 +87,7 @@ impl Strategy {
     pub(crate) fn mode(&self) -> &'static str {
         match self {
             Strategy::Append => "incremental",
-            Strategy::Keyed(_) => "keyed",
+            Strategy::Keyed(_) | Strategy::Changes { .. } => "keyed",
             Strategy::Grouped { .. } => "grouped",
             Strategy::Aggregate { .. } => "aggregate",
             Strategy::Full(_) => "full",
@@ -255,6 +261,29 @@ pub(crate) fn analyze(
         _ if sources.len() == 1 && crate::dynamic_refresh::append_local(plan) => Strategy::Append,
         _ => Strategy::Full("a query without GROUP BY needs a PRIMARY KEY".into()),
     }
+}
+
+/// Chooses how an `APPLY CHANGES` pipeline over the change query `plan`
+/// applies changes: by the touched keys where the query's changes can be
+/// found row by row.
+pub(crate) fn analyze_changes(
+    plan: &LogicalPlan,
+    spec: &lakespace_sql::plan::changes::ChangesSpec,
+    sources: &BTreeMap<TableReference, BoundSource>,
+) -> LakeSpaceResult<Strategy> {
+    let key = lakespace_sql::plan::changes::key_positions(plan, spec)?;
+    Ok(if sources.values().any(|s| s.dynamic) {
+        Strategy::Full("a source is a dynamic table or stream pipeline".into())
+    } else if !select_project_join(plan) {
+        Strategy::Full(
+            "the change query reads more than filters, projections and inner joins".into(),
+        )
+    } else {
+        Strategy::Changes {
+            key,
+            spec: spec.clone(),
+        }
+    })
 }
 
 /// The rows a source lost and gained between two snapshots, as sets of
@@ -622,6 +651,11 @@ impl super::IcebergDdl {
             .iter()
             .map(|(name, (_, provider))| (name.clone(), provider.clone()))
             .collect();
+        if let Strategy::Changes { key, spec } = strategy {
+            return changes_change(session, plan, key, spec, &scans, &changed, &old, output)
+                .await
+                .map(Some);
+        }
         let names: Vec<String> = output.fields().iter().map(|f| f.name().clone()).collect();
         let (key, input, depth) = match strategy {
             Strategy::Keyed(key) => (key.clone(), plan, None),
@@ -1017,10 +1051,16 @@ impl super::IcebergDdl {
             .iter()
             .filter_map(|k| names.iter().position(|n| n == k))
             .collect();
-        let strategy = analyze(&prepared.plan, &key, expected);
+        let strategy = match &options.changes {
+            Some(spec) => analyze_changes(&prepared.plan, spec, expected)?,
+            None => analyze(&prepared.plan, &key, expected),
+        };
         if !matches!(
             strategy,
-            Strategy::Keyed(_) | Strategy::Grouped { .. } | Strategy::Aggregate { .. }
+            Strategy::Keyed(_)
+                | Strategy::Grouped { .. }
+                | Strategy::Aggregate { .. }
+                | Strategy::Changes { .. }
         ) {
             return Ok(false);
         }
@@ -1316,6 +1356,61 @@ async fn holds_any(
         .any(|b| b.num_rows() > 0))
 }
 
+/// An `APPLY CHANGES` run's change: the keys the sources' changes touch,
+/// and the fold of those keys' change rows.
+#[allow(clippy::too_many_arguments)]
+async fn changes_change(
+    session: &LakeSpaceSession,
+    plan: &LogicalPlan,
+    key: &[usize],
+    spec: &lakespace_sql::plan::changes::ChangesSpec,
+    scans: &[Occurrence],
+    changed: &HashMap<TableReference, (Delta, Arc<dyn TableProvider>)>,
+    old: &HashMap<TableReference, Arc<dyn TableProvider>>,
+    output: &SchemaRef,
+) -> LakeSpaceResult<KeyedChange> {
+    let key_names: Vec<String> = key
+        .iter()
+        .map(|i| plan.schema().field(*i).name().clone())
+        .collect();
+    let key_schema = Arc::new(Schema::new(
+        key_names
+            .iter()
+            .map(|n| output.field_with_name(n).cloned().map_err(engine))
+            .collect::<LakeSpaceResult<Vec<_>>>()?,
+    ));
+    let mut touched = vec![];
+    for (k, scan) in scans.iter().enumerate() {
+        let Some((delta, _)) = changed.get(&scan.source) else {
+            continue;
+        };
+        for (side, batch) in [(Side::Old, &delta.removed), (Side::New, &delta.added)] {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let term = substitute(plan, k, batch, side, old, session)?;
+            for found in key_columns(&collect(session, term).await?, key)? {
+                touched.push(
+                    RecordBatch::try_new(key_schema.clone(), found.columns().to_vec())
+                        .map_err(engine)?,
+                );
+            }
+        }
+    }
+    let rows = if touched.iter().all(|b| b.num_rows() == 0) {
+        vec![]
+    } else {
+        let restricted = restrict_rows(plan, key, &touched, &key_schema)?;
+        let folded = lakespace_sql::plan::changes::fold(&restricted, spec).await?;
+        positional(&collect(session, folded).await?, output)?
+    };
+    Ok(KeyedChange {
+        key_names,
+        touched,
+        rows,
+    })
+}
+
 /// `rows` without repeats; two different rows of one key fail the run.
 fn unique_by_key(
     rows: Vec<RecordBatch>,
@@ -1543,6 +1638,7 @@ mod tests {
             check_interval: 1,
             primary_key: vec![],
             expectations: vec![],
+            changes: None,
         };
         match evolution(&fields, &declared, &options).unwrap() {
             Evolution::Project(p) => assert_eq!(p, vec![0, 2]),

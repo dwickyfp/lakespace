@@ -52,6 +52,7 @@ fn create_takes_into_key_and_pipeline_properties() {
         check_interval: 1,
         primary_key: vec![],
         expectations: vec![],
+        changes: None,
     };
     let rest = options.apply(&p.properties).unwrap();
     assert!(options.schema_evolution);
@@ -187,6 +188,7 @@ fn set_refuses_properties_fixed_at_creation() {
         check_interval: 1,
         primary_key: vec![],
         expectations: vec![],
+        changes: None,
     };
     assert_eq!(
         options.apply(props).unwrap_err().code,
@@ -261,4 +263,57 @@ fn expectations_parse_in_order_and_write_back() {
         assert_eq!(e.code, ErrorCode::SyntaxError, "{bad}");
         assert!(e.message.contains(message), "{bad}: {}", e.message);
     }
+}
+
+#[test]
+fn apply_changes_parses_and_writes_back() {
+    let sql = "CREATE STREAM PIPELINE INTO customers \
+        APPLY CHANGES KEYS (id) SEQUENCE BY changed_at \
+        APPLY AS DELETE WHEN op = 'D' COLUMNS * EXCEPT (op) STORED AS SCD TYPE 2 \
+        CONSTRAINT named EXPECT (name IS NOT NULL) \
+        AS SELECT id, name, changed_at, op FROM customer_changes";
+    let parsed = LakeSpaceParser::new().parse_one(sql).unwrap();
+    assert!(
+        parsed
+            .features
+            .iter()
+            .any(|(id, _)| *id == "pipeline.apply_changes")
+    );
+    let Statement::Create(c) = &parsed.statement else {
+        panic!("not a CREATE")
+    };
+    let CreateBody::StreamPipeline(p) = &c.body else {
+        panic!("not a stream pipeline")
+    };
+    let changes = p.changes.as_ref().expect("APPLY CHANGES");
+    assert_eq!(changes.keys[0].value, "id");
+    assert_eq!(changes.sequence.value, "changed_at");
+    assert_eq!(changes.except[0].value, "op");
+    assert_eq!(changes.scd_type, 2);
+    assert_eq!(p.expectations.len(), 1);
+    let text = c.to_string();
+    assert!(text.contains(
+        "APPLY CHANGES KEYS (id) SEQUENCE BY changed_at APPLY AS DELETE WHEN op = 'D' \
+         COLUMNS * EXCEPT (op) STORED AS SCD TYPE 2"
+    ));
+    assert_eq!(one(&text), parsed.statement);
+    // Type 1 is the default; other types are refused.
+    let Statement::Create(c) = one(
+        "CREATE STREAM PIPELINE INTO latest APPLY CHANGES KEYS (id) SEQUENCE BY v \
+         AS SELECT id, v FROM changes",
+    ) else {
+        panic!("not a CREATE")
+    };
+    let CreateBody::StreamPipeline(p) = &c.body else {
+        panic!("not a stream pipeline")
+    };
+    assert_eq!(p.changes.as_ref().unwrap().scd_type, 1);
+    assert!(
+        LakeSpaceParser::new()
+            .parse_one(
+                "CREATE STREAM PIPELINE INTO x APPLY CHANGES KEYS (id) SEQUENCE BY v \
+                 STORED AS SCD TYPE 3 AS SELECT id, v FROM changes"
+            )
+            .is_err()
+    );
 }

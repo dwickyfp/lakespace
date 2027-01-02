@@ -285,7 +285,16 @@ impl IcebergDdl {
             ));
         }
         let (sources, expected) = self.refresh_bindings(&new.sources).await?;
-        let prepared = crate::dynamic_refresh::prepare(session, &new.query, &expected).await?;
+        let mut prepared = crate::dynamic_refresh::prepare(session, &new.query, &expected).await?;
+        // An APPLY CHANGES target holds the fold of the query's change rows.
+        let changes = match new.pipeline.as_ref().and_then(|o| o.changes.as_ref()) {
+            Some(spec) => {
+                let strategy = super::pipeline::analyze_changes(&prepared.plan, spec, &expected)?;
+                prepared.plan = lakespace_sql::plan::changes::fold(&prepared.plan, spec).await?;
+                Some(strategy)
+            }
+            None => None,
+        };
         let incremental = expected.len() == 1
             && expected.values().all(|s| !s.dynamic)
             && crate::dynamic_refresh::append_local(&prepared.plan);
@@ -324,7 +333,10 @@ impl IcebergDdl {
                 .iter()
                 .filter_map(|k| names.iter().position(|n| n == k))
                 .collect();
-            let strategy = super::pipeline::analyze(&prepared.plan, &key, &expected);
+            let strategy = match changes {
+                Some(strategy) => strategy,
+                None => super::pipeline::analyze(&prepared.plan, &key, &expected),
+            };
             if let super::pipeline::Strategy::Full(reason) = &strategy
                 && new.mode == "incremental"
             {
@@ -582,17 +594,20 @@ impl IcebergDdl {
                     })?;
                 prepared.plan = super::pipeline::state::augment(&prepared.plan, depth, &kinds)?;
             }
-            force_full = self
-                .evolve_pipeline(
-                    session,
-                    claim,
-                    writer,
-                    &ident,
-                    &mut definition,
-                    &mut prepared,
-                    &options,
-                )
-                .await?;
+            // An APPLY CHANGES query keeps columns its target leaves out;
+            // its fold is compared with the declared columns below.
+            force_full = options.changes.is_none()
+                && self
+                    .evolve_pipeline(
+                        session,
+                        claim,
+                        writer,
+                        &ident,
+                        &mut definition,
+                        &mut prepared,
+                        &options,
+                    )
+                    .await?;
         }
         let table = writer
             .coordinator
@@ -611,7 +626,17 @@ impl IcebergDdl {
             iceberg::arrow::schema_to_arrow_schema(table.metadata().current_schema())
                 .map_err(|_| unverifiable())?,
         );
-        let fields = session.dynamic_output_fields(&prepared.plan)?;
+        // An APPLY CHANGES run finds the touched keys in the change query,
+        // and writes its fold.
+        let folded = match definition
+            .pipeline
+            .as_ref()
+            .and_then(|o| o.changes.as_ref())
+        {
+            Some(spec) => Some(lakespace_sql::plan::changes::fold(&prepared.plan, spec).await?),
+            None => None,
+        };
+        let fields = session.dynamic_output_fields(folded.as_ref().unwrap_or(&prepared.plan))?;
         let declared = definition.columns.as_array().ok_or_else(unverifiable)?;
         if output.fields().len() != fields.len()
             || declared.len() != fields.len()
@@ -656,6 +681,9 @@ impl IcebergDdl {
                 .await?
         {
             return Ok(());
+        }
+        if let Some(folded) = folded {
+            prepared.plan = folded;
         }
         let try_delta = !force_full
             && !replay

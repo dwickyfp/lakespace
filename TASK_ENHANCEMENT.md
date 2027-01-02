@@ -496,9 +496,9 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 #### FEAT-5: G5 APPLY CHANGES dan SCD tipe 1/2
 
-- [ ] Mode baru di stream pipeline: kunci, kolom urutan, `STORED AS SCD TYPE 2`
-- [ ] Urutan event yang terlambat dan hapus ditangani
-- [ ] Tes, docs, PR
+- [x] `CREATE STREAM PIPELINE ... APPLY CHANGES KEYS (...) SEQUENCE BY kolom [APPLY AS DELETE WHEN ...] [COLUMNS * EXCEPT (...)] [STORED AS SCD TYPE 1 | 2]`: target adalah lipatan baris perubahan per kunci (satu plan window di `lakespace-sql`, dipakai run penuh dan run per kunci). Tipe 2 menambah `valid_from`/`valid_to`.
+- [x] Event terlambat masuk sesuai urutan sequence, hapus menghapus kunci (tipe 1) atau menutup versi (tipe 2), sequence `NULL` dilewati, seri pada sequence yang sama: hapus menang lalu urutan kolom.
+- [x] Tes unit lipatan, tes parser, tes stack (`apply_changes_fold_late_and_deleted_changes_by_key`), docs 13-stream-pipelines dan pipelines.md. Belum: `SCHEMA_EVOLUTION` dengan APPLY CHANGES; tiap run membaca ulang semua perubahan kunci yang tersentuh.
 
 #### FEAT-6: G6 MERGE lanjutan
 
