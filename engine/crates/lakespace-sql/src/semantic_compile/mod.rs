@@ -1,9 +1,10 @@
 //! Semantic compilation (ADR-002): a semantic plan over a semantic model,
 //! compiled into one LakeSpace SQL query. This is the only compiler of
 //! semantic plans: the app's agents, charts and newsroom ask the gateway's
-//! `CompileSemanticPlan` action, and `SEMANTIC_VIEW` expands through the same
-//! rules. Nothing here reads a catalog or data: the answer depends only on
-//! the request, so any role gets the same SQL, and the query it returns is
+//! `CompileSemanticPlan` action. `SEMANTIC_VIEW` still expands catalog
+//! semantic views with its own rules (`plan::semantic`) until it moves onto
+//! this compiler. Nothing here reads a catalog or data: the answer depends
+//! only on the request, so any role gets the same SQL, and the query it returns is
 //! then authorized and planned like any other statement.
 
 mod calc;
