@@ -333,11 +333,14 @@ impl ExecutionPlan for LakeSpaceDistributedIcebergScanExec {
 
         // Ranges without deletes of a table whose column names cannot have
         // changed are plain Parquet: DataFusion's reader takes them
-        // (`parquet_read`). The rest go through iceberg-rust's reader.
-        let (direct, applied): (Vec<&ScanWork>, Vec<&ScanWork>) = part
-            .work
-            .iter()
-            .partition(|w| self.descriptor.names_stable && w.delete_indexes.is_empty());
+        // (`parquet_read`). With the decoded cache on, so do ranges whose
+        // columns are found by field id (`ids_mapped`). The rest go through
+        // iceberg-rust's reader.
+        let (direct, applied): (Vec<&ScanWork>, Vec<&ScanWork>) = part.work.iter().partition(|w| {
+            w.delete_indexes.is_empty()
+                && (self.descriptor.names_stable
+                    || (self.descriptor.ids_mapped && crate::io_cache::decoded_cache_on()))
+        });
         let direct: Vec<ScanWork> = direct.into_iter().cloned().collect();
         let mut tasks = Vec::with_capacity(applied.len());
         // The data block cache serves a file only at the size its manifest

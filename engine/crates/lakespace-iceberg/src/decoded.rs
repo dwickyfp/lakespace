@@ -91,8 +91,20 @@ pub(crate) struct Range {
     pub length: u64,
 }
 
+/// A column a scan reads by field id ([`crate::parquet_read::mapped_by_id`]):
+/// its id, and the value a data file written before the column was added
+/// reads (its initial default, or null).
+#[derive(Debug, Clone)]
+pub(crate) struct ById {
+    pub id: i32,
+    pub default: Option<ScalarValue>,
+}
+
 struct Shared {
     file_io: PartitionIo,
+    /// The output columns by field id, when names may have changed; `None`:
+    /// found by name.
+    by_id: Option<Arc<Vec<ById>>>,
     /// The table's columns as the scan reads them.
     table_schema: SchemaRef,
     /// The projected columns' names and types, in output order.
@@ -116,6 +128,7 @@ pub(crate) fn read(
     ranges: Vec<Range>,
     table_schema: SchemaRef,
     projection: &[usize],
+    by_id: Option<Arc<Vec<ById>>>,
     predicate: Option<Arc<dyn PhysicalExpr>>,
     dynamic: Vec<Arc<dyn PhysicalExpr>>,
     trial: Arc<FilterTrial>,
@@ -123,6 +136,14 @@ pub(crate) fn read(
     footer_hint: usize,
 ) -> Result<SendableRecordBatchStream> {
     let output = Arc::new(table_schema.project(projection)?);
+    if by_id
+        .as_ref()
+        .is_some_and(|ids| ids.len() != projection.len())
+    {
+        return Err(DataFusionError::Internal(
+            "a field id for every projected column".into(),
+        ));
+    }
     // A predicate reading a column the scan does not output, or one whose
     // value may change between evaluations, drops no rows here.
     let static_rows = predicate
@@ -157,6 +178,7 @@ pub(crate) fn read(
     .transpose()?;
     let shared = Arc::new(Shared {
         file_io,
+        by_id,
         table_schema,
         output: output.clone(),
         pruning,
@@ -842,8 +864,11 @@ struct Opened {
     metadata: Arc<datafusion::parquet::file::metadata::ParquetMetaData>,
     schema_descr: datafusion::parquet::schema::types::SchemaDescPtr,
     kept: Vec<usize>,
-    /// Each output column's index in the file.
-    columns: Vec<usize>,
+    /// Each output column's index in the file; `None` for one the file was
+    /// written without.
+    columns: Vec<Option<usize>>,
+    /// For each output column the file lacks, the value it reads.
+    absent: Vec<Option<ScalarValue>>,
     file_key: Option<(Arc<str>, u64, u64)>,
     scope: io_cache::Scope,
     /// The file's Arrow reader metadata, built by the first row group that
@@ -883,6 +908,7 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     let metadata = footer.get_metadata(None).await.map_err(parquet)?;
     let schema_descr = metadata.file_metadata().schema_descr_ptr();
     let groups = metadata.row_groups();
+    let mapping = columns_of(shared, &schema_descr, &range.path)?;
 
     // The row groups DataFusion's reader would give this range.
     let mut filter = RowGroupAccessPlanFilter::new(ParquetAccessPlan::new_all(groups.len()));
@@ -895,7 +921,9 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     let plan = filter.build();
     let in_range = plan.row_group_indexes().len();
     let mut filter = RowGroupAccessPlanFilter::new(plan);
-    if let Some(pruning) = &shared.pruning {
+    // Statistics are matched to columns by name: a file whose columns do
+    // not all hold the scan's names and types is read without skipping.
+    if let Some(pruning) = shared.pruning.as_ref().filter(|_| mapping.same) {
         let metrics = ExecutionPlanMetricsSet::new();
         let metrics = ParquetFileMetrics::new(0, &range.path, &metrics);
         if shared
@@ -923,7 +951,9 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
     let after_static = plan.row_group_indexes().len();
     add(Counter::RowGroupsPruned, (in_range - after_static) as u64);
     let mut filter = RowGroupAccessPlanFilter::new(plan);
-    if let Some(pruning) = dynamic_pruning(shared)? {
+    if mapping.same
+        && let Some(pruning) = dynamic_pruning(shared)?
+    {
         let metrics = ExecutionPlanMetricsSet::new();
         filter.prune_by_statistics(
             &shared.table_schema,
@@ -939,26 +969,6 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
         (after_static - kept.len()) as u64,
     );
 
-    // Each output column's index in the file, by name: these ranges come
-    // from tables whose names never changed (`parquet_read::eligible`).
-    let roots = schema_descr.root_schema().get_fields();
-    let columns = shared
-        .output
-        .fields()
-        .iter()
-        .map(|f| {
-            roots
-                .iter()
-                .position(|r| r.name() == f.name())
-                .ok_or_else(|| {
-                    DataFusionError::Internal(format!(
-                        "column {} is not in data file {}",
-                        f.name(),
-                        range.path
-                    ))
-                })
-        })
-        .collect::<Result<Vec<usize>>>()?;
     let covers = io_cache::covers(shared.file_io.io.config());
     let file_key = covers
         .as_ref()
@@ -970,9 +980,86 @@ async fn open_range(shared: &Shared, range: &Range) -> Result<Opened> {
         metadata,
         schema_descr,
         kept,
-        columns,
+        columns: mapping.columns,
+        absent: mapping.absent,
         file_key,
         decode_meta: std::sync::OnceLock::new(),
+    })
+}
+
+struct Mapping {
+    columns: Vec<Option<usize>>,
+    absent: Vec<Option<ScalarValue>>,
+    /// Every output column is in the file under its own name and type, and
+    /// no other column of the file has one of their names.
+    same: bool,
+}
+
+/// Where each output column is in a data file: by name for a table whose
+/// names never changed (`parquet_read::eligible`), else by field id, with
+/// the columns the file was written without read as their default.
+fn columns_of(
+    shared: &Shared,
+    schema_descr: &datafusion::parquet::schema::types::SchemaDescriptor,
+    path: &str,
+) -> Result<Mapping> {
+    let roots = schema_descr.root_schema().get_fields();
+    let output = shared.output.fields();
+    let Some(ids) = &shared.by_id else {
+        let columns = output
+            .iter()
+            .map(|f| {
+                roots
+                    .iter()
+                    .position(|r| r.name() == f.name())
+                    .map(Some)
+                    .ok_or_else(|| {
+                        DataFusionError::Internal(format!(
+                            "column {} is not in data file {path}",
+                            f.name()
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(Mapping {
+            absent: vec![None; columns.len()],
+            columns,
+            same: true,
+        });
+    };
+    if !roots.iter().all(|r| r.get_basic_info().has_id()) {
+        return Err(DataFusionError::Internal(format!(
+            "data file {path} has columns without field ids, and the table's names changed"
+        )));
+    }
+    let file = parquet_to_arrow_schema(schema_descr, None).map_err(parquet)?;
+    let mut same = true;
+    let mut columns = Vec::with_capacity(ids.len());
+    let mut absent = Vec::with_capacity(ids.len());
+    for (f, by) in output.iter().zip(ids.iter()) {
+        let at = roots.iter().position(|r| r.get_basic_info().id() == by.id);
+        match at {
+            Some(i) => {
+                same &= roots[i].name() == f.name() && file.field(i).data_type() == f.data_type();
+                absent.push(None);
+            }
+            None => {
+                same = false;
+                absent.push(Some(match &by.default {
+                    Some(value) => value.clone(),
+                    None => ScalarValue::try_from(f.data_type())?,
+                }));
+            }
+        }
+        same &= roots
+            .iter()
+            .all(|r| r.name() != f.name() || r.get_basic_info().id() == by.id);
+        columns.push(at);
+    }
+    Ok(Mapping {
+        columns,
+        absent,
+        same,
     })
 }
 
@@ -993,6 +1080,7 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
     tokio::task::yield_now().await;
     let (range, metadata, schema_descr) = (&opened.range, &opened.metadata, &opened.schema_descr);
     let (columns, file_key) = (opened.columns.as_slice(), &opened.file_key);
+    // Columns the file was written without are one value, never read.
     let groups = metadata.row_groups();
     let mut out = Vec::new();
     let rows = groups[rg].num_rows() as usize;
@@ -1006,14 +1094,21 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
     };
     let mut arrays: Vec<Option<ArrayRef>> = columns
         .iter()
-        .map(|&c| key(c).and_then(|k| io_cache::decoded_get(&k)))
-        .collect();
+        .zip(&opened.absent)
+        .map(|(c, absent)| match (c, absent) {
+            (Some(c), _) => Ok(key(*c).and_then(|k| io_cache::decoded_get(&k))),
+            (None, Some(value)) => value.to_array_of_size(rows).map(Some),
+            (None, None) => Err(DataFusionError::Internal(
+                "a column neither in the file nor defaulted".into(),
+            )),
+        })
+        .collect::<Result<_>>()?;
 
     let mut missing: Vec<usize> = columns
         .iter()
         .zip(&arrays)
         .filter(|(_, a)| a.is_none())
-        .map(|(&c, _)| c)
+        .filter_map(|(c, _)| *c)
         .collect();
     missing.sort_unstable();
     missing.dedup();
@@ -1046,16 +1141,18 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
                         );
                     }
                 }
-                for (slot, &c) in arrays.iter_mut().zip(columns) {
-                    if slot.is_none() {
-                        *slot = key(c).and_then(|k| io_cache::decoded_recheck(&k));
+                for (slot, c) in arrays.iter_mut().zip(columns) {
+                    if slot.is_none()
+                        && let Some(c) = c
+                    {
+                        *slot = key(*c).and_then(|k| io_cache::decoded_recheck(&k));
                     }
                 }
                 missing.retain(|c| {
                     columns
                         .iter()
                         .zip(&arrays)
-                        .any(|(col, a)| col == c && a.is_none())
+                        .any(|(col, a)| *col == Some(*c) && a.is_none())
                 });
                 if waited && !missing.is_empty() {
                     add(Counter::DecodedFillWaitMisses, 1);
@@ -1063,7 +1160,11 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
             }
         }
     }
-    let hits = arrays.iter().filter(|a| a.is_some()).count();
+    let hits = arrays
+        .iter()
+        .zip(columns)
+        .filter(|(a, c)| c.is_some() && a.is_some())
+        .count();
     add(Counter::DecodedCacheHits, hits as u64);
     add(
         if hits == 0 {
@@ -1134,7 +1235,7 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
             for (slot, _) in arrays
                 .iter_mut()
                 .zip(columns)
-                .filter(|(slot, c)| slot.is_none() && **c == column)
+                .filter(|(slot, c)| slot.is_none() && **c == Some(column))
             {
                 *slot = Some(array.clone());
             }
@@ -1202,6 +1303,7 @@ async fn read_group(shared: &Shared, opened: &Opened, rg: usize) -> Result<Vec<P
 mod tests {
     use super::*;
     use datafusion::arrow::array::{Decimal128Array, Int32Array, Int64Array, StringArray};
+    use datafusion::arrow::compute::concat_batches;
 
     /// Tests that read the process-wide fill counters run one at a time.
     static FILL_COUNTERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1237,6 +1339,7 @@ mod tests {
                 vended: None,
                 by_name: None,
             },
+            by_id: None,
             table_schema: batch.schema(),
             output: batch.schema(),
             pruning: None,
@@ -1288,6 +1391,169 @@ mod tests {
         assert_eq!((decoded, kept.len()), (1, 1));
     }
 
+    /// A table whose schema evolved: the file calls field 1 `old` as an
+    /// int and field 2 a float, the table calls them `x` (long) and `f`
+    /// (double), and fields 3 and 4 came after the file. Each is found by
+    /// its id, promoted, or read as its default or null, and the predicate
+    /// on the renamed column still drops rows, though not by statistics.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evolved_columns_are_found_by_field_id() {
+        use datafusion::arrow::array::{Float32Array, Float64Array};
+        use datafusion::arrow::datatypes::{Field, Schema as ArrowSchema};
+        use datafusion::logical_expr::Operator;
+        use datafusion::parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column};
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        let id = |f: Field, n: i32| {
+            f.with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), n.to_string())])
+        };
+        let file_schema = Arc::new(ArrowSchema::new(vec![
+            id(Field::new("old", DataType::Int32, true), 1),
+            id(Field::new("f", DataType::Float32, true), 2),
+        ]));
+        let batch = RecordBatch::try_new(
+            file_schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3])) as ArrayRef,
+                Arc::new(Float32Array::from(vec![0.5, 1.5, 2.5])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let mut writer = ArrowWriter::try_new(Vec::new(), file_schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        let data = writer.into_inner().unwrap();
+        let size = data.len() as u64;
+        let path = "memory://warehouse/evolved/file.parquet";
+        let file_io = FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build();
+        file_io
+            .new_output(path)
+            .unwrap()
+            .write(data.into())
+            .await
+            .unwrap();
+        let table = Arc::new(ArrowSchema::new(vec![
+            Field::new("x", DataType::Int64, true),
+            Field::new("f", DataType::Float64, true),
+            Field::new("c", DataType::Utf8, true),
+            Field::new("n", DataType::Int32, true),
+        ]));
+        let by_id = vec![
+            ById {
+                id: 1,
+                default: None,
+            },
+            ById {
+                id: 2,
+                default: None,
+            },
+            ById {
+                id: 3,
+                default: Some(ScalarValue::Utf8(Some("d".into()))),
+            },
+            ById {
+                id: 4,
+                default: None,
+            },
+        ];
+        let predicate: Arc<dyn PhysicalExpr> = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("x", 0)),
+            Operator::Gt,
+            Arc::new(Literal::new(ScalarValue::Int64(Some(1)))),
+        ));
+        let stream = read(
+            PartitionIo {
+                io: file_io,
+                bytes: Arc::default(),
+                vended: None,
+                by_name: None,
+            },
+            vec![Range {
+                path: path.into(),
+                size,
+                start: 0,
+                length: size,
+            }],
+            table.clone(),
+            &[0, 1, 2, 3],
+            Some(Arc::new(by_id)),
+            Some(predicate),
+            vec![],
+            Arc::new(FilterTrial::default()),
+            1024,
+            65536,
+        )
+        .unwrap();
+        let batches: Vec<RecordBatch> = stream.try_collect().await.unwrap();
+        let out = concat_batches(&table, &batches).unwrap();
+        assert_eq!(
+            out.column(0).as_ref(),
+            &Int64Array::from(vec![2, 3]) as &dyn Array
+        );
+        assert_eq!(
+            out.column(1).as_ref(),
+            &Float64Array::from(vec![1.5, 2.5]) as &dyn Array
+        );
+        assert_eq!(
+            out.column(2).as_ref(),
+            &StringArray::from(vec!["d", "d"]) as &dyn Array
+        );
+        assert_eq!(out.column(3).null_count(), 2);
+    }
+
+    /// A file without field ids cannot be read by id.
+    #[tokio::test]
+    async fn a_file_without_field_ids_is_refused_when_names_changed() {
+        use datafusion::parquet::arrow::ArrowWriter;
+        use iceberg::io::{FileIOBuilder, MemoryStorageFactory};
+        let batch =
+            RecordBatch::try_from_iter([("a", Arc::new(Int32Array::from(vec![1])) as ArrayRef)])
+                .unwrap();
+        let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        let data = writer.into_inner().unwrap();
+        let size = data.len() as u64;
+        let path = "memory://warehouse/noids/file.parquet";
+        let file_io = FileIOBuilder::new(Arc::new(MemoryStorageFactory)).build();
+        file_io
+            .new_output(path)
+            .unwrap()
+            .write(data.into())
+            .await
+            .unwrap();
+        let stream = read(
+            PartitionIo {
+                io: file_io,
+                bytes: Arc::default(),
+                vended: None,
+                by_name: None,
+            },
+            vec![Range {
+                path: path.into(),
+                size,
+                start: 0,
+                length: size,
+            }],
+            batch.schema(),
+            &[0],
+            Some(Arc::new(vec![ById {
+                id: 1,
+                default: None,
+            }])),
+            None,
+            vec![],
+            Arc::new(FilterTrial::default()),
+            1024,
+            65536,
+        )
+        .unwrap();
+        let error = stream
+            .try_collect::<Vec<RecordBatch>>()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("without field ids"), "{error}");
+    }
+
     /// One cold row group read by `sessions` scans started together: the
     /// fill counters and how many times the row group was decoded. Every scan
     /// gets the right rows whether it led, waited or read alone.
@@ -1322,6 +1588,7 @@ mod tests {
                 vended: None,
                 by_name: None,
             },
+            by_id: None,
             table_schema: batch.schema(),
             output: batch.schema(),
             pruning: None,

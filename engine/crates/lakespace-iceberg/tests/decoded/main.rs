@@ -258,7 +258,9 @@ async fn stable_projection_across_three_partition_specs() {
     );
     assert_eq!(io_stats::get(Counter::RowsDecoded) - decoded, 1300);
 
-    // The oldest files still call full_name "name" and lack level.
+    // The oldest files still call full_name "name" and lack level: the
+    // columns are found by field id, level takes its default 7, and the
+    // scan stays on the direct reader.
     let before = plain();
     assert_eq!(
         rows(
@@ -269,7 +271,7 @@ async fn stable_projection_across_three_partition_specs() {
         .len(),
         1
     );
-    assert_eq!(plain(), before);
+    assert!(plain() > before);
     let deleted = fixture_context(&m, "ice005_evolve", "s4_deletes_on_old_spec").await;
     assert!(
         rows(
