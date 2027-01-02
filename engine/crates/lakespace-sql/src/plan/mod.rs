@@ -40,6 +40,7 @@ pub mod dml;
 pub mod dynamic;
 mod early_dimension;
 mod effective_access;
+mod environments;
 pub mod events;
 mod explain;
 pub mod feature_view;
@@ -216,6 +217,9 @@ pub struct LakeSpaceSession {
     show_limit: usize,
     /// Carries out table DDL.
     table_ddl: Option<Arc<dyn ddl::TableDdl>>,
+    /// `USE ENVIRONMENT name` (grammar/ddl.md §3 (environments)): reads and
+    /// inserts of a table with that branch use it.
+    environment: Option<String>,
     table_write: Option<Arc<dyn dml::TableWrite>>,
     table_maintenance: Option<Arc<dyn maintenance::TableMaintenance>>,
     /// Keeps the account's connections.
@@ -355,6 +359,7 @@ impl LakeSpaceSession {
             time_travel: None,
             show_limit: discovery::SERVER_LIMIT,
             table_ddl: None,
+            environment: None,
             table_write: None,
             table_maintenance: None,
             connections: None,
@@ -984,6 +989,9 @@ impl LakeSpaceSession {
     ) -> Result<LogicalPlan> {
         if diff::contains(&query) {
             return self.plan_diffing(stmt, query, params).await;
+        }
+        if self.environment.is_some() {
+            Box::pin(self.enter_environment(&mut query)).await?;
         }
         let travels = travel::lower(&mut query).map_err(|e| e.at_if_unset(Some(stmt.position)))?;
         if travels.is_empty() {
@@ -1705,6 +1713,23 @@ impl LakeSpaceSession {
                 self.use_schema(&database, &schema)
                     .map_err(|e| e.at(stmt.position))?;
                 Ok(Output::Done)
+            }
+            Statement::Use(Use::Environment(name)) => {
+                self.environment = name.as_ref().map(ddl::column_name);
+                Ok(Output::Done)
+            }
+            Statement::Environment(e) => {
+                // Boxed: keeps this arm out of every statement's future.
+                Box::pin(self.run_environment(e))
+                    .await
+                    .map_err(|err| err.at_if_unset(Some(stmt.position)))?;
+                Ok(Output::Done)
+            }
+            Statement::Show(show) if show.kind == ["ENVIRONMENTS"] => {
+                let batch = Box::pin(self.show_environments(show))
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
             }
             Statement::Use(Use::Role(role)) => {
                 self.use_role(role).map_err(|e| e.at(stmt.position))?;

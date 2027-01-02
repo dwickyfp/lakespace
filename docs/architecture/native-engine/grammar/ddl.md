@@ -434,6 +434,46 @@ and `CREATE TABLE ... CLONE t AT (TAG => 'v1')` copies one.
 `committed_at` (when the snapshot was committed) and `retain_seconds`
 (`NULL`: kept until dropped), by name.
 
+### Environments
+
+```ebnf
+environment_stmt ::= CREATE ENVIRONMENT [ IF NOT EXISTS ] identifier [ IN SCHEMA schema_name ]
+                   | DROP ENVIRONMENT [ IF EXISTS ] identifier [ IN SCHEMA schema_name ]
+                   | PROMOTE ENVIRONMENT identifier [ IN SCHEMA schema_name ]
+                   | USE ENVIRONMENT ( identifier | NONE )
+show_environments ::= SHOW ENVIRONMENTS [ LIKE string_literal ] [ IN SCHEMA schema_name ]
+```
+
+An environment is a branch of one name on every table of a schema
+(NSQL-DDL-035). It has no record of its own: the tables' branches are the
+environment.
+
+- `CREATE ENVIRONMENT dev` branches every Iceberg table of the schema (the
+  current one without `IN SCHEMA`) at `main`'s current snapshot. Views,
+  dynamic tables and stream pipeline targets are not branched. A table that
+  already has a branch of that name makes it `LAKESPACE_OBJECT_EXISTS`;
+  `IF NOT EXISTS` branches the tables that lack it. A tag of that name, or
+  `main`, is refused.
+- Under `USE ENVIRONMENT dev` a session reads every table that has branch
+  `dev` at the branch, unless the query names a point itself, and `INSERT`
+  into such a table commits to the branch. Tables without the branch read and
+  write `main`. `UPDATE`, `DELETE` and `MERGE` are
+  `LAKESPACE_FEATURE_UNSUPPORTED` in an environment for now.
+  `USE ENVIRONMENT NONE` leaves it.
+- `PROMOTE ENVIRONMENT dev` publishes the branch of every table that has it
+  ([Branches and tags](#branches-and-tags), `PUBLISH BRANCH`). Every table is
+  checked first: when `main` of one has moved on since the branch left it,
+  the statement is `LAKESPACE_SERIALIZATION_CONFLICT` and no table changes.
+  Each table is then published in its own commit; if one fails after the
+  check, the tables before it are published, and `PROMOTE` again publishes
+  the rest (a published table does not change again). The branches stay.
+- `DROP ENVIRONMENT dev` drops the branch from every table that has it;
+  without any, it is `LAKESPACE_OBJECT_NOT_FOUND` unless `IF EXISTS`.
+- Each statement needs `ALTER` on every Iceberg table of the schema, and
+  `PROMOTE` also `INSERT`: a role that lacks it on one table changes none.
+- `SHOW ENVIRONMENTS` returns `name`, `schema_name` and `tables` (how many
+  of the role's readable tables have the branch), by name.
+
 ## 4. View `[v1]`
 
 ```ebnf

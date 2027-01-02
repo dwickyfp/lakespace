@@ -560,6 +560,15 @@ impl Analyzer<'_> {
                 self.target(Some(d.kind), &d.name, Access::Drop);
                 security_or_schema(d.kind).or(DROPS)
             }
+            Statement::Environment(e) => {
+                if let Some(schema) = &e.schema {
+                    self.object(Some(ObjectKind::Schema), schema, Access::Usage);
+                }
+                match e.action {
+                    crate::ast::EnvironmentAction::Promote => METADATA.or(WRITES),
+                    _ => METADATA,
+                }
+            }
             Statement::Undrop(u) => {
                 self.target(Some(u.kind), &u.name, Access::Create);
                 if let Some(to) = &u.rename_to {
@@ -604,6 +613,7 @@ impl Analyzer<'_> {
                     Use::Role(r) => {
                         self.ident(ObjectKind::Role, r, Access::Usage);
                     }
+                    Use::Environment(_) => {}
                 }
                 NONE
             }

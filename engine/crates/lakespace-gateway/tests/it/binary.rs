@@ -29,6 +29,7 @@ mod composite_join;
 mod ctas;
 mod distributed;
 mod dynamic_incremental_policy;
+mod environments;
 mod geography;
 mod internal_databases;
 mod joined_change;

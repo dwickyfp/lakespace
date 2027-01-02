@@ -209,6 +209,36 @@ ALTER TABLE iceberg_demo.sales.orders DROP BRANCH staging;
   `ALTER` and `INSERT`. Only `INSERT` writes to a branch for now, without
   `OVERWRITE`; a tag can't be written to.
 
+### Try changes in a development environment
+
+An **environment** gives every table of a schema a branch with the same
+name, so you can run and check a whole pipeline before the tables change
+for everyone else:
+
+```sql
+CREATE ENVIRONMENT dev IN SCHEMA iceberg_demo.sales;
+USE ENVIRONMENT dev;
+
+INSERT INTO iceberg_demo.sales.orders VALUES
+  (11, 21, TIMESTAMP '2026-11-19 11:00:00', 15.00, 'north');
+SELECT COUNT(*) AS in_dev FROM iceberg_demo.sales.orders;
+
+USE ENVIRONMENT NONE;
+PROMOTE ENVIRONMENT dev IN SCHEMA iceberg_demo.sales;
+DROP ENVIRONMENT dev IN SCHEMA iceberg_demo.sales;
+```
+
+- While you use an environment, your reads and `INSERT`s of its tables go to
+  their branch. Other sessions keep seeing the tables as they are.
+  `UPDATE`, `DELETE` and `MERGE` aren't available inside an environment yet.
+- `PROMOTE ENVIRONMENT` makes every table show its branch. If someone changed
+  one of the tables since the environment was created, nothing is promoted:
+  create a new environment and run your changes again.
+- `SHOW ENVIRONMENTS IN SCHEMA iceberg_demo.sales` lists the environments
+  and how many tables each covers.
+- Creating, promoting or dropping an environment needs `ALTER` on every table
+  of the schema, and promoting also needs `INSERT`.
+
 To restore earlier rows or a dropped table, see
 [Protect and restore data](/docs/administration/backup-and-restore). To
 read the rows that changed between versions, create a

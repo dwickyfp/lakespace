@@ -105,6 +105,8 @@ fn parse_statement_inner(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             &tok,
         )?))),
         "MERGE" => parse_merge(p, ctx),
+        "CREATE" | "DROP" if peek_nth_is(p, 1, "ENVIRONMENT") => parse_environment(p, ctx),
+        "PROMOTE" => parse_environment(p, ctx),
         "CREATE" => parse_create(p, ctx),
         "ALTER" => parse_alter(p, ctx),
         "DROP" => parse_drop(p, ctx),
@@ -1675,6 +1677,7 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["TABLE", "HEALTH"], Some("maint.table_health")),
     (&["BRANCHES"], Some("ddl.table_refs")),
     (&["COLUMN", "LINEAGE"], Some("ddl.column_lineage")),
+    (&["ENVIRONMENTS"], Some("ddl.environment")),
     (&["IMPACT"], Some("ddl.column_lineage")),
 ];
 
@@ -1842,8 +1845,47 @@ fn parse_use(p: &mut Parser) -> Result<Statement> {
     if eat(p, "ROLE") {
         return Ok(Statement::Use(Use::Role(parse_ident(p)?)));
     }
+    if eat(p, "ENVIRONMENT") {
+        if eat(p, "NONE") {
+            return Ok(Statement::Use(Use::Environment(None)));
+        }
+        return Ok(Statement::Use(Use::Environment(Some(parse_ident(p)?))));
+    }
     Err(syntax_at(&tok, "USE names the kind")
-        .with_hint("write USE DATABASE, USE SCHEMA or USE ROLE"))
+        .with_hint("write USE DATABASE, USE SCHEMA, USE ROLE or USE ENVIRONMENT"))
+}
+
+/// `CREATE ENVIRONMENT [IF NOT EXISTS] name [IN SCHEMA s]`, `DROP
+/// ENVIRONMENT [IF EXISTS] name [IN SCHEMA s]` and `PROMOTE ENVIRONMENT
+/// name [IN SCHEMA s]` (grammar/ddl.md §3 (environments)).
+fn parse_environment(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
+    let verb = p.next_token();
+    let at = p.peek_token();
+    if !eat(p, "ENVIRONMENT") {
+        return Err(syntax_at(&at, "PROMOTE names an ENVIRONMENT")
+            .with_hint("write PROMOTE ENVIRONMENT <name> IN SCHEMA <schema>"));
+    }
+    ctx.use_feature("ddl.environment", &at)?;
+    let action = match word_upper(&verb).unwrap_or_default().as_str() {
+        "CREATE" => EnvironmentAction::Create {
+            if_not_exists: eat_all(p, &["IF", "NOT", "EXISTS"]),
+        },
+        "DROP" => EnvironmentAction::Drop {
+            if_exists: eat_all(p, &["IF", "EXISTS"]),
+        },
+        _ => EnvironmentAction::Promote,
+    };
+    let name = parse_ident(p)?;
+    let schema = if eat_all(p, &["IN", "SCHEMA"]) {
+        Some(parse_object_name(p)?)
+    } else {
+        None
+    };
+    Ok(Statement::Environment(Environment {
+        action,
+        name,
+        schema,
+    }))
 }
 
 fn parse_explain(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
