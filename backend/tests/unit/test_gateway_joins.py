@@ -30,7 +30,7 @@ from app.sql_frontend.engine.joins import (
 
 PAYLOAD = {
     "format": FORMAT,
-    "dialect": "lakespace-sql/1",
+    "dialect": "lakespace-sql/2",
     "statements": [
         {
             "pairs": [
@@ -144,7 +144,7 @@ class _Engine:
             async def analyze_joins(self, statements):
                 engine.asked.append(list(statements))
                 return AnalyzedJoins(
-                    "lakespace-sql/1",
+                    "lakespace-sql/2",
                     tuple(
                         StatementJoins(pairs=(JoinPair(f"{db}.a", "id", f"{db}.b", "a_id"),))
                         if "join" in sql

@@ -94,8 +94,8 @@ def dataset(name, key, fields, description):
     }
 
 
-def relationship(source, target, column, target_column=None):
-    return {
+def relationship(source, target, column, target_column=None, *, preferred=False):
+    rel = {
         "name": f"{source}_{target}_{column}",
         "from": source,
         "to": target,
@@ -103,6 +103,9 @@ def relationship(source, target, column, target_column=None):
         "to_columns": [target_column or column],
         "cardinality": "many_to_one",
     }
+    if preferred:
+        rel["preferred"] = True
+    return rel
 
 
 PRODUCTS = dataset(
@@ -632,7 +635,9 @@ DELIVERY_ROUTES = {
     "relationships": [
         relationship("route_stops", "route_plans", "plan_id"),
         relationship("route_stops", "outlets", "outlet_id"),
-        relationship("route_stops", "employees", "stop_driver_id", "employee_id"),
+        # A stop reaches a driver directly and through its plan; the driver
+        # who made the stop is the one its metrics mean.
+        relationship("route_stops", "employees", "stop_driver_id", "employee_id", preferred=True),
         relationship("route_plans", "employees", "driver_id", "employee_id"),
         relationship("route_stop_items", "route_stops", "stop_id"),
         relationship("route_stop_items", "products", "product_id"),

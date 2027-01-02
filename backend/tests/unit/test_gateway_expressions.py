@@ -38,7 +38,7 @@ def golden() -> tuple[list[str], dict]:
 def test_the_golden_analysis_reads_as_typed_expressions() -> None:
     expressions, payload = golden()
     answered = parse_expressions(payload, len(expressions))
-    assert answered.dialect == "lakespace-sql/1"
+    assert answered.dialect == "lakespace-sql/2"
     ratio, whole, refused = answered.analyses
 
     assert [ExpressionAnalysis.column_text(expressions[0], c) for c in ratio.columns] == [
@@ -68,7 +68,7 @@ def test_spans_are_utf8_byte_offsets_and_replace_right_to_left() -> None:
 
 
 def test_a_syntax_error_is_read_per_expression() -> None:
-    payload = {"format": FORMAT, "dialect": "lakespace-sql/1", "expressions": [{"error": {
+    payload = {"format": FORMAT, "dialect": "lakespace-sql/2", "expressions": [{"error": {
         "code": "LAKESPACE_SYNTAX_ERROR", "sqlstate": "42601", "message": "expected an expression",
         "position": {"line": 1, "column": 4},
     }}]}

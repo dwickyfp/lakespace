@@ -200,6 +200,20 @@ the caller's session when it runs. The app asks as the syntax analysis
 service on one session it keeps per process, and caches answers by the
 request's SHA-256 and the engine's dialect.
 
+Join paths follow the rules mature semantic layers share (Snowflake semantic
+views, dbt MetricFlow): a path only follows a relationship to the side with
+one row per key, that is a `many_to_one` relationship forward, a
+`one_to_many` one backward and a `one_to_one` one either way, so a metric
+aggregated at its base dataset is never counted twice. Every such path to a
+dataset is a candidate, whatever its length; more than one is an ambiguous
+plan unless a metric's `preferred_relationship_path` or `preferred`
+relationships pick one, because two paths can give different totals. A
+dataset that only a join to several rows reaches gives a `fanout` error.
+Metrics of several base datasets are aggregated alone and joined on the
+requested dimensions (drill-across). A plan with no metric starts at the
+first requested dataset from which one path reaches the others.
+`SEMANTIC_VIEW` compiles its catalog models with the same compiler.
+
 The request format is `lakespace-semantic-compile-request/1`, with `model`
 and a `mode`:
 

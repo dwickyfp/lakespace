@@ -9,9 +9,8 @@ use async_trait::async_trait;
 use datafusion::common::TableReference;
 use serde::Deserialize;
 use sqlparser::ast::{
-    BinaryOperator, Distinct, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
-    Ident, Join, JoinConstraint, JoinOperator, ObjectNamePart, Query, SelectItem, SetExpr,
-    TableAlias, TableFactor, TableWithJoins, UnaryOperator, Value, Visit, VisitMut, Visitor,
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, ObjectNamePart,
+    Query, SetExpr, TableAlias, TableFactor, UnaryOperator, Value, Visit, VisitMut, Visitor,
     VisitorMut, visit_expressions_mut,
 };
 use sqlparser::parser::Parser;
@@ -21,6 +20,7 @@ use crate::ast::folded;
 use crate::dialect::LakeSpaceDialect;
 use crate::error::{ErrorCode, LakeSpaceError, Result};
 use crate::parser::LakeSpaceParser;
+use crate::semantic_compile;
 
 /// Returns the current visible version and verifies each source's catalog identity.
 #[async_trait]
@@ -337,21 +337,6 @@ impl SemanticDataset {
             folded(table),
         ))
     }
-
-    fn relation(&self) -> Result<TableFactor> {
-        Ok(TableFactor::Table {
-            name: super::views::object_name(&self.reference()?),
-            alias: Some(table_alias(&self.name.to_lowercase())),
-            args: None,
-            with_hints: vec![],
-            version: None,
-            with_ordinality: false,
-            partitions: vec![],
-            json_path: None,
-            sample: None,
-            index_hints: vec![],
-        })
-    }
 }
 
 fn member(expr: &Expr) -> Result<(Option<String>, String)> {
@@ -485,6 +470,11 @@ impl SemanticModel {
         }))
     }
 
+    /// Build the semantic plan, compile it with the engine's semantic
+    /// compiler and put the caller's WHERE on its row-level SELECT. The
+    /// compiler owns join paths, fanout and multi-fact rules; this adapter
+    /// keeps the catalog model's own checks: stored expressions, the metric's
+    /// allowed and non-additive dimensions, and parameterized filters.
     fn query(
         &self,
         dimensions: &[Expr],
@@ -495,17 +485,10 @@ impl SemanticModel {
             .iter()
             .map(|m| self.metric(m))
             .collect::<Result<Vec<_>>>()?;
-        let base = metrics.first().map(|m| m.base_dataset.as_str());
-        if metrics
-            .iter()
-            .any(|m| Some(m.base_dataset.as_str()) != base)
-        {
-            return Err(unsupported(
-                "SEMANTIC_VIEW metrics must share one base dataset",
-            ));
-        }
-        let mut needed = BTreeSet::new();
-        let mut bind = |expr: &Expr| {
+        let mut fields: BTreeMap<String, Vec<semantic_compile::ir::Field>> = BTreeMap::new();
+        let mut joins: BTreeSet<String> = BTreeSet::new();
+        let mut filter_fields = 0;
+        let mut bind = |expr: &Expr, output: Option<&str>| -> Result<Expr> {
             let (dataset, dim) = self.dimension(expr)?;
             let qualified = format!("{dataset}.{}", dim.name);
             let matches = |s: &String| {
@@ -519,29 +502,36 @@ impl SemanticModel {
                     return Err(unsupported("the metric does not support this dimension"));
                 }
             }
-            needed.insert(dataset);
-            expression(dataset, &dim.expression, true)
+            let value = expression(dataset, &dim.expression, true)?;
+            let name = match output {
+                Some(name) => name.to_owned(),
+                None => {
+                    joins.insert(dataset.to_lowercase());
+                    filter_fields += 1;
+                    format!("__lakespace_w{filter_fields}")
+                }
+            };
+            fields
+                .entry(dataset.to_lowercase())
+                .or_default()
+                .push(dimension_field(dataset, &name, &value));
+            Ok(value)
         };
         let mut names = BTreeSet::new();
-        let mut projection = vec![];
-        let mut groups = vec![];
+        let mut requested = vec![];
         for dimension in dimensions {
             let (_, name) = member(dimension)?;
             if !names.insert(name.clone()) {
                 return Err(ambiguous());
             }
-            let expr = bind(dimension)?;
-            groups.push(expr.clone());
-            projection.push(SelectItem::ExprWithAlias {
-                expr,
-                alias: Ident::with_quote('"', name),
-            });
+            bind(dimension, Some(&name))?;
+            requested.push(name);
         }
         if let Some(filter) = &mut selection {
             crate::validate::semantic_filter(filter)?;
             if let ControlFlow::Break(e) = visit_expressions_mut(filter, |expr| {
                 if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-                    match bind(expr) {
+                    match bind(expr, None) {
                         Ok(value) => *expr = value,
                         Err(e) => return ControlFlow::Break(e),
                     }
@@ -551,140 +541,199 @@ impl SemanticModel {
                 return Err(e);
             }
         }
-        for metric in metrics {
+        let mut compiled_metrics = vec![];
+        for metric in &metrics {
             let name = metric.name.to_lowercase();
             if !names.insert(name.clone()) {
                 return Err(ambiguous());
             }
-            projection.push(SelectItem::ExprWithAlias {
-                expr: expression(&metric.base_dataset, &metric.expression, false)?,
-                alias: Ident::with_quote('"', name),
+            compiled_metrics.push(semantic_compile::ir::Metric {
+                name,
+                expression: backticked(&expression(
+                    &metric.base_dataset,
+                    &metric.expression,
+                    false,
+                )?),
+                base_dataset: metric.base_dataset.to_lowercase(),
+                datatype: None,
+                additivity: semantic_compile::ir::Additivity::Additive,
+                default_time_dimension: None,
+                allowed_dimensions: vec![],
+                non_additive_dimensions: vec![],
+                dependencies: vec![],
+                filters: vec![],
+                preferred_relationship_path: vec![],
             });
         }
-        // Only the fixed skeleton is SQL. Members, sources and predicates
-        // are AST nodes, including parameter placeholders in the filter.
+        let bases: BTreeSet<&str> = compiled_metrics
+            .iter()
+            .map(|m| m.base_dataset.as_str())
+            .collect();
+        if bases.len() > 1 && selection.is_some() {
+            return Err(unsupported(
+                "SEMANTIC_VIEW filters metrics of one base dataset; query each fact on its own \
+                 to filter them",
+            ));
+        }
+        let model = self.compiler_model(fields, compiled_metrics)?;
+        let plan = semantic_compile::plan::Plan {
+            distinct: serde_json::Value::Bool(metrics.is_empty()),
+            metrics: model.metrics.iter().map(|m| m.name.clone()).collect(),
+            dimensions: requested,
+            join_datasets: joins.into_iter().collect(),
+            ..Default::default()
+        };
+        let sql = semantic_compile::compile_model(&model, &plan)
+            .map_err(compile_error)?
+            .sql;
         let dialect = LakeSpaceDialect::new();
         let mut query = Parser::new(&dialect)
-            .try_with_sql("SELECT 1 FROM t")
+            .try_with_sql(&sql)
             .and_then(|mut p| p.parse_query())
             .map_err(|_| invalid())?;
-        let SetExpr::Select(select) = query.body.as_mut() else {
-            return Err(invalid());
-        };
-        select.projection = projection;
-        select.selection = selection;
-        if base.is_none() {
-            select.distinct = Some(Distinct::Distinct);
-        } else {
-            select.group_by = GroupByExpr::Expressions(groups, vec![]);
+        if let Some(filter) = selection {
+            // Only the compiled skeleton is SQL text. The caller's predicate,
+            // its parameter placeholders included, stays an AST node.
+            let SetExpr::Select(select) = query.body.as_mut() else {
+                return Err(invalid());
+            };
+            select.selection = Some(match select.selection.take() {
+                Some(existing) => Expr::BinaryOp {
+                    left: Box::new(Expr::Nested(Box::new(existing))),
+                    op: BinaryOperator::And,
+                    right: Box::new(Expr::Nested(Box::new(filter))),
+                },
+                None => filter,
+            });
         }
-        select.from[0] = self.join_tree(base, needed)?;
         Ok(query)
     }
-}
 
-impl SemanticModel {
-    /// Traverse declared edges in their safe direction. An extra incoming
-    /// edge at any step of a required path makes that path ambiguous, even
-    /// when the alternatives have different lengths.
-    fn join_tree<'a>(
-        &'a self,
-        base: Option<&'a str>,
-        needed: BTreeSet<&'a str>,
-    ) -> Result<TableWithJoins> {
-        let mut datasets = BTreeMap::new();
+    /// The catalog model as the semantic compiler reads it: every dataset,
+    /// the requested dimensions and filter fields, a key field per
+    /// relationship column, and the requested metrics.
+    fn compiler_model(
+        &self,
+        mut fields: BTreeMap<String, Vec<semantic_compile::ir::Field>>,
+        metrics: Vec<semantic_compile::ir::Metric>,
+    ) -> Result<semantic_compile::ir::Model> {
+        let mut names = BTreeSet::new();
         for dataset in &self.datasets {
-            if datasets.insert(dataset.name.as_str(), dataset).is_some() {
+            if !names.insert(dataset.name.to_lowercase()) {
                 return Err(ambiguous());
             }
         }
-        let mut edges = BTreeMap::<_, Vec<_>>::new();
-        for edge in &self.relationships {
-            if matches!(edge.cardinality.as_str(), "many_to_one" | "one_to_one") {
-                edges
-                    .entry(edge.from_dataset.as_str())
-                    .or_default()
-                    .push(edge);
+        let mut relationships = vec![];
+        for (index, edge) in self.relationships.iter().enumerate() {
+            if edge.from_columns.len() != edge.to_columns.len()
+                || edge.from_columns.is_empty()
+                || edge.from_columns.len() > 32
+            {
+                return Err(invalid());
             }
-        }
-        // For dimensions alone, use the requested dataset from which all
-        // others can be reached. Never invent a fact to connect two tables.
-        let mut roots = base
-            .into_iter()
-            .chain(needed.iter().copied().filter(|_| base.is_none()));
-        let mut tree = None;
-        for root in &mut roots {
-            let mut reached = BTreeSet::from([root]);
-            let mut queue = vec![root];
-            let mut parents = BTreeMap::<_, Vec<_>>::new();
-            while let Some(from) = queue.pop() {
-                for &edge in edges.get(from).into_iter().flatten() {
-                    let to = edge.to_dataset.as_str();
-                    parents.entry(to).or_default().push(edge);
-                    if reached.insert(to) {
-                        queue.push(to);
+            let mut keys =
+                |dataset: &'_ str, columns: &[String], side: &str| -> Result<Vec<String>> {
+                    if !self.datasets.iter().any(|d| d.name == dataset) {
+                        return Err(invalid());
                     }
-                }
-            }
-            if !needed.is_subset(&reached) {
-                continue;
-            }
-            if tree.is_some() {
-                return Err(ambiguous());
-            }
-            let relation = |name: &str| datasets.get(name).ok_or_else(invalid)?.relation();
-            let mut from = TableWithJoins {
-                relation: relation(root)?,
-                joins: vec![],
-            };
-            let mut joined = BTreeSet::from([root]);
-            for &target in &needed {
-                let mut path = vec![];
-                let mut current = target;
-                while !joined.contains(current) {
-                    let [edge] = parents.get(current).ok_or_else(invalid)?.as_slice() else {
-                        return Err(ambiguous());
-                    };
-                    path.push(*edge);
-                    current = &edge.from_dataset;
-                }
-                for edge in path.into_iter().rev() {
-                    joined.insert(edge.to_dataset.as_str());
-                    from.joins.push(Join {
-                        relation: relation(&edge.to_dataset)?,
-                        global: false,
-                        join_operator: JoinOperator::Left(JoinConstraint::On(edge.predicate()?)),
-                    });
-                }
-            }
-            tree = Some(from);
+                    let mut out = vec![];
+                    for (position, column) in columns.iter().enumerate() {
+                        let name = format!("__lakespace_{side}{index}_{position}");
+                        let value = expression(dataset, column, true)?;
+                        fields
+                            .entry(dataset.to_lowercase())
+                            .or_default()
+                            .push(dimension_field(dataset, &name, &value));
+                        out.push(name);
+                    }
+                    Ok(out)
+                };
+            let from_columns = keys(&edge.from_dataset, &edge.from_columns, "f")?;
+            let to_columns = keys(&edge.to_dataset, &edge.to_columns, "t")?;
+            relationships.push(semantic_compile::ir::Relationship {
+                name: format!("{}_{}_{index}", edge.from_dataset, edge.to_dataset).to_lowercase(),
+                from_dataset: edge.from_dataset.to_lowercase(),
+                to_dataset: edge.to_dataset.to_lowercase(),
+                from_columns,
+                to_columns,
+                cardinality: edge.cardinality.clone(),
+                preferred: false,
+            });
         }
-        tree.ok_or_else(|| {
-            unsupported("the semantic view has no safe relationship path for these members")
+        let datasets = self
+            .datasets
+            .iter()
+            .map(|dataset| {
+                let reference = dataset.reference()?;
+                Ok(semantic_compile::ir::Dataset {
+                    name: dataset.name.to_lowercase(),
+                    source: format!(
+                        "{}.{}.{}",
+                        reference.catalog().ok_or_else(invalid)?,
+                        reference.schema().ok_or_else(invalid)?,
+                        reference.table()
+                    ),
+                    fields: fields
+                        .remove(&dataset.name.to_lowercase())
+                        .unwrap_or_default(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(semantic_compile::ir::Model {
+            fingerprint: self.fingerprint.clone(),
+            datasets,
+            metrics,
+            relationships,
+            named_filters: vec![],
+            conformed_dimensions: vec![],
         })
     }
 }
 
-impl SemanticRelationship {
-    fn predicate(&self) -> Result<Expr> {
-        if self.from_columns.len() != self.to_columns.len() || self.from_columns.len() > 32 {
-            return Err(invalid());
+fn dimension_field(dataset: &str, name: &str, value: &Expr) -> semantic_compile::ir::Field {
+    semantic_compile::ir::Field {
+        name: name.to_owned(),
+        dataset: dataset.to_lowercase(),
+        expression: backticked(value),
+        kind: semantic_compile::ir::FieldKind::Dimension,
+        is_time: false,
+    }
+}
+
+/// An expression as SQL text with every name in backquotes, as the semantic
+/// compiler reads stored expressions.
+fn backticked(expr: &Expr) -> String {
+    let mut expr = expr.clone();
+    let _ = visit_expressions_mut(&mut expr, |e| {
+        match e {
+            Expr::Identifier(id) => id.quote_style = Some('`'),
+            Expr::CompoundIdentifier(parts) => {
+                for part in parts {
+                    part.quote_style = Some('`');
+                }
+            }
+            _ => {}
         }
-        let mut terms = vec![];
-        for (from, to) in self.from_columns.iter().zip(&self.to_columns) {
-            terms.push(Expr::BinaryOp {
-                left: Box::new(expression(&self.from_dataset, from, true)?),
-                op: BinaryOperator::Eq,
-                right: Box::new(expression(&self.to_dataset, to, true)?),
-            });
+        ControlFlow::<()>::Continue(())
+    });
+    expr.to_string()
+}
+
+/// The compiler's refusal as a semantic view error.
+fn compile_error(error: semantic_compile::CompileError) -> LakeSpaceError {
+    use crate::semantic_compile::ErrorKind;
+    if error.message.starts_with("More than one relationship path") {
+        return LakeSpaceError::new(ErrorCode::AmbiguousName, error.message);
+    }
+    match error.kind {
+        ErrorKind::Fanout | ErrorKind::Additivity | ErrorKind::MultiFact => {
+            LakeSpaceError::new(ErrorCode::FeatureUnsupported, error.message)
+                .with_feature("query.semantic_view")
         }
-        terms
-            .into_iter()
-            .reduce(|left, right| Expr::BinaryOp {
-                left: Box::new(left),
-                op: BinaryOperator::And,
-                right: Box::new(right),
-            })
-            .ok_or_else(invalid)
+        _ if error.message.starts_with("No relationship path") => {
+            LakeSpaceError::new(ErrorCode::FeatureUnsupported, error.message)
+                .with_feature("query.semantic_view")
+        }
+        _ => invalid(),
     }
 }

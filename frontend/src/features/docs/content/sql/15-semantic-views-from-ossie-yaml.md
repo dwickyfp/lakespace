@@ -237,13 +237,21 @@ by breaking down **total_amount** by **region**.
   could refer to more than one field.
 - A `WHERE` inside the parentheses filters dimensions before aggregation.
   A `WHERE` outside filters the result, so it can test a calculated total.
-- Choose public, additive metrics from one base dataset. SQL supports
-  `SUM`, `COUNT`, `MIN`, `MAX`, `AVG` and arithmetic. Metrics with built-in
-  filters, dependencies on other metrics or a preferred join path are
-  unavailable in this form.
-- Each dimension must have one unambiguous path from the base dataset
-  through many-to-one or one-to-one relationships. Use the model's
-  declared dimensions and metrics. Raw columns and `FACTS` are unavailable.
+- Choose public, additive metrics. SQL supports `SUM`, `COUNT`, `MIN`,
+  `MAX`, `AVG` and arithmetic. Metrics with built-in filters, dependencies on
+  other metrics or a preferred join path are unavailable in this form.
+- Metrics from different base datasets are each totalled on their own, by
+  the same dimensions, and then joined, so neither repeats the other's rows.
+  A `WHERE` inside the parentheses needs metrics from one base dataset.
+- Joins only go from a dataset to the one matching row of another: along a
+  many-to-one relationship, against a one-to-many one, or either way along a
+  one-to-one one. A dimension that only a join to several rows could reach
+  is refused, because it would count a metric more than once.
+- Each dataset must be reachable by one such path. When two paths reach it,
+  whatever their length, the query stops with an ambiguous path error,
+  because each path can give a different total. Remove one of the
+  relationships from the model. Use the model's declared dimensions and
+  metrics. Raw columns and `FACTS` are unavailable.
 - A view can have up to 256 datasets for this SQL query. Each source must
   be a LakeSpace table or view that LakeSpace can identify at publication.
 
