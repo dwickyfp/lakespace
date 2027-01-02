@@ -730,8 +730,52 @@ pub struct CreateStreamPipeline {
     pub columns: Vec<ViewColumn>,
     pub partition_by: Vec<PartitionTransform>,
     pub primary_key: Vec<Ident>,
+    /// `CONSTRAINT name EXPECT (condition) [ON VIOLATION DROP ROW | FAIL]`.
+    pub expectations: Vec<Expectation>,
     pub properties: Vec<Property>,
     pub query: Box<Query>,
+}
+
+/// One `EXPECT` of a stream pipeline (pipelines.md §7): a condition every
+/// result row should meet, and what a row that does not meet it does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expectation {
+    pub name: Ident,
+    pub condition: Box<Expr>,
+    pub action: ExpectAction,
+}
+
+/// What a row that fails an expectation does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectAction {
+    /// No `ON VIOLATION`: the row is written and counted.
+    Keep,
+    /// `ON VIOLATION DROP ROW`: the row is left out and counted.
+    Drop,
+    /// `ON VIOLATION FAIL`: the run fails and writes nothing.
+    Fail,
+}
+
+impl ExpectAction {
+    /// The word recorded for it and shown by `DESCRIBE` and the events.
+    pub fn word(self) -> &'static str {
+        match self {
+            ExpectAction::Keep => "keep",
+            ExpectAction::Drop => "drop",
+            ExpectAction::Fail => "fail",
+        }
+    }
+}
+
+impl fmt::Display for Expectation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CONSTRAINT {} EXPECT ({})", self.name, self.condition)?;
+        match self.action {
+            ExpectAction::Keep => Ok(()),
+            ExpectAction::Drop => write!(f, " ON VIOLATION DROP ROW"),
+            ExpectAction::Fail => write!(f, " ON VIOLATION FAIL"),
+        }
+    }
 }
 
 /// A time travel point (query.md §2.1).
@@ -1755,6 +1799,9 @@ impl fmt::Display for Create {
                 }
                 if !d.primary_key.is_empty() {
                     write!(f, " PRIMARY KEY ({})", comma(&d.primary_key))?;
+                }
+                for e in &d.expectations {
+                    write!(f, " {e}")?;
                 }
                 props(f, &d.properties)?;
                 write!(f, " AS {}", d.query)

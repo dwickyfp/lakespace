@@ -155,6 +155,58 @@ Either way, a pipeline never removes a column from its target. If a column
 the query uses is dropped or renamed, or changes type, the pipeline stops and
 keeps its last rows. Create it again for the new query.
 
+## Check the rows a pipeline writes
+
+Give a pipeline expectations: conditions each result row should meet. Each
+has a name, a condition over the result columns, and what happens to a row
+that fails it:
+
+- No `ON VIOLATION`: the row is written, and counted.
+- `ON VIOLATION DROP ROW`: the row is left out of the target, and counted.
+- `ON VIOLATION FAIL`: the run fails and writes nothing. The target keeps its
+  last rows until the source rows are fixed.
+
+A condition that is `NULL` for a row counts as met, as a `CHECK` would.
+
+```sql
+CREATE STREAM PIPELINE INTO shop_checked_orders PRIMARY KEY (order_id)
+  CONSTRAINT positive_amount EXPECT (amount > 0) ON VIOLATION DROP ROW
+  CONSTRAINT known_customer EXPECT (customer_id IS NOT NULL)
+AS SELECT order_id, customer_id, amount FROM shop_orders;
+
+INSERT INTO shop_orders (order_id, customer_id, amount) VALUES (15, 2, -3);
+```
+
+```sql waits
+SELECT order_id, amount FROM shop_checked_orders WHERE order_id >= 14 ORDER BY order_id;
+```
+
+```text
+order_id  amount
+14        5
+```
+
+Order 15 fails `positive_amount`, so the pipeline leaves it out. Each run
+that found failing rows lists one `expectation` event per expectation, with
+the number of rows in `row_count`:
+
+```sql waits
+SELECT event, state, row_count
+FROM information_schema.pipeline_events
+WHERE kind = 'expectation' AND name = 'shop_checked_orders';
+```
+
+```text
+event            state  row_count
+positive_amount  drop   1
+```
+
+`SHOW STREAM PIPELINES` and `DESCRIBE STREAM PIPELINE` list the expectations.
+They are set when the pipeline is created; to change them, create the
+pipeline again. A pipeline with expectations runs its `GROUP BY` as
+`grouped` rather than `aggregate`, since a group left out would lose its
+running totals.
+
 ## Compaction
 
 Each run that changes rows adds a few small files to the target. With
@@ -216,6 +268,7 @@ to confirm before it runs.
 
 ```sql
 DROP STREAM PIPELINE shop_order_copy;
+DROP STREAM PIPELINE shop_checked_orders;
 DROP STREAM PIPELINE shop_order_cities;
 DROP STREAM PIPELINE shop_city_revenue;
 DROP TABLE shop_orders;
@@ -229,7 +282,8 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 | Message | What it means |
 | --- | --- |
 | `the stream pipeline cannot apply changes incrementally` | `REFRESH_MODE = INCREMENTAL` was given for a query that runs as `full`. Change the query or leave out `REFRESH_MODE`. |
-| `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`. Choose a key that is unique in the result. |
+| `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`, or rows fail an expectation with `ON VIOLATION FAIL`. Choose a key that is unique in the result, or fix the source rows. |
+| `expectation ... does not compile` | An `EXPECT` condition reads a column the result does not have, is not a true or false condition, or reads another table. |
 | `the stream pipeline query no longer produces column ...` | A column the query uses was dropped, renamed or changed type in a source. |
 
 - The target is read-only: only the pipeline changes it.

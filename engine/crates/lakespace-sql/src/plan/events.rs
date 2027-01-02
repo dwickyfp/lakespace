@@ -52,6 +52,8 @@ pub struct PipelineEvent {
     pub role: Option<String>,
     /// The run, load, refresh or message ID.
     pub id: String,
+    /// For an `expectation` event, the result rows that failed it.
+    pub rows: Option<i64>,
 }
 
 impl LakeSpaceSession {
@@ -85,6 +87,7 @@ impl LakeSpaceSession {
                 error_code: run.error_code,
                 role: Some(run.run_as_role),
                 id: run.run_id,
+                rows: None,
             });
         }
         for load in self.load_records(show, cap).await? {
@@ -100,6 +103,7 @@ impl LakeSpaceSession {
                 error_code: load.error_code,
                 role: Some(load.role),
                 id: load.load_id,
+                rows: None,
             });
         }
         events.extend(self.refresh_events(show, cap).await?);
@@ -123,6 +127,7 @@ impl LakeSpaceSession {
                             .unwrap_or_default()
                             .as_micros()
                     ),
+                    rows: None,
                 });
             }
         }
@@ -184,8 +189,28 @@ impl LakeSpaceSession {
             }
             for r in hook.dynamic_refreshes(&database, &ids, cap).await? {
                 let pipeline = pipelines.get(&r.id).copied().unwrap_or(false);
+                let at = r.finished_at.or(r.started_at).unwrap_or(r.created_at);
+                // One event per expectation a refresh found rows failing.
+                for (name, action, rows) in &r.expectations {
+                    if *rows == 0 {
+                        continue;
+                    }
+                    events.push(PipelineEvent {
+                        at,
+                        kind: "expectation",
+                        database: r.name.catalog().map(str::to_owned),
+                        schema: r.name.schema().map(str::to_owned),
+                        name: r.name.table().to_owned(),
+                        event: name.clone(),
+                        state: action.clone(),
+                        error_code: None,
+                        role: Some(r.run_as_role.clone()),
+                        id: r.run_id.clone(),
+                        rows: Some(*rows),
+                    });
+                }
                 events.push(PipelineEvent {
-                    at: r.finished_at.or(r.started_at).unwrap_or(r.created_at),
+                    at,
                     kind: if pipeline {
                         "stream_pipeline"
                     } else {
@@ -199,6 +224,7 @@ impl LakeSpaceSession {
                     error_code: r.error_code,
                     role: Some(r.run_as_role),
                     id: r.run_id,
+                    rows: None,
                 });
             }
         }
@@ -271,6 +297,7 @@ impl LakeSpaceSession {
                 error_code: d.last_error,
                 role: None,
                 id: d.id,
+                rows: None,
             });
         }
         Ok(events)
@@ -295,6 +322,7 @@ pub(crate) fn schema() -> Arc<Schema> {
         text("error_code", true),
         text("role", true),
         text("id", false),
+        Field::new("row_count", DataType::Int64, true),
     ]))
 }
 
@@ -325,6 +353,9 @@ fn batch(rows: &[PipelineEvent]) -> Result<RecordBatch> {
         text(&|r| r.error_code.clone()),
         text(&|r| r.role.clone()),
         text(&|r| Some(r.id.clone())),
+        Arc::new(arrow::array::Int64Array::from(
+            rows.iter().map(|r| r.rows).collect::<Vec<_>>(),
+        )),
     ];
     RecordBatch::try_new(schema(), columns).map_err(|e| engine_error(e.into()))
 }

@@ -611,6 +611,14 @@ pub(super) async fn change(
     })()
     .map_err(lakespace_sql::plan::engine_error)?;
     let mut inputs = relabel(collect(session, stored).await?)?;
+    // The groups the target holds now: each is rewritten or removed.
+    let stored_keys = inputs
+        .iter()
+        .map(|b| {
+            RecordBatch::try_new(key_schema.clone(), b.columns()[..keys.len()].to_vec())
+                .map_err(engine)
+        })
+        .collect::<LakeSpaceResult<Vec<_>>>()?;
     inputs.extend(relabel(partials)?);
     let built = (|| -> datafusion::common::Result<LogicalPlan> {
         let unioned = LogicalPlanBuilder::scan(
@@ -805,6 +813,16 @@ pub(super) async fn change(
         let restricted = restrict(plan, depth, &redo_keys, &key_schema)?;
         rows.extend(positional(&collect(session, restricted).await?, output)?);
     }
+    // Only the groups the target holds or gets are written: a touched group
+    // that was not stored and has no row now (left out by HAVING before and
+    // after) changes nothing, and a commit that changes nothing fails.
+    let mut touched = stored_keys;
+    touched.extend(
+        key_columns(&rows, keys)?
+            .into_iter()
+            .map(|b| RecordBatch::try_new(key_schema.clone(), b.columns().to_vec()).map_err(engine))
+            .collect::<LakeSpaceResult<Vec<_>>>()?,
+    );
     Ok(Some(KeyedChange {
         key_names,
         touched,

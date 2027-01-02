@@ -43,6 +43,7 @@
 //!   an earlier table of that name and is marked dropped first.
 
 mod dynamic;
+pub(crate) mod expect;
 mod functions;
 mod pipeline;
 mod stages;
