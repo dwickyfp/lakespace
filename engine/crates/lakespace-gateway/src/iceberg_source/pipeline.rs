@@ -1036,7 +1036,7 @@ impl super::IcebergDdl {
             ),
             _ => None,
         };
-        let Some(mut change) = self
+        let Some(change) = self
             .pipeline_change(
                 session, prepared, previous, expected, &strategy, output, target,
             )
@@ -1061,17 +1061,17 @@ impl super::IcebergDdl {
             .collect::<LakeSpaceResult<Vec<_>>>()?;
         // No row left to write, for keys the target does not hold (a new
         // key whose row an expectation leaves out, a new key's delete):
-        // the run changes nothing, and records no change.
-        if let Some(snapshot) = base.snapshot_id
-            && rows.iter().all(|b| b.num_rows() == 0)
-        {
-            let target = self
-                .pipeline_target(writer, &claim.name.database, ident, snapshot)
-                .await?;
-            if !holds_any(session, target, &change.key_names, &change.touched).await? {
-                change.touched = vec![];
+        // the run changes nothing, and publishes the target as it is.
+        let unchanged = match base.snapshot_id {
+            Some(snapshot) if rows.iter().all(|b| b.num_rows() == 0) => {
+                let target = self
+                    .pipeline_target(writer, &claim.name.database, ident, snapshot)
+                    .await?;
+                (!holds_any(session, target, &change.key_names, &change.touched).await?)
+                    .then_some(snapshot)
             }
-        }
+            _ => None,
+        };
         writer
             .objects
             .prepare_refresh_write(claim, prepared, base, strategy.mode())
@@ -1084,6 +1084,16 @@ impl super::IcebergDdl {
         // changes; a run that then fails leaves them, tagged with its ID.
         self.write_quarantined(session, &claim.id, expectations.take_quarantined())
             .await?;
+        if let Some(snapshot) = unchanged {
+            if session.refresh_context()? != prepared.context {
+                return Err(crate::dynamic_refresh::unverifiable());
+            }
+            writer
+                .objects
+                .publish_refresh(claim, &format!("unchanged:{}", claim.id), snapshot)
+                .await?;
+            return Ok(true);
+        }
         let occurrence =
             uuid::Uuid::parse_str(&claim.id).map_err(|_| crate::dynamic_refresh::unverifiable())?;
         let report = lakespace_iceberg_write::pipeline::keyed_refresh_write(

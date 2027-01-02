@@ -337,8 +337,9 @@ impl ObjectCatalog {
         }).await
     }
 
-    /// Selects the proof written by the occurrence that published this
-    /// snapshot. Nested reads name the historical source snapshot explicitly.
+    /// Selects the proof written by the latest occurrence that published
+    /// this snapshot (a run that changed nothing publishes the snapshot it
+    /// found). Nested reads name the historical source snapshot explicitly.
     pub async fn publication(
         &self,
         id: &str,
@@ -353,7 +354,8 @@ impl ObjectCatalog {
             AND r.published_snapshot=COALESCE($3,d.visible_snapshot) AND r.target_schema_id=$4
             AND NOT EXISTS (SELECT 1 FROM {sources} dep WHERE dep.object_id=d.object_id AND NOT r.source_snapshots ? dep.source_id::text)
             AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys(r.source_snapshots) k WHERE NOT EXISTS
-            (SELECT 1 FROM {sources} dep WHERE dep.object_id=d.object_id AND dep.source_id::text=k))",
+            (SELECT 1 FROM {sources} dep WHERE dep.object_id=d.object_id AND dep.source_id::text=k))
+            ORDER BY r.finished_at DESC LIMIT 1",
             definitions=self.dynamic_tables(),runs=self.refreshes(),objects=self.objects(),sources=format_args!("{}.engine_dynamic_sources",self.schema));
         let client = self.client().await?;
         let row = client
@@ -735,7 +737,8 @@ impl ObjectCatalog {
     ) -> Result<Option<std::collections::BTreeMap<String, crate::dynamic_refresh::SourceSnapshot>>>
     {
         let sql=format!("SELECT r.source_snapshots FROM {runs} r JOIN {definitions} d ON d.object_id=r.object_id AND r.published_snapshot=d.visible_snapshot
-            WHERE r.object_id=$1::text::uuid AND r.state='succeeded' AND r.target_uuid=d.target_uuid",runs=self.refreshes(),definitions=self.dynamic_tables());
+            WHERE r.object_id=$1::text::uuid AND r.state='succeeded' AND r.target_uuid=d.target_uuid
+            ORDER BY r.finished_at DESC LIMIT 1",runs=self.refreshes(),definitions=self.dynamic_tables());
         let client = self.client().await?;
         client
             .query_opt(&sql, &[&object_id])
