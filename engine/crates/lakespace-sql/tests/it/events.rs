@@ -239,8 +239,9 @@ impl TableDdl for Store {
             requested_by: None,
             created_at: at(minute),
             started_at: Some(at(minute)),
-            finished_at: Some(at(minute)),
+            finished_at: Some(at(minute) + std::time::Duration::from_millis(2500)),
             error_code: None,
+            lag_ms: Some(4000),
             expectations: if id == "f1" {
                 vec![
                     ("positive".into(), "drop".into(), 3),
@@ -408,6 +409,22 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         .unwrap();
     assert_eq!(counts.value(2), 3);
     assert!(counts.is_null(3), "only an expectation event has a count");
+    let ints = |name: &str| {
+        out[0]
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap()
+            .clone()
+    };
+    // The refresh ran 2.5 seconds and published 4 seconds after the
+    // oldest source change it applied; the expectation event carries
+    // neither.
+    let (duration, lag) = (ints("duration_ms"), ints("lag_ms"));
+    assert_eq!((duration.value(3), lag.value(3)), (2500, 4000));
+    assert!(duration.is_null(2) && lag.is_null(2));
+    assert!(lag.is_null(4), "a task run has no source lag");
 
     // In the account, a call outside a run and another database's message
     // show too; LIKE matches the object's name; LIMIT keeps the newest.

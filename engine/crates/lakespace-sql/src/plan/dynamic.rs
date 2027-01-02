@@ -502,6 +502,9 @@ pub struct RefreshEvent {
     /// For each expectation of a stream pipeline: its name, action and the
     /// result rows the refresh found failing it.
     pub expectations: Vec<(String, String, i64)>,
+    /// For a published refresh, the milliseconds from the oldest source
+    /// change it had not yet applied to its publication.
+    pub lag_ms: Option<i64>,
 }
 
 /// Which kind of maintained table a statement names.

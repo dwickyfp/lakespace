@@ -54,6 +54,17 @@ pub struct PipelineEvent {
     pub id: String,
     /// For an `expectation` event, the result rows that failed it.
     pub rows: Option<i64>,
+    /// For a run, load or refresh that finished, how long it ran.
+    pub duration_ms: Option<i64>,
+    /// For a published refresh, how far behind its sources the target was:
+    /// the milliseconds from the oldest source change it had not applied.
+    pub lag_ms: Option<i64>,
+}
+
+/// The milliseconds from `start` to `end`, when both are known.
+fn duration_ms(start: Option<SystemTime>, end: Option<SystemTime>) -> Option<i64> {
+    let ran = end?.duration_since(start?).ok()?;
+    i64::try_from(ran.as_millis()).ok()
 }
 
 impl LakeSpaceSession {
@@ -88,6 +99,8 @@ impl LakeSpaceSession {
                 role: Some(run.run_as_role),
                 id: run.run_id,
                 rows: None,
+                duration_ms: duration_ms(run.started_at, run.finished_at),
+                lag_ms: None,
             });
         }
         for load in self.load_records(show, cap).await? {
@@ -104,6 +117,8 @@ impl LakeSpaceSession {
                 role: Some(load.role),
                 id: load.load_id,
                 rows: None,
+                duration_ms: duration_ms(Some(load.started_at), Some(load.finished_at)),
+                lag_ms: None,
             });
         }
         events.extend(self.refresh_events(show, cap).await?);
@@ -128,6 +143,8 @@ impl LakeSpaceSession {
                             .as_micros()
                     ),
                     rows: None,
+                    duration_ms: None,
+                    lag_ms: None,
                 });
             }
         }
@@ -207,6 +224,8 @@ impl LakeSpaceSession {
                         role: Some(r.run_as_role.clone()),
                         id: r.run_id.clone(),
                         rows: Some(*rows),
+                        duration_ms: None,
+                        lag_ms: None,
                     });
                 }
                 events.push(PipelineEvent {
@@ -225,6 +244,8 @@ impl LakeSpaceSession {
                     role: Some(r.run_as_role),
                     id: r.run_id,
                     rows: None,
+                    duration_ms: duration_ms(r.started_at, r.finished_at),
+                    lag_ms: r.lag_ms,
                 });
             }
         }
@@ -298,6 +319,8 @@ impl LakeSpaceSession {
                 role: None,
                 id: d.id,
                 rows: None,
+                duration_ms: None,
+                lag_ms: None,
             });
         }
         Ok(events)
@@ -323,6 +346,8 @@ pub(crate) fn schema() -> Arc<Schema> {
         text("role", true),
         text("id", false),
         Field::new("row_count", DataType::Int64, true),
+        Field::new("duration_ms", DataType::Int64, true),
+        Field::new("lag_ms", DataType::Int64, true),
     ]))
 }
 
@@ -355,6 +380,12 @@ fn batch(rows: &[PipelineEvent]) -> Result<RecordBatch> {
         text(&|r| Some(r.id.clone())),
         Arc::new(arrow::array::Int64Array::from(
             rows.iter().map(|r| r.rows).collect::<Vec<_>>(),
+        )),
+        Arc::new(arrow::array::Int64Array::from(
+            rows.iter().map(|r| r.duration_ms).collect::<Vec<_>>(),
+        )),
+        Arc::new(arrow::array::Int64Array::from(
+            rows.iter().map(|r| r.lag_ms).collect::<Vec<_>>(),
         )),
     ];
     RecordBatch::try_new(schema(), columns).map_err(|e| engine_error(e.into()))

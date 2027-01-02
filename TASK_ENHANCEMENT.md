@@ -795,6 +795,7 @@ setiap lingkungan.
 - [x] #897 tercantum di panduan Tasks dan referensi SQL.
 - [ ] Pengetahuan Astro untuk alert, notifikasi dan pipeline events
 - [x] Perbaiki `AI_EMBED` di halaman AI providers (FEAT-35)
+- [x] Lag dan durasi per run: kolom `duration_ms` (run, load, refresh yang selesai) dan `lag_ms` (refresh yang terbit: waktu publikasi dikurangi waktu commit snapshot sumber tertua yang diterapkan, kini dicatat juga oleh run per kunci; migrasi engine 0051). Baris yang di-drop atau dikarantina tetap event `expectation` dengan `row_count`.
 - [x] Cocokkan baris I10 dan I9 pada dokumen riset eksternal dengan #897 dan #904. Dicocokkan (#953) dan dokumen riset diperbarui 2 Jan 2027 atas izin pemilik, revisi dokumen 18:
   - I9 (#904, di main): dokumen sekarang menulis `SET FRESHNESS = 1 HOUR`, `SHOW FRESHNESS`, `information_schema.table_freshness` dan notifikasi lewat `FRESHNESS_INTEGRATION`, sesuai [ddl.md](docs/architecture/native-engine/grammar/ddl.md). Baris status menulis I9 selesai.
   - I10 (#897, di main): dokumen sekarang menulis `SHOW PIPELINE EVENTS` dan `information_schema.pipeline_events` dengan kolom yang ada di [events.rs](engine/crates/lakespace-sql/src/plan/events.rs), termasuk baris yang gagal tiap expectation sebagai event `expectation` dengan `row_count` (#947), dan mencatat bahwa lag dan durasi per run belum ada.

@@ -890,8 +890,12 @@ show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
   `dynamic_table`, `stream_pipeline`, `freshness` or `notification`), `database_name`,
   `schema_name`, `name`, `event` (a run's trigger, a refresh's reason,
   `pipe` or `copy` for a load, a message's source), `state`, `error_code`
-  (a message's last failure reason), `role` and `id`. Never a value a run
-  read, a statement's text or a message.
+  (a message's last failure reason), `role`, `id`, `row_count` (an
+  `expectation` event's failing rows), `duration_ms` (finished minus started,
+  for runs, loads and refreshes) and `lag_ms` (a published refresh's
+  `source_lag_ms`: the publication time minus the commit time of the oldest
+  source snapshot it applied, recorded by every kind of run, migration 0051).
+  Never a value a run read, a statement's text or a message.
 - A late table contributes one `freshness` row with event `deadline` and
   state `late` until recovery or removal of the target. The row uses the
   deadline as its event time and follows the same table privileges as

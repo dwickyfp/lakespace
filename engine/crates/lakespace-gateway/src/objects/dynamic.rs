@@ -181,7 +181,8 @@ impl ObjectCatalog {
         let sql = format!(
             "SELECT r.run_id::text, o.object_id::text, o.schema_name, o.object_name, r.reason, r.state,
                     r.refresh_mode, r.owner_principal, r.run_role, r.requested_by, r.created_at,
-                    r.started_at, r.finished_at, r.error_code, r.expectation_failures
+                    r.started_at, r.finished_at, r.error_code, r.expectation_failures,
+                    r.source_lag_ms
              FROM {runs} r JOIN {objects} o ON o.object_id = r.object_id
              WHERE o.database_name = $1 AND o.dropped_at IS NULL
                AND r.object_id = ANY($2::text[]::uuid[])
@@ -223,6 +224,7 @@ impl ObjectCatalog {
                         r.try_get::<_, Option<serde_json::Value>>(14)
                             .map_err(|_| unreadable())?,
                     ),
+                    lag_ms: r.try_get(15).map_err(|_| unreadable())?,
                 })
             })
             .collect()
@@ -1199,6 +1201,17 @@ impl ObjectCatalog {
         }
         let target = row.get::<_, String>("target_uuid");
         let expected = row.get::<_, Option<i64>>("expected_snapshot");
+        // How far behind its sources the publication was: from the oldest
+        // source change it had not yet applied.
+        let sql = format!(
+            "SELECT (extract(epoch FROM clock_timestamp()-source_changed_at)*1000)::bigint \
+             FROM {definitions} WHERE object_id=$1::text::uuid"
+        );
+        let lag_ms: Option<i64> = tx
+            .query_opt(&sql, &[&claim.object_id])
+            .await
+            .map_err(pg)?
+            .and_then(|r| r.get(0));
         // A pipeline counts its publications since its target was last
         // rewritten whole (a compaction or a full refresh).
         let sql=format!("UPDATE {definitions} SET lifecycle='active',visible_snapshot=$2,published_at=clock_timestamp(),
@@ -1216,12 +1229,19 @@ impl ObjectCatalog {
         {
             return Err(conflict());
         }
-        let sql=format!("UPDATE {runs} SET state='succeeded',write_txn_id=$2,published_snapshot=$3,lease_until=NULL,finished_at=clock_timestamp()
+        let sql=format!("UPDATE {runs} SET state='succeeded',write_txn_id=$2,published_snapshot=$3,lease_until=NULL,finished_at=clock_timestamp(),source_lag_ms=$6
             WHERE run_id=$1::text::uuid AND fence=$4 AND state=$5 AND (state='reconciling' OR lease_until>clock_timestamp())");
         if tx
             .execute(
                 &sql,
-                &[&claim.id, &txn, &snapshot, &claim.fence, &required_state],
+                &[
+                    &claim.id,
+                    &txn,
+                    &snapshot,
+                    &claim.fence,
+                    &required_state,
+                    &lag_ms,
+                ],
             )
             .await
             .map_err(pg)?

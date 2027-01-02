@@ -935,6 +935,27 @@ async fn expectations_keep_drop_and_fail_result_rows() {
         must_read(&mut c, &quarantined).await,
         ["12|NULL|7|has_city|NULL", "15|NULL|3|has_city|NULL"]
     );
+    // Each published run shows how long it ran and, for a change, how far
+    // behind the source the target was when it published.
+    let shown = must_read(
+        &mut c,
+        &format!("SHOW PIPELINE EVENTS IN DATABASE {database}"),
+    )
+    .await;
+    let change: Vec<Vec<&str>> = shown
+        .iter()
+        .map(|r| r.split('|').collect::<Vec<_>>())
+        .filter(|f| {
+            f[1] == "stream_pipeline"
+                && f[4] == format!("totals_{suffix}")
+                && f[5] == "change"
+                && f[6] == "succeeded"
+        })
+        .collect();
+    assert_eq!(change.len(), 1, "{shown:?}");
+    let number = |v: &str| v.parse::<i64>().unwrap_or_else(|_| panic!("{shown:?}"));
+    assert!(number(change[0][11]) >= 0, "duration_ms");
+    assert!(number(change[0][12]) >= 0, "lag_ms");
     // A row that fails a FAIL expectation fails the run and writes nothing.
     query(
         &mut c,

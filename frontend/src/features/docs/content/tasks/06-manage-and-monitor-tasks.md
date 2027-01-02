@@ -185,7 +185,11 @@ SHOW PIPELINE EVENTS IN SCHEMA lake.task_demo LIMIT 20;
 Each row has `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
 `dynamic_table`, `stream_pipeline`, `freshness` or `notification`), `database_name`,
 `schema_name`, `name`, `event` (what started it, such as `schedule`,
-`execute` or a refresh's reason), `state`, `error_code`, `role` and `id`.
+`execute` or a refresh's reason), `state`, `error_code`, `role`, `id`,
+`row_count` (for an `expectation` event, the rows that failed it),
+`duration_ms` (how long a finished run, load or refresh took) and `lag_ms`
+(for a published refresh, how many milliseconds the oldest source change it
+applied waited before the target showed it).
 `LIKE` matches the object's name. You see the events of the objects your role
 may monitor or operate, your own loads, and messages of the integrations your
 role may use. A late table you can read or alter appears once as

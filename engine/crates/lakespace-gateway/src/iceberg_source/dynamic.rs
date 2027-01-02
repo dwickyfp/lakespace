@@ -668,6 +668,33 @@ impl IcebergDdl {
             }
             None => previous,
         };
+        // A keyed run measures its lag from the oldest change it applies,
+        // as a full one does below.
+        if definition.pipeline.is_some() {
+            let mut oldest: Option<i64> = None;
+            for (name, source) in &expected {
+                let stamp = prepared
+                    .sources
+                    .get(&source.object_id)
+                    .ok_or_else(unverifiable)?;
+                let prior = previous.get(&source.object_id).and_then(|s| s.snapshot_id);
+                if stamp.snapshot_id == prior {
+                    continue;
+                }
+                let (_, id) = self.writer(name)?;
+                let input = writer
+                    .coordinator
+                    .load(&id)
+                    .await
+                    .map_err(|_| unavailable("read the refresh source watermark"))?;
+                if let Some(ms) = oldest_change(input.metadata(), stamp.snapshot_id, prior) {
+                    oldest = Some(oldest.map_or(ms, |t| t.min(ms)));
+                }
+            }
+            if let Some(ms) = oldest {
+                writer.objects.observe_change(claim, ms).await?;
+            }
+        }
         if let Some(options) = &definition.pipeline
             && !force_full
             && definition.requested != "full"
@@ -729,16 +756,8 @@ impl IcebergDdl {
                     .await
                     .map_err(|_| unavailable("verify the incremental source manifests"))?;
             }
-            let mut cursor = stamp.snapshot_id;
-            while let Some(id) = cursor.filter(|id| Some(*id) != prior) {
-                let Some(snapshot) = metadata.snapshot_by_id(id) else {
-                    // Expired ancestry leaves the first observed change as an upper bound.
-                    break;
-                };
-                oldest = Some(oldest.map_or(snapshot.timestamp_ms(), |t: i64| {
-                    t.min(snapshot.timestamp_ms())
-                }));
-                cursor = snapshot.parent_snapshot_id();
+            if let Some(ms) = oldest_change(metadata, stamp.snapshot_id, prior) {
+                oldest = Some(oldest.map_or(ms, |t: i64| t.min(ms)));
             }
         }
         if let Some(ms) = oldest {
@@ -881,4 +900,24 @@ impl IcebergDdl {
         let writer = &*writer;
         store.resolve_refresh(run, &writer.coordinator).await
     }
+}
+
+/// The commit time (ms) of the oldest snapshot after `prior` up to `current`
+/// in `metadata`. Expired ancestry leaves the first observed change as an
+/// upper bound.
+fn oldest_change(
+    metadata: &iceberg::spec::TableMetadata,
+    current: Option<i64>,
+    prior: Option<i64>,
+) -> Option<i64> {
+    let mut oldest = None;
+    let mut cursor = current;
+    while let Some(id) = cursor.filter(|id| Some(*id) != prior) {
+        let Some(snapshot) = metadata.snapshot_by_id(id) else {
+            break;
+        };
+        oldest = Some(snapshot.timestamp_ms());
+        cursor = snapshot.parent_snapshot_id();
+    }
+    oldest
 }
