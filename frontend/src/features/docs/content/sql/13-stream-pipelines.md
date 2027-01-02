@@ -268,6 +268,7 @@ to confirm before it runs.
 
 ```sql
 DROP STREAM PIPELINE shop_order_copy;
+DROP STREAM PIPELINE shop_checked_orders;
 DROP STREAM PIPELINE shop_order_cities;
 DROP STREAM PIPELINE shop_city_revenue;
 DROP TABLE shop_orders;
