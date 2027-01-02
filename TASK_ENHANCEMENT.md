@@ -485,9 +485,10 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 #### FEAT-4: G1 EXPECT dengan karantina
 
-- [ ] Klausa `EXPECT` di stream pipeline, dynamic table dan COPY INTO dengan aksi `DROP`, `QUARANTINE`, `FAIL`
-- [ ] Baris gagal ditulis ke tabel karantina Iceberg
-- [ ] Hitungan baris karantina di `SHOW PIPELINE EVENTS`
+- [x] `CONSTRAINT <nama> EXPECT (<kondisi>) [ON VIOLATION DROP ROW | FAIL]` di stream pipeline: dicek di jalur tulis full dan keyed; tanpa `ON VIOLATION` baris ditulis dan dihitung. Migrasi engine 0049.
+- [x] Hitungan baris gagal per expectation di `SHOW PIPELINE EVENTS` (kind `expectation`, kolom `row_count`)
+- [ ] `ON VIOLATION QUARANTINE`: baris gagal ditulis ke tabel karantina Iceberg
+- [ ] `EXPECT` di dynamic table dan COPY INTO
 - [ ] Tes, docs, PR
 
 #### FEAT-5: G5 APPLY CHANGES dan SCD tipe 1/2

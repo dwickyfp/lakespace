@@ -173,7 +173,7 @@ impl ObjectCatalog {
         let sql = format!(
             "SELECT r.run_id::text, o.object_id::text, o.schema_name, o.object_name, r.reason, r.state,
                     r.refresh_mode, r.owner_principal, r.run_role, r.requested_by, r.created_at,
-                    r.started_at, r.finished_at, r.error_code
+                    r.started_at, r.finished_at, r.error_code, r.expectation_failures
              FROM {runs} r JOIN {objects} o ON o.object_id = r.object_id
              WHERE o.database_name = $1 AND o.dropped_at IS NULL
                AND r.object_id = ANY($2::text[]::uuid[])
@@ -211,6 +211,10 @@ impl ObjectCatalog {
                     started_at: r.try_get(11).map_err(|_| unreadable())?,
                     finished_at: r.try_get(12).map_err(|_| unreadable())?,
                     error_code: r.try_get(13).map_err(|_| unreadable())?,
+                    expectations: expectation_counts(
+                        r.try_get::<_, Option<serde_json::Value>>(14)
+                            .map_err(|_| unreadable())?,
+                    ),
                 })
             })
             .collect()
@@ -1044,6 +1048,37 @@ impl ObjectCatalog {
     }
 
     /// Record the writer's verified snapshot and expose it in one PG commit.
+    /// Records how many result rows the running refresh `claim` found
+    /// failing each of its pipeline's expectations (migration 0049).
+    pub async fn record_expectations(
+        &self,
+        claim: &RefreshClaim,
+        counts: &[(String, &'static str, u64)],
+    ) -> Result<()> {
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let value = serde_json::Value::Array(
+            counts
+                .iter()
+                .map(|(name, action, rows)| {
+                    serde_json::json!({"name": name, "action": action, "rows": rows})
+                })
+                .collect(),
+        );
+        let sql = format!(
+            "UPDATE {} SET expectation_failures=$3 \
+             WHERE run_id=$1::text::uuid AND object_id=$2::text::uuid",
+            self.refreshes()
+        );
+        self.client()
+            .await?
+            .execute(&sql, &[&claim.id, &claim.object_id, &value])
+            .await
+            .map_err(pg)?;
+        Ok(())
+    }
+
     pub async fn publish_refresh(
         &self,
         claim: &RefreshClaim,
@@ -1128,4 +1163,24 @@ impl ObjectCatalog {
             .map_err(pg)?;
         tx.commit().await.map_err(pg)
     }
+}
+
+/// The recorded expectation counts of a refresh: name, action, rows.
+fn expectation_counts(value: Option<serde_json::Value>) -> Vec<(String, String, i64)> {
+    value
+        .as_ref()
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| {
+                    Some((
+                        i["name"].as_str()?.to_owned(),
+                        i["action"].as_str()?.to_owned(),
+                        i["rows"].as_i64()?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

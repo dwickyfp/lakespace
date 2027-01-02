@@ -51,6 +51,7 @@ fn create_takes_into_key_and_pipeline_properties() {
         compact_every: DEFAULT_COMPACT_EVERY,
         check_interval: 1,
         primary_key: vec![],
+        expectations: vec![],
     };
     let rest = options.apply(&p.properties).unwrap();
     assert!(options.schema_evolution);
@@ -185,9 +186,68 @@ fn set_refuses_properties_fixed_at_creation() {
         compact_every: DEFAULT_COMPACT_EVERY,
         check_interval: 1,
         primary_key: vec![],
+        expectations: vec![],
     };
     assert_eq!(
         options.apply(props).unwrap_err().code,
         ErrorCode::InvalidProperty
     );
+}
+
+#[test]
+fn expectations_parse_in_order_and_write_back() {
+    use lakespace_sql::ast::ExpectAction;
+    let sql = "CREATE STREAM PIPELINE INTO totals PRIMARY KEY (id) \
+        CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW \
+        CONSTRAINT named EXPECT (city IS NOT NULL) \
+        CONSTRAINT sane EXPECT (amount < 1000000) ON VIOLATION FAIL \
+        CHECK_INTERVAL = 5 SECONDS \
+        AS SELECT id, city, amount FROM orders";
+    let parsed = LakeSpaceParser::new().parse_one(sql).unwrap();
+    assert!(
+        parsed
+            .features
+            .iter()
+            .any(|(id, _)| *id == "pipeline.expect")
+    );
+    let Statement::Create(c) = &parsed.statement else {
+        panic!("not a CREATE")
+    };
+    let CreateBody::StreamPipeline(p) = &c.body else {
+        panic!("not a stream pipeline")
+    };
+    let got: Vec<(String, ExpectAction)> = p
+        .expectations
+        .iter()
+        .map(|e| (e.name.value.clone(), e.action))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("positive".into(), ExpectAction::Drop),
+            ("named".into(), ExpectAction::Keep),
+            ("sane".into(), ExpectAction::Fail)
+        ]
+    );
+    assert_eq!(p.properties.len(), 1);
+    let text = c.to_string();
+    assert!(
+        text.contains("CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW"),
+        "{text}"
+    );
+    assert_eq!(one(&text), parsed.statement);
+    for (bad, message) in [
+        (
+            "CREATE STREAM PIPELINE t CONSTRAINT c EXPECT (x > 0) ON VIOLATION WARN AS SELECT 1 AS x",
+            "ON VIOLATION takes DROP ROW or FAIL",
+        ),
+        (
+            "CREATE STREAM PIPELINE t CONSTRAINT c EXPECT x > 0 AS SELECT 1 AS x",
+            "expected ( after EXPECT",
+        ),
+    ] {
+        let e = LakeSpaceParser::new().parse_one(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::SyntaxError, "{bad}");
+        assert!(e.message.contains(message), "{bad}: {}", e.message);
+    }
 }

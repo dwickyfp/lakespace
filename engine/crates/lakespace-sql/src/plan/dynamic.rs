@@ -33,6 +33,18 @@ pub struct PipelineOptions {
     pub check_interval: i64,
     /// The declared `PRIMARY KEY` output columns, in order.
     pub primary_key: Vec<String>,
+    /// The `EXPECT` conditions, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expectations: Vec<ExpectationSpec>,
+}
+
+/// One recorded `EXPECT` of a stream pipeline: its name, its condition as
+/// LakeSpace SQL over the result columns, and `keep`, `drop` or `fail`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExpectationSpec {
+    pub name: String,
+    pub condition: String,
+    pub action: String,
 }
 
 /// The commits between compactions without `COMPACT_EVERY`.
@@ -135,7 +147,22 @@ impl LakeSpaceSession {
                     compact_every: DEFAULT_COMPACT_EVERY,
                     check_interval: 1,
                     primary_key: spec.primary_key.iter().map(ddl::column_name).collect(),
+                    expectations: vec![],
                 };
+                for e in &spec.expectations {
+                    let name = ddl::column_name(&e.name);
+                    if options.expectations.iter().any(|x| x.name == name) {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::ObjectExists,
+                            format!("the stream pipeline has two expectations named {name}"),
+                        ));
+                    }
+                    options.expectations.push(ExpectationSpec {
+                        name,
+                        condition: e.condition.to_string(),
+                        action: e.action.word().to_owned(),
+                    });
+                }
                 let properties = options.apply(&spec.properties)?;
                 (
                     Spec {
@@ -360,6 +387,9 @@ pub struct RefreshEvent {
     pub started_at: Option<SystemTime>,
     pub finished_at: Option<SystemTime>,
     pub error_code: Option<String>,
+    /// For each expectation of a stream pipeline: its name, action and the
+    /// result rows the refresh found failing it.
+    pub expectations: Vec<(String, String, i64)>,
 }
 
 /// Which kind of maintained table a statement names.
@@ -655,6 +685,16 @@ impl LakeSpaceSession {
                 ("requested_mode", text(|r| Some(&r.requested))),
                 ("refresh_mode", text(|r| Some(&r.chosen))),
                 ("primary_key", option(|p| p.primary_key.join(", "))),
+                (
+                    "expectations",
+                    option(|p| {
+                        p.expectations
+                            .iter()
+                            .map(|e| format!("{} EXPECT ({}) {}", e.name, e.condition, e.action))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    }),
+                ),
                 ("schema_evolution", option(|p| on(p.schema_evolution))),
                 ("auto_compact", option(|p| on(p.auto_compact))),
                 ("compact_every", option(|p| p.compact_every.to_string())),

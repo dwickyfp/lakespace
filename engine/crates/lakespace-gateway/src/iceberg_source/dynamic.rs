@@ -292,6 +292,23 @@ impl IcebergDdl {
         };
         let mut hidden = vec![];
         if let Some(options) = &new.pipeline {
+            // Each EXPECT compiles over the target's columns, or CREATE fails.
+            if !options.expectations.is_empty() {
+                let fields = session.dynamic_output_fields(&prepared.plan)?;
+                if fields.len() != new.table.columns.len() {
+                    return Err(unverifiable());
+                }
+                let schema = Arc::new(arrow::datatypes::Schema::new(
+                    fields
+                        .iter()
+                        .zip(&new.table.columns)
+                        .map(|(f, c)| {
+                            arrow::datatypes::Field::new(&c.name, f.data_type().clone(), true)
+                        })
+                        .collect::<Vec<_>>(),
+                ));
+                super::expect::Expectations::compile(&options.expectations, &schema).await?;
+            }
             let names: Vec<&str> = new.table.columns.iter().map(|c| c.name.as_str()).collect();
             let key: Vec<usize> = options
                 .primary_key
@@ -312,10 +329,12 @@ impl IcebergDdl {
                 chosen = strategy.mode();
             }
             // A GROUP BY of sums, counts, extremes and a HAVING over them
-            // keeps running totals in hidden target columns; with SCHEMA_EVOLUTION a new column would land
+            // keeps running totals in hidden target columns (unless an
+            // EXPECT may leave a group out, which would lose its totals); with SCHEMA_EVOLUTION a new column would land
             // after them, so it stays grouped.
             if new.mode != "full"
                 && !options.schema_evolution
+                && options.expectations.is_empty()
                 && matches!(strategy, super::pipeline::Strategy::Grouped { .. })
                 && let Some((depth, kinds)) = super::pipeline::state::stateful(&prepared.plan)
             {
@@ -709,6 +728,21 @@ impl IcebergDdl {
                 },
             )
             .await?;
+        let expectations = Arc::new(
+            super::expect::Expectations::compile(
+                definition
+                    .pipeline
+                    .as_ref()
+                    .map(|p| p.expectations.as_slice())
+                    .unwrap_or_default(),
+                &output,
+            )
+            .await?,
+        );
+        // A `fail` expectation stops the write; its error, not the writer's,
+        // is the run's.
+        let refused: Arc<std::sync::Mutex<Option<LakeSpaceError>>> = Arc::default();
+        let (checks, refusal) = (expectations.clone(), refused.clone());
         let ctx = prepared.context;
         let stream = session
             .context()
@@ -745,8 +779,12 @@ impl IcebergDdl {
                     .map_err(|_| invalid("refresh result column cannot be stored"))
                 })
                 .collect::<iceberg::Result<Vec<_>>>()?;
-            arrow::record_batch::RecordBatch::try_new(output.clone(), columns)
-                .map_err(|_| invalid("refresh result batch did not match target schema"))
+            let batch = arrow::record_batch::RecordBatch::try_new(output.clone(), columns)
+                .map_err(|_| invalid("refresh result batch did not match target schema"))?;
+            checks.check(&batch).map_err(|e| {
+                *refusal.lock().expect("expectation refusal") = Some(e);
+                invalid("a result row failed an expectation")
+            })
         });
         let occurrence = uuid::Uuid::parse_str(&claim.id).map_err(|_| unverifiable())?;
         let report = lakespace_iceberg_write::actions::refresh_write(
@@ -758,10 +796,20 @@ impl IcebergDdl {
             mode,
         )
         .await
-        .map_err(|e| write_failed(&e))?;
+        .map_err(|e| {
+            refused
+                .lock()
+                .expect("expectation refusal")
+                .take()
+                .unwrap_or_else(|| write_failed(&e))
+        })?;
         if session.refresh_context()? != ctx {
             return Err(unverifiable());
         }
+        writer
+            .objects
+            .record_expectations(claim, &expectations.counts())
+            .await?;
         if !matches!(
             report.state,
             lakespace_iceberg_write::intent::TxnState::Done
