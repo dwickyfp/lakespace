@@ -9,6 +9,62 @@ pub(crate) use lakespace_sql::plan::travel::LineageEndpoint as Endpoint;
 
 tokio::task_local! {
     pub(crate) static SOURCES: RefCell<BTreeSet<Endpoint>>;
+    /// The column lineage of the statement's next write (grammar/ddl.md §7 (column lineage)).
+    pub(crate) static COLUMNS: RefCell<Option<serde_json::Value>>;
+}
+
+/// Keeps the column lineage of a write the statement is about to make, with
+/// each source table named by its lineage endpoint. A source whose table has
+/// no endpoint (a stage read, a value list) is left out.
+pub(crate) fn note_columns(
+    columns: &lakespace_sql::plan::column_lineage::WriteColumns,
+    scans: &[(
+        datafusion::common::TableReference,
+        std::sync::Arc<dyn datafusion::catalog::TableProvider>,
+    )],
+) {
+    let endpoints: std::collections::BTreeMap<_, _> = scans
+        .iter()
+        .filter_map(|(name, provider)| endpoint(provider.as_ref()).map(|e| (name.clone(), e)))
+        .collect();
+    let value: Vec<serde_json::Value> = columns
+        .iter()
+        .map(|(column, sources)| {
+            let sources: BTreeSet<_> = sources
+                .iter()
+                .filter_map(|(table, source)| {
+                    endpoints.get(table).map(|e| (e.clone(), source.clone()))
+                })
+                .collect();
+            let sources: Vec<_> = sources
+                .into_iter()
+                .map(|(endpoint, source)| serde_json::json!({"endpoint":endpoint,"column":source}))
+                .collect();
+            serde_json::json!({"column":column,"sources":sources})
+        })
+        .collect();
+    let _ = COLUMNS.try_with(|c| *c.borrow_mut() = Some(serde_json::Value::Array(value)));
+}
+
+/// The lineage endpoint of a table a query scans.
+fn endpoint(provider: &dyn datafusion::catalog::TableProvider) -> Option<Endpoint> {
+    use lakespace_sql::plan::materialized::PublishedTable;
+    if let Some(table) = provider.downcast_ref::<crate::iceberg_source::IcebergTable>() {
+        return table.lineage.clone();
+    }
+    let provider = provider
+        .downcast_ref::<PublishedTable>()
+        .map_or(provider, |p| p.physical_provider());
+    provider
+        .downcast_ref::<lakespace_iceberg::provider::LakeSpaceIcebergTableProvider>()?
+        .catalog_object_id()
+        .map(Endpoint::engine)
+}
+
+/// The column lineage noted for the write being bound, taken so a second
+/// write of the statement does not reuse it.
+fn take_columns() -> Option<serde_json::Value> {
+    COLUMNS.try_with(|c| c.borrow_mut().take()).ok().flatten()
 }
 
 pub(crate) fn read(source: Endpoint) {
@@ -29,7 +85,7 @@ pub(crate) async fn bind(target: &str, kind: &str) -> Result<()> {
     };
     if journal.has_records() {
         journal
-            .bind_lineage(query_id, target, kind, &sources())
+            .bind_lineage(query_id, target, kind, &sources(), take_columns())
             .await?;
     }
     Ok(())
@@ -42,6 +98,67 @@ pub(crate) async fn new_target(operation: &str) -> Result<uuid::Uuid> {
 }
 
 pub(crate) type Edge = (Endpoint, bool, String, String, Option<String>);
+
+/// One recorded column edge, with the other table by its endpoint.
+pub(crate) struct ColumnEdge {
+    pub(crate) column: String,
+    pub(crate) other: Endpoint,
+    pub(crate) other_column: String,
+    pub(crate) statement_kind: String,
+    pub(crate) last_seen_at: String,
+}
+
+/// The column lineage of `table` for `SHOW COLUMN LINEAGE` and `SHOW
+/// IMPACT`: only tables the session's role may read are named.
+pub(crate) async fn columns_of(
+    session: &lakespace_sql::plan::LakeSpaceSession,
+    journal: &crate::coordinator::Coordinator,
+    table: &datafusion::common::TableReference,
+    downstream: bool,
+) -> Result<Vec<lakespace_sql::plan::column_lineage::ColumnEdge>> {
+    use std::collections::BTreeMap;
+    let mut visible = BTreeMap::new();
+    let mut anchor = None;
+    for listed in session
+        .readable_tables_with_schema(crate::flight::listing_schema)
+        .await?
+    {
+        let Some(value) = listed.columns.metadata().get("lakespace.lineage_endpoint") else {
+            continue;
+        };
+        let Ok(key) = serde_json::from_str::<Endpoint>(value) else {
+            continue;
+        };
+        let name = datafusion::common::TableReference::full(
+            listed.database.clone(),
+            listed.schema.clone(),
+            listed.name.clone(),
+        );
+        if &name == table {
+            anchor = Some(key.clone());
+        }
+        visible.insert(key, name);
+    }
+    let Some(anchor) = anchor else {
+        return Ok(vec![]);
+    };
+    let keys: Vec<_> = visible.keys().collect();
+    let edges = journal.column_lineage(&anchor, downstream, &keys).await?;
+    Ok(edges
+        .into_iter()
+        .filter_map(|e| {
+            visible
+                .get(&e.other)
+                .map(|name| lakespace_sql::plan::column_lineage::ColumnEdge {
+                    column: e.column,
+                    table: name.clone(),
+                    other_column: e.other_column,
+                    statement_kind: e.statement_kind,
+                    last_seen_at: e.last_seen_at,
+                })
+        })
+        .collect())
+}
 
 pub(crate) const ACTION: &str = "CatalogLineage";
 

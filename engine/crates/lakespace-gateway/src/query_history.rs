@@ -52,7 +52,10 @@ pub(crate) async fn capture<T>(
     RECEIPTS
         .scope(RefCell::default(), async {
             let output = crate::lineage::SOURCES
-                .scope(RefCell::default(), work)
+                .scope(
+                    RefCell::default(),
+                    crate::lineage::COLUMNS.scope(RefCell::default(), work),
+                )
                 .await;
             (output, RECEIPTS.with(RefCell::take))
         })
@@ -122,6 +125,23 @@ impl lakespace_sql::plan::travel::QueryHistory for Coordinator {
 
     fn lineage_sources(&self) -> std::collections::BTreeSet<crate::lineage::Endpoint> {
         crate::lineage::sources()
+    }
+
+    async fn column_lineage(
+        &self,
+        session: &lakespace_sql::plan::LakeSpaceSession,
+        table: &TableReference,
+        downstream: bool,
+    ) -> Result<Vec<lakespace_sql::plan::column_lineage::ColumnEdge>> {
+        crate::lineage::columns_of(session, self, table, downstream).await
+    }
+
+    fn note_columns(
+        &self,
+        columns: &lakespace_sql::plan::column_lineage::WriteColumns,
+        scans: &[(TableReference, Arc<dyn datafusion::catalog::TableProvider>)],
+    ) {
+        crate::lineage::note_columns(columns, scans);
     }
 
     fn resume_lineage(&self, sources: std::collections::BTreeSet<crate::lineage::Endpoint>) {

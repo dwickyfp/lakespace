@@ -531,6 +531,9 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 - [ ] FEAT-16: G13 katalog Iceberg REST untuk Spark, Trino, DuckDB dengan kredensial per tabel; tabel berkebijakan baris/masking hanya lewat view aman
 - [ ] FEAT-17. G24/I16. Gunakan kembali [Flight SQL](engine/crates/lakespace-gateway/src/flight.rs) dan pemeriksaan identitas yang ada. Tuntaskan kontrak publik Flight SQL/ADBC, protokol PostgreSQL, REST SQL API, SDK Python, CLI dan server MCP yang patuh role.
 - [ ] FEAT-18. G15/I4. Lanjutkan [lineage sumber per statement](engine/crates/lakespace-gateway/src/lineage.rs) ke lineage per kolom, ekspor OpenLineage dan `SHOW IMPACT OF ...`.
+  - [x] Lineage per kolom untuk `INSERT ... SELECT` dan CTAS: planner Rust (`plan/column_lineage.rs`) menelusuri kolom sumber tiap kolom target, disimpan di catatan lineage per statement (migrasi engine 0050). `SHOW COLUMN LINEAGE IN TABLE t` dan `SHOW IMPACT IN TABLE t` hanya menampilkan tabel yang boleh dibaca role (NSQL-SHOW-011, [tes stack](engine/crates/lakespace-gateway/tests/it/binary/column_lineage.rs)).
+  - [ ] Lineage per kolom untuk MERGE, UPDATE, COPY INTO, transaksi eksplisit dan refresh dynamic table/pipeline.
+  - [ ] Ekspor OpenLineage (facet columnLineage) dan panel kolom di Catalog.
 - [ ] FEAT-19: I7 data contract sebagai objek
 - [ ] FEAT-20: G14 tag di SQL, kebijakan berbasis tag, saran klasifikasi PII
 

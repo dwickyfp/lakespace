@@ -647,6 +647,7 @@ show_kind  ::= DATABASES | SCHEMAS | TABLES | VIEWS | DYNAMIC TABLES | STREAMS |
              | STAGES | PIPES | CONNECTIONS | ROLES | USERS | MODELS | SEMANTIC VIEWS
              | ROW ACCESS POLICIES | MASKING POLICIES | TAGS | COLUMNS | FUNCTIONS
              | USER FUNCTIONS | PARAMETERS | QUERIES | TABLE HEALTH
+             | COLUMN LINEAGE | IMPACT
 scope      ::= ACCOUNT | DATABASE database_name | SCHEMA schema_name
              | TABLE object_name | SESSION | ROLE role_name | USER user_name
 
@@ -745,6 +746,37 @@ cancel_stmt   ::= CANCEL QUERY string_literal            -- by query ID
   statement that does not exist, is not visible or is no longer running is
   `LAKESPACE_OBJECT_NOT_FOUND`, so an ID reveals nothing. These run beside the
   workload pool's places, so they work while the pool is full.
+
+### Column lineage
+
+`SHOW COLUMN LINEAGE IN TABLE t` lists, for each column of `t`, the
+columns of other tables a write into `t` took its value from;
+`SHOW IMPACT IN TABLE t` lists the columns of other tables written from a
+column of `t` (NSQL-SHOW-011).
+
+- A write records its column lineage when it runs: `INSERT ... SELECT`
+  (and `INSERT ... VALUES`, which has no source) and `CREATE TABLE ... AS
+  SELECT`. The planner traces each target column through projections,
+  aggregates, windows, joins, unions and scalar subqueries. A column that
+  only filters, joins, groups or orders rows is not a source: in
+  `SELECT c.city, SUM(o.amount) FROM o JOIN c ON ... WHERE o.id > 0 GROUP BY
+  c.city`, `city` comes from `c.city` and the sum from `o.amount`. A plan
+  node the planner does not trace gives its outputs every column of its
+  inputs, so no source is left out.
+- Writes in an explicit transaction, `MERGE`, `UPDATE`, `COPY INTO` and
+  refreshes of dynamic tables and stream pipelines record table lineage
+  only, not yet column lineage.
+- `SHOW COLUMN LINEAGE` returns `column`, `source_table`, `source_column`,
+  `statement_kind` and `last_seen_at` (when a write last recorded the edge,
+  RFC 3339 in UTC); `SHOW IMPACT` returns `column`, `target_table`,
+  `target_column`, `statement_kind` and `last_seen_at`. One row per edge,
+  by column. `LIKE` filters the column of `t`; `LIMIT` applies as for
+  other `SHOW` forms.
+- The role must be able to read `t`. An edge to a table the role cannot
+  read is left out, so the listing reveals no table the role does not see.
+- An edge stays listed after the query that made it changes; `last_seen_at`
+  tells an old edge from a current one. The record is the gateway's write
+  lineage, kept as long as the table lineage it belongs to.
 
 ## 8. USE and session `[v1]`
 

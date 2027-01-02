@@ -321,6 +321,7 @@ show_kind  ::= DATABASES | SCHEMAS | TABLES | VIEWS | DYNAMIC TABLES | STREAMS |
              | STAGES | PIPES | CONNECTIONS | ROLES | USERS | MODELS | SEMANTIC VIEWS
              | ROW ACCESS POLICIES | MASKING POLICIES | TAGS | COLUMNS | FUNCTIONS
              | USER FUNCTIONS | PARAMETERS | QUERIES | TABLE HEALTH
+             | COLUMN LINEAGE | IMPACT
 
 -- source: ddl.md#7-discovery-show-and-describe-v1
 scope      ::= ACCOUNT | DATABASE database_name | SCHEMA schema_name
@@ -691,8 +692,13 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
                            [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
                            [ PARTITION BY '(' list(partition_transform) ')' ]
                            [ PRIMARY KEY '(' list(column_name) ')' ]
+                           expectation*
                            property*
                            AS query
+
+-- source: pipelines.md#7-stream-pipeline-v1
+expectation ::= CONSTRAINT name EXPECT '(' expr ')'
+                [ ON VIOLATION ( DROP ROW | FAIL ) ]
 -- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
 --           AUTO_COMPACT = ON | OFF            (default ON)
 --           COMPACT_EVERY = integer            (default 32 commits)

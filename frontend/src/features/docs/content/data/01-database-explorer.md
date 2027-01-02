@@ -267,6 +267,25 @@ both endpoints have a verified mapping to their original objects.
 
 For a copy between a stage and a table, lineage shows the stage name while your active role can read the stage and see the table.
 
+### See which columns a column came from
+
+`INSERT ... SELECT` and `CREATE TABLE ... AS SELECT` also record which
+columns gave each column its value. List them in SQL:
+
+```sql
+SHOW COLUMN LINEAGE IN TABLE orders_archive;
+SHOW IMPACT IN TABLE orders;
+```
+
+`SHOW COLUMN LINEAGE` lists each column with the `source_table` and
+`source_column` its values came from. `SHOW IMPACT` lists the other way
+round: the `target_table` and `target_column` each column of the table was
+written to. A column used only to filter, join or group rows is not listed
+as a source. Both leave out tables your active role can't read, and
+`last_seen_at` shows when a write last recorded the relationship. Writes in
+an explicit transaction, `MERGE`, `UPDATE`, `COPY INTO` and dynamic table
+refreshes don't record column lineage yet.
+
 An approved external source shows **Mapped to** beside its native table name. Earlier writes keep their original external source.
 
 ## Stages in the tree
