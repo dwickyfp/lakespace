@@ -1,4 +1,4 @@
-# Rebrand phases (Nova -> LakeSpace, Neva -> Astro). See AGENTS.md, "Naming: LakeSpace".
+# Rebrand phases (Nova -> LakeSpace, Neva -> Astro). See docs/rules/architecture.md, "Naming" (ARC-015 to ARC-019).
 #
 # Each phase lists the old names it renames, as regular expressions matched
 # per line. The pull request that lands a phase sets `done = true` and runs

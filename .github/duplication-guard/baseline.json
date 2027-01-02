@@ -1,0 +1,853 @@
+{
+  "fn:22adfef5320074a7": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/service.py::_accumulate_usage",
+      "backend/app/modules/assistant/tools/_boundary.py::record_provider_usage"
+    ]
+  },
+  "fn:37807dd2c8eeec18": {
+    "files": 3,
+    "members": [
+      "backend/app/modules/agents/artifact_repository.py::_datetime",
+      "backend/app/modules/agents/repository.py::_iso",
+      "backend/app/modules/assistant/repository.py::_iso"
+    ]
+  },
+  "fn:4fdb31b85d62d1fa": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/router.py::_text_from_frame",
+      "backend/app/modules/assistant/router.py::_text_from_frame"
+    ]
+  },
+  "values:0ce782f5c9870384": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/metadata_repository.py",
+      "backend/app/modules/agents/repository.py"
+    ],
+    "values": [
+      "args",
+      "auth_header_names",
+      "auth_headers",
+      "auth_mode",
+      "command",
+      "description",
+      "endpoint",
+      "is_active",
+      "..."
+    ]
+  },
+  "values:15da5e6168c7af28": {
+    "files": 4,
+    "members": [
+      "backend/app/modules/ml_engine/engines/forecast.py",
+      "backend/app/modules/viz/export_schedules.py",
+      "frontend/src/features/database-explorer/object-format.ts",
+      "frontend/src/features/native-dataviz/dashboard/schedule.ts"
+    ],
+    "values": [
+      "Friday",
+      "Monday",
+      "Saturday",
+      "Sunday",
+      "Thursday",
+      "Tuesday",
+      "Wednesday"
+    ]
+  },
+  "values:16643c68ee126f21": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/viz/contracts/commands.py",
+      "backend/app/modules/viz/contracts/dashboards.py"
+    ],
+    "values": [
+      "auto",
+      "e",
+      "n",
+      "s",
+      "w"
+    ]
+  },
+  "values:1759ce50fae7df7b": {
+    "files": 2,
+    "members": [
+      "frontend/src/features/monitoring/components/lake-kit.tsx",
+      "frontend/src/features/native-dataviz/lake-kit.tsx"
+    ],
+    "values": [
+      "amber",
+      "green",
+      "lake",
+      "rose",
+      "slate"
+    ]
+  },
+  "values:175e20803b86dc90": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/navigation/service.py",
+      "frontend/src/components/layout/sidebar-layout.ts"
+    ],
+    "values": [
+      "ACCOUNTADMIN",
+      "OPS_ADMIN",
+      "SECURITYADMIN",
+      "security_admin",
+      "user_admin"
+    ]
+  },
+  "values:1cd88f0d92cd1b88": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/viz/scheduled_export.py",
+      "frontend/src/features/viz/insight.ts"
+    ],
+    "values": [
+      "Apr",
+      "Aug",
+      "Dec",
+      "Feb",
+      "Jan",
+      "Jul",
+      "Jun",
+      "Mar",
+      "..."
+    ]
+  },
+  "values:20ca8fb1dba5ffcd": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/task_orchestration/metadata_repository.py",
+      "backend/app/modules/task_orchestration/repository.py"
+    ],
+    "values": [
+      "database_name",
+      "definition",
+      "handler_config",
+      "name",
+      "overlap_policy",
+      "owner_role",
+      "schedule_expr",
+      "schedule_kind",
+      "..."
+    ]
+  },
+  "values:37c4b58c977da93b": {
+    "files": 4,
+    "members": [
+      "frontend/src/features/_archive/pipes/index.tsx",
+      "frontend/src/features/database-explorer/helpers.ts",
+      "frontend/src/features/stages/api.ts",
+      "frontend/src/features/workspaces/query-progress.ts"
+    ],
+    "values": [
+      "B",
+      "GB",
+      "KB",
+      "MB",
+      "TB"
+    ]
+  },
+  "values:3d4514ff13b8c0f1": {
+    "files": 2,
+    "members": [
+      "frontend/src/features/studio/runtime/components/layout.ts",
+      "frontend/src/features/studio/runtime/components/schemas.ts"
+    ],
+    "values": [
+      "avg",
+      "count",
+      "max",
+      "min",
+      "sum",
+      "value"
+    ]
+  },
+  "values:3fe7a22de3802a81": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/scenarios.py",
+      "frontend/src/features/intelligence/scenario-schema.ts"
+    ],
+    "values": [
+      "baseline_units",
+      "capacity",
+      "max_budget",
+      "price",
+      "unit_cost"
+    ]
+  },
+  "values:494fe6b4af56186d": {
+    "files": 14,
+    "members": [
+      "backend/app/modules/agents/semantic/usage_learning.py",
+      "backend/app/modules/agents/tools/intelligence_views.py",
+      "backend/app/modules/agents/tools/native_dataviz.py",
+      "backend/app/modules/assistant/intent.py",
+      "backend/app/modules/intelligence/semantic_views.py",
+      "backend/app/modules/ontology/evaluation/service.py",
+      "backend/app/modules/viz/contracts/charts.py",
+      "backend/app/modules/viz/contracts/filters.py",
+      "backend/app/modules/viz/contracts/queries.py",
+      "backend/app/modules/viz/spec.py",
+      "backend/app/modules/viz/studio_publish.py",
+      "frontend/src/features/native-dataviz/charts/chart-inspector.tsx",
+      "frontend/src/features/studio/runtime/components/layout.ts",
+      "frontend/src/features/studio/runtime/components/schemas.ts"
+    ],
+    "values": [
+      "day",
+      "month",
+      "quarter",
+      "week",
+      "year"
+    ]
+  },
+  "values:4abb0020c9172acb": {
+    "files": 3,
+    "members": [
+      "backend/app/modules/ml_engine/analysis.py",
+      "backend/app/modules/ml_engine/decision_lab.py",
+      "frontend/src/features/intelligence/scenario-schema.ts"
+    ],
+    "values": [
+      "campaign_budget",
+      "discount",
+      "inventory_transfer",
+      "rollback",
+      "spend"
+    ]
+  },
+  "values:4c160f3138f5b3ae": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/answer_contract.py",
+      "backend/app/modules/ontology/evaluation/gold.py"
+    ],
+    "values": [
+      "April",
+      "August",
+      "December",
+      "February",
+      "January",
+      "July",
+      "June",
+      "March",
+      "..."
+    ]
+  },
+  "values:4d49c26081f55ce4": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/attachments.py",
+      "backend/app/modules/stages/attachments.py"
+    ],
+    "values": [
+      ".css",
+      ".csv",
+      ".html",
+      ".js",
+      ".json",
+      ".jsx",
+      ".log",
+      ".md",
+      "..."
+    ]
+  },
+  "values:4f38eb7f46828667": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/autopilot.py",
+      "frontend/src/features/intelligence/autopilot-panel.tsx"
+    ],
+    "values": [
+      "dataset",
+      "dimension",
+      "filter",
+      "metric",
+      "relationship",
+      "synonyms"
+    ]
+  },
+  "values:53403fc4b91b4b50": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/scenarios.py",
+      "frontend/src/features/intelligence/scenario-schema.ts"
+    ],
+    "values": [
+      "exclusiveMaximum",
+      "exclusiveMinimum",
+      "maxLength",
+      "maximum",
+      "minLength",
+      "minimum"
+    ]
+  },
+  "values:54e04f1ade6b9234": {
+    "files": 5,
+    "members": [
+      "backend/app/modules/agents/tools/native_dataviz.py",
+      "backend/app/modules/viz/scheduled_export.py",
+      "frontend/src/features/native-dataviz/charts/builder-model.ts",
+      "frontend/src/features/native-dataviz/charts/chart-query.ts",
+      "frontend/src/features/studio/runtime/components/schemas.ts"
+    ],
+    "values": [
+      "avg",
+      "count",
+      "count_distinct",
+      "max",
+      "min",
+      "sum"
+    ]
+  },
+  "values:5a7fadcbf986f2aa": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/mission_schema.py",
+      "backend/app/modules/agents/public_projections.py"
+    ],
+    "values": [
+      "blocked",
+      "cancelled",
+      "completed",
+      "planned",
+      "running"
+    ]
+  },
+  "values:70761cccb6aa6598": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/answer_contract.py",
+      "backend/app/modules/ontology/evaluation/gold.py"
+    ],
+    "values": [
+      "Agustus",
+      "April",
+      "Desember",
+      "Februari",
+      "Januari",
+      "Juli",
+      "Juni",
+      "Maret",
+      "..."
+    ]
+  },
+  "values:7081bfcf00c8fb38": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/newsroom.py",
+      "backend/app/modules/viz/export_schedules.py"
+    ],
+    "values": [
+      "ACCOUNTADMIN",
+      "CLUSTER_ADMIN",
+      "DB_ADMIN",
+      "PUBLIC",
+      "ROOT",
+      "SECURITYADMIN",
+      "SECURITY_ADMIN",
+      "USER_ADMIN"
+    ]
+  },
+  "values:761562af617735da": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/contracts.py",
+      "backend/app/modules/intelligence/public_projections.py"
+    ],
+    "values": [
+      "model",
+      "outcome",
+      "query",
+      "semantic",
+      "tool",
+      "user_statement"
+    ]
+  },
+  "values:7be540cb3b2e75ed": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/schemas.py",
+      "frontend/src/features/assistant/events.ts"
+    ],
+    "values": [
+      "approved",
+      "cancelled",
+      "denied",
+      "done",
+      "failed",
+      "pending",
+      "queued",
+      "running"
+    ]
+  },
+  "values:7d76eaaafc019ca7": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/tools/data_to_chart.py",
+      "backend/app/modules/viz/presmodel.py"
+    ],
+    "values": [
+      "avg",
+      "count",
+      "max",
+      "min",
+      "sum"
+    ]
+  },
+  "values:805fd51c825d8881": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/task_orchestration/repository.py",
+      "backend/app/modules/task_orchestration/router.py"
+    ],
+    "values": [
+      "failed_day",
+      "failed_prev_day",
+      "finished_30d",
+      "finished_prev_30d",
+      "runs_day",
+      "runs_prev_day",
+      "success_30d",
+      "success_prev_30d"
+    ]
+  },
+  "values:8553b88f3304fbe7": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/tool_catalog.py",
+      "backend/app/modules/agents/tools/ml_execute.py"
+    ],
+    "values": [
+      "anomaly_detection",
+      "classification",
+      "clustering",
+      "forecast",
+      "regression",
+      "route_optimization"
+    ]
+  },
+  "values:8b1e744e42f2771a": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/scenarios.py",
+      "frontend/src/features/intelligence/scenario-schema.ts"
+    ],
+    "values": [
+      "default",
+      "description",
+      "enum",
+      "exclusiveMaximum",
+      "exclusiveMinimum",
+      "maxLength",
+      "maximum",
+      "minLength",
+      "..."
+    ]
+  },
+  "values:92ca9b455b5a7395": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/ontology/contracts.py",
+      "backend/app/modules/ontology/router.py"
+    ],
+    "values": [
+      "APPLIED",
+      "APPROVED",
+      "PENDING",
+      "REJECTED",
+      "WITHDRAWN"
+    ]
+  },
+  "values:9cbfd55d1cc594b4": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/mission_schema.py",
+      "backend/app/modules/agents/public_projections.py"
+    ],
+    "values": [
+      "blocked",
+      "cancelled",
+      "cancelling",
+      "completed",
+      "planned",
+      "running"
+    ]
+  },
+  "values:a179f3ae470e1c11": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/metadata_repository.py",
+      "backend/app/modules/agents/repository.py"
+    ],
+    "values": [
+      "database_name",
+      "definition",
+      "description",
+      "function_name",
+      "kind",
+      "name"
+    ]
+  },
+  "values:a2547898ad987652": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/viz/permissions.py",
+      "frontend/src/features/native-dataviz/dashboard/share-dialog.tsx"
+    ],
+    "values": [
+      "comment",
+      "edit",
+      "interact",
+      "publish",
+      "view"
+    ]
+  },
+  "values:a44787cff36fc42a": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/ontology/contracts.py",
+      "backend/app/modules/ontology/stewardship.py"
+    ],
+    "values": [
+      "AGENT",
+      "AUTOPILOT",
+      "BOOTSTRAP",
+      "ENGINE",
+      "NEWS",
+      "USER"
+    ]
+  },
+  "values:a62b0944d7edd0e2": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/scenarios.py",
+      "frontend/src/features/intelligence/scenario-schema.ts"
+    ],
+    "values": [
+      "additionalProperties",
+      "description",
+      "properties",
+      "required",
+      "title",
+      "type"
+    ]
+  },
+  "values:a81d6fad814ab03d": {
+    "files": 2,
+    "members": [
+      "frontend/src/features/agents/agent-detail/observability-tab.tsx",
+      "frontend/src/features/studio/artifacts/kit.tsx"
+    ],
+    "values": [
+      "amber",
+      "green",
+      "lake",
+      "rose",
+      "slate",
+      "teal"
+    ]
+  },
+  "values:aa156f99085f2d08": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/events.py",
+      "frontend/src/features/assistant/events.ts"
+    ],
+    "values": [
+      "act",
+      "answer",
+      "observe",
+      "plan",
+      "skill"
+    ]
+  },
+  "values:aa27aa0a3a3fe829": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/agents/public_projections.py",
+      "backend/app/modules/assistant/schemas.py"
+    ],
+    "values": [
+      "ACT",
+      "ANALYZE",
+      "ANSWER",
+      "INVESTIGATE",
+      "PLAN",
+      "RESEARCH"
+    ]
+  },
+  "values:b0a9cca986562663": {
+    "files": 2,
+    "members": [
+      "frontend/src/features/ontology/index.tsx",
+      "frontend/src/routes/_authenticated/business-ontology.tsx"
+    ],
+    "values": [
+      "checks",
+      "concepts",
+      "derived",
+      "domains",
+      "evaluation",
+      "overview",
+      "proposals",
+      "releases"
+    ]
+  },
+  "values:b109aa2d7dcdbda0": {
+    "files": 4,
+    "members": [
+      "backend/app/modules/agents/tools/studio_artifacts.py",
+      "backend/app/modules/viz/studio_documents.py",
+      "frontend/src/features/assistant/events.ts",
+      "frontend/src/features/studio/artifacts/editor-contract.ts"
+    ],
+    "values": [
+      "canvas",
+      "chart",
+      "doc",
+      "sheet",
+      "slides",
+      "whiteboard"
+    ]
+  },
+  "values:b5871190729ab8fe": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/viz/contracts/common.py",
+      "backend/app/modules/viz/permissions.py"
+    ],
+    "values": [
+      "comment",
+      "edit",
+      "export",
+      "interact",
+      "manage",
+      "publish",
+      "view"
+    ]
+  },
+  "values:b81b8b6d227ff27d": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/viz/bindings.py",
+      "backend/app/modules/viz/contracts/queries.py"
+    ],
+    "values": [
+      "agg",
+      "avg",
+      "count",
+      "count_distinct",
+      "max",
+      "min",
+      "sum"
+    ]
+  },
+  "values:bab6472f52921e72": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/evidence_health.py",
+      "frontend/src/features/studio/evidence-health.ts"
+    ],
+    "values": [
+      "compiled",
+      "model_planner",
+      "turn_planner",
+      "unknown",
+      "verified_query"
+    ]
+  },
+  "values:bde049623fbca1c5": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/llm_functions/schemas.py",
+      "frontend/src/features/ai-providers/functions-tab.tsx"
+    ],
+    "values": [
+      "classify",
+      "complete",
+      "embed",
+      "extract",
+      "filter",
+      "sentiment",
+      "summarize",
+      "translate"
+    ]
+  },
+  "values:c4820d7857e11d60": {
+    "files": 2,
+    "members": [
+      "frontend/src/features/native-dataviz/dashboard/drill-detail.tsx",
+      "frontend/src/features/native-dataviz/dashboard/link-dialog.tsx"
+    ],
+    "values": [
+      "boolean",
+      "date",
+      "integer",
+      "string",
+      "timestamp"
+    ]
+  },
+  "values:c61480ff576bf126": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/users/lakespace_roles.py",
+      "frontend/src/features/roles/lakespace-privileges.ts"
+    ],
+    "values": [
+      "MODEL",
+      "PIPE",
+      "STAGE",
+      "STREAM",
+      "TABLE",
+      "TASK",
+      "VIEW"
+    ]
+  },
+  "values:d953ecd61ea17e8e": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/events.py",
+      "frontend/src/features/assistant/events.ts"
+    ],
+    "values": [
+      "add",
+      "arrange",
+      "change",
+      "data",
+      "filter",
+      "move",
+      "publish",
+      "remove"
+    ]
+  },
+  "values:da951af04813dbf9": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/task_orchestration/schemas.py",
+      "frontend/src/features/task-orchestration/api.ts"
+    ],
+    "values": [
+      "abandoned",
+      "failed",
+      "pending",
+      "running",
+      "skipped",
+      "success"
+    ]
+  },
+  "values:dc045e4c080d6b50": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/context_graph.py",
+      "backend/app/modules/intelligence/engine.py"
+    ],
+    "values": [
+      "action",
+      "agent",
+      "agent_release",
+      "artifact",
+      "dashboard",
+      "deliverable",
+      "document",
+      "mission",
+      "..."
+    ]
+  },
+  "values:ddbe42df6bc97dad": {
+    "files": 3,
+    "members": [
+      "backend/app/modules/agents/automations.py",
+      "backend/app/modules/agents/semantic/planning.py",
+      "backend/app/modules/agents/tools/schedule_automation.py"
+    ],
+    "values": [
+      "!=",
+      "<",
+      "<=",
+      "=",
+      ">",
+      ">="
+    ]
+  },
+  "values:ecfa607b12f9d961": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/home/schemas.py",
+      "frontend/src/features/dashboard/home-api.ts"
+    ],
+    "values": [
+      "activity",
+      "metrics",
+      "pinned",
+      "query_volume",
+      "recent_work",
+      "suggestions"
+    ]
+  },
+  "values:f530d9b01bc42409": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/catalog/sources/__init__.py",
+      "frontend/src/features/database-explorer/helpers.ts"
+    ],
+    "values": [
+      "entities",
+      "feature_views",
+      "functions",
+      "pipes",
+      "semantic_views",
+      "stages",
+      "stream_pipelines",
+      "streams",
+      "..."
+    ]
+  },
+  "values:f9b813671b390082": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/intelligence/entities.py",
+      "frontend/src/features/intelligence/new-entity-dialog.tsx"
+    ],
+    "values": [
+      "BIGINT",
+      "DATE",
+      "DATETIME",
+      "INT",
+      "VARCHAR"
+    ]
+  },
+  "values:fa28fe56df9721e4": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/task_orchestration/schemas.py",
+      "frontend/src/features/task-orchestration/api.ts"
+    ],
+    "values": [
+      "cancelled",
+      "failed",
+      "pending",
+      "running",
+      "success"
+    ]
+  },
+  "values:facb0136d133b0c9": {
+    "files": 2,
+    "members": [
+      "backend/app/modules/assistant/evidence_health.py",
+      "frontend/src/features/studio/evidence-health.ts"
+    ],
+    "values": [
+      "failed",
+      "not_run",
+      "partial",
+      "success",
+      "unknown"
+    ]
+  }
+}

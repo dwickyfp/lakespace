@@ -1,95 +1,144 @@
 # Metadata migration guide
 
-Inherit the [root](../../AGENTS.md) and [backend](../AGENTS.md) contracts.
-Read this guide for PG migrations and for callers of `core/metadata_db.py`,
-`core/metadata_migrations.py`, `core/metadata_bootstrap.py` and metadata import
-code, even when the edited file is outside this directory.
+Scope: `backend/metadata_migrations/`, and the callers of
+`backend/app/core/metadata_db.py`, `metadata_migrations.py`,
+`metadata_bootstrap.py`, `metadata_cutover.py` and the metadata import code,
+wherever they live. The [rulebook](../../docs/rules/README.md) is binding here: read it and the rules listed below before you change this code.
 
-## Establish authority before editing
+## What lives here
 
-Read the [acceptance contract](../../docs/architecture/production-refactor/ACCEPTANCE.md),
+Ordered SQL migrations (`0001_deployment_state.sql` upward) for the control
+metadata schema `lakespace_meta` in the PostgreSQL 18 database
+`lakespace_control`. Older revisions name the schema and roles with the earlier
+prefix, which the installer reads as `lakespace_meta`.
+
+| Path | Role |
+| --- | --- |
+| `backend/app/core/metadata_migrations.py` | One-shot migrator: `python -m app.core.metadata_migrations --app-version <release>` (the `lakespace-metadata-migrate` service in `deploy/production/compose.yaml`) |
+| `backend/app/core/metadata_schema.py` | Loads the migration files and their checksums |
+| `backend/app/core/metadata_db.py` | The async metadata pool and unit of work; `MetadataConflict` (409), `MetadataReadOnlyMaintenance`, `MetadataOutcomeUnknown`, `MetadataSchemaMismatch` (503) |
+| `backend/app/core/metadata_actor.py`, `metadata_scope.py`, `backend/app/common/metadata_actors.py` | Actor binding for metadata transactions |
+| `backend/app/core/metadata_bootstrap.py`, `metadata_process.py` | Workload logins and process admission to the published epoch |
+| `backend/app/core/metadata_cutover.py` | `status`, `freeze`, `publish-epoch`, `unfreeze`, `initialize-epoch` (fresh install) |
+| `backend/app/core/metadata_import*.py`, `metadata_importer.py` | Import conversions, payloads, manifest and semantics |
+
+Records to read before a change, in `docs/architecture/production-refactor/`:
+[acceptance contract](../../docs/architecture/production-refactor/ACCEPTANCE.md),
 [ownership matrix](../../docs/architecture/production-refactor/METADATA_OWNERSHIP.csv),
 [source calls](../../docs/architecture/production-refactor/SYSTEM_CALLS.csv),
 [column transforms](../../docs/architecture/production-refactor/COLUMN_TRANSFORMS.csv)
-and the owning domain's review. Inspect its actual schema and every writer,
-including bootstrap, SQL/proxy, API, workers, import, repair and retention paths.
-Use `common/lakespace_system.py` and domain DDL as source
-evidence, not a generic table template.
+and [traceability](../../docs/architecture/production-refactor/TRACEABILITY.md).
 
-Record source and target authority separately. A prepared PG repository or
-fixture does not authorize a production caller switch. Port callers through the
-approved all-domain cutover; do not add backend selection flags, dual-write or
-a fallback to an earlier metadata store. Keep new work within the existing domain owner and the one
-async metadata pool/UoW boundary.
+Cutover order: add the migration, install it with the one-shot migrator, write
+and verify the import, port every caller and writer, rehearse twice, then
+freeze writers, import the final snapshot, verify, publish the epoch,
+smoke-test and reopen writes. After that, recovery is from PostgreSQL and its
+receipts.
 
-## Transactions, identities and effects
+Upgrade and release scripts for the PostgreSQL volumes:
+`scripts/postgres-upgrade.sh` (17 to 18, copy mode, keeps the 17 volume) and
+`scripts/postgres-release-pg17.sh` (archives and removes a 17 volume, only on
+the owner's yes).
 
-- Repositories receive an explicit actor-bound PG transaction from the service.
-  Bind principal, one active role, login identity and security-context version;
-  preserve explicit service-principal context for scheduled work. Use local
-  transaction settings and clear narrower authorization scopes on success,
-  failure and cancellation. Reused/pooler connections must not inherit authority.
-- Application workload logins have explicit grants and forced RLS where
-  applicable. They cannot own schema objects, migrate, assume owner roles or
-  bypass RLS. Audit any fixed SECURITY DEFINER projection: restrict its callers,
-  search path, returned fields and operation, and validate the bound actor.
-- RLS protects control metadata. It does not replace the gateway's
-  policy-store checks on user data. Shared-file membership and active data-role authorization have different
-  contracts; preserve the owning domain's distinction.
-- Use constraints and revision compare-and-swap for concurrent changes. Return
-  revision conflicts as 409 and maintenance write refusal as 503 through the
-  existing exception/API contracts. Do not silently overwrite a stale revision.
-- Commit domain state, immutable definition, job/outbox and success audit
-  together when the operation requires them. Repositories do not commit the
-  caller's outer transaction or retry an uncertain commit.
-- Persist exact effect intent before external mutation. Keep receipts and
-  lease/fencing checks tied to that intent. An unknown outcome enters explicit
-  verification or blocked recovery; lease expiry is not permission to replay.
-  A PG transaction alone cannot make object storage, engine or provider
-  effects atomic. Preserve Stream journals that belong in the data transaction.
-- Preserve encrypted values and secret references through the existing owner.
-  SQL errors, manifests and test artifacts must not expose values or credentials.
+## Rules for this scope
 
-## Schema and import delivery
+From [data-safety.md](../../docs/rules/data-safety.md):
+- `DAT-001` Destructive operations need the owner's explicit yes
+- `DAT-002` Shared data is never reset to make a test pass
+- `DAT-003` Reseed and fault tests run only on disposable resources
+- `DAT-004` A disposable label does not authorize dropping shared objects
+- `DAT-005` Old data volumes are kept until the owner releases them
+- `DAT-006` Control metadata lives only in PostgreSQL
+- `DAT-007` Nothing reads or writes LAKESPACE_SYSTEM
+- `DAT-008` A fresh install publishes its first epoch with initialize-epoch
+- `DAT-009` No dual-write of metadata
+- `DAT-010` No metadata backend selection flag
+- `DAT-011` No generic SQL dialect-rewrite proxy
+- `DAT-012` No fallback to a stale metadata copy
+- `DAT-013` PG metadata is never a user SQL connection
+- `DAT-014` Authority is established before a metadata edit
+- `DAT-015` A prepared store does not authorize a caller switch
+- `DAT-016` Prepared stores stay labelled until runtime uses them
+- `DAT-017` Repositories use the caller's actor-bound transaction
+- `DAT-018` Scheduled work keeps its service-principal context
+- `DAT-019` Authorization settings are transaction-local and cleared
+- `DAT-020` Workload logins have explicit grants and forced RLS
+- `DAT-021` SECURITY DEFINER projections are restricted
+- `DAT-022` RLS does not replace the gateway's policy checks
+- `DAT-023` Shared-file membership and data-role authorization stay distinct
+- `DAT-024` Concurrent changes use constraints and revision CAS
+- `DAT-025` Conflicts return 409 and maintenance refusals 503
+- `DAT-026` A stale revision is never overwritten
+- `DAT-027` State, definition, job, outbox and audit commit together
+- `DAT-028` Repositories neither commit the outer transaction nor retry uncertain commits
+- `DAT-029` Encrypted values and secret references stay with their owner
+- `DAT-030` Intent is persisted before an external effect
+- `DAT-031` Unknown outcomes are verified, not replayed
+- `DAT-032` A PG transaction does not make external effects atomic
+- `DAT-033` Stream journals stay in their data transaction
+- `DAT-034` Schema changes are a new ordered migration
+- `DAT-035` Applied migrations are never edited
+- `DAT-036` Logical names and opaque IDs are preserved
+- `DAT-037` New migrations use the lakespace_meta names
+- `DAT-038` A migration defines the full table contract
+- `DAT-039` Only the one-shot migrator installs schema
+- `DAT-040` Application processes never migrate or use the owner login
+- `DAT-041` Imports convert explicitly and verify provenance
+- `DAT-042` Imports preserve historical rows and IDs
+- `DAT-043` Ambiguity goes to a redacted conflict manifest
+- `DAT-044` Every real caller and writer is ported
+- `DAT-045` Cutover is rehearsed twice
+- `DAT-046` Cutover freezes writers and verifies before publishing the epoch
+- `DAT-047` Cutover updates the ownership and traceability records
+- `DAT-048` Metadata changes run the real PostgreSQL 18 suite
+- `DAT-049` Fixture setup and teardown are read before running
+- `DAT-050` Metadata tests cover the failure and security cases
+- `DAT-051` Imports are tested against the real schema
+- `DAT-052` Cross-system effects get crash and receipt tests
+- `DAT-053` User-data paths use the gateway's policy-store acceptance
+- `DAT-054` New metadata suites are registered in CI's explicit selection
 
-1. Add the next ordered migration; never edit an applied revision or its
-   checksum. Preserve logical table names and opaque IDs; physical names are
-   lowercase in `lakespace_meta`. Older revisions name the schema and roles
-   with the earlier prefix, which the installer reads as `lakespace_meta`; new
-   revisions use `lakespace_meta`. Define types, keys, references, uniqueness,
-   revision/tombstone behavior, grants/RLS and audit with the owning semantics.
-2. Use the one-shot migrator. Pending DDL, ledger checksums and schema version
-   commit atomically. Installation does not activate the metadata epoch. Keep
-   owner/migrator credentials out of application processes and startup hooks.
-3. Implement explicit import conversions and verify source timestamp provenance,
-   text/ciphertext, nullable values, key sets, duplicates and object receipts.
-   Preserve historical rows and IDs. Emit a redacted conflict manifest for
-   unresolved ambiguity; never deduplicate or infer missing history to pass.
-4. Port every real caller and writer, including maintenance and recovery, and
-   validate compatibility. Prepared stores and prepared caller ports remain
-   labelled as such until normal runtime uses the verified target authority.
-5. Rehearse twice, including interrupted import and recovery. At cutover freeze
-   every writer, drain/checkpoint work, export/import the final snapshot and
-   verify counts, key sets, digests and semantics. Publish the epoch only after
-   validation, smoke-test, then reopen writes.
-6. After PG accepts new writes, recover from PG and associated receipts. Never
-   switch back to a stale metadata copy. Update ownership, storage
-   grants, traceability, risks and operational/docs contracts with the result.
+From [backend.md](../../docs/rules/backend.md):
+- `BE-011` PG metadata goes through the one metadata_db owner
+- `BE-012` No synchronous metadata I/O
+- `BE-015` Inspect migrations and repository before changing durable metadata
+- `BE-016` CRUD configuration uses the existing primary-key conventions
+- `BE-017` Audit and analytics models follow their actual schema
 
-## Validation
+From other areas that apply here:
 
-Use the backend gates and CI's real PG18 suite, including the pinned transaction
-pooler where applicable. Read fixture setup/teardown first and follow the
-[Docker reuse rules](../../docker/AGENTS.md). A fixture's disposable label and
-ownership guard do not authorize dropping a shared schema or rotating live roles.
+[architecture.md](../../docs/rules/architecture.md):
+- `ARC-008` Each kind of state has one owner
 
-Cover fresh install, upgrade, checksum/epoch mismatch, rollback, RLS and direct
-SQL grant refusal, actor/login/role changes, cross-user access, concurrent CAS,
-maintenance, cancellation and pool reuse. Test imports against the real schema;
-retain failed attempts and explicit skips. Add effect crash/receipt tests where
-the domain mutates another system. Use the gateway's policy-store and role
-acceptance for affected user-data paths; PG fixtures cannot establish that
-boundary.
+[testing.md](../../docs/rules/testing.md):
+- `TST-006` Nothing collected is not a pass
+- `TST-011` Kinds of evidence stay distinct
 
-When adding a metadata suite, register it in CI's explicit test selection.
-Do not call a collection with zero cases or skipped prerequisites a pass.
+## Commands
+
+The real PG18 suite is CI job `metadata-pg` (two shards; each file is listed
+explicitly). It builds `docker/metadata-test.Dockerfile`, prepares a private
+TLS fixture and starts a disposable Compose project `lakespace-metadata-ci`:
+
+```bash
+# from the repository root
+docker build -f docker/metadata-test.Dockerfile -t lakespace-metadata-test:ci .
+# from backend/
+uv run python tests/integration/prepare_metadata_fixture.py "$RUNNER_TEMP/lakespace-metadata-pg"
+docker compose -p lakespace-metadata-ci -f "$RUNNER_TEMP/lakespace-metadata-pg/compose.yaml" up -d --wait
+LAKESPACE_TEST_METADATA_ADMIN_DSN=... LAKESPACE_TEST_METADATA_DISPOSABLE=acknowledged \
+  uv run pytest tests/integration/test_metadata_migrator.py -v
+uv run python tests/integration/check_metadata_logs.py <server log>   # credential canary scan
+```
+
+Check `docker compose ls` and `docker ps` first and follow the
+[Docker guide](../../docker/AGENTS.md); copy the exact steps from the
+`metadata-pg` job in [CI](../../.github/workflows/ci.yml). Focused unit tests:
+`uv run pytest tests/unit/test_metadata_db_config.py tests/unit/test_metadata_import.py tests/unit/test_metadata_cutover_manifest.py tests/unit/test_metadata_fresh_epoch.py`.
+
+## Related guides
+
+- [Backend](../AGENTS.md): backend code, validation gates
+- [Runtime](../app/worker/AGENTS.md): process roles, workload logins, shutdown
+- [Access control](../app/modules/access_control/AGENTS.md): the user and policy stores in `lakespace_meta`
+- [Docker](../../docker/AGENTS.md): stack reuse and disposable fixtures

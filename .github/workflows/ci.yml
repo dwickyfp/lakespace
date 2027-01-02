@@ -54,7 +54,7 @@ jobs:
     # Ratchet for the LakeSpace -> LakeSpace rebrand: lines that still carry a name
     # of a finished phase (.github/rebrand-guard/phases.toml) may only go down,
     # per area, against the committed baseline (which itself may only go down).
-    # Names of later phases are allowed. Naming rules are in AGENTS.md.
+    # Names of later phases are allowed. Naming rules: docs/rules/architecture.md.
     name: Rebrand guard
     runs-on: ubuntu-24.04
     steps:
@@ -78,7 +78,7 @@ jobs:
           fi
 
   single-engine-guard:
-    # One engine (AGENTS.md "One engine"): no SQL parser, planner or embedded
+    # One engine (docs/rules/architecture.md, ARC-001 to ARC-005): no SQL parser, planner or embedded
     # engine in the app or frontend, no Java outside the listed test oracles
     # and no JVM in an image, no commit that asks CI to skip it, and no new
     # SQL compiler, planner or feature switch outside the engine (both counted
@@ -105,6 +105,41 @@ jobs:
           else
             python .github/scripts/single_engine_guard.py
           fi
+      - name: Duplication guard tests
+        run: python -m unittest discover -s .github/scripts -p 'test_duplication_guard.py'
+      - name: One implementation per concept
+        # docs/rules/one-source.md: copied functions and value lists may only go down.
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            python .github/scripts/duplication_guard.py --base "$BASE"
+          else
+            python .github/scripts/duplication_guard.py
+          fi
+
+  rules-lint:
+    # The rulebook (docs/rules/README.md): every rule has its ID, level, scope,
+    # sentence, reason, check and exceptions; IDs are unique; the jobs, tests
+    # and paths rules name exist; AGENTS.md guides name only live rule IDs and
+    # each has its CLAUDE.md pair; relative links resolve.
+    name: Rules lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Lint tests
+        run: python -m unittest discover -s .github/scripts -p 'test_rules_lint.py'
+      - name: Rulebook and guides
+        run: |
+          python .github/scripts/rules_lint.py --summary >> "$GITHUB_STEP_SUMMARY" || {
+            python .github/scripts/rules_lint.py
+            exit 1
+          }
+          python .github/scripts/rules_lint.py
 
   w5-readiness:
     # W5 go/no-go report (scripts/w5_readiness.py): each prerequisite of the

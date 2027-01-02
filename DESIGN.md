@@ -76,8 +76,8 @@ Cutover adalah **satu perubahan**, bukan tema paralel:
 **Astro**. Item navigasi ke LakeStudio tetap berlabel "Studio" seperti di
 frame; nama aplikasi di judul, wordmark dan docs adalah LakeStudio. Sejak
 keputusan owner 4 Desember 2026, rename juga mencakup kode, paket, env var,
-metrik, skema dan docs, bertahap per fase (AGENTS.md root, "Naming:
-LakeSpace"). Yang tetap: path API dan route yang netral, nama database dan
+metrik, skema dan docs, bertahap per fase (ARC-015 sampai ARC-019 di
+`docs/rules/architecture.md`). Yang tetap: path API dan route yang netral, nama database dan
 skema StarRocks/PostgreSQL sampai cutover W5, ID opaque, serta alur StarRocks,
 Ranger dan ACCOUNTADMIN.
 

@@ -1,68 +1,99 @@
-# Assistant Engine Agent Guide
+# Assistant guide
 
-Inherit the [root](../../../../AGENTS.md) and
-[backend](../../../AGENTS.md) contracts. Read the
+Scope: `backend/app/modules/assistant/`. The
+[rulebook](../../../../docs/rules/README.md) is binding here: read it and the
+rules listed below before you change this code.
+
+## What lives here
+
+The shared assistant engine. `AssistantLoop` owns provider and tool
+iteration; Astro (the Console assistant) and LakeStudio agents compose it with
+their own context and tool registries. LakeStudio orchestration lives in the
+sibling [agents module](../agents/AGENTS.md). The
 [engine design and measurements](../../../../docs/benchmarks/nova-124-agentic-harness.md)
-as a dated record, and verify current behavior in this module and tests.
-Paths below are repository-relative; commands run from `backend/`.
+are a dated record; verify current behavior in this module and its tests.
 
-## Shared engine
+| File | What it owns |
+| --- | --- |
+| `service.py` | `AssistantLoop`: the provider and tool loop, its bounds and its approval gate (`approval_gate`) |
+| `context.py` | `ContextManager`: the finite context window sent to the provider |
+| `provider.py`, `provider_capabilities.py` | Provider calls and what each provider supports |
+| `registry.py`, `tools/` | The tool registry and the Astro tools |
+| `tool_gate.py` | The shared schema and consent boundary for loop and supervised operations |
+| `consent.py`, `consent_ledger.py` | Approval requests, recorded in PG `assistant_tool_consents`; `consent_broker` decides them |
+| `human_input.py` | Questions the loop asks the user, held in the asking process |
+| `stream_guard.py` | What reaches the stream: redaction, the live `model_reasoning` activity, figures held until verified |
+| `guards.py`, `data_evidence.py`, `answer_contract.py` | Harness guards, data provenance and completion checks |
+| `turn_outcome.py` | Finish reasons, including `context_overflow` |
+| `state.py`, `repository.py`, `security.py` | The thread a turn reads and appends to, its persistence and its binding to the session |
+| `skill_registry.py`, `skill_library/` | Platform skills and their `audience` frontmatter |
 
-- `AssistantLoop` owns provider/tool iteration. Astro and Studio agents compose
-  this engine with their own context and registries.
-  Studio orchestration belongs in the sibling agents module; do not fork a loop
-  for a new mode, tool, or domain.
-- Keep provider behavior behind existing provider/capability interfaces. A
-  provider's reasoning is not an artifact or evidence. A reasoning summary the
-  provider returns may be shown live as a bounded, redacted `model_reasoning`
-  activity (`stream_guard.py`); it is never stored in message content or sent
-  back to the model. Narration before a tool call carries no figures, and
-  answer text is published only after numeric verification.
-  Publish bounded redacted intent, actions, results, and verified answers.
-- Use `ContextManager` for finite context: retain the system/recent window,
-  clear stale tool payloads, and bound earlier-turn notes. Do not replay an
-  unbounded transcript. Preserve explicit `context_overflow` termination.
-- Respect the existing iteration, wall-time, context-token, provider-output,
-  and per-tool bounds, including checkpoint/resume behavior. Do not reset
-  consumed budgets on recovery or create a second provider retry loop.
-- New tools use the shared registry, established effect/read-only classification,
-  and fail-closed consent rules. Studio's interactive loop runs without the
-  approval gate (`approval_gate=False`) and audits every call as the caller;
-  Astro and unattended runs keep the gate. Classification still decides what an
-  unattended run may call. Make agent-selectable tools available through
-  `backend/app/modules/agents/tool_catalog.py` as appropriate. Unknown effects
-  or missing consent are not implicit permission.
-- Preserve authenticated caller context through tools. Read the
-  [access-control guide](../access_control/AGENTS.md) for data/role changes;
-  use the common SQL frontend for query execution and SQL-only validation.
-- Keep tool outputs, attachments, external documents, and coordination text at
-  their existing trust level. Completion claims require verified data evidence
-  with source/provenance, not catalog listings or narrative assertions.
-- Approval requests are durable: `consent.py` records each one through
-  `consent_ledger.py` (PG `assistant_tool_consents`) before its card is shown,
-  routes decide through `consent_broker.decide` (compare-and-swap from
-  pending, never `resolve(..., True)`), and only the holding process runs the
-  call after claiming it. Keep secure input and uploads in the holder's memory;
-  never add them, tool arguments or answers to the record. Human-input
-  questions stay process-local.
-- Preserve ownership of approvals and cancellation. Retry only the established
-  retryable failure classes; authorization, policy, consent, and secret failures
-  remain terminal. Do not replay an uncertain mutating operation after recovery.
-- Separate ephemeral loop/provider state from the existing persisted thread,
-  artifact, and run journals. Do not introduce another persistence path or leak
-  secret-bearing context into snapshots/public trace projections.
+LakeStudio's interactive loop runs with `approval_gate=False` and audits every
+call as the caller; Astro and unattended runs keep the gate.
 
-Read the [agents guide](../agents/AGENTS.md) for Studio agents, Missions, and
-automations.
+## Rules for this scope
 
-## Behavior validation
+From [assistant.md](../../../../docs/rules/assistant.md):
+- `AI-001` A LakeStudio turn runs one selected agent through AssistantLoop
+- `AI-002` No second inference or tool loop
+- `AI-003` Smart and Auto multi-agent behavior stays removed
+- `AI-007` Provider behavior stays behind the provider interfaces
+- `AI-008` Provider reasoning is not evidence
+- `AI-009` A reasoning summary is shown live only
+- `AI-010` Narration before a tool call carries no figures
+- `AI-011` Answer text is published after numeric verification
+- `AI-012` The stream publishes only bounded, redacted activity
+- `AI-013` Context is bounded by ContextManager
+- `AI-014` Context overflow ends the turn explicitly
+- `AI-015` The loop's bounds are respected
+- `AI-016` Recovery does not reset consumed budgets
+- `AI-017` No second provider retry loop
+- `AI-019` New tools join the shared registry with a classification
+- `AI-020` Agent-selectable tools are listed in tool_catalog
+- `AI-021` Unknown effects or missing consent refuse the call
+- `AI-022` Only LakeStudio's interactive loop runs without the approval gate
+- `AI-023` Classification decides what an unattended run may call
+- `AI-024` Tools run with the authenticated caller's context
+- `AI-025` Tools query through the common SQL frontend
+- `AI-026` Approval requests are recorded before the card is shown
+- `AI-027` Approvals are decided by compare-and-swap
+- `AI-028` Only the holding process runs an approved call
+- `AI-029` Secure input and uploads stay in the holder's memory
+- `AI-030` Human-input questions stay process-local
+- `AI-031` Ownership of approvals and cancellation is preserved
+- `AI-032` Untrusted content keeps its trust level
+- `AI-033` Completion claims need verified data evidence
+- `AI-035` Only established failure classes are retried
+- `AI-036` An uncertain mutating operation is not replayed
+- `AI-037` Loop state stays separate from the persisted journals
+- `AI-038` Snapshots and public projections carry no secrets or private reasoning
+- `AI-049` Platform skills declare their audience
+- `AI-050` Loop behavior changes add scripted trajectories
+- `AI-051` Ordinary evals use fake providers and tools
+- `AI-052` Overhead changes run the loop microbenchmark
+- `AI-053` Live provider benchmarks do not replace deterministic tests
+- `AI-054` Live provider runs report prerequisites and costs
 
-Loop control-flow, new tools/guards, and termination/retry behavior require
-scripted trajectories in `backend/tests/eval/`, not only unit or wall-clock tests.
-Assert selected tools, consent, caller context, redaction/evidence, bounds, and
-finish reason. Use fake providers/tools; ordinary evals need no provider key.
+From [security.md](../../../../docs/rules/security.md):
+- `SEC-009` Caller identity propagates through every path
+- `SEC-024` Caller credentials are never replaced by privileged ones
+- `SEC-034` Stored secrets are never exposed
 
-Run backend CI gates plus affected eval files. The full trajectory suite is
+From other areas that apply here:
+
+[architecture.md](../../../../docs/rules/architecture.md):
+- `ARC-009` New capabilities extend the existing owner
+
+[one-source.md](../../../../docs/rules/one-source.md):
+- `ONE-003` No parallel implementation of an owned concept
+- `ONE-004` A helper needed twice moves to one owner
+
+[testing.md](../../../../docs/rules/testing.md):
+- `TST-013` Mocks do not replace live AI evidence
+
+## Commands
+
+Run from `backend/`, after the backend CI gates. The full trajectory suite is
 separate from the CI scorecard, which covers its registered golden scenarios:
 
 ```bash
@@ -70,13 +101,22 @@ uv run pytest tests/eval
 uv run python -m tests.eval.report
 ```
 
-Focused unit coverage includes context pruning, consent ownership, tool errors,
-streaming/cancellation, and shared-engine consumer behavior. When changing
-overhead or scheduling, run the offline microbenchmarks as well:
+Focused unit coverage includes context pruning, consent ownership, tool
+errors, streaming and cancellation, and shared-engine consumers, for example:
+
+```bash
+uv run pytest tests/unit/test_assistant_context.py tests/unit/test_assistant_consent_ownership.py tests/unit/test_assistant_durable_consent.py tests/unit/test_assistant_stream_guard.py
+```
+
+Offline microbenchmarks, when overhead or scheduling changes:
 
 ```bash
 uv run pytest tests/benchmark/test_assistant_loop.py
 ```
 
-Live provider benchmarks are separate acceptance evidence, not replacements for
-deterministic tests. Report their prerequisites and costs when a task needs them.
+## Related guides
+
+- [Backend](../../../AGENTS.md)
+- [Agents](../agents/AGENTS.md) for LakeStudio agents, Missions and automations
+- [Access control](../access_control/AGENTS.md) for data and role changes made by tools
+- [SQL frontend](../../sql_frontend/AGENTS.md) for query execution and SQL-only validation

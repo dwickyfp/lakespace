@@ -1,66 +1,96 @@
-# Studio Agent Guide
+# LakeStudio agents guide
 
-Inherit the [root](../../../../AGENTS.md) and
-[backend](../../../AGENTS.md) contracts. Read
-[governed Studio](../../../../docs/arch-15-governed-studio.md), the
-[shared engine guide](../assistant/AGENTS.md), and affected code/tests.
-Paths below are repository-relative; commands run from `backend/`.
+Scope: `backend/app/modules/agents/`. The
+[rulebook](../../../../docs/rules/README.md) is binding here: read it and the
+rules listed below before you change this code.
 
-## Ownership
+## What lives here
 
 Agent registry and configuration, semantic grounding, resources, memory,
-Missions, automations, and the Studio turn routes live here. A Studio turn runs
-one selected agent through the shared `AssistantLoop`; this module must not add
-another independent inference/tool loop.
+Missions, automations and the LakeStudio turn routes. A LakeStudio turn runs
+one selected agent through the shared `AssistantLoop` of the
+[assistant module](../assistant/AGENTS.md). The architecture is
+[governed Studio](../../../../docs/arch-15-governed-studio.md).
 
-Smart/Auto multi-agent collaboration (`__smart__`, `__auto__`, its historical
-worker and delegation tools) was removed. Its architecture docs
+| File | What it owns |
+| --- | --- |
+| `router.py`, `studio_router.py`, `studio_service.py` | LakeStudio turn routes, identity, role options and preferences |
+| `registry.py`, `tool_catalog.py`, `tool_policy.py` | Per-agent tool registries, the agent-selectable tool catalog and platform tool policy |
+| `skill_catalog.py`, `personal_skills.py` | Platform skills offered to agents and caller-owned skills |
+| `access.py`, `sharing.py` | Agent access verification and sharing |
+| `run_journal.py` | The durable turn journal in PostgreSQL (turns, events, producer generations) |
+| `harness_repository.py`, `run_coordination.py` | Redis coordination: thread admission (`admission_lock`) |
+| `mission.py`, `mission_router.py` | Missions over existing journals and Intelligence records |
+| `automations.py`, `automation_jobs.py`, `turns.py` | Scheduled agent runs, each occurrence persisted before it runs the loop |
+| `memory.py`, `resources.py`, `knowledge.py` | Scoped agent memory, explicit resource scope and knowledge |
+| `semantic/` | Semantic grounding for agents |
+| `public_projections.py` | Public Mission transport and sanitized replay |
+| `artifact_provenance.py`, `artifact_repository.py` | Artifacts and their provenance |
+
+Smart/Auto multi-agent collaboration (`__smart__`, `__auto__`, its worker and
+delegation tools) was removed. Its architecture documents
 ([Smart](../../../../docs/arch-11-smart-collaboration.md),
-[Auto](../../../../docs/arch-08-agent-harness.md)) are historical. Do not
-reintroduce delegation, a separate inference loop or Smart-only routes unless
-the user explicitly asks for it. The approved standalone agent runtime must
-execute the existing shared loop; process isolation does not restore Smart/Auto.
-Follow the [runtime guide](../../worker/AGENTS.md) when moving process ownership.
-Preserve historical Smart rows during metadata migration; no runtime writer or
-delegation feature is restored for them.
+[Auto](../../../../docs/arch-08-agent-harness.md)) are historical, and
+historical Smart rows stay in metadata with no writer. Consent and
+cancellation are owned by the process running the turn; a turn keeps session
+affinity until their durable handoff is built.
 
-## Contracts
+Platform skills declare `audience` in frontmatter. The default `assistant`
+means Astro only (SQL authoring, account and stage administration, Astro's
+prose); today only `native-ml` is marked `audience: assistant, agents`.
+Older agent configurations that name other skills are ignored.
 
-- A turn runs as the caller: principal, exactly one active role, auth session,
-  and security-context version. Revalidate agent access (owner, shared role
-  grant, verified access check) before running or handing work to an agent.
-  Sharing an agent does not authorize its owner's data or private resources.
-  Read the [security guide](../access_control/AGENTS.md).
-- Only verified tool/data evidence establishes business results. Preserve
-  provenance through semantic query plans, artifacts, numeric checks, and the
-  final answer. Saved prose, memory, and MCP responses grant no authority.
-- `run_journal` persists turns, events and producer generations in PG through
-  actor-bound transactions. Redis still coordinates thread admission
-  (`harness_repository.admission_lock`); consent and cancellation retain
-  process-local ownership. Preserve session affinity until their durable
-  handoff and recovery are implemented. A persisted run is not permission to
-  replay its tools after process loss. Follow the root one-way migration
-  contract; never fall back to historical rows from an earlier store.
-- Missions link to direct turns through the turn hooks; keep their admission
-  lock, scope checks, and cancellation semantics. Automations run per agent in
-  the dedicated automation workload as the schedule owner through the authorized
-  worker execution account. Sharing the task executor does not make the task
-  process their lifecycle owner.
-- Apply the loop's step, time, context, and token budgets from current settings
-  and the agent's budget profile. Public timelines exclude credentials and
-  private provider reasoning.
-- Extend existing tool/skill/resource/memory catalogs. Keep memory and derived
-  caches within owner/role scopes and current evidence/approval rules.
-- Platform skills declare their `audience` in frontmatter. The default is
-  `assistant`, meaning the Console assistant (Astro) only: SQL authoring,
-  account and stage administration, and Astro's own prose. Only skills marked
-  `audience: assistant, agents` (today `native-ml`) are offered in agent
-  settings and loaded into Studio agents; older configurations that name
-  others are ignored.
+## Rules for this scope
 
-## Validation
+From [assistant.md](../../../../docs/rules/assistant.md):
+- `AI-001` A LakeStudio turn runs one selected agent through AssistantLoop
+- `AI-002` No second inference or tool loop
+- `AI-003` Smart and Auto multi-agent behavior stays removed
+- `AI-004` A standalone agent runtime executes the shared loop
+- `AI-005` Historical Smart rows are kept and never written
+- `AI-006` LakeStudio orchestration lives in the agents module
+- `AI-018` LakeStudio budgets come from settings and the agent's profile
+- `AI-020` Agent-selectable tools are listed in tool_catalog
+- `AI-022` Only LakeStudio's interactive loop runs without the approval gate
+- `AI-032` Untrusted content keeps its trust level
+- `AI-033` Completion claims need verified data evidence
+- `AI-034` Provenance survives to the final answer
+- `AI-036` An uncertain mutating operation is not replayed
+- `AI-038` Snapshots and public projections carry no secrets or private reasoning
+- `AI-039` A LakeStudio turn runs as the caller
+- `AI-040` Agent access is revalidated before each run and handoff
+- `AI-041` Sharing an agent does not share its owner's data
+- `AI-042` The run journal writes through actor-bound transactions
+- `AI-043` Thread admission stays on the Redis lock
+- `AI-044` No fallback to rows from an earlier store
+- `AI-045` Missions keep their admission lock, scope checks and cancellation
+- `AI-046` Automations run as the schedule owner in the automation workload
+- `AI-047` Catalogs are extended, not duplicated
+- `AI-048` Memory and derived caches stay in owner and role scope
+- `AI-049` Platform skills declare their audience
+- `AI-050` Loop behavior changes add scripted trajectories
+- `AI-055` LakeStudio changes test invalidation, admission, ownership and evidence
 
-Run backend CI gates and affected agent/eval trajectories. Focused checks:
+From [security.md](../../../../docs/rules/security.md):
+- `SEC-009` Caller identity propagates through every path
+- `SEC-010` Delegated state is revalidated at checkpoints
+- `SEC-024` Caller credentials are never replaced by privileged ones
+- `SEC-046` Sandboxed code receives no infrastructure credentials
+
+From other areas that apply here:
+
+[architecture.md](../../../../docs/rules/architecture.md):
+- `ARC-001` The Rust engine decides what SQL means
+- `ARC-003` A missing engine answer becomes a gateway action
+
+[one-source.md](../../../../docs/rules/one-source.md):
+- `ONE-003` No parallel implementation of an owned concept
+- `ONE-004` A helper needed twice moves to one owner
+- `ONE-005` A move deletes the old implementation in the same pull request
+
+## Commands
+
+Run from `backend/`, after the backend CI gates:
 
 ```bash
 uv run pytest tests/unit/test_agent_run_journal.py tests/unit/test_run_coordination.py tests/unit/test_studio_missions.py tests/unit/test_shared_agent_rbac.py
@@ -68,6 +98,10 @@ uv run pytest tests/eval/test_security_context_boundary.py tests/eval/test_studi
 uv run python -m tests.eval.report
 ```
 
-Cover role/session invalidation, Mission admission and cancellation, automation
-ownership, and final evidence. UI changes also follow the frontend guide and
-browser/layout gates.
+## Related guides
+
+- [Backend](../../../AGENTS.md)
+- [Assistant](../assistant/AGENTS.md) for the shared loop, tools and consent
+- [Access control](../access_control/AGENTS.md)
+- [Runtime](../../worker/AGENTS.md) when moving process ownership
+- [Frontend](../../../../frontend/AGENTS.md) and its browser and layout gates for LakeStudio UI changes

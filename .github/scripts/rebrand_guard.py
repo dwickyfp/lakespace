@@ -32,7 +32,7 @@ Usage:
 
 The allowlist (``.github/rebrand-guard/allowlist.toml``) gives a reason and
 the rebrand phase that removes every entry; an entry whose phase is done is
-refused. See the naming rules in AGENTS.md.
+refused. See the naming rules ARC-015 to ARC-019 in docs/rules/architecture.md.
 """
 
 from __future__ import annotations
@@ -403,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             for line in added_lines(args.base, allow):
                 print(f"  {line}")
         print(
-            "Use the new names (AGENTS.md, 'Naming: LakeSpace'). A name that must stay"
+            "Use the new names (docs/rules/architecture.md, ARC-015 to ARC-019). A name that must stay"
             " goes in .github/rebrand-guard/allowlist.toml with a reason and a phase, or"
             " a single line carries the comment 'rebrand-<phase>: keep'."
         )
