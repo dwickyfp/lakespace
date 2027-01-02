@@ -128,6 +128,7 @@ async def test_single_role_owns_only_its_lifecycle(role, monkeypatch, metadata):
     monkeypatch.setattr(entry, "validate_role", Mock())
     pool = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
     session = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
+    cache = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
     client = SimpleNamespace(ping=AsyncMock(), aclose=AsyncMock())
     health = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
     factory = Mock(return_value=health)
@@ -135,6 +136,7 @@ async def test_single_role_owns_only_its_lifecycle(role, monkeypatch, metadata):
     run = AsyncMock()
     monkeypatch.setattr(entry, "_engine_lifecycle", lambda: pool)
     monkeypatch.setattr(entry, "session_store", session)
+    monkeypatch.setattr(entry, "cache_store", cache)
     monkeypatch.setattr(entry.aioredis, "from_url", Mock(return_value=client))
     monkeypatch.setattr(entry, "WorkerProcessHeartbeat", factory)
     monkeypatch.setattr(entry, "build_workload", build)
@@ -153,11 +155,15 @@ async def test_single_role_owns_only_its_lifecycle(role, monkeypatch, metadata):
     if role == "outbox":
         session.init.assert_not_awaited()
         session.close.assert_not_awaited()
+        cache.init.assert_not_awaited()
+        cache.close.assert_not_awaited()
         pool.start.assert_not_awaited()
         pool.stop.assert_not_awaited()
         entry.require_configured_secrets.assert_not_called()
     else:
         session.close.assert_awaited_once()
+        cache.init.assert_awaited_once()
+        cache.close.assert_awaited_once()
         pool.stop.assert_awaited_once()
     metadata.open.assert_awaited_once()
     assert metadata.open.call_args.args == (role,)
@@ -171,6 +177,7 @@ async def test_partial_startup_releases_opened_dependencies(failure, monkeypatch
     monkeypatch.setattr(entry, "require_configured_secrets", Mock())
     pool = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
     session = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
+    cache = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
     client = SimpleNamespace(ping=AsyncMock(), aclose=AsyncMock())
     health = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
     build, metrics = AsyncMock(), Mock()
@@ -178,6 +185,7 @@ async def test_partial_startup_releases_opened_dependencies(failure, monkeypatch
      "build": build, "metrics": metrics}[failure].side_effect = ValueError("fixture")
     monkeypatch.setattr(entry, "_engine_lifecycle", lambda: pool)
     monkeypatch.setattr(entry, "session_store", session)
+    monkeypatch.setattr(entry, "cache_store", cache)
     monkeypatch.setattr(entry.aioredis, "from_url", Mock(return_value=client))
     monkeypatch.setattr(entry, "WorkerProcessHeartbeat", Mock(return_value=health))
     monkeypatch.setattr(entry, "build_workload", build)
@@ -188,6 +196,8 @@ async def test_partial_startup_releases_opened_dependencies(failure, monkeypatch
     if failure != "pool":
         session.close.assert_awaited_once()
         client.aclose.assert_awaited_once()
+    if failure not in ("pool", "session"):
+        cache.close.assert_awaited_once()
     if failure == "metrics":
         health.close.assert_awaited_once()
     metadata.close.assert_awaited_once_with(metadata.database, "ml-worker")
@@ -355,7 +365,9 @@ async def test_role_waits_for_engine_instead_of_exiting(monkeypatch):
     monkeypatch.setattr(entry, "_engine_lifecycle", lambda: SimpleNamespace(
         start=AsyncMock(), stop=AsyncMock()))
     session = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
+    cache = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(entry, "session_store", session)
+    monkeypatch.setattr(entry, "cache_store", cache)
     client = SimpleNamespace(ping=AsyncMock(), aclose=AsyncMock())
     monkeypatch.setattr(entry.aioredis, "from_url", Mock(return_value=client))
     health = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
@@ -403,7 +415,9 @@ async def test_metrics_port_held_by_draining_role_is_retried(monkeypatch):
     monkeypatch.setattr(entry, "_engine_lifecycle", lambda: SimpleNamespace(
         start=AsyncMock(), stop=AsyncMock()))
     session = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
+    cache = SimpleNamespace(init=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(entry, "session_store", session)
+    monkeypatch.setattr(entry, "cache_store", cache)
     client = SimpleNamespace(ping=AsyncMock(), aclose=AsyncMock())
     monkeypatch.setattr(entry.aioredis, "from_url", Mock(return_value=client))
     monkeypatch.setattr(entry, "WorkerProcessHeartbeat", Mock(return_value=SimpleNamespace(
