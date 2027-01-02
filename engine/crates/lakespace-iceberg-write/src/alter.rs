@@ -513,7 +513,7 @@ pub async fn alter_partitioning(
 /// Sends one metadata commit, resending after an unknown outcome (safe: the
 /// requirements let it apply at most once), and resolves a requirement
 /// failure by checking whether the intended result is already there.
-async fn send(
+pub(crate) async fn send(
     c: &Coordinator,
     ident: &TableIdent,
     table: &str,
@@ -576,7 +576,7 @@ async fn send(
 }
 
 /// Runs `f` holding `table`'s commit gate (bounded wait while busy).
-async fn gated(
+pub(crate) async fn gated(
     c: &Coordinator,
     table: &str,
     f: impl AsyncFnOnce(&Coordinator) -> Result<AlterReport>,

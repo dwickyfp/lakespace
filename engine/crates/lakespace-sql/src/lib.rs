@@ -10,6 +10,7 @@ pub mod analyze;
 pub mod ast;
 pub mod audit_text;
 pub mod autopilot;
+pub mod calc;
 pub mod dialect;
 pub mod error;
 pub mod expression;

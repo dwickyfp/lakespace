@@ -603,6 +603,45 @@ pub fn semantic_compile_request(body: &[u8]) -> Result<(Value, AnalysisDigest), 
     ))
 }
 
+pub const ANALYZE_CALCULATIONS: &str = "AnalyzeCalculations";
+const MAX_CALCULATION_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CALCULATION_ITEMS: usize = 4096;
+
+/// Checks formulas of the calculation language and lowers calculated
+/// measures to SQL (`lakespace_sql::calc`). Nothing is read or bound: the
+/// answer is the same under any role.
+pub fn calculations_request(body: &[u8]) -> Result<(Value, AnalysisDigest), Status> {
+    use lakespace_sql::calc;
+    if body.len() > MAX_CALCULATION_REQUEST_BYTES {
+        return Err(Status::invalid_argument(
+            "the calculation request is too large",
+        ));
+    }
+    let request: calc::Request = serde_json::from_slice(body).map_err(|e| {
+        Status::invalid_argument(format!(
+            "the body is not a {} request: {e}",
+            calc::REQUEST_FORMAT
+        ))
+    })?;
+    if request.fields.len() > MAX_CALCULATION_ITEMS
+        || request.calculations.len() > MAX_CALCULATION_ITEMS
+        || request.constants.len() > MAX_CALCULATION_ITEMS
+    {
+        return Err(Status::invalid_argument(format!(
+            "at most {MAX_CALCULATION_ITEMS} fields, calculations or constants"
+        )));
+    }
+    let mut answer = calc::answer(request).map_err(Status::invalid_argument)?;
+    answer["format"] = json!(calc::ANSWER_FORMAT);
+    Ok((
+        answer,
+        AnalysisDigest {
+            sha256: hex(&Sha256::digest(body)),
+            statements: 1,
+        },
+    ))
+}
+
 pub const ANALYZE_JOINS: &str = "AnalyzeJoins";
 pub const JOINS_REQUEST_FORMAT: &str = "lakespace-joins-request/1";
 pub const JOINS_FORMAT: &str = "lakespace-joins/1";

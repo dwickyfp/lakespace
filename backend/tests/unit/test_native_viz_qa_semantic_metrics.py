@@ -75,6 +75,7 @@ def test_a_join_that_duplicates_fact_rows_is_refused_not_counted():
                 model, SemanticPlan(metrics=(metric,), dimensions=("product_name",)))
 
 
+@pytest.mark.requires_gateway
 def test_native_count_distinct_aggregates_over_the_dataset_rows():
     fields = (
         DatasetField(field_id="f_order", name="Order", source_column="order_id",

@@ -952,6 +952,8 @@ impl Analyzer<'_> {
             },
             AlterAction::Table(t) => match t {
                 TableAction::DropColumn { .. } => base.or(DROPS),
+                TableAction::CreateRef { .. } => base.or(METADATA),
+                TableAction::DropRef { .. } => base.or(METADATA).or(DROPS),
                 TableAction::SwapWith(other) => {
                     self.object(Some(ObjectKind::Table), other, Access::Alter);
                     base.or(REPLACES)

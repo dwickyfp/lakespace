@@ -42,12 +42,15 @@ const CATALOG: &str = "lakespace$travel";
 const SCHEMA: &str = "s";
 
 /// A resolved point in a table's history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TravelPoint {
     /// A snapshot ID.
     Snapshot(i64),
     /// An instant, in milliseconds since the Unix epoch (UTC).
     Instant(i64),
+    /// The snapshot a named reference of the table points to: a branch's
+    /// head, or the snapshot of a tag (`tag`).
+    Ref { name: String, tag: bool },
 }
 
 impl super::LakeSpaceSession {
@@ -150,7 +153,7 @@ fn refused_point() -> LakeSpaceError {
     )
     .with_hint(
         "use AT or BEFORE with SNAPSHOT => n, TIMESTAMP => TIMESTAMPTZ '...', \
-         OFFSET => -1 HOUR or QUERY => 'id'",
+         OFFSET => -1 HOUR, QUERY => 'id', BRANCH => 'name' or TAG => 'name'",
     )
 }
 
@@ -208,6 +211,13 @@ fn named_point(e: &Expr) -> Result<(String, Point)> {
         }
         ("QUERY", Expr::Value(v)) => match &v.value {
             Value::SingleQuotedString(id) => Point::Query(id.clone()),
+            _ => return Err(refused()),
+        },
+        ("BRANCH" | "TAG", Expr::Value(v)) => match &v.value {
+            Value::SingleQuotedString(n) if name.value.eq_ignore_ascii_case("BRANCH") => {
+                Point::Branch(n.clone())
+            }
+            Value::SingleQuotedString(n) => Point::Tag(n.clone()),
             _ => return Err(refused()),
         },
         _ => return Err(refused()),

@@ -198,6 +198,7 @@ def test_a_visual_can_be_given_a_tooltip_page_by_patch():
 
 # ── Formulas: check, what-if and governed lowering ─────────────────────
 
+@pytest.mark.requires_gateway
 def test_formulas_are_checked_against_dataset_fields_and_parameters():
     calcs = dataset_calculations(DashboardDefinition.model_validate(golden()), dataset())
     checked = calcs.check_all()
@@ -220,6 +221,7 @@ def test_what_if_values_are_bounded_and_percent_is_a_fraction():
         what_if_values(document, {"other": Decimal("1")})
 
 
+@pytest.mark.requires_gateway
 def test_a_calculated_measure_is_lowered_into_the_governed_select():
     document = DashboardDefinition.model_validate(golden())
     calcs = dataset_calculations(document, dataset(), {"refund_cut": Decimal("20")})
@@ -240,6 +242,7 @@ def test_a_calculated_measure_is_lowered_into_the_governed_select():
     assert plan.values == []  # the formula carries no text values into SQL
 
 
+@pytest.mark.requires_gateway
 def test_calculated_fields_need_their_dashboard_and_their_own_aggregation():
     with pytest.raises(ValidationError, match="through its dashboard"):
         DatasetQueryRequest(revision=4, measures=[{"field_id": "calc:x", "aggregation": "agg"}])
@@ -253,6 +256,7 @@ def test_calculated_fields_need_their_dashboard_and_their_own_aggregation():
         calcs.measure("nope", "agg")
 
 
+@pytest.mark.requires_gateway
 def test_a_row_formula_is_aggregated_as_asked():
     calcs = Calculations(FIELDS, [], {})
     calcs.formulas = {"net_after_refunds": "[net_revenue] - [refunds]"}
@@ -260,6 +264,7 @@ def test_a_row_formula_is_aggregated_as_asked():
     assert sql.startswith("CAST(SUM(CAST((`net_revenue` - `refunds`)") and logical == "decimal"
 
 
+@pytest.mark.requires_gateway
 def test_dashboard_save_checks_formulas_and_the_fields_charts_use():
     document = DashboardDefinition.model_validate(golden())
     datasets = {(DATASET, 4): dataset()}

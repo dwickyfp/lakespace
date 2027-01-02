@@ -227,6 +227,9 @@ table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | ADD ROW ACCESS POLICY object_name ON '(' list(column_name) ')'   -- [v1]
                | DROP ROW ACCESS POLICY object_name                              -- [v1]
                | SWAP WITH object_name                                           -- [P2]
+               | CREATE [ OR REPLACE ] ( BRANCH | TAG ) [ IF NOT EXISTS ] identifier
+                   [ ( AT | BEFORE ) '(' point ')' ] [ RETAIN duration ]         -- [v1] branches and tags
+               | DROP ( BRANCH | TAG ) [ IF EXISTS ] identifier                  -- [v1] branches and tags
                | maintenance_action                                              -- maintenance.md
 
 -- source: ddl.md#3-table-v1
@@ -247,6 +250,10 @@ show_freshness ::= SHOW FRESHNESS [ LIKE string_literal ]
                    [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]
                    [ LIMIT integer_literal ]
 
+-- source: ddl.md#branches-and-tags
+show_branches ::= SHOW BRANCHES [ LIKE string_literal ] IN TABLE object_name
+                  [ LIMIT integer_literal ]
+
 -- source: ddl.md#4-view-v1
 create_view ::= CREATE [ OR REPLACE ] [ SECURE ] VIEW [ IF NOT EXISTS ] object_name
                 [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
@@ -266,12 +273,19 @@ create_connection ::= CREATE [ OR REPLACE ] CONNECTION [ IF NOT EXISTS ] object_
 create_notification_integration ::= CREATE [ OR REPLACE ] NOTIFICATION INTEGRATION [ IF NOT EXISTS ]
                                     object_name property+
 -- required: TYPE = WEBHOOK, URL = string (an https:// webhook URL)
+--       or: TYPE = EMAIL, SMTP_URL = string (smtps:// or smtp://),
+--           FROM_ADDRESS = string, ALLOWED_RECIPIENTS = ( string, ... )
 -- optional: ALLOWED_ROLES = ( role_name, ... ), COMMENT
 
 -- source: ddl.md#5a-notification-integration-v1
 alter_notification_integration ::= ALTER NOTIFICATION INTEGRATION [ IF EXISTS ] object_name
                                    ( SET property+ | UNSET name ( ',' name )* )
--- SET URL | ALLOWED_ROLES | COMMENT; UNSET ALLOWED_ROLES | COMMENT
+-- SET URL | SMTP_URL | FROM_ADDRESS | ALLOWED_RECIPIENTS | ALLOWED_ROLES | COMMENT
+-- (the properties of the integration's TYPE); UNSET ALLOWED_ROLES | COMMENT
+
+-- source: ddl.md#5a-notification-integration-v1
+send_email ::= CALL SYSTEM$SEND_EMAIL ( string , string , string , string )
+-- the integration, comma-separated recipients, the subject, the message
 
 -- source: ddl.md#6-model-v1-and-semantic-view-p2
 create_model ::= CREATE [ OR REPLACE ] MODEL [ IF NOT EXISTS ] object_name
@@ -379,7 +393,7 @@ delete_stmt ::= DELETE FROM object_name [ alias ]
                 [ WHERE expr ]
 
 -- source: dml.md#4-merge-v1
-merge_stmt   ::= MERGE INTO object_name [ alias ]
+merge_stmt   ::= MERGE [ WITH SCHEMA EVOLUTION ] INTO object_name [ alias ]
                  USING ( object_name [ time_travel ] | '(' query ')' ) [ alias ]
                  ON expr
                  merge_when+
@@ -387,12 +401,16 @@ merge_stmt   ::= MERGE INTO object_name [ alias ]
 -- source: dml.md#4-merge-v1
 merge_when   ::= WHEN MATCHED [ AND expr ] THEN matched_action
                | WHEN NOT MATCHED [ BY TARGET ] [ AND expr ] THEN not_matched_action
-               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN matched_action      -- [P2]
+               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN by_source_action
 
 -- source: dml.md#4-merge-v1
 matched_action ::= UPDATE SET list(column_name '=' expr_or_default)
                  | UPDATE ALL BY NAME
                  | DELETE
+
+-- source: dml.md#4-merge-v1
+by_source_action ::= UPDATE SET list(column_name '=' expr_or_default)
+                   | DELETE
 
 -- source: dml.md#4-merge-v1
 not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr_or_default) ')'
@@ -682,6 +700,7 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 
 -- source: pipelines.md#7-stream-pipeline-v1
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+                         | REPLAY FROM TIMESTAMP '=>' string
 
 -- source: pipelines.md#8-pipeline-events-v1
 show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
@@ -794,6 +813,8 @@ point          ::= SNAPSHOT '=>' integer_literal
                  | TIMESTAMP '=>' expr                             -- must be TIMESTAMPTZ
                  | OFFSET '=>' signed_duration
                  | QUERY '=>' string_literal                       -- a LakeSpace query ID
+                 | BRANCH '=>' string_literal                      -- ddl.md, branches and tags
+                 | TAG '=>' string_literal
 
 -- source: query.md#21-time-travel-and-change-queries
 changes_clause ::= CHANGES '(' MODE '=>' ( ALL | APPEND_ONLY ) ')'

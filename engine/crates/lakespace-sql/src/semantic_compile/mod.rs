@@ -7,7 +7,7 @@
 //! then authorized and planned like any other statement.
 
 mod calc;
-mod compile;
+pub(crate) mod compile;
 mod expr;
 mod graph;
 pub mod ir;

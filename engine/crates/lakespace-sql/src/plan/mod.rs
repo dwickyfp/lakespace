@@ -73,6 +73,7 @@ mod prefetch;
 pub mod progress;
 pub mod queries;
 pub mod references;
+pub mod refs;
 pub mod result_cache;
 pub mod row_change;
 mod sample;
@@ -88,6 +89,7 @@ mod semistructured;
 pub mod sql_functions;
 mod stage_reads;
 pub mod stages;
+mod star_order;
 pub mod streams;
 mod strings;
 pub mod tasks;
@@ -272,7 +274,7 @@ impl LakeSpaceSession {
             .with_type_planner(Arc::new(types::LakeSpaceTypePlanner))
             .with_analyzer_rules(analyzer_rules)
             .with_optimizer_rules(early_dimension::optimizer_rules(
-                semi_joins::optimizer_rules(Optimizer::new().rules),
+                star_order::optimizer_rules(semi_joins::optimizer_rules(Optimizer::new().rules)),
             ))
             .with_physical_optimizer_rules(semi_build::install(join_filters::optimizer_rules(
                 PhysicalOptimizer::new().rules,
@@ -1141,6 +1143,14 @@ impl LakeSpaceSession {
                     "time travel to a query ID is not served yet",
                 ));
             }
+            crate::ast::Point::Branch(name) => travel::TravelPoint::Ref {
+                name: name.clone(),
+                tag: false,
+            },
+            crate::ast::Point::Tag(name) => travel::TravelPoint::Ref {
+                name: name.clone(),
+                tag: true,
+            },
         })
     }
 
@@ -1821,6 +1831,13 @@ impl LakeSpaceSession {
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))
             }
+            Statement::Show(show) if show.kind == ["BRANCHES"] => {
+                // Boxed: keeps this arm out of every statement's future.
+                let batch = Box::pin(self.show_branches(show))
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
             Statement::Show(show) if show.kind == ["TABLE", "HEALTH"] => {
                 let batch = self
                     .show_table_health(show)
@@ -2098,7 +2115,8 @@ impl LakeSpaceSession {
                 }
             }
             Statement::Alter(a) if a.kind == crate::ast::ObjectKind::Table => {
-                self.alter_table(a)
+                // Boxed: keeps ALTER TABLE's state out of every statement's future.
+                Box::pin(self.alter_table(a))
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(Output::Done)
@@ -2750,6 +2768,27 @@ impl LakeSpaceSession {
             _ => None,
         };
         let mut planned = ddl::plan_alter(a, current.as_ref())?;
+        if let (
+            crate::ast::AlterAction::Table(crate::ast::TableAction::CreateRef {
+                at: Some((_, point)),
+                ..
+            }),
+            ddl::Planned::Alter {
+                change: ddl::TableChange::CreateRef { at, .. },
+                ..
+            },
+        ) = (&a.action, &mut planned)
+        {
+            if matches!(point, crate::ast::Point::Query(_)) {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::FeatureUnsupported,
+                    "a branch or tag cannot start at a query ID yet",
+                )
+                .with_hint("use SNAPSHOT, TIMESTAMP, OFFSET, BRANCH or TAG"));
+            }
+            let params = Parameters::default();
+            *at = Some(Box::pin(self.travel_point(point, &params)).await?);
+        }
         if let ddl::Planned::Alter {
             change: ddl::TableChange::SetProperties(changes),
             ..

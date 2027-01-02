@@ -8,6 +8,7 @@ mod alerts;
 mod analyze;
 mod asof;
 mod autoload;
+mod calc;
 mod conformance_registry;
 mod connections;
 mod copy;

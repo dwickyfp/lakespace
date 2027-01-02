@@ -552,63 +552,80 @@ fn dictionary(array: ArrayRef) -> ArrayRef {
 
 /// Each row's answer looked up by its dictionary key in `per_value`, the
 /// answer for each of the dictionary's values with one more slot last for a
-/// row without a key; a null answer stays null. One table lookup a row,
-/// written 64 rows at a time, instead of widening the keys and gathering the
-/// answers. `None` for a key type the cache does not keep.
+/// row without a key. A null answer is false: the row is dropped, as a filter
+/// drops it. One table lookup a row, written 64 rows at a time, instead of
+/// widening the keys and gathering the answers. `None` for a key type the
+/// cache does not keep.
 fn by_key(
     dict: &dyn datafusion::arrow::array::AnyDictionaryArray,
     per_value: &BooleanArray,
 ) -> Option<BooleanArray> {
-    use datafusion::arrow::buffer::{BooleanBuffer, NullBuffer};
+    use datafusion::arrow::buffer::BooleanBuffer;
     use datafusion::arrow::datatypes::{UInt8Type, UInt16Type, UInt32Type};
     let distinct = dict.values().len();
     if per_value.len() != distinct + 1 {
         return None;
     }
-    let truth: Vec<bool> = (0..=distinct)
-        .map(|i| per_value.is_valid(i) && per_value.value(i))
-        .collect();
-    let known: Vec<bool> = (0..=distinct).map(|i| per_value.is_valid(i)).collect();
-    let all_known = known.iter().all(|k| *k);
+    let answer = |i: usize| per_value.is_valid(i) && per_value.value(i);
+    let on_null = answer(distinct);
     let keys = dict.keys();
-    // Each row's slot is its key, or the last slot for a row without one
-    // (or with a key past the dictionary, which a valid array never has).
-    fn answer<K: datafusion::arrow::datatypes::ArrowPrimitiveType>(
+    let rows = keys.len();
+    // A key past the dictionary, which a valid array never has, is false.
+    fn wide<K: datafusion::arrow::datatypes::ArrowPrimitiveType>(
         keys: &dyn Array,
         truth: &[bool],
-        known: Option<&[bool]>,
-    ) -> Option<BooleanArray>
+        on_null: bool,
+    ) -> Option<BooleanBuffer>
     where
         K::Native: TryInto<usize>,
     {
-        let distinct = truth.len() - 1;
         let keys = keys.as_primitive_opt::<K>()?;
         let values = keys.values();
-        let nulls = keys.nulls();
-        let slot = |i: usize| -> usize {
-            if nulls.is_some_and(|n| n.is_null(i)) {
-                return distinct;
-            }
+        let at = |i: usize| -> bool {
             values[i]
                 .try_into()
                 .ok()
-                .filter(|k| *k < distinct)
-                .unwrap_or(distinct)
+                .and_then(|k: usize| truth.get(k).copied())
+                .unwrap_or(false)
         };
-        let rows = keys.len();
-        let bits = BooleanBuffer::collect_bool(rows, |i| truth[slot(i)]);
-        let valid = known
-            .map(|known| NullBuffer::new(BooleanBuffer::collect_bool(rows, |i| known[slot(i)])));
-        Some(BooleanArray::new(bits, valid))
+        Some(match keys.nulls() {
+            None => BooleanBuffer::collect_bool(keys.len(), at),
+            Some(nulls) => BooleanBuffer::collect_bool(keys.len(), |i| {
+                if nulls.is_valid(i) { at(i) } else { on_null }
+            }),
+        })
     }
-    let known = (!all_known).then_some(known.as_slice());
-    match keys.data_type() {
-        DataType::UInt8 => answer::<UInt8Type>(keys, &truth, known),
-        DataType::UInt16 => answer::<UInt16Type>(keys, &truth, known),
-        DataType::UInt32 => answer::<UInt32Type>(keys, &truth, known),
-        DataType::Int32 => answer::<Int32Type>(keys, &truth, known),
-        _ => None,
-    }
+    let bits = match keys.data_type() {
+        DataType::UInt8 => {
+            // Every byte indexes the table, so the lookup has no bounds test.
+            let mut truth = [false; 256];
+            for (i, t) in truth.iter_mut().enumerate().take(distinct) {
+                *t = answer(i);
+            }
+            let keys = keys.as_primitive_opt::<UInt8Type>()?;
+            let values = keys.values();
+            match keys.nulls() {
+                None => BooleanBuffer::collect_bool(rows, |i| truth[values[i] as usize]),
+                Some(nulls) => BooleanBuffer::collect_bool(rows, |i| {
+                    if nulls.is_valid(i) {
+                        truth[values[i] as usize]
+                    } else {
+                        on_null
+                    }
+                }),
+            }
+        }
+        other => {
+            let truth: Vec<bool> = (0..distinct).map(answer).collect();
+            match other {
+                DataType::UInt16 => wide::<UInt16Type>(keys, &truth, on_null)?,
+                DataType::UInt32 => wide::<UInt32Type>(keys, &truth, on_null)?,
+                DataType::Int32 => wide::<Int32Type>(keys, &truth, on_null)?,
+                _ => return None,
+            }
+        }
+    };
+    (bits.len() == rows).then(|| BooleanArray::new(bits, None))
 }
 
 /// A kept chunk as the scan reads it ([`compact`] undone, then cast).
@@ -1620,16 +1637,15 @@ mod tests {
                     5,
                 )
                 .expect("evaluated on the dictionary");
-            assert_eq!(
-                on_dictionary.as_boolean(),
-                &expected.unwrap(),
-                "{on_dictionary:?}"
-            );
+            // As a filter: a row kept only where the plain answer is true.
+            let expected = expected.unwrap();
+            let kept = BooleanArray::from_iter(expected.iter().map(|k| Some(k == Some(true))));
+            assert_eq!(on_dictionary.as_boolean(), &kept, "{on_dictionary:?}");
         }
     }
 
     #[test]
-    fn key_lookup_answers_each_row_and_keeps_unknown_answers_unknown() {
+    fn key_lookup_answers_each_row_and_drops_unknown_answers() {
         use datafusion::arrow::array::{DictionaryArray, UInt8Array};
         use datafusion::arrow::datatypes::UInt8Type;
         let values: ArrayRef = Arc::new(StringArray::from(vec!["AIR", "MAIL", "SHIP"]));
@@ -1640,7 +1656,7 @@ mod tests {
         let keep = by_key(&dict, &per_value).unwrap();
         assert_eq!(
             keep,
-            BooleanArray::from(vec![Some(true), Some(true), Some(false), None, Some(true)])
+            BooleanArray::from(vec![true, true, false, false, true])
         );
         let on_null = BooleanArray::from(vec![false, false, false, true]);
         assert_eq!(

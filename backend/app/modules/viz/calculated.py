@@ -1,10 +1,12 @@
 """Dashboard calculated fields and what-if values in native queries (D5, D18).
 
 A calculated field is written in LakeSpace's calculation language (``calc``), never
-SQL. The analyzer checks it against the dataset's fields; the lowerer turns it
-into one expression over the dataset's authorized source query, so it runs
-inside the same governed aggregate SELECT as any other measure: as the caller's
-role, with row filters and masks applied by the engine.
+SQL. The engine (``lakespace_sql::calc``, the ``AnalyzeCalculations`` gateway
+action) checks it against the dataset's fields and lowers it into one
+expression over the dataset's authorized source query, so it runs inside the
+same governed aggregate SELECT as any other measure: as the caller's role,
+with row filters and masks applied by the engine. This module only names what
+is in scope and reads the engine's answer.
 
 Charts name a calculated field as ``calc:<name>``. The field itself lives on a
 dashboard, so a query reaches it only through a dashboard the caller can read
@@ -18,17 +20,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.modules.viz.calc.analyzer import CalcInfo, DataType, Resolver, _Checker
 from app.modules.viz.calc.functions import FUNCTIONS
-from app.modules.viz.calc.lower import Lowerer
-from app.modules.viz.calc.syntax import CalcError, Node
+from app.modules.viz.calc.syntax import CalcError
 from app.sql_frontend.errors import SemanticError
 
-from .aggregate import _identifier
 from .contracts.charts import ChartDefinition, Measure
 from .contracts.common import LogicalType
 from .contracts.dashboards import CalculatedField, DashboardDefinition, WhatIfParameter
@@ -36,17 +36,6 @@ from .contracts.datasets import DatasetDefinition, DatasetField
 
 #: How a chart or query names a dashboard calculated field.
 CALC_PREFIX = "calc:"
-
-_CALC_TYPES: dict[str, DataType] = {
-    "string": "string", "boolean": "boolean", "integer": "number", "decimal": "number",
-    "float": "number", "date": "date", "timestamp": "datetime", "geometry": "unknown",
-}
-_LOGICAL: dict[str, LogicalType] = {
-    "number": "decimal", "string": "string", "boolean": "boolean", "date": "date",
-    "datetime": "timestamp",
-}
-#: Aggregations a row-level calculated field may take.
-ROW_AGGREGATIONS = {"sum", "avg", "min", "max", "count", "count_distinct"}
 
 
 def _returns(rule: str) -> str:
@@ -66,6 +55,16 @@ def calc_name(field_id: str) -> str | None:
 
 
 @dataclass(frozen=True)
+class CalcInfo:
+    """What the engine read from one calculated field."""
+
+    name: str
+    data_type: str
+    level: str
+    references: list[str]
+
+
+@dataclass(frozen=True)
 class Checked:
     """A checked formula: what it returns and the fields it reads."""
 
@@ -77,9 +76,9 @@ class Checked:
                 "datetime": "Date and time"}.get(self.info.data_type, "Unknown")
 
 
-def _literal(value: Decimal) -> str:
-    text = format(value, "f")
-    return f"({text})" if value < 0 else text
+def _info(item: dict[str, Any]) -> CalcInfo:
+    return CalcInfo(str(item["name"]), str(item["data_type"]), str(item["level"]),
+                    [str(name) for name in item.get("references") or ()])
 
 
 class Calculations:
@@ -90,86 +89,43 @@ class Calculations:
         constants: Mapping[str, Decimal] | None = None,
     ) -> None:
         self.fields = {field.name: field for field in fields}
-        self.columns: dict[str, DataType] = {
-            name: _CALC_TYPES.get(field.logical_type, "unknown")
-            for name, field in self.fields.items()
-        }
         self.formulas = {item.name: item.formula for item in calculations}
         self.constants = dict(constants or {})
-        clash = (set(self.formulas) | set(self.constants)) & set(self.columns)
-        if clash:
-            raise CalcError(f"[{sorted(clash)[0]}] is already a field of this dataset.")
 
-    def _resolver(self, formulas: Mapping[str, str]) -> Resolver:
-        return Resolver(dict(self.columns), dict(formulas),
-                        {name: "number" for name in self.constants})
+    def scope(self) -> dict[str, Any]:
+        """The fields, calculated fields and what-if values, as the engine reads them."""
+        return {
+            "fields": [{"name": field.name, "logical_type": field.logical_type,
+                        "source_column": field.source_column} for field in self.fields.values()],
+            "calculations": [{"name": name, "formula": formula}
+                             for name, formula in self.formulas.items()],
+            "constants": [{"name": name, "value": format(value, "f")}
+                          for name, value in self.constants.items()],
+        }
+
+    def _ask(self, mode: str, **fields: Any) -> dict[str, Any]:
+        from app.sql_frontend.engine.calculations import ask, request_body
+
+        answer = ask(request_body(mode, **self.scope(), **fields))
+        error = answer.get("error")
+        if isinstance(error, dict):
+            message = str(error.get("message") or "The calculation is invalid.")
+            if error.get("kind") == "query":
+                raise SemanticError(message)
+            raise CalcError(message, int(error.get("start") or 0), int(error.get("end") or 0))
+        return answer
 
     def check(self, formula: str, *, name: str | None = None) -> Checked:
         """Check one formula as it is written; ``name`` replaces that saved field."""
-        others = {key: value for key, value in self.formulas.items() if key != name}
-        probe = name or "__lakespace_draft"
-        info = self._resolver({**others, probe: formula}).calc(probe)
-        if info.level == "table":
-            raise CalcError("Table calculations are set on the visual, not in a calculated field.")
-        return Checked(info)
+        return Checked(_info(self._ask("check", formula=formula, name=name)["checked"]))
 
     def check_all(self) -> dict[str, Checked]:
-        resolver = self._resolver(self.formulas)
-        checked: dict[str, Checked] = {}
-        for name in self.formulas:
-            try:
-                info = resolver.calc(name)
-            except CalcError as error:
-                raise CalcError(f"[{name}]: {error.message}") from error
-            if info.level == "table":
-                raise CalcError(f"[{name}] uses a table calculation; set it on the visual instead.")
-            checked[name] = Checked(info)
-        return checked
-
-    def _column(self, name: str) -> str:
-        if name in self.constants:
-            return _literal(self.constants[name])
-        field = self.fields.get(name)
-        if field is None:
-            raise CalcError(f"The field [{name}] does not exist.")
-        return _identifier(field.source_column)
-
-    def lowered(self, node: Node) -> str:
-        checker = _Checker(self._resolver({}))
-        checker.check(node)
-        return Lowerer(types=checker.types, column=self._column).sql(node)
+        return {item["name"]: Checked(_info(item)) for item in self._ask("check_all")["checked"]}
 
     def measure(self, name: str, aggregation: str) -> tuple[str, LogicalType]:
         """The SELECT expression for a calculated measure and its result type."""
-        if name not in self.formulas:
-            raise SemanticError("Query references an unknown calculated field")
-        try:
-            info = self._resolver(self.formulas).calc(name)
-            expression = self.lowered(info.expanded)
-        except CalcError as error:
-            raise SemanticError(f"Calculated field [{name}] is invalid: {error.message}") from None
-        logical = _LOGICAL.get(info.data_type)
-        if logical is None:
-            raise SemanticError(f"Calculated field [{name}] has no usable type")
-        if info.level == "aggregate":
-            if aggregation != "agg":
-                raise SemanticError(f"[{name}] already aggregates; use it as it is")
-            return (f"CAST({expression} AS DECIMAL(38,9))", logical) if logical == "decimal" else (
-                expression, logical)
-        if info.level == "table":
-            raise SemanticError(f"[{name}] uses a table calculation")
-        if aggregation not in ROW_AGGREGATIONS:
-            raise SemanticError(f"[{name}] is a row value; choose how to aggregate it")
-        if aggregation == "count":
-            return f"COUNT({expression})", "integer"
-        if aggregation == "count_distinct":
-            return f"COUNT(DISTINCT {expression})", "integer"
-        if aggregation in {"min", "max"}:
-            return f"{aggregation.upper()}({expression})", logical
-        if logical != "decimal":
-            raise SemanticError("Sum and average require a number")
-        return (f"CAST({aggregation.upper()}(CAST({expression} AS DECIMAL(38,9)))"
-                " AS DECIMAL(38,9))"), "decimal"
+        measure = self._ask("measure", name=name, aggregation=aggregation)["measure"]
+        return str(measure["sql"]), measure["logical_type"]
 
 
 def what_if_values(

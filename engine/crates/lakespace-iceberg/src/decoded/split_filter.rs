@@ -94,12 +94,16 @@ impl Split<'_> {
             let partial = if narrow {
                 // Evaluated on the kept rows only, then put back in place.
                 let on_kept = self.widened(conjunct, arrays, kept, Some(&survivors))?;
-                let mut bits = on_kept.values().iter();
-                let placed: BooleanBuffer = keep
-                    .iter()
-                    .map(|k| k && bits.next().unwrap_or(false))
-                    .collect();
-                placed
+                // Each kept row's answer written back at its position; the
+                // rows already dropped stay clear.
+                let mut placed = datafusion::arrow::array::BooleanBufferBuilder::new(rows);
+                placed.append_n(rows, false);
+                for (at, answer) in keep.set_indices().zip(on_kept.values().iter()) {
+                    if answer {
+                        placed.set_bit(at, true);
+                    }
+                }
+                placed.finish()
             } else {
                 self.widened(conjunct, arrays, rows, None)?.values().clone()
             };
@@ -253,7 +257,7 @@ impl Split<'_> {
             .into_array(distinct + 1)
             .ok()?;
         let keep = super::by_key(dict, per_value.as_boolean_opt()?)?;
-        (keep.len() == rows).then(|| definite(&keep))
+        (keep.len() == rows).then_some(keep)
     }
 
     /// `column op literal` at the column's kept width.

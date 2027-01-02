@@ -63,6 +63,12 @@ from app.sql_frontend.engine.audit_text import (
 )
 from app.sql_frontend.engine.audit_text import audit_text_request, parse_audit_text
 from app.sql_frontend.engine.autopilot import AutopilotStructure
+from app.sql_frontend.engine.calculations import (
+    ACTION as CALCULATIONS_ACTION,
+)
+from app.sql_frontend.engine.calculations import (
+    ANSWER_FORMAT as CALCULATIONS_FORMAT,
+)
 from app.sql_frontend.engine.dataset import FORMAT as DATASET_FORMAT
 from app.sql_frontend.engine.dataset import DatasetQuery
 from app.sql_frontend.engine.expressions import (
@@ -869,6 +875,30 @@ class GatewaySession:
             dialect=dialect,
             statements=tuple(a if a is not None else _TOO_LONG_STATEMENT for a in answers),
         )
+
+    def analyze_calculations(self, body: bytes) -> dict[str, Any]:
+        """The engine's answer about calculation formulas (``AnalyzeCalculations``).
+
+        ``body`` is a ``lakespace-calculation-request/1`` document. The answer
+        holds ``checked``, ``measure``, ``catalog`` or ``error``. Nothing is
+        read: the answer is the same under any role.
+        """
+
+        def ask() -> list:
+            return list(self._client._flight.do_action(
+                flight.Action(CALCULATIONS_ACTION, body), self._options(),
+            ))
+
+        results = self._client._call(ask, first=True)
+        if len(results) != 1:
+            raise AnalysisFormatError("the gateway answered no calculation analysis")
+        try:
+            payload = json.loads(results[0].body.to_pybytes())
+        except ValueError as exc:
+            raise AnalysisFormatError("the gateway's calculation analysis is not JSON") from exc
+        if not isinstance(payload, dict) or payload.get("format") != CALCULATIONS_FORMAT:
+            raise AnalysisFormatError("the gateway's calculation analysis has another format")
+        return payload
 
     def compile_semantic_plan(self, body: bytes) -> dict[str, Any]:
         """The engine's compilation of one semantic plan (``CompileSemanticPlan``).
