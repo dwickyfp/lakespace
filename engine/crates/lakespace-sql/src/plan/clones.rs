@@ -96,10 +96,10 @@ impl LakeSpaceSession {
         let Some((before, point)) = &clone.at else {
             return Ok(None);
         };
-        if !one_table && matches!(point, Point::Snapshot(_)) {
+        if !one_table && matches!(point, Point::Snapshot(_) | Point::Branch(_) | Point::Tag(_)) {
             return Err(LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
-                "a snapshot ID names one table's history",
+                "a snapshot ID, branch or tag names one table's history",
             )
             .with_hint("clone a schema AT (TIMESTAMP => ...) or AT (OFFSET => ...)"));
         }
@@ -110,7 +110,7 @@ impl LakeSpaceSession {
     /// ([`policy::read_policy`]): a grant, ownership, or `SELECT` in the
     /// policy store. A clone copies what the role could read, so it needs
     /// no more and no less.
-    async fn readable(&self, table: &TableReference) -> Result<()> {
+    pub(super) async fn readable(&self, table: &TableReference) -> Result<()> {
         let Some(provider) = &self.policy else {
             return Ok(());
         };
@@ -291,7 +291,7 @@ impl LakeSpaceSession {
                     &source,
                     &target,
                     &NewClone {
-                        point,
+                        point: point.clone(),
                         owner_role: self.role.clone(),
                         replace: false,
                     },

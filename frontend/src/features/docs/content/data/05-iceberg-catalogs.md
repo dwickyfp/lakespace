@@ -148,6 +148,41 @@ SELECT COUNT(*) AS orders_a_minute_ago
 FROM iceberg_demo.sales.orders AT (OFFSET => -1 MINUTE);
 ```
 
+### Name a version with a tag or branch
+
+A **tag** is a name you give one version of a table, such as the version
+before a cleanup. A **branch** is a name for a version too; writing to a
+branch is not available yet. Both stay until you drop them, and the version
+they name is never removed from the table's history while they exist:
+
+```sql
+ALTER TABLE iceberg_demo.sales.orders CREATE TAG before_cleanup;
+ALTER TABLE iceberg_demo.sales.orders CREATE BRANCH review AT (TAG => 'before_cleanup') RETAIN 7 DAYS;
+SHOW BRANCHES IN TABLE iceberg_demo.sales.orders;
+```
+
+Read a tag or branch with `AT (TAG => ...)` or `AT (BRANCH => ...)`, and
+compare it with the table as it is now with `DIFF`
+([See what changed between two versions](/docs/sql/changing-data#see-what-changed-between-two-versions)):
+
+```sql
+SELECT COUNT(*) AS orders_then
+FROM iceberg_demo.sales.orders AT (TAG => 'before_cleanup');
+
+ALTER TABLE iceberg_demo.sales.orders DROP BRANCH review;
+```
+
+- `CREATE TAG name` names the current version; add `AT (...)` or
+  `BEFORE (...)` to name an earlier one. `RETAIN 7 DAYS` drops the name
+  after seven days. `CREATE OR REPLACE TAG` moves a tag to the current
+  version.
+- `SHOW BRANCHES IN TABLE` lists the table's tags and branches with their
+  `kind`, the version they name and when that version was written.
+- Creating or dropping one needs `ALTER` on the table. Reading one needs
+  what reading the table needs, and your role's row filters and masks apply.
+- A name the table already has, or does not have, is refused, and so is
+  `main`: that is the table itself.
+
 To restore earlier rows or a dropped table, see
 [Protect and restore data](/docs/administration/backup-and-restore). To
 read the rows that changed between versions, create a

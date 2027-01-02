@@ -186,7 +186,7 @@ fn nsql_val_007_time_travel_scans_the_snapshot_of_its_point() {
         let plan = plan(sql, history.clone());
         let served = history.served.lock().unwrap();
         assert_eq!(served.len(), 1, "{sql}");
-        assert_eq!((served[0].0, served[0].1), (point, before), "{sql}");
+        assert_eq!((served[0].0.clone(), served[0].1), (point, before), "{sql}");
         let scans = scans(&plan);
         assert_eq!(scans.len(), 1, "{sql}: {plan}");
         // The scan reads that point's provider, under the table's own name.
@@ -237,7 +237,7 @@ fn nsql_val_007_changes_scan_the_changes_of_its_range() {
         let served = history.changes.lock().unwrap();
         assert_eq!(served.len(), 1, "{sql}");
         assert_eq!(
-            (served[0].0, served[0].1, served[0].2),
+            (served[0].0.clone(), served[0].1.clone(), served[0].2),
             (start, end, append_only),
             "{sql}"
         );

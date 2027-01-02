@@ -3367,3 +3367,39 @@ fn check_constraints_refuse_what_the_writer_cannot_evaluate() {
         assert!(calls.is_empty(), "{sql}: {calls:?}");
     }
 }
+
+/// NSQL-DDL-033: the branch and tag forms of `ALTER TABLE` parse to their
+/// canonical text and plan to their table changes; malformed ones are
+/// refused before the store is asked.
+#[test]
+fn nsql_ddl_033_branch_and_tag_forms() {
+    use lakespace_sql::parser::LakeSpaceParser;
+    let canonical = |sql: &str| LakeSpaceParser::new().parse_one(sql).unwrap().to_sql();
+    assert_eq!(
+        canonical("alter table t create branch audit at (tag => 'v1') retain 7 days"),
+        "ALTER TABLE t CREATE BRANCH audit AT (TAG => 'v1') RETAIN 7 DAYS"
+    );
+    assert_eq!(
+        canonical("alter table t create or replace tag v1 before (snapshot => 5)"),
+        "ALTER TABLE t CREATE OR REPLACE TAG v1 BEFORE (SNAPSHOT => 5)"
+    );
+    assert_eq!(
+        canonical("alter table t drop tag if exists v1"),
+        "ALTER TABLE t DROP TAG IF EXISTS v1"
+    );
+    assert_eq!(
+        canonical("show branches like 'a%' in table t"),
+        "SHOW BRANCHES LIKE 'a%' IN TABLE t"
+    );
+    for bad in [
+        "alter table t create view v",
+        "alter table t create branch",
+        "alter table t create branch b at (branch => 1)",
+    ] {
+        assert_eq!(
+            LakeSpaceParser::new().parse_one(bad).unwrap_err().code,
+            ErrorCode::SyntaxError,
+            "{bad}"
+        );
+    }
+}

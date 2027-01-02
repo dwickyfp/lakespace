@@ -218,6 +218,49 @@ pub enum TableChange {
     /// on are partitioned by it; files already written keep the spec they
     /// were written with until `OPTIMIZE` rewrites them.
     PartitionBy(Vec<Partition>),
+    /// A branch or tag of the table (grammar/ddl.md §3 (branches and tags)), at `at` (the
+    /// current snapshot when `None`; with `before`, the one before it).
+    CreateRef {
+        kind: crate::ast::RefKind,
+        name: String,
+        replace: bool,
+        if_not_exists: bool,
+        at: Option<super::travel::TravelPoint>,
+        before: bool,
+        /// How long the reference is kept, in milliseconds; `None`: until
+        /// it is dropped.
+        retain_ms: Option<i64>,
+    },
+    /// Drops a branch or tag; the snapshots only it kept expire with the
+    /// table's retention.
+    DropRef {
+        kind: crate::ast::RefKind,
+        name: String,
+        if_exists: bool,
+    },
+}
+
+/// The name of a branch or tag: `main` is the table itself.
+fn ref_name(id: &sqlparser::ast::Ident) -> Result<String> {
+    let name = column_name(id);
+    if name.is_empty() || name.eq_ignore_ascii_case("main") {
+        return Err(LakeSpaceError::new(
+            ErrorCode::SyntaxError,
+            format!("{name:?} cannot name a branch or tag"),
+        )
+        .with_hint("main is the table itself; pick another name"));
+    }
+    Ok(name)
+}
+
+fn duration_ms(d: &crate::ast::Duration) -> i64 {
+    let unit = match d.unit {
+        crate::ast::DurationUnit::Second => 1_000,
+        crate::ast::DurationUnit::Minute => 60_000,
+        crate::ast::DurationUnit::Hour => 3_600_000,
+        crate::ast::DurationUnit::Day => 86_400_000,
+    };
+    (d.amount as i64).saturating_mul(unit)
 }
 
 /// What a `CREATE` left besides the new object: a warning the statement
@@ -234,6 +277,13 @@ pub struct Created {
 pub trait TableDdl: Debug + Send + Sync {
     /// Creates `table`; `LAKESPACE_OBJECT_EXISTS` if it exists.
     async fn create_table(&self, table: &TableReference, definition: &NewTable) -> Result<Created>;
+
+    /// The branches and tags of `table` (grammar/ddl.md §3 (branches and tags)). The session
+    /// has checked the role may read it.
+    async fn table_refs(&self, table: &TableReference) -> Result<Vec<super::refs::TableRef>> {
+        let _ = table;
+        Err(unsupported("branches and tags"))
+    }
 
     /// Creates `table` from `definition` holding `rows`, and returns how many
     /// rows it holds. The table appears under its name with all its rows or
@@ -1099,6 +1149,49 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             TableChange::ClusterBy(keys)
         }
         AlterAction::Table(TableAction::DropClusterBy) => TableChange::DropClusterBy,
+        AlterAction::Table(TableAction::CreateRef {
+            kind,
+            or_replace,
+            if_not_exists,
+            name,
+            at,
+            retain,
+        }) => {
+            if *or_replace && *if_not_exists {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SyntaxError,
+                    "OR REPLACE and IF NOT EXISTS cannot both be given",
+                ));
+            }
+            if let Some(d) = retain
+                && (d.negative || d.amount == 0)
+            {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::SyntaxError,
+                    "RETAIN takes a positive duration",
+                ));
+            }
+            // The session resolves the point.
+            TableChange::CreateRef {
+                kind: *kind,
+                name: ref_name(name)?,
+                replace: *or_replace,
+                if_not_exists: *if_not_exists,
+                at: None,
+                before: at.as_ref().is_some_and(|(before, _)| *before),
+                retain_ms: retain.as_ref().map(duration_ms),
+            }
+        }
+        AlterAction::Table(TableAction::DropRef {
+            kind,
+            if_exists,
+            name,
+        }) => TableChange::DropRef {
+            kind: *kind,
+            name: ref_name(name)?,
+            if_exists: *if_exists,
+        },
+
         AlterAction::RenameTo(_) => {
             return Err(LakeSpaceError::new(
                 ErrorCode::Internal,

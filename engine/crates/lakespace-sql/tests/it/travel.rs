@@ -56,11 +56,20 @@ impl TimeTravel for History {
         self.calls
             .lock()
             .unwrap()
-            .push((t.to_string(), point, before));
+            .push((t.to_string(), point.clone(), before));
         let expired =
             || LakeSpaceError::new(ErrorCode::SnapshotExpired, "the point is not retained");
         // The snapshot current at the point.
         let at = match point {
+            // Tag v1 names snapshot 1; branch b's head is snapshot 2.
+            TravelPoint::Ref { name, tag: true } if name == "v1" => 1,
+            TravelPoint::Ref { name, tag: false } if name == "b" => 2,
+            TravelPoint::Ref { .. } => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::ObjectNotFound,
+                    "no such ref",
+                ));
+            }
             TravelPoint::Snapshot(n @ (1 | 2)) => n,
             TravelPoint::Snapshot(_) => return Err(expired()),
             TravelPoint::Instant(ms) if ms >= 2_000 => 2,
@@ -417,4 +426,39 @@ fn a_snapshot_before_a_bound_column_is_refused() {
     assert!(run("select x from t").is_ok());
     let e = run("select x from t at(snapshot => 1)").unwrap_err();
     assert_eq!(e.code, ErrorCode::PermissionDenied, "{}", e.message);
+}
+
+/// NSQL-DDL-033: `AT (TAG => ...)` and `AT (BRANCH => ...)` read the
+/// snapshot the reference names, `BEFORE` its parent; the history is asked
+/// by name and kind, and the role's policy applies.
+#[test]
+fn nsql_ddl_033_branch_and_tag_points_read_the_named_snapshot() {
+    assert_eq!(rows("admin", "select x from t at (tag => 'v1')"), ["1"]);
+    assert_eq!(rows("admin", "select x from t at (branch => 'b')"), ["2"]);
+    assert_eq!(
+        rows("admin", "select x from t before (branch => 'b')"),
+        ["1"]
+    );
+    assert!(rows("analyst", "select x from t at (branch => 'b')").is_empty());
+    assert_eq!(
+        code("admin", "select x from t at (tag => 'b')"),
+        ErrorCode::ObjectNotFound
+    );
+    assert_eq!(
+        code("admin", "select x from t at (branch => 1)"),
+        ErrorCode::SyntaxError
+    );
+    let h = Arc::new(History::default());
+    run("admin", Some(h.clone()), "select x from t at (tag => 'v1')").unwrap();
+    assert_eq!(
+        h.calls.lock().unwrap().as_slice(),
+        [(
+            "lakespace.public.t".to_owned(),
+            TravelPoint::Ref {
+                name: "v1".into(),
+                tag: true
+            },
+            false
+        )]
+    );
 }

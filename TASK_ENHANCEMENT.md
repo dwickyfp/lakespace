@@ -501,6 +501,8 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 ### Tahap 3: alur dev ke prod
 
 - [ ] FEAT-9: G19/I2 branch dan tag Iceberg, write-audit-publish (pipeline menulis ke branch, tes dijalankan, publikasi ke main kalau lolos)
+  - [x] `ALTER TABLE t CREATE [OR REPLACE] BRANCH | TAG [IF NOT EXISTS] n [AT | BEFORE (...)] [RETAIN d]`, `DROP BRANCH | TAG [IF EXISTS]`, `SHOW BRANCHES IN TABLE t`, baca `AT (BRANCH => ...)` / `AT (TAG => ...)`, clone dan DIFF dari branch atau tag. Satu commit metadata di bawah commit gate; expire dan orphan menjaga snapshot yang dirujuk (NSQL-DDL-033, [tes stack](engine/crates/lakespace-gateway/tests/it/binary/refs.rs)).
+  - [ ] Tulis ke branch (DML, COPY INTO dan pipeline) lewat protokol intent, lalu `PUBLISH BRANCH` sebagai fast-forward ke main.
 - [ ] FEAT-10: I1 lingkungan dev berbasis branch (`CREATE ENVIRONMENT dev FROM main`, `PROMOTE ENVIRONMENT`)
 - [x] FEAT-11: I3 DIFF data bawaan. `SELECT * FROM DIFF(a, b) KEY (k)` dijabarkan planner Rust menjadi FULL JOIN pada kunci, dengan `diff$action`, nilai baru (lama untuk DELETE) dan `diff$changed`. Tiap input bisa tabel, tabel dengan AT/BEFORE atau query; grant dan kebijakan role berlaku per input (NSQL-QRY-020, [tes sesi](engine/crates/lakespace-sql/tests/it/diff.rs)). Contoh /docs dijalankan oleh job docs-examples di CI.
 - [ ] FEAT-12: I5 tes pipeline di SQL dan CLI (`CREATE TEST ... FOR STREAM PIPELINE`, JUnit XML)
