@@ -114,6 +114,7 @@ pub const MIGRATIONS: &[&str] = &[
     "lakespace-gateway/0046_table_freshness.sql",
     "lakespace-gateway/0047_pipeline_replay.sql",
     "lakespace-gateway/0048_email_notifications.sql",
+    "lakespace-gateway/0049_column_lineage.sql",
 ];
 
 pub use auth::{Authenticator, Principal};

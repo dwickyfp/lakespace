@@ -321,6 +321,7 @@ show_kind  ::= DATABASES | SCHEMAS | TABLES | VIEWS | DYNAMIC TABLES | STREAMS |
              | STAGES | PIPES | CONNECTIONS | ROLES | USERS | MODELS | SEMANTIC VIEWS
              | ROW ACCESS POLICIES | MASKING POLICIES | TAGS | COLUMNS | FUNCTIONS
              | USER FUNCTIONS | PARAMETERS | QUERIES | TABLE HEALTH
+             | COLUMN LINEAGE | IMPACT
 
 -- source: ddl.md#7-discovery-show-and-describe-v1
 scope      ::= ACCOUNT | DATABASE database_name | SCHEMA schema_name

@@ -418,6 +418,20 @@ impl Coordinator {
             .await
     }
 
+    pub(crate) async fn column_lineage(
+        &self,
+        key: &crate::lineage::Endpoint,
+        downstream: bool,
+        visible: &[&crate::lineage::Endpoint],
+    ) -> Result<Vec<crate::lineage::ColumnEdge>> {
+        self.flush().await;
+        self.log
+            .as_ref()
+            .ok_or_else(no_records)?
+            .column_lineage(key, downstream, visible)
+            .await
+    }
+
     pub(crate) async fn lineage(
         &self,
         key: &crate::lineage::Endpoint,
@@ -437,11 +451,12 @@ impl Coordinator {
         target: &str,
         kind: &str,
         sources: &std::collections::BTreeSet<crate::lineage::Endpoint>,
+        columns: Option<serde_json::Value>,
     ) -> Result<()> {
         self.log
             .as_ref()
             .ok_or_else(no_records)?
-            .bind_lineage(id, target, kind, sources)
+            .bind_lineage(id, target, kind, sources, columns)
             .await
     }
 

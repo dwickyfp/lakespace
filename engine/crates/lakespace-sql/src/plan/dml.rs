@@ -597,6 +597,22 @@ impl LakeSpaceSession {
         ordered: bool,
         cluster: &[String],
     ) -> Result<SendableRecordBatchStream> {
+        if let Some(history) = &self.query_history {
+            let sources = super::column_lineage::column_sources(&plan);
+            let columns: super::column_lineage::WriteColumns = target
+                .iter()
+                .enumerate()
+                .map(|(t, column)| {
+                    let from = slots
+                        .iter()
+                        .position(|s| *s == t)
+                        .and_then(|k| sources.get(k).cloned())
+                        .unwrap_or_default();
+                    (column.name.clone(), from)
+                })
+                .collect();
+            history.note_columns(&columns, &super::column_lineage::scans(&plan));
+        }
         // One expression per target column, in table order.
         let qualified: Vec<Expr> = plan
             .schema()
