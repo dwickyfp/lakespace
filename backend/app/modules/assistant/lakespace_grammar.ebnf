@@ -691,8 +691,13 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
                            [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
                            [ PARTITION BY '(' list(partition_transform) ')' ]
                            [ PRIMARY KEY '(' list(column_name) ')' ]
+                           expectation*
                            property*
                            AS query
+
+-- source: pipelines.md#7-stream-pipeline-v1
+expectation ::= CONSTRAINT name EXPECT '(' expr ')'
+                [ ON VIOLATION ( DROP ROW | FAIL | QUARANTINE INTO object_name ) ]
 -- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
 --           AUTO_COMPACT = ON | OFF            (default ON)
 --           COMPACT_EVERY = integer            (default 32 commits)
