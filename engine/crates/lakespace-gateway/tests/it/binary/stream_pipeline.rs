@@ -856,14 +856,20 @@ async fn expectations_keep_drop_and_fail_result_rows() {
         must_read(&mut c, &read).await,
         ["10|Jakarta|100", "12|NULL|7", "13|Jakarta|NULL"]
     );
-    let events = format!(
-        "SELECT event, state, row_count FROM information_schema.pipeline_events \
-         WHERE kind = 'expectation' AND name = 'totals_{suffix}' ORDER BY event"
-    );
-    assert_eq!(
-        must_read(&mut c, &events).await,
-        ["named|keep|1", "positive|drop|1"]
-    );
+    // event_at|kind|database|schema|name|event|state|error_code|role|id|row_count
+    let shown = must_read(
+        &mut c,
+        &format!("SHOW PIPELINE EVENTS IN DATABASE {database}"),
+    )
+    .await;
+    let mut expected: Vec<String> = shown
+        .iter()
+        .map(|r| r.split('|').collect::<Vec<_>>())
+        .filter(|f| f[1] == "expectation" && f[4] == format!("totals_{suffix}"))
+        .map(|f| format!("{}|{}|{}", f[5], f[6], f[10]))
+        .collect();
+    expected.sort();
+    assert_eq!(expected, ["named|keep|1", "positive|drop|1"], "{shown:?}");
     // A keyed change run checks its rows the same way.
     query(
         &mut c,
