@@ -42,6 +42,7 @@ mod transaction_stream;
 mod transactions;
 mod types;
 mod vectors;
+mod wap;
 mod workers;
 
 fn spawn_worker(role: &str, config: &Path, log: &Path) -> Child {

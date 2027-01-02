@@ -841,6 +841,8 @@ fn ref_error(e: &iceberg::Error) -> LakeSpaceError {
         ErrorCode::ObjectNotFound
     } else if why.contains("no longer holds") {
         ErrorCode::SnapshotExpired
+    } else if why.contains("has changed since") {
+        ErrorCode::SerializationConflict
     } else {
         ErrorCode::FeatureUnsupported
     };
@@ -3140,6 +3142,12 @@ impl TableDdl for IcebergDdl {
                     .map_err(|e| ref_error(&e))?;
                 return Ok(());
             }
+            TableChange::PublishBranch { name: reference } => {
+                lakespace_iceberg_write::refs::publish(&writer.coordinator, &name, reference)
+                    .await
+                    .map_err(|e| ref_error(&e))?;
+                return Ok(());
+            }
             TableChange::DropRef {
                 kind,
                 name: reference,
@@ -3214,7 +3222,8 @@ impl TableDdl for IcebergDdl {
             | TableChange::AddCheck(_)
             | TableChange::DropConstraint { .. }
             | TableChange::CreateRef { .. }
-            | TableChange::DropRef { .. } => unreachable!("handled above"),
+            | TableChange::DropRef { .. }
+            | TableChange::PublishBranch { .. } => unreachable!("handled above"),
         };
         alter_schema(&writer.coordinator, &name, &[change])
             .await
@@ -5513,6 +5522,56 @@ impl TableWrite for IcebergDdl {
             Err(e) if e.message() == NO_ROWS_MATCHED => Ok(0),
             Err(e) => Err(row_write_error(kind, &e)),
         }
+    }
+
+    async fn insert_on_branch(
+        &self,
+        table: &TableReference,
+        branch: &str,
+        rows: SendableRecordBatchStream,
+    ) -> LakeSpaceResult<u64> {
+        use lakespace_iceberg_write::txn::NOT_A_BRANCH;
+        let bound_uuid = self.bind_write_lineage(table, None, "insert").await?;
+        let (writer, ident) = self.writer(table)?;
+        let writer = &*writer;
+        let c = &writer.coordinator;
+        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+        let mut txn = c
+            .begin_on_branch(&name, "append", branch)
+            .await
+            .map_err(|e| match e.message().split_once(NOT_A_BRANCH) {
+                Some((_, why)) => {
+                    let why = why.trim_start_matches(':').trim().to_owned();
+                    let code = if why.contains("is a tag") {
+                        ErrorCode::FeatureUnsupported
+                    } else {
+                        ErrorCode::ObjectNotFound
+                    };
+                    LakeSpaceError::new(code, why)
+                }
+                None => write_failed(&e),
+            })?;
+        if txn.intent.table_uuid.as_deref() != Some(bound_uuid.as_str()) {
+            let _ = c.abort(&mut txn, "the table was replaced").await;
+            return Err(LakeSpaceError::new(
+                ErrorCode::SerializationConflict,
+                "the lineage target was replaced",
+            ));
+        }
+        let (files, count) = write_rows(c, &mut txn, rows).await?;
+        if count == 0 {
+            let _ = c.abort(&mut txn, "the INSERT added no rows").await;
+            return Ok(0);
+        }
+        let change = lakespace_iceberg_write::producer::Change {
+            added_data: files,
+            ..Default::default()
+        };
+        let report = c
+            .commit(&mut txn, change)
+            .await
+            .map_err(|e| write_failed(&e))?;
+        committed(table, report).map(|()| count)
     }
 
     async fn insert(

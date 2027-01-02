@@ -255,13 +255,15 @@ fn new_snapshot_id(table: &Table) -> i64 {
     }
 }
 
-/// Builds the snapshot for `change` on top of the table's current `main`.
+/// Builds the snapshot for `change` on top of the current head of
+/// `branch` (`main` for every write but a write to a branch).
 pub async fn produce(
     table: &Table,
     change: &Change,
     properties: &BTreeMap<String, String>,
     commit_uuid: Uuid,
     attempt: u32,
+    branch: &str,
 ) -> Result<Produced> {
     let metadata = table.metadata();
     let fv = metadata.format_version();
@@ -272,7 +274,12 @@ pub async fn produce(
         ));
     }
     let file_io = table.file_io();
-    let parent = metadata.snapshot_for_ref(MAIN_BRANCH).cloned();
+    let head = crate::expire::refs(metadata)?.get(branch).cloned();
+    if branch != MAIN_BRANCH && !head.as_ref().is_some_and(SnapshotReference::is_branch) {
+        // The branch was dropped, or replaced by a tag, since the write began.
+        return Err(conflict(format!("branch {branch} is no longer a branch")));
+    }
+    let parent = metadata.snapshot_for_ref(branch).cloned();
     let parent_id = parent.as_ref().map(|s| s.snapshot_id());
     if let Some(base) = &change.write_base {
         base.verify(table)?;
@@ -290,8 +297,8 @@ pub async fn produce(
         p
     };
 
-    // Validate the change against the live files of `main`.
-    let live = live_files(table).await?;
+    // Validate the change against the live files of the branch.
+    let live = live_files_at(table, parent.as_ref()).await?;
     for path in &change.removed_data {
         if live.data_file(path).is_none() {
             return Err(conflict(format!("data file {path} is no longer live")));
@@ -651,11 +658,8 @@ pub async fn produce(
         ),
         None => (builder.build(), None),
     };
-    // TableMetadata keeps `refs` private; keep main's retention via its JSON form.
-    let retention = serde_json::to_value(metadata)
-        .ok()
-        .and_then(|v| v.get("refs")?.get(MAIN_BRANCH).cloned())
-        .and_then(|r| serde_json::from_value::<SnapshotReference>(r).ok())
+    // The branch keeps its retention.
+    let retention = head
         .filter(|r| r.is_branch())
         .map(|r| r.retention)
         .unwrap_or_else(|| SnapshotRetention::branch(None, None, None));
@@ -668,7 +672,7 @@ pub async fn produce(
                 uuid: metadata.uuid(),
             },
             TableRequirement::RefSnapshotIdMatch {
-                r#ref: MAIN_BRANCH.to_string(),
+                r#ref: branch.to_string(),
                 snapshot_id: parent_id,
             },
             // A schema change does not move `main`: the change was computed
@@ -680,7 +684,7 @@ pub async fn produce(
         updates: vec![
             TableUpdate::AddSnapshot { snapshot },
             TableUpdate::SetSnapshotRef {
-                ref_name: MAIN_BRANCH.to_string(),
+                ref_name: branch.to_string(),
                 reference: SnapshotReference::new(snapshot_id, retention),
             },
         ],
@@ -689,19 +693,40 @@ pub async fn produce(
     })
 }
 
-/// The snapshot of `main`'s history that carries `txn_id`, if any.
+/// The snapshot that carries `txn_id`, if any, in the history of any
+/// branch: a write to a branch lands there, and stays on `main` after the
+/// branch is published and dropped.
 pub fn find_txn_snapshot(table: &Table, txn_id: &str) -> Option<i64> {
     let metadata = table.metadata();
-    let mut cur = metadata.snapshot_for_ref(MAIN_BRANCH).cloned();
-    while let Some(s) = cur {
-        if legacy::get(&s.summary().additional_properties, TXN_PROPERTY).map(String::as_str)
-            == Some(txn_id)
-        {
-            return Some(s.snapshot_id());
+    let mut heads: Vec<i64> = crate::expire::refs(metadata)
+        .map(|refs| {
+            refs.values()
+                .filter(|r| r.is_branch())
+                .map(|r| r.snapshot_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    if heads.is_empty()
+        && let Some(s) = metadata.snapshot_for_ref(MAIN_BRANCH)
+    {
+        heads.push(s.snapshot_id());
+    }
+    let mut seen = BTreeSet::new();
+    for head in heads {
+        let mut cur = metadata.snapshot_by_id(head).cloned();
+        while let Some(s) = cur {
+            if !seen.insert(s.snapshot_id()) {
+                break;
+            }
+            if legacy::get(&s.summary().additional_properties, TXN_PROPERTY).map(String::as_str)
+                == Some(txn_id)
+            {
+                return Some(s.snapshot_id());
+            }
+            cur = s
+                .parent_snapshot_id()
+                .and_then(|p| metadata.snapshot_by_id(p).cloned());
         }
-        cur = s
-            .parent_snapshot_id()
-            .and_then(|p| metadata.snapshot_by_id(p).cloned());
     }
     None
 }

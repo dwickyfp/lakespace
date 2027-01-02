@@ -230,6 +230,7 @@ table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | CREATE [ OR REPLACE ] ( BRANCH | TAG ) [ IF NOT EXISTS ] identifier
                    [ ( AT | BEFORE ) '(' point ')' ] [ RETAIN duration ]         -- [v1] branches and tags
                | DROP ( BRANCH | TAG ) [ IF EXISTS ] identifier                  -- [v1] branches and tags
+               | PUBLISH BRANCH identifier                                       -- [v1] write-audit-publish
                | maintenance_action                                              -- maintenance.md
 
 -- source: ddl.md#3-table-v1
@@ -375,6 +376,7 @@ dml_stmt     ::= insert_stmt | update_stmt | delete_stmt | merge_stmt
 
 -- source: dml.md#1-insert-v1
 insert_stmt  ::= INSERT [ OVERWRITE ] INTO object_name
+                 [ AT '(' BRANCH '=>' string_literal ')' ]
                  [ '(' list(column_name) ')' | BY NAME ]
                  ( VALUES list('(' list(expr_or_default) ')') | query )
 

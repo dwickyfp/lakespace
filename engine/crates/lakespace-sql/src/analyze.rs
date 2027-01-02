@@ -954,6 +954,7 @@ impl Analyzer<'_> {
                 TableAction::DropColumn { .. } => base.or(DROPS),
                 TableAction::CreateRef { .. } => base.or(METADATA),
                 TableAction::DropRef { .. } => base.or(METADATA).or(DROPS),
+                TableAction::PublishBranch { .. } => base.or(METADATA).or(WRITES),
                 TableAction::SwapWith(other) => {
                     self.object(Some(ObjectKind::Table), other, Access::Alter);
                     base.or(REPLACES)

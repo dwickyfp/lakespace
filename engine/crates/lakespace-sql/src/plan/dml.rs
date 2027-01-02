@@ -225,6 +225,18 @@ pub trait TableWrite: Debug + Send + Sync {
         rows: SendableRecordBatchStream,
         consumes: &[ConsumedStream],
     ) -> Result<u64>;
+
+    /// Adds `rows` to branch `branch` of `table` in one commit, leaving
+    /// `main` as it is (`INSERT INTO t AT (BRANCH => 'b')`), and returns how
+    /// many rows were written.
+    async fn insert_on_branch(
+        &self,
+        _table: &TableReference,
+        _branch: &str,
+        _rows: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        Err(unsupported("INSERT into a branch for this database"))
+    }
 }
 
 fn unsupported(what: &str) -> LakeSpaceError {
@@ -382,6 +394,14 @@ impl LakeSpaceSession {
         }
         let insert = insert_of(stmt)?;
         let reference = self.full_name(&insert.table)?;
+        if stmt.write_branch.is_some() {
+            if insert.overwrite {
+                return Err(unsupported("INSERT OVERWRITE into a branch"));
+            }
+            if self.transaction.is_some() {
+                return Err(unsupported("INSERT into a branch inside a transaction"));
+            }
+        }
         let securable = policy::Securable::Table(reference.clone());
         self.authorize(policy::Privilege::Insert, &securable)
             .await?;
@@ -547,6 +567,13 @@ impl LakeSpaceSession {
                 ));
             }
             return rows_result(ROWS_INSERTED, count);
+        }
+        if let Some(branch) = &stmt.write_branch {
+            if !consumes.is_empty() {
+                return Err(unsupported("INSERT into a branch that reads a stream"));
+            }
+            let rows = hook.insert_on_branch(&reference, branch, rows).await?;
+            return rows_result(ROWS_INSERTED, rows);
         }
         let rows = hook
             .insert(&reference, insert.overwrite, rows, &consumes)

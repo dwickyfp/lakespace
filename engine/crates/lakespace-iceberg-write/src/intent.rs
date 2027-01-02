@@ -89,6 +89,10 @@ pub struct Intent {
     pub operation: String,
     pub state: TxnState,
     pub base_snapshot_id: Option<i64>,
+    /// The branch the transaction commits to; `None` is `main`. The base
+    /// snapshot is that branch's head when the transaction began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub base_schema_id: i32,
     /// The table's `CHECK` constraints ([`crate::checks::CHECKS`]) when the
     /// transaction began, the rows were written against them. A commit
@@ -114,6 +118,11 @@ pub struct Intent {
 }
 
 impl Intent {
+    /// The branch the transaction commits to.
+    pub fn branch(&self) -> &str {
+        self.branch.as_deref().unwrap_or(iceberg::spec::MAIN_BRANCH)
+    }
+
     pub fn transition(&mut self, to: TxnState, note: &str) {
         self.history
             .push(format!("{:?} -> {to:?}: {note}", self.state));
@@ -950,6 +959,7 @@ mod tests {
             operation: "append".into(),
             state: TxnState::Open,
             base_snapshot_id: None,
+            branch: None,
             base_schema_id: 0,
             base_checks: None,
             write_prefix: "file:/tmp/x".into(),

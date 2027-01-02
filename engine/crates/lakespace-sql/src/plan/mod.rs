@@ -2741,6 +2741,17 @@ impl LakeSpaceSession {
             &policy::Securable::Table(reference.clone()),
         )
         .await?;
+        // Publishing a branch adds its rows to `main`, as an INSERT would.
+        if matches!(
+            a.action,
+            crate::ast::AlterAction::Table(crate::ast::TableAction::PublishBranch { .. })
+        ) {
+            self.authorize(
+                policy::Privilege::Insert,
+                &policy::Securable::Table(reference.clone()),
+            )
+            .await?;
+        }
         self.refuse_moving_a_policy(&reference, &a.action)?;
         if let crate::ast::AlterAction::RenameTo(to) = &a.action {
             return self.rename_table(&reference, to).await;

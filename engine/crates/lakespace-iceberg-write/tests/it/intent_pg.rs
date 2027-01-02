@@ -21,6 +21,7 @@ fn intent(txn_id: &str) -> Intent {
         operation: "append".into(),
         state: TxnState::Open,
         base_snapshot_id: None,
+        branch: None,
         base_schema_id: 0,
         base_checks: None,
         write_prefix: format!("s3://lake/warehouse/writes/pg_store/data/lakespace-txn-{txn_id}"),

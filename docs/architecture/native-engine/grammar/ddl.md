@@ -196,6 +196,7 @@ table_action ::= ADD COLUMN [ IF NOT EXISTS ] column_def
                | CREATE [ OR REPLACE ] ( BRANCH | TAG ) [ IF NOT EXISTS ] identifier
                    [ ( AT | BEFORE ) '(' point ')' ] [ RETAIN duration ]         -- [v1] branches and tags
                | DROP ( BRANCH | TAG ) [ IF EXISTS ] identifier                  -- [v1] branches and tags
+               | PUBLISH BRANCH identifier                                       -- [v1] write-audit-publish
                | maintenance_action                                              -- maintenance.md
 column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
                 | SET NOT NULL | DROP NOT NULL
@@ -419,8 +420,15 @@ and `CREATE TABLE ... CLONE t AT (TAG => 'v1')` copies one.
 - Creating or dropping one takes `ALTER` on the table. Listing and reading
   take what reading the table takes, and the role's row filters and masks
   apply to every branch and tag read.
-- Each change is one metadata commit under the table's commit gate. Writes
-  to a branch and publishing a branch to `main` are not served yet.
+- Each change is one metadata commit under the table's commit gate.
+- `INSERT INTO t AT (BRANCH => 'b')` commits to the branch and leaves
+  `main` ([dml.md §1](dml.md#1-insert-v1)). `PUBLISH BRANCH b` then moves
+  `main` to the branch's head, when `main`'s current snapshot is in the
+  branch's history (a fast-forward: nothing on `main` is lost); the branch
+  stays. When `main` has moved on since the branch left it, publishing is
+  `LAKESPACE_SERIALIZATION_CONFLICT`; make a new branch from `main` and
+  write again. Publishing takes `ALTER` and `INSERT` on the table, and
+  publishing a branch `main` already points at changes nothing.
 
 `SHOW BRANCHES` returns `name`, `kind` (`BRANCH` or `TAG`), `snapshot_id`,
 `committed_at` (when the snapshot was committed) and `retain_seconds`

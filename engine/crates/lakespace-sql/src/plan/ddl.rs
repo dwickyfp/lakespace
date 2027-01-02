@@ -238,6 +238,10 @@ pub enum TableChange {
         name: String,
         if_exists: bool,
     },
+    /// Moves `main` to branch `name`'s head, when `main` is in its history.
+    PublishBranch {
+        name: String,
+    },
 }
 
 /// The name of a branch or tag: `main` is the table itself.
@@ -1191,6 +1195,9 @@ pub(crate) fn plan_alter(a: &Alter, current: Option<&LakeSpaceType>) -> Result<P
             kind: *kind,
             name: ref_name(name)?,
             if_exists: *if_exists,
+        },
+        AlterAction::Table(TableAction::PublishBranch { name }) => TableChange::PublishBranch {
+            name: ref_name(name)?,
         },
 
         AlterAction::RenameTo(_) => {
