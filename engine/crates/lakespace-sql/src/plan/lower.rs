@@ -59,6 +59,30 @@ pub(crate) fn lower_expressions(
 ) -> Result<(), LakeSpaceError> {
     let flow = visit_expressions_mut(query, |e| {
         match e {
+            // A cast to GEOGRAPHY parses its value; a byte cast would not.
+            Expr::Cast {
+                kind,
+                data_type: DataType::Custom(name, modifiers),
+                expr,
+                format: None,
+            } if modifiers.is_empty()
+                && matches!(name.0.as_slice(), [ObjectNamePart::Identifier(id)]
+                    if id.quote_style.is_none() && id.value.eq_ignore_ascii_case("GEOGRAPHY")) =>
+            {
+                let f = if matches!(
+                    kind,
+                    sqlparser::ast::CastKind::TryCast | sqlparser::ast::CastKind::SafeCast
+                ) {
+                    "TRY_TO_GEOGRAPHY"
+                } else {
+                    "TO_GEOGRAPHY"
+                };
+                let value = std::mem::replace(expr.as_mut(), Expr::value(Value::Null));
+                *e = call(
+                    super::geo::internal_name(f).expect("a GEOGRAPHY function"),
+                    vec![value],
+                );
+            }
             Expr::Cast { data_type, .. } => {
                 if let DataType::Custom(name, modifiers) = data_type
                     && let [ObjectNamePart::Identifier(id)] = name.0.as_slice()

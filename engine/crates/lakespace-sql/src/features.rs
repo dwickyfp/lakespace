@@ -92,7 +92,7 @@ features! {
     "maint.actions", V1, "table maintenance", None;
     "maint.table_health", V1, "SHOW TABLE HEALTH", None;
     // Types (ADR-002 §3)
-    "type.geo", P3, "GEOMETRY / GEOGRAPHY", None;
+    "type.geo", P3, "GEOMETRY", Some("use GEOGRAPHY");
 }
 
 /// Looks a feature up by ID. Panics on an unknown ID: feature IDs are

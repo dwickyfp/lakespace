@@ -21,6 +21,7 @@ mod dml;
 mod errors;
 mod events;
 mod frontend;
+mod geography;
 mod grammar_reference;
 mod linked;
 mod listing;

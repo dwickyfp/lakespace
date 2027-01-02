@@ -496,3 +496,38 @@ outer query. `FACTS`, wildcards and expressions in member lists are refused.
 The session resolves the active published version once per view per statement.
 [Model binding and access](../analytical-sql.md#semantic-view-resolution)
 describe the allowed definitions and source checks.
+
+### 3.5 Geography functions `[v1]`
+
+A `GEOGRAPHY` value is a point, line, polygon or collection of them on the
+earth, in WGS 84 longitude and latitude (SRID 4326). It is held as WKB
+(the column type is in [ADR-002 §3](../ADR-002-lakespace-sql-dialect.md)).
+The functions run in the engine (`src/plan/geo.rs`, GeoRust), on one node
+or distributed; there is no second geospatial engine.
+
+| Function | Returns | Meaning |
+| --- | --- | --- |
+| `TO_GEOGRAPHY(x)` | `GEOGRAPHY` | From WKT, GeoJSON (text) or WKB (binary). `CAST(x AS GEOGRAPHY)` is the same call. |
+| `TRY_TO_GEOGRAPHY(x)` | `GEOGRAPHY` | As `TO_GEOGRAPHY`, `NULL` for a value it cannot read. `TRY_CAST` is the same call. |
+| `ST_MAKEPOINT(lon, lat)` | `GEOGRAPHY` | A point. |
+| `ST_ASWKT(g)`, `ST_ASGEOJSON(g)` | `VARCHAR` | Text forms. |
+| `ST_ASWKB(g)` | `BINARY` | The stored bytes. |
+| `ST_X(g)`, `ST_Y(g)` | `DOUBLE` | Longitude and latitude of a point; another shape is `LAKESPACE_TYPE_MISMATCH`. |
+| `ST_NPOINTS(g)`, `ST_DIMENSION(g)` | `BIGINT` | Number of points; 0 for points, 1 for lines, 2 for polygons. |
+| `ST_DISTANCE(a, b)` | `DOUBLE` | Geodesic distance in metres on the WGS 84 ellipsoid. |
+| `ST_DWITHIN(a, b, metres)` | `BOOLEAN` | `ST_DISTANCE(a, b) <= metres`. |
+| `ST_LENGTH(g)`, `ST_PERIMETER(g)` | `DOUBLE` | Geodesic length of lines, perimeter of polygons, in metres. |
+| `ST_AREA(g)` | `DOUBLE` | Geodesic area in square metres. |
+| `ST_INTERSECTS`, `ST_CONTAINS`, `ST_WITHIN`, `ST_DISJOINT` `(a, b)` | `BOOLEAN` | Predicates, with edges straight in longitude and latitude. |
+| `ST_CENTROID(g)`, `ST_ENVELOPE(g)` | `GEOGRAPHY` | Centroid and bounding box. |
+
+- `NULL` in gives `NULL` out. Text that is neither WKT nor GeoJSON, or bytes
+  that are not WKB, is `LAKESPACE_INVALID_CAST`; a coordinate outside
+  longitude -180..180 or latitude -90..90 is
+  `LAKESPACE_NUMERIC_OUT_OF_RANGE`. A wrong number of arguments is
+  `LAKESPACE_SYNTAX_ERROR`.
+- Distance from a point to a line or polygon takes the nearest point along
+  edges drawn straight in longitude and latitude, then measures on the
+  ellipsoid.
+- There is no spatial index yet: a filter such as `ST_DWITHIN` reads every
+  row the other predicates leave.
