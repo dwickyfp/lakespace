@@ -370,6 +370,12 @@ jobs:
         working-directory: backend
         run: uv run python scripts/check_licenses.py
 
+      # SEC-024 and SEC-026 (docs/rules/security.md): user-data adapters run
+      # as the caller, never through a system or root execution shortcut.
+      - name: User-data adapters hold no system shortcut
+        working-directory: backend
+        run: uv run python scripts/check_user_data_system_access.py
+
       - name: ruff (full tree, report-only)
         working-directory: backend
         run: uv run ruff check . || true

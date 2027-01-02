@@ -24,7 +24,7 @@ Paths below are repository-relative; commands run from `backend/`.
 | `backend/app/worker/`, `backend/app/scheduler/` | Worker and scheduler roles (see the [runtime guide](app/worker/AGENTS.md)) |
 | `backend/app/proxy/` | MySQL-protocol proxy |
 | `backend/app/modules/catalog/sources/starrocks.py` | StarRocks external-catalog source, the only `asyncmy` user, with `backend/app/mysql_driver_guard.py` |
-| `backend/scripts/check_user_data_system_access.py` | Boundary check for system shortcuts in user-data adapters (not a CI job yet) |
+| `backend/scripts/check_user_data_system_access.py` | Boundary check for system shortcuts in user-data adapters (CI `backend-static`) |
 
 Runtime and dependency truth: `backend/.python-version` (Python 3.11),
 `backend/pyproject.toml` and `backend/uv.lock`.
