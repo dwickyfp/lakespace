@@ -312,6 +312,7 @@ pada snapshot, role dan proyeksi yang sama.
 - [x] [Aturan join](engine/crates/lakespace-sql/src/plan/join_filters.rs) membatasi filter dinamis ke jalur agregasi berkelompok. [Aturan lokal](engine/crates/lakespace-gateway/src/grouped_filter.rs) memakai kembali ekspresi yang sudah dipetakan DataFusion. Untuk Iceberg dengan cache dekode aktif, pembaca cache tetap menangani filter.
 - [ ] Buktikan pemetaan kunci pada Q17 lewat plan dan angka `dynamic_filter_rows`, `dynamic_rows_pruned`, `row_groups_pruned_dynamic` dan `dynamic_filter_micros`. Sertakan kolom bernama sama dan proyeksi yang bertukar urutan. [Kasus TopK](engine/crates/lakespace-iceberg/tests/it/read_caches.rs) memeriksa filter di scan, sedangkan kasus join di sana memeriksa hasil.
 - [ ] Pada Q21, Q17, Q20 dan Q2, ukur manfaat maksimal tiga filter keanggotaan adaptif (hash set atau Bloom). Periksa arah semi/anti join, NULL dan duplikat. Pertahankan baris yang wajib keluar dari anti join. Hentikan filter yang tidak menghemat biaya.
+  - 2 Januari 2027: bitmap kunci sisi build sebelum lookup tepat diuji pada Q17. Bitmap menyaring 99,9% baris sebelum lookup, tetapi waktu filter tidak turun karena lookup array map DataFusion sudah semurah uji bit. Ditolak dan dihapus.
 - [x] Pemakaian ulang SUM diukur pada 1 Januari 2027 dan tidak memberi hasil yang konsisten (SF1 0,976, SF5 0,974 dan 0,862), jadi aturannya dihapus bersama opsi `immutable_parquet_reuse`.
 - [ ] Hitung scan dan byte aktual untuk Q21, Q15 dan Q17. Uji berbagi scan yang tersisa dengan proyeksi, filter dan izin yang setara. Ukur juga memori yang tertahan.
 - [x] [Writer](engine/crates/lakespace-iceberg-write/src/files.rs) mengaktifkan statistik per halaman dan indeks offset. [Compaction](engine/crates/lakespace-iceberg-write/src/compaction.rs) mendukung pengurutan berdasarkan kunci.
@@ -359,6 +360,7 @@ Tak satu pun dari enam percobaan dalam dua run memenuhi kedua sasaran.
 - [ ] Track tanpa cache 0,337× native di SF1: late materialization di reader Parquet dan decoding nilai Parquet (dictionary dan RLE untuk kolom integer dan desimal), diukur per tipe kolom
 - [ ] Penuhi REV-13 dalam dua run terpisah. Di tiap run, cocokkan 22/22 jawaban tanpa cache hasil. Hitung waktu StarRocks native dibagi LakeSpace pada host, data dan batas sumber daya yang sama. Geomean warm harus > 1,5×, geomean cold dan rasio total cold masing-masing ≥ 1×. Laporkan per kueri, CPU, RSS puncak, I/O dan spill. Tiga percobaan dalam satu run hanya mewakili satu run.
 - [ ] Perkecil selisih SSB SF5 warm. Pada #893 semua 13 hasil benar, cache gateway 5,58 detik dan DuckDB Parquet 2,55 detik.
+  - 2 Januari 2027: star join kini mendahulukan dimensi yang difilter ([riwayat](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#star-joins-order-their-filtered-dimensions-first)). SSB SF1 lokal warm 0,49 → 0,45 detik, Q4.1 87 → 48 ms. SF5 diukur di benchmark akhir.
 - [ ] Skala lebih besar dan beban lain: TPC-H di atas SF5, TPC-DS penuh (sekarang subset SF1 Q3, Q52, Q55, Q96), ClickBench
 
 ### PERF-6: lanjutan cache foyer
