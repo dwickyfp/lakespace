@@ -1,138 +1,158 @@
-# Frontend Agent Guide
+# Frontend guide
 
-Inherit the [root contracts](../AGENTS.md). Paths below are repository-relative;
-commands run from `frontend/`.
+Scope: `frontend/`. The [rulebook](../docs/rules/README.md) is binding here: read it and the rules listed below before you change this code.
 
-## Stack and ownership
+## What lives here
 
-- Use the existing React/Vite app and TanStack Router. Route files live in
-  `frontend/src/routes/`; feature UI lives in `frontend/src/features/`.
-  Route-tree generation belongs to the configured router plugin: do not
-  hand-edit `frontend/src/routeTree.gen.ts` or add a parallel router.
-- `frontend/package.json`, `frontend/pnpm-lock.yaml`, and
-  `frontend/vite.config.ts` define dependencies, scripts, aliasing, and tests.
-  Use TanStack Query for existing server-state patterns, Zustand for existing
-  client-state patterns, and shared React components/hooks.
-- API access goes through `frontend/src/lib/api-client.ts` and its existing
-  domain helpers. Preserve authentication/reset, error, cancellation, and
-  security-scoped cache behavior; do not create a competing client.
-- Reuse shadcn/Radix components and current Monaco integration. Keep generated
-  parser/route artifacts and backend implementation details out of user flows.
-- Local development defaults to Vite on 5173 with `/api` proxied to backend
-  8000. Deployment bindings are configuration, not a reason to hardcode URLs.
-- User-visible file access uses stages and configured connection names. Do not
-  expose vendors, physical storage endpoints, or stored credentials. Masked
-  secret status is distinct from intentional write-only credential entry.
+The React app served by `lakespace-frontend`: Console, LakeStudio and the
+`/docs` surface. Commands run from `frontend/`; paths below are relative to it.
 
-## Adding a surface or app
+| Path | What it holds |
+| --- | --- |
+| `package.json`, `pnpm-lock.yaml` | Dependencies and scripts |
+| `vite.config.ts` | Vite build, the `@` alias, the TanStack Router plugin, the development proxy and the Vitest projects |
+| `src/routes/` | TanStack Router route files; `src/routeTree.gen.ts` is generated from them |
+| `src/features/` | Feature UI, one folder per product area (`stages/`, `workspaces/`, `studio/`, `docs/`, ...) |
+| `src/components/ui/` | shadcn/Radix primitives and the state primitives `EmptyState`, `LoadingOverlay`, `StatusBadge`, `PageHeader`, `MetricCard` |
+| `src/components/layout/` | The app shell: `AuthenticatedLayout`, `Header`, `Main` (modes `scroll`, `fixed`, `fluid`) |
+| `src/lib/api-client.ts` | The one API client: `api.get/post/put/patch/delete/upload`, `apiBase()` (`/api/v1`), `authHeaders()`, `ApiError`, token renewal |
+| `src/lib/runtime-config.ts` | Deployment settings read from `/config.js` at page load |
+| `src/stores/` | Zustand stores; `auth-store.ts` holds the session and `securityEpoch`, which changes with principal, roles, active role or context version |
+| `src/main.tsx` | TanStack Query client, the query reset on a role switch, router creation |
+| `src/styles/theme.css` | The LakeSpace tokens, the only place colours are defined |
+| `eslint.config.js`, `eslint.design-system-baseline.json` | Design-system gates A1 to A4 (`lakespace/semantic-tokens`, `lakespace/semantic-tokens-features`, `lakespace/type-scale`) and their shrinking baseline |
+| `src/features/docs/` | The `/docs` surface: Markdown pages in `content/`, sections in `nav.ts`, checks in `content.test.ts` |
 
-- Add ordinary product screens through the existing router and feature owners.
-  If the user explicitly requests a separate app, define its navigation and
-  deployment boundary while reusing LakeSpace's authenticated backend contracts,
-  authorization and domain services. A new shell does not create a new source
-  of permission or a second metadata write path.
-- Resolve API ownership and request/response contracts before wiring UI actions.
-  Preserve opaque IDs and compatibility; do not guess whether a prepared PG
-  service is active from its filename or migration revision.
-- Represent conflict (409), maintenance refusal (503), queued work, cancellation
-  and recovery states when the API exposes them. Keep edits recoverable after a
-  conflict and do not display success before the owning operation confirms it.
-  Keep infrastructure details out of user-facing errors.
-- Use the existing security-context cache/reset path when principal, role or
-  context version changes. Discard stale in-flight results and prevent previous
-  user/role data from reappearing after navigation, reconnect or role switching.
-- Ship the route, real actions, loading/empty/error states, authorization behavior,
-  browser checks and matching docs together. A screenshot, mock or hidden route
-  is not evidence of a complete feature.
+Local development runs Vite on port 5173 and proxies `/api` to the backend on
+port 8000 (`LAKESPACE_WEB_API_URL` and `LAKESPACE_QUERY_API_URL` override the
+targets). The design handoff in
+[docs/design/lakespace/](../docs/design/lakespace/README.md) is generated by
+`handoff.py` from the FigCraft design folder: its
+[AGENTS.md](../docs/design/lakespace/AGENTS.md), `tokens.json`, `SPEC.md`,
+`RULES.md`, `STATES.md` and `screens/INDEX.md` (light and dark image of every
+frame). The cutover stages are in its
+[implementation plan](../docs/design/lakespace/IMPLEMENTATION_PLAN.md).
+[DESIGN.md](../DESIGN.md) describes how the LakeSpace theme is applied in this
+app. The Claude Code skill `lakespace-design`, which DESIGN.md names, lives
+outside this repository on the design machine; where it is installed it points
+to the same folder.
 
-## User documentation
+Vitest has three projects: `browser` (Playwright Chromium, component and
+browser tests), `node` (`*.rule.test.ts`, the ESLint rule tests) and `perf`
+(`*.perf.test.tsx`, wall-clock frame budgets). `pnpm test:perf` runs the perf
+project alone, one file at a time, because other test files running alongside
+slow every frame; CI runs it as its own step after coverage.
 
-- `/docs` is a standalone surface (its own layout, like Studio) rendered from
-  Markdown in `src/features/docs/content/`; sections are registered in
-  `src/features/docs/nav.ts`. Do not add a docs framework or a second app.
-- A UI change that alters labels, steps, or behavior a docs page describes
-  updates that page in the same change, following the
-  [root documentation contract](../AGENTS.md#product-behavior-and-secrets).
-  `src/features/docs/content.test.ts` checks front matter, internal links,
-  code-block languages, and forbidden storage/API terms for every page.
+## Rules for this scope
 
-## Design and layout
+From [frontend.md](../docs/rules/frontend.md):
+- `FE-001` Routes go through the TanStack Router in src/routes
+- `FE-002` The generated route tree is never edited by hand
+- `FE-003` Server state uses TanStack Query and client state uses Zustand
+- `FE-004` API calls go through api-client.ts
+- `FE-005` The API client keeps its session, error and cancellation behaviour
+- `FE-006` UI reuses the shadcn/Radix components and the Monaco integration
+- `FE-007` Generated artifacts and backend details stay out of user flows
+- `FE-008` The frontend never hardcodes a deployment URL
+- `FE-009` File access in the UI uses stages and connection names
+- `FE-010` Masked secret status is not stored-secret readback
+- `FE-011` Product screens use the existing router and feature owners
+- `FE-012` A separate app reuses LakeSpace's backend contracts
+- `FE-013` The API contract is settled before UI actions are wired
+- `FE-014` Opaque IDs and API compatibility are preserved
+- `FE-015` Backend readiness is not guessed from file names
+- `FE-016` Conflict, maintenance, queued and cancelled states are shown
+- `FE-017` Edits survive a conflict
+- `FE-018` Success is shown only after the owner confirms it
+- `FE-019` User-facing errors carry no infrastructure details
+- `FE-020` Identity changes go through the security-context reset
+- `FE-021` Data from a previous identity never reappears
+- `FE-022` A feature ships with its route, actions, states, checks and docs
+- `FE-023` Screenshots and mocks are not evidence of a finished feature
+- `FE-024` DESIGN.md wins over generic design advice
+- `FE-025` LakeSpace is the only theme
+- `FE-026` Design values come from tokens.json, never from an image
+- `FE-027` A designed screen is built from its frame
+- `FE-028` Every open state in STATES.md is built
+- `FE-029` A designed screen is compared with its frame in both themes
+- `FE-030` The design handoff folder is not edited
+- `FE-031` The UI uses the LakeSpace product names
+- `FE-032` The design-system lint baseline only shrinks
+- `FE-033` Route and page-shell changes follow the page-layout skill
+- `FE-034` Console pages keep a visible header and viewport-bounded content
+- `FE-035` Long content scrolls inside its owning region
+- `FE-036` Tables and code scroll sideways, the page never does
+- `FE-037` Page sizing uses no hardcoded heights
+- `FE-038` Frontend work loads antislop core with the relevant concern
+- `FE-039` Skill guidance is applied without a mode question
+- `FE-040` Every data view has loading, empty, error and populated states
+- `FE-041` Visible actions work
+- `FE-042` Screens are checked for keyboard, themes, content and widths
+- `FE-043` Shared-layout edits are checked in every consumer
+- `FE-044` Frontend checks use the pinned toolchain and lockfile
+- `FE-045` A frontend code change passes the CI frontend steps
+- `FE-046` Behaviour changes get focused tests
+- `FE-047` Tests do not mirror markup
 
-Read [DESIGN.md](../DESIGN.md) first. Its LakeSpace tokens, surfaces, type
-scale, icon meanings and lint gates (A1–A4) take precedence over generic
-design-quality advice. Reuse the existing theme; do not add a parallel palette,
-theme, or component system.
+From [docs.md](../docs/rules/docs.md):
+- `DOC-001` A user-visible change updates its docs page in the same change
+- `DOC-002` Every user-facing feature has a docs page
+- `DOC-007` User docs carry no infrastructure details
+- `DOC-009` /docs is one surface rendered from Markdown
+- `DOC-010` Pages live at content/section/NN-slug.md
+- `DOC-011` A new docs section is registered in nav.ts
+- `DOC-013` Pages start with title and description front matter
+- `DOC-018` A docs change passes the docs checks and is viewed in /docs
 
-LakeSpace is the only theme (DESIGN.md section 0). Every FigCraft asset of it
-is in [docs/design/lakespace/](../docs/design/lakespace/README.md):
+The full authoring rules for pages are `DOC-001` to `DOC-018`; the
+[authoring guide](src/features/docs/content/AUTHORING.md) shows the page
+layout.
 
-- the agent guide (`AGENTS.md`);
-- tokens, rules, inventory and states audit;
-- a light and a dark image of every frame (`screens/INDEX.md`);
-- the `.figcraft` file and its generator source.
+From other areas that apply here:
 
-The cutover runs in stages recorded in the
-[implementation plan](../docs/design/lakespace/IMPLEMENTATION_PLAN.md):
-`theme.css` already holds the LakeSpace tokens, and pages are matched to their
-frames area by area.
+[architecture.md](../docs/rules/architecture.md):
+- `ARC-001` The Rust engine decides what SQL means
+- `ARC-002` No SQL parser, planner or embedded engine in the app or frontend
 
-- **Building or changing a screen that LakeSpace draws:**
-  - Load the `lakespace-design` skill when it is available.
-  - Start at `docs/design/lakespace/AGENTS.md`.
-  - Find the screen by its ID in `screens/INDEX.md` and open its light and dark images.
-  - Follow `RULES.md` for its area.
-  - Build every open state listed in `STATES.md`.
-  - Take values from `tokens.json`, never from an image. DESIGN.md 2.7 lists
-    the few approved deviations.
-- **Verifying a screen:** compare the built page with the design frame in light
-  and dark, at the frame size. At Compact width, compare it with the
-  `Responsive ·` frames.
-- **Product names (owner decision, 2026-12-01):** the UI says LakeSpace for the
-  product, LakeStudio for Studio (the sidebar item keeps the frame's label
-  "Studio") and Astro for the assistant (formerly Astro). Code identifiers,
-  routes, API fields, package names and SQL keep their existing names.
+[one-source.md](../docs/rules/one-source.md):
+- `ONE-004` A helper needed twice moves to one owner
+- `ONE-009` Values shared across languages are generated from one source
+- `ONE-010` Generated files are never edited by hand
+- `ONE-011` Business validation is defined once on the server
 
-For route/page-shell/scroll changes, read the
-[LakeSpace page-layout skill](../.agents/skills/lakespace-page-layout/SKILL.md). Console pages
-retain a visible header and viewport-bounded content. Use the established
-`Main` modes and flex/minimum-size chain; long content scrolls inside its owning
-region while headers/toolbars remain outside. Use `overflow-x-auto` for tables
-or code; do not fix page sizing with hardcoded heights.
+[security.md](../docs/rules/security.md):
+- `SEC-034` Stored secrets are never exposed
 
-Load [antislop core](../.agents/skills/antislop/SKILL.md) with only the relevant
-concern: [UI](../.agents/skills/antislop-ui/SKILL.md),
-[copy](../.agents/skills/antislop-copywriting/SKILL.md),
-[accessibility](../.agents/skills/antislop-human/SKILL.md), or
-[responsive layout](../.agents/skills/antislop-layoutmobile/SKILL.md).
-Apply guidance during clear implementation work; explicit audits use audit
-mode. Do not stop to ask which mode applies. LakeSpace design and layout contracts
-remain authoritative when generic skill advice conflicts.
+## Commands
 
-Verify loading, empty, error, populated, and detail states; visible actions must
-work. Check keyboard/focus, both themes, short/long content, desktop and narrow
-widths, and assistant-open state where supported. Shared-layout edits require
-checking affected consumers, not only one page.
-
-## Validation
-
-Use Node/pnpm versions pinned in [CI](../.github/workflows/ci.yml) and the locked
-dependency/browser setup. Required frontend code checks:
+Node 22 and pnpm 11.8.0, as pinned in [CI](../.github/workflows/ci.yml) job
+`frontend`. From `frontend/`:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm exec playwright install --with-deps chromium
-pnpm lint
-pnpm build
-pnpm test:coverage
-pnpm test:perf
+pnpm components:check   # Studio component schema drift
+pnpm lint               # ESLint, including design-system gates A1 to A4
+pnpm build              # tsc -b && vite build
+pnpm check:bundle       # bundle budget
+pnpm check:licenses     # dependency licenses and license-key APIs
+pnpm test:coverage      # browser and node Vitest projects with coverage
+pnpm test:perf          # perf project alone, after coverage
 ```
 
-Vitest uses Playwright/Chromium for component/browser tests and a separate Node
-project for lint-rule tests. Wall-clock budgets (`*.perf.test.tsx`) are a third
-project, `perf`: `pnpm test:perf` runs them alone, one file at a time, because
-other test files running alongside slow every frame. CI runs it as its own step
-after coverage. A mocked browser test does not prove real API or
-policy-store behavior. Add focused tests for meaningful behavior changes; verify
-reversible copy/style changes through applicable checks and visual inspection
-without inventing tests that merely mirror markup. Documentation-only edits
-follow the root documentation-validation route.
+Focused runs:
+
+```bash
+pnpm exec vitest run --browser.headless --project browser src/features/docs/content.test.ts
+pnpm exec vitest run --project node src/lib/design-system-gate.rule.test.ts
+pnpm dev                # Vite on http://localhost:5173
+```
+
+## Related guides
+
+- [Root engineering contract](../AGENTS.md) and [DESIGN.md](../DESIGN.md)
+- [LakeSpace design handoff](../docs/design/lakespace/AGENTS.md) (generated, read only)
+- [LakeSpace page-layout skill](../.agents/skills/lakespace-page-layout/SKILL.md)
+- [Docs authoring guide](src/features/docs/content/AUTHORING.md)
+- [Backend guide](../backend/AGENTS.md) for the API routes the UI calls
+- [Docker guide](../docker/AGENTS.md) for the `lakespace-frontend` image

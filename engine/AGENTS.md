@@ -1,12 +1,15 @@
-# Engine workspace
+# Engine guide
 
-Scope: `engine/`, the Rust engine and SQL layer. Root [AGENTS.md](../AGENTS.md)
-rules apply; this guide adds the engine contracts.
+Scope: `engine/`. The [rulebook](../docs/rules/README.md) is binding here: read it and the rules listed below before you change this code.
 
-This is the product engine: every governed query runs here. Read
+## What lives here
+
+This is the product engine: every governed query runs here. The backend
+reaches it over Flight SQL through `backend/app/sql_frontend/engine/`.
 [ADR-001](../docs/architecture/native-engine/ADR-001-engine-strategy.md) and
 [ADR-002](../docs/architecture/native-engine/ADR-002-lakespace-sql-dialect.md)
-before changing its boundaries.
+record its boundaries and its SQL dialect; [README.md](README.md) covers local
+builds and keeping `target/` small.
 
 | Crate | Owns |
 | --- | --- |
@@ -21,53 +24,122 @@ before changing its boundaries.
 | `lakespace-dr` | Recovery drills: checkpoint and verified restore of the catalog stack |
 | `lakespace-testkit` | Dev-only fixtures, canonical rows and test-stack access |
 
-The backend reaches the gateway only through
-`backend/app/sql_frontend/engine/` (Flight SQL, signed identity assertions);
-it never opens the engine database, Polaris or the lake for user data.
+Where things are:
 
-- `lakespace-sql` implements ADR-002 only: canonical names plus the Snowflake
-  spellings ADR-002 §4 lists (`src/functions.rs`). No other dialect's
-  compatibility or synonyms (`LAKESPACE_SYNONYM_NOT_ALLOWED` with a hint),
-  lowercase folding, and an unsupported clause is an error before planning,
-  never ignored. Track Snowflake functions in
-  `docs/architecture/native-engine/grammar/snowflake-functions.md`.
-- Engine database migrations live in `crates/lakespace-gateway/migrations/`;
-  an applied migration is never edited. A new one is numbered next; the
-  engine bootstrap (`docker/lakespace-engine/bootstrap.py`, and
-  `catalog-stack/bootstrap.sh` for the test stack) applies it as the owner.
-- No fork of `sqlparser`, DataFusion, Ballista or iceberg-rust. Versions are
-  pinned exactly in `Cargo.toml`; an upgrade is its own pull request and
-  reruns the parser corpus and validator inventory. After reviewing the new
-  output, regenerate the golden corpus with
-  `LAKESPACE_UPDATE_GOLDEN=1 cargo test -p lakespace-sql --test it corpus::` and update
-  `PINNED_SQLPARSER` in `tests/it/corpus.rs`.
-- The admission validator (`src/validate.rs`) destructures every allowed
-  upstream struct without `..`. Do not add `..` or a passing wildcard arm; a
-  new field or variant is classified as handled, rewritten or rejected.
-- Conformance claims live in `crates/lakespace-sql/conformance/registry.tsv`. Mark
-  an ID `pass` only when its whole case passes, `frontend` when only the
-  parser/validator half does.
-- Keep the debug target lean: no release builds unless measuring.
-- A crate has at most one integration-test binary: `tests/it/main.rs` with a
-  module per area (`autotests = false` and one `[[test]] name = "it"`).
-  Each extra `tests/*.rs` binary links the whole stack again (about 350 MB).
-  Select a module with a name filter: `cargo test -p <crate> --test it
-  <module>::`.
-- Iceberg writes are LakeSpace code in `lakespace-iceberg-write` on public iceberg-rust
-  core types; no upstream contribution and no vendored fork. Every commit
-  persists its intent first, carries the transaction marker and requires
-  `main` at its parent; an unknown outcome is reconciled from the table, never
-  retried blindly.
-- Plans and task messages carry storage profile names only. Credentials are
-  resolved in each process from its own profiles; tests prove no secret
-  reaches a serialized plan.
-- Correctness oracle: Iceberg Java 1.12 (`fixtures/`). A scan or write change
-  reruns the fixture and stack gates (`cargo test -- --ignored`).
+| What | Where |
+| --- | --- |
+| Workspace manifest, exact upstream pins, lints (`unsafe_code = "forbid"`) and build profiles | `Cargo.toml` |
+| Engine database migrations | `crates/lakespace-gateway/migrations/` (earlier ones in `crates/lakespace-iceberg-write/migrations/`), listed in `MIGRATIONS` in `crates/lakespace-gateway/src/lib.rs` |
+| Engine bootstrap that applies migrations as the owner | `../docker/lakespace-engine/bootstrap.py`; `catalog-stack/bootstrap.sh` for the test stack |
+| Snowflake spellings and rejected synonyms | `crates/lakespace-sql/src/functions.rs` |
+| Admission validator | `crates/lakespace-sql/src/validate.rs` |
+| Parser corpus and its pin (`PINNED_SQLPARSER`) | `crates/lakespace-sql/tests/it/corpus.rs`, `crates/lakespace-sql/conformance/parser-corpus.sqlparser-<version>.tsv` |
+| Conformance claims | `crates/lakespace-sql/conformance/registry.tsv` |
+| Iceberg write transaction coordinator | `crates/lakespace-iceberg-write/src/txn.rs`, `src/intent.rs` |
+| Iceberg Java 1.12 correctness oracle | `fixtures/` (`fixtures/generate.sh`) |
+| Test stacks | `test-stack/` (Polaris and object store), `catalog-stack/` (Polaris on PostgreSQL 18 with credential vending) |
+| Rust skills (advice) | `../.agents/skills/` ([list](../.agents/skills/RUST_SKILLS.md)) |
 
-Rust skills for style, ownership, errors, concurrency, performance and
-`unsafe` review are in `.agents/skills/` ([list](../.agents/skills/RUST_SKILLS.md)).
-This guide wins where they differ.
+Each crate has one integration-test binary, `tests/it/main.rs`, with one
+module per area; a module is selected by name filter. Each extra `tests/*.rs`
+binary would link the whole stack again (about 350 MB).
 
-Validation for any change here: `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets --locked -- -D warnings`,
-`cargo test --workspace --locked` and `cargo deny check`.
+## Rules for this scope
+
+From [rust-engine.md](../docs/rules/rust-engine.md):
+- `RST-001` Boundary changes are checked against ADR-001 and ADR-002
+- `RST-002` The backend reaches the gateway only through the engine port
+- `RST-003` The backend never opens engine storage for user data
+- `RST-004` An applied engine migration is never edited
+- `RST-005` A new engine migration takes the next number
+- `RST-006` Engine code is safe Rust
+- `RST-007` No fork of the upstream engine crates
+- `RST-008` Upstream engine crates are pinned exactly
+- `RST-009` An upstream engine crate upgrade is its own pull request
+- `RST-010` An upgrade reruns the parser corpus and the validator inventory
+- `RST-011` The golden corpus is regenerated only after review
+- `RST-012` The admission validator destructures without `..`
+- `RST-013` Conformance IDs are marked only for what passes
+- `RST-014` The debug profile stays lean
+- `RST-015` Release builds only when measuring
+- `RST-016` One integration-test binary per crate
+- `RST-017` Iceberg writes are LakeSpace code on public iceberg-rust types
+- `RST-018` Every Iceberg commit persists its intent first
+- `RST-019` Every Iceberg commit carries the transaction marker
+- `RST-020` Every Iceberg commit requires `main` at its parent
+- `RST-021` An unknown commit outcome is reconciled, never retried blindly
+- `RST-022` Plans carry storage profile names only
+- `RST-023` Tests prove no secret reaches a serialized plan
+- `RST-024` Scan and write changes rerun the Iceberg Java oracle and stack gates
+- `RST-025` Engine behavior is proven on the engine built from this commit
+- `RST-026` Engine rules win over the Rust skills
+- `RST-027` Engine changes pass fmt, clippy, tests and deny
+
+From [sql.md](../docs/rules/sql.md), for `crates/lakespace-sql/`:
+- `SQL-001` New syntax is an engine change
+- `SQL-002` `lakespace-sql` implements ADR-002 only
+- `SQL-003` Other dialects' synonyms are rejected with a hint
+- `SQL-004` Unquoted identifiers fold to lowercase
+- `SQL-005` Unsupported SQL fails explicitly before planning
+- `SQL-006` Snowflake function support is tracked
+- `SQL-007` StarRocks exists only as an external catalog connector
+- `SQL-014` Plans, analyses and results are credential-free
+- `SQL-015` Stages and connections are authorized before a secret is resolved
+
+From other areas that apply here:
+
+[architecture.md](../docs/rules/architecture.md):
+- `ARC-001` The Rust engine decides what SQL means
+- `ARC-004` No Java in the product
+
+[one-source.md](../docs/rules/one-source.md):
+- `ONE-001` Each concept has one owner
+- `ONE-003` No parallel implementation of an owned concept
+
+[performance.md](../docs/rules/performance.md):
+- `PRF-001` Benchmark once, at the end of a batch of work
+- `PRF-003` A performance change is judged by a same-run A/B
+- `PRF-004` Every benchmark answer is checked
+- `PRF-009` Regressions are reported, not hidden
+- `PRF-010` Every performance pull request adds a history entry
+
+## Commands
+
+Run in `engine/`. The gate for any change here (CI job `engine`):
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny --locked check
+scripts/check-test-layout.sh
+```
+
+`scripts/cargo.sh <args>` runs the same Cargo commands and keeps `target/`
+small.
+
+Focused tests and maintenance:
+
+```bash
+# One test module of one crate
+cargo test -p <crate> --test it <module>::
+
+# Parser corpus after a sqlparser upgrade; regenerate only after reviewing the output,
+# then update PINNED_SQLPARSER in crates/lakespace-sql/tests/it/corpus.rs
+cargo test -p lakespace-sql --test it corpus::
+LAKESPACE_UPDATE_GOLDEN=1 cargo test -p lakespace-sql --test it corpus::
+
+# Conformance coverage report
+cargo test -p lakespace-sql --locked --test it conformance_registry::coverage_report -- --nocapture
+
+# Iceberg Java fixtures, then the ignored stack gates (needs test-stack/ running; CI job engine-stack)
+fixtures/generate.sh
+cargo test -- --ignored
+```
+
+## Related guides
+
+- [SQL frontend guide](../backend/app/sql_frontend/AGENTS.md): the app's side of the gateway boundary.
+- [Docker guide](../docker/AGENTS.md): the `lakespace-engine` Compose profile and the gateway image.
+- [Access control guide](../backend/app/modules/access_control/AGENTS.md): the policy store the gateway enforces.
+- [Root AGENTS.md](../AGENTS.md): the task router and repository-wide workflow.

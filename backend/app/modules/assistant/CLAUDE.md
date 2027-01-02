@@ -1,2 +1,2 @@
-<!-- Claude Code reads this file; the rules live in AGENTS.md. -->
+<!-- Claude Code reads this file; AGENTS.md lists the rules for this scope, and the rules live in docs/rules/. -->
 @AGENTS.md

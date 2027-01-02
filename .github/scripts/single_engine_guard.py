@@ -5,7 +5,7 @@ Query planning, SQL parsing, rewriting and generation, semantic compilation,
 type coercion, governance (privileges, row filters, masks), plan and result
 caching and catalog resolution live in the engine's crates. The app and the
 frontend are clients: they build requests and show answers. See "One engine"
-in AGENTS.md.
+in docs/rules/architecture.md (ARC-001 to ARC-005).
 
 The guard fails on the obvious ways a second engine starts:
 
@@ -201,7 +201,7 @@ def main() -> int:
     for problem in problems:
         print(f"::error::{problem}")
     if problems:
-        print("See 'One engine' in AGENTS.md; the allowlist is "
+        print("See ARC-001 to ARC-005 in docs/rules/architecture.md; the allowlist is "
               f"{ALLOWLIST} and the baseline {BASELINE}.")
         return 1
     print("One engine: no second SQL engine, no Java runtime, no skipped CI, no new switches.")
