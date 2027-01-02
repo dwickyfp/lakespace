@@ -135,6 +135,77 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Kept plans no longer hold their hash tables in the pool
+
+On 2 January 2027 the plan cache in `lakespace-sql` (`plan_cache.rs`) puts
+back a reset copy of a read's physical plan when the read ends, instead of
+the plan that ran. The plan that ran keeps its operators' state until it is
+dropped: a hash join's build side, with its memory reservation in the
+workload pool, stayed in every kept plan between runs. A plan is kept per
+principal, role and query, so with eight readers each running the same
+thirteen queries the cache held about 4 GB of a 4.6 GB pool on a 15.7 GiB
+host, and the next statement's hash join was refused with
+`LAKESPACE_RESOURCE_EXHAUSTED` because a build side cannot spill. The new
+test `a_kept_plan_holds_no_memory_between_runs` found 101 bytes still
+reserved after one small join before the change, and none after it.
+
+**Measured** with the mixed Flight SQL load (`tpch_load.py`, distinct
+principals, 60 s a phase, answer cache off) on local Iceberg TPC-H SF5 with
+the product cache settings, same host as the entries below:
+
+| Phase | Before: requests, refusals | After: requests/s, all correct | Dashboard p95 | Heavy p95 |
+|---|---|---|---|---|
+| 1 session | 489 to 536, none | 10.69 | 19 ms | 489 ms |
+| 8 sessions | 273 to 583, 4 to 8 refused | 9.92 | 297 ms | 3.88 s |
+| 32 sessions | not reached | 8.64 | 924 ms | 11.74 s |
+| 64 sessions | not reached | 8.90 | 767 ms | 21.86 s |
+| open 50/80/100/120% of 10.69/s | not reached | 5.35, 8.43, 8.84, 9.63 | 133 to 903 ms | 1.10 to 16.99 s |
+
+At 32 sessions Q21 waited for admission 6.3 s at p95 and ran 5.5 s, Q18
+waited 6.4 s and ran 5.6 s. Every phase passed the load's acceptance gates, every recovery probe was
+correct within 23 ms, and the pool drained after each phase. Serially, two
+alternating rounds at SF5 against the build before: cold 9.79 and 9.22 s
+became 8.86 and 9.00 s, warm 3.85 and 3.84 s became 3.81 and 3.77 s.
+
+**Tried and dropped** on the way, each with the same load before the cause
+was found:
+
+- Running a read again when the pool refuses it memory before its first
+  row, once others free enough. The refused attempt's built hash tables
+  stay referenced by the statement's plan while it waits, so it waited for
+  memory it held itself (Q9 waited 30 s and still failed).
+- Holding new background grants while such a read waits: 273 requests in
+  the 8-session phase instead of 470, heavy p95 29.5 s.
+- Letting operators that can spill hold at most half of the pool: 583
+  requests and 6 refusals at 8 sessions. Not needed once kept plans hold
+  no memory, so not kept.
+
+### RustFS request size, measured and left at 8 MiB
+
+On 2 January 2027 ranged GETs against the local RustFS 1.1.0 of the
+catalog stack read three TPC-H SF1 lineitem objects (408 MiB) in full at
+each request size, with 4 and 16 requests in flight, two passes each, from
+one Python client on the same host. RustFS CPU is its process time during
+the pass. The raw results stay outside the repository with the run's notes.
+
+| Request | MiB/s, 4 in flight | p95, 4 | MiB/s, 16 in flight | p95, 16 | RustFS CPU a pass |
+|---|---|---|---|---|---|
+| 256 KiB | 119 to 123 | 13 ms | 119 to 120 | 63 to 67 ms | 2.1 to 2.3 s |
+| 1 MiB | 446 to 460 | 14 ms | 479 to 482 | 61 ms | 0.7 s |
+| 2 MiB | 758 to 766 | 15 to 16 ms | 714 to 722 | 66 to 68 ms | 0.5 s |
+| 4 MiB | 611 to 708 | 47 to 50 ms | 377 to 548 | 164 to 218 ms | 0.6 to 1.0 s |
+| 8 MiB | 577 to 774 | 64 to 82 ms | 338 to 439 | 455 to 469 ms | 0.5 to 1.2 s |
+| 16 MiB | 494 to 522 | 189 to 210 ms | 405 to 438 | 762 to 832 ms | 0.7 to 0.9 s |
+
+At 256 KiB the client, not RustFS, sets the rate. 2 MiB is the steadiest
+and, with 16 in flight, about twice as fast as 8 MiB with a seventh of its
+p95. A gateway that joins cold block runs up to 2 MiB instead of 8 MiB
+(`COLD_RUN_BYTES`) was then measured end to end, four alternating rounds
+against the same build: TPC-H SF1 cold was about 2.5% faster in five of
+six rounds, but SF5 cold was 13.38, 13.62, 13.15 and 13.42 s against
+13.61, 12.44, 12.89 and 13.50 s, and warm moved both ways. The gateway
+keeps 8 MiB because the end-to-end result is within noise.
+
 ### Star joins order their filtered dimensions first
 
 On 2 January 2027 `lakespace-sql` gained `star_order.rs`, a logical rule

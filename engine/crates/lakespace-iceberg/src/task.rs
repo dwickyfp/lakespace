@@ -288,8 +288,9 @@ pub fn check_round_trip(original: &FileScanTask, rebuilt: &FileScanTask) -> Resu
 }
 
 /// A task as JSON, without what reading rows does not need (sort metadata,
-/// column statistics and the unified partition type, only for the
-/// `_partition` column, never projected) and with every set in one order.
+/// column statistics, the file's split offsets, which only guide how a
+/// plan splits a file into ranges, and the unified partition type, only for
+/// the `_partition` column, never projected) and with every set in one order.
 fn comparable(task: &FileScanTask) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(task).map_err(|e| internal(&e.to_string()))?;
     if let Some(o) = value.as_object_mut() {
@@ -298,6 +299,7 @@ fn comparable(task: &FileScanTask) -> Result<serde_json::Value> {
             "sort_order_id",
             "sort_order",
             "column_stats",
+            "split_offsets",
         ] {
             o.remove(key);
         }

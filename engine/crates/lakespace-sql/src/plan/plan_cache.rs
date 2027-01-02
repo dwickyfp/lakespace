@@ -17,8 +17,9 @@
 //!
 //! A kept plan is reused by one statement at a time: a hit takes it out of
 //! the cache and the statement puts it back when its rows are done. The
-//! operators' state (hash tables, dynamic filters, metrics) is reset before
-//! each reuse. A plan whose functions may answer differently each run (the
+//! operators' state (hash tables, dynamic filters, metrics) is reset when
+//! the plan is put back, so a kept plan holds no memory of the workload
+//! pool, and again before each reuse. A plan whose functions may answer differently each run (the
 //! current time, random values, user functions) is never kept, since the
 //! optimizer folds some of them into constants.
 
@@ -158,7 +159,13 @@ impl Stream for KeepAfter {
         let next = self.rows.as_mut().poll_next(cx);
         match &next {
             Poll::Ready(None) => {
-                if let Some((cache, key, plan)) = self.keep.take() {
+                // The plan that ran holds its operators' state, a hash
+                // join's build side with its memory among it, until it is
+                // dropped. The cache keeps a reset copy, so a kept plan
+                // holds no memory of the pool between runs.
+                if let Some((cache, key, plan)) = self.keep.take()
+                    && let Ok(plan) = reset_plan_states(plan)
+                {
                     cache.plans.put(key, plan);
                 }
             }

@@ -148,6 +148,9 @@ berlaku untuk benchmark SF1 pada satu host.
 
 Lingkungan yang mewakili produksi belum tersedia. Semua pemeriksaan berikut
 masih terbuka dan perlu bukti dari lingkungan tersebut.
+[Runbook validasi produksi](deploy/production/PRODUCTION_VALIDATION.md)
+menjelaskan langkah, syarat lulus dan bukti untuk tiap butir. Eksekutor di
+host lain masih menunggu TLS antarproses engine, yang belum dibangun.
 
 - [ ] Verifikasi jaringan privat, pembatasan akses, pengiriman trace ke
   collector produksi serta tampilan Cluster Monitor.
@@ -238,7 +241,8 @@ cache plan 333 → 227 ms planning per pass, jawaban 22/22 sama.
 - [x] Planning lebih murah, filter split, cache plan; CI hijau
 - [x] REV-1 — Review kunci dan aturan akses selesai untuk #893. Otorisasi tetap berjalan pada setiap statement.
 - [x] #893 menggabungkan blok cold sampai 8 MiB dan membaca satu rentang berikutnya secara paralel. Prefetch row group tetap aktif.
-- [ ] Ukur throughput RustFS 1.1.0 per ukuran permintaan sebelum mengubah batas penggabungan. Bandingkan blok 256 KiB, ukuran antara dan batas saat ini 8 MiB pada objek dan konkurensi yang sama. Catat byte yang dibaca, jumlah permintaan, p95 dan CPU. Lihat [desain cache](docs/architecture/native-engine/DATA_CACHE_DESIGN.md).
+- [x] Ukur throughput RustFS 1.1.0 per ukuran permintaan sebelum mengubah batas penggabungan. Bandingkan blok 256 KiB, ukuran antara dan batas saat ini 8 MiB pada objek dan konkurensi yang sama. Catat byte yang dibaca, jumlah permintaan, p95 dan CPU. Lihat [desain cache](docs/architecture/native-engine/DATA_CACHE_DESIGN.md).
+  - 2 Januari 2027: 2 MiB paling stabil (714–766 MiB/s, p95 15–68 ms), 8 MiB turun ke 338–439 MiB/s dengan 16 permintaan sekaligus. Batas 2 MiB di gateway tidak terbukti lebih cepat di SF5 (cold 13,4 vs 13,1 detik), jadi tetap 8 MiB ([riwayat](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#rustfs-request-size-measured-and-left-at-8-mib)).
 - [x] #893 mengukur SF1 A/B, SF5 TPC-H dan SSB. Hasil akhir tercatat di PERFORMANCE_HISTORY.
 - [x] Entri desain fase 1 di PERFORMANCE_HISTORY dan DATA_CACHE_DESIGN pada #893. Hasil terbaru ada di PERF-1.
 - [x] #893 sudah digabung.
@@ -324,6 +328,7 @@ pada snapshot, role dan proyeksi yang sama.
 ### PERF-3: read path fase 3
 
 - [ ] Desimal 64-bit di agregasi atas data cache: SUM dan AVG di atas integer ringkas tanpa Decimal128 (Q1, Q6, Q14, Q19; perkiraan 5–15%), dengan bukti presisi dan overflow
+  - 2 Januari 2027: ditunda. Di A/B CI #934, pelebaran desimal di cache dekode hanya 21 ms CPU di Q1 (total 116 ms warm, 4 core) dan di bawah 0,4 ms di Q6, Q14 dan Q19. Keuntungan maksimal sekitar 4% di Q1, tidak sebanding dengan risiko presisi dan overflow. Buka lagi bila profil agregasi Decimal128 menunjukkan biaya lebih besar.
 - [ ] Benchmark ulang lalu putuskan langkah berikutnya
 
 Kompilasi kueri gaya Umbra ditunda. Tinjau kembali hanya jika profil baru mendukungnya.
@@ -378,6 +383,7 @@ Dari [ADAPTIVE_ENGINE_REVIEW](docs/architecture/native-engine/ADAPTIVE_ENGINE_RE
 - [ ] R09/R10: histogram dan umpan balik skew untuk estimasi; pemilihan join di SF5
 - [ ] R12 umpan balik runtime (setelah R02/R09)
 - [ ] R13 hash join yang bisa spill (hanya kalau ada OOM yang terulang)
+  - 2 Januari 2027: penolakan memori hash join yang terulang di beban campuran SF5 ternyata berasal dari plan tersimpan yang menahan hash table, bukan dari join yang butuh spill. Setelah diperbaiki, 64 sesi lulus tanpa penolakan, jadi R13 tetap menunggu.
 - [ ] R14. [SUM parsial lokal](engine/crates/lakespace-gateway/src/run_sum.rs) sudah tersedia untuk kunci bersebelahan. Ukur CPU, reservasi dan spill tahap akhir Q18 saat kueri berjalan bersamaan. Periksa hasil untuk kunci berulang lintas batch dan partisi.
 - [ ] R16 fast scan untuk tabel dengan delete file (setelah filter posisi terverifikasi)
 - [ ] R17. Ukur pemangkasan lewat indeks halaman di SSB sebelum menambah Bloom filter saat tulis. Tindak lanjut FEAT-30 memakai hasil yang sama.
@@ -413,9 +419,12 @@ tunggu masuk dashboard hanya 5 µs, sedangkan p95 menuju batch pertama
 1,208 detik. Pisahkan dua masalah ini saat menguji Iceberg di `main`.
 
 - [x] Pengukur mencatat p95 dari pengiriman sampai hasil diterima, penolakan, kemajuan tiap kelas, CPU, RSS, spill dan kueri pemeriksaan setelah antrean kosong. Hasil uji dengan jumlah permintaan tetap berguna untuk diagnosis.
-- [ ] **SF5, 1 lalu 8 sesi.** Semua permintaan benar, setiap sesi terlayani dan semua kelas menyelesaikan pekerjaan. Pada 8 sesi, minimal 100 hasil dashboard benar dengan p95 ≤ 1 detik.
-- [ ] **SF5, 32 sesi.** Pertahankan syarat semua sesi dan kelas, tanpa penolakan atau timeout. Minimal 100 hasil dashboard benar dengan p95 ≤ 2 detik dan p95 kueri berat ≤ 120 detik. Pisahkan waktu antre Q21 dari waktu eksekusi Q18.
-- [ ] **SF5, 64 sesi.** Ukur batas dan pemulihan setelah 32 sesi lulus. Semua kelas tetap maju. Setiap kegagalan harus cocok dengan penolakan antrean terukur (`queue_full` atau `queue_timeout`). Kueri pemeriksaan harus benar dalam ≤ 2 detik setelah dikirim. Laporkan jeda sebelum pengirimannya terpisah.
+- [x] **SF5, 1 lalu 8 sesi.** Semua permintaan benar, setiap sesi terlayani dan semua kelas menyelesaikan pekerjaan. Pada 8 sesi, minimal 100 hasil dashboard benar dengan p95 ≤ 1 detik.
+  - 2 Januari 2027, Iceberg lokal dengan cache produk: 8 sesi gagal karena plan yang disimpan untuk dipakai ulang ikut menahan hash table di pool. Setelah diperbaiki, 1 sesi 10,69 permintaan/detik dan 8 sesi 9,92/detik, semua benar, p95 dashboard 297 ms ([riwayat](docs/architecture/native-engine/PERFORMANCE_HISTORY.md#kept-plans-no-longer-hold-their-hash-tables-in-the-pool)).
+- [x] **SF5, 32 sesi.** Pertahankan syarat semua sesi dan kelas, tanpa penolakan atau timeout. Minimal 100 hasil dashboard benar dengan p95 ≤ 2 detik dan p95 kueri berat ≤ 120 detik. Pisahkan waktu antre Q21 dari waktu eksekusi Q18.
+  - 2 Januari 2027: 588 permintaan benar tanpa penolakan atau timeout, p95 dashboard 924 ms dan kueri berat 11,7 detik. Q21 antre p95 6,3 detik dan dieksekusi p95 5,5 detik; Q18 antre 6,4 detik dan dieksekusi 5,6 detik.
+- [x] **SF5, 64 sesi.** Ukur batas dan pemulihan setelah 32 sesi lulus. Semua kelas tetap maju. Setiap kegagalan harus cocok dengan penolakan antrean terukur (`queue_full` atau `queue_timeout`). Kueri pemeriksaan harus benar dalam ≤ 2 detik setelah dikirim. Laporkan jeda sebelum pengirimannya terpisah.
+  - 2 Januari 2027: 674 permintaan benar tanpa penolakan, semua kelas maju, kueri pemeriksaan dikirim 8 ms setelah antrean kosong dan benar dalam 20 ms. Uji laju tetap 50/80/100/120% dari 10,69/detik juga lulus.
 - [ ] **SF10.** Ulangi urutan 1, 8, 32, 64 sesi. Periksa waktu menuju batch pertama pada agregasi bulanan `orders` di 8 sesi sebelum menaikkan beban.
 - [ ] Untuk setiap skala yang lulus, catat hasil uji laju tetap 50/80/100/120% dari throughput acuan dan uji durasi panjang pada tingkat stabil. Periksa CPU per hasil, memori setelah antrean kosong, spill, I/O dan kemajuan kueri berat.
 
@@ -638,7 +647,9 @@ Audit 28 Desember; perbaikan pertama di #877 (merged), lanjutan di #882.
 ### STAB-5: tes terdistribusi multi-host
 
 - [x] REV-6 — Jalankan setelah hasil satu host benar dan stabil, saat tersedia dua host uji terisolasi atau lebih. Uji kegagalan executor dan pemulihan sebelum klaim HA.
-- [ ] Siapkan job Benchmarks multi-host (juga syarat R23 dan R25–R27)
+- [x] Langkah benchmark multi-host, syarat lulus dan ukurannya tercatat di [runbook validasi produksi](deploy/production/PRODUCTION_VALIDATION.md#5-multi-host-benchmarks-stab-5-r23-r25-to-r27).
+- [ ] Bangun TLS antara gateway, scheduler dan eksekutor. Eksekutor tidak boleh berjalan di host lain sebelum itu.
+- [ ] Jalankan job Benchmarks multi-host pada dua host uji atau lebih (juga syarat R23 dan R25–R27)
 
 Proses yang berjalan pada satu host hanya membuktikan pemulihan di host itu.
 Pengalihan lintas host produksi dilacak di [validasi produksi](#validasi-produksi-di-luar-p0).
@@ -724,7 +735,7 @@ setiap lingkungan.
 
 ### OPS-4: upgrade yang tersisa
 
-- [ ] Evaluasi upgrade iceberg-rust dari revisi `1d4c20a0` yang [dikunci](engine/Cargo.toml). Periksa kompatibilitas katalog dan cache (#3784 dan #3870).
+- [x] iceberg-rust naik dari `1d4c20a0` ke `222ce2cc` (main 30 Desember 2026, 92 commit, tetap Arrow 60). #3784 hanya mengubah implementasi `Catalog`, dan LakeSpace memakai katalog REST. #3870 menyimpan manifest yang sudah di-parse di cache objek tiap tabel (32 MiB). Kesalahan commit kini dibedakan antara konflik dan hasil yang tidak diketahui. Status tidak diketahui dilaporkan sebagai `LAKESPACE_COMMIT_OUTCOME_UNKNOWN`, tidak pernah sebagai ajakan mengulang.
 - [x] [Runtime notebook](docker/notebook-runtime/requirements.lock) naik ke DuckDB 2.0.1, sama dengan [benchmark](backend/tests/benchmark/engine/README.md). Hanya DuckDB yang berubah di lock.
 
 ### OPS-5: frontend setelah upgrade besar
@@ -745,7 +756,8 @@ setiap lingkungan.
 - [x] [Uji kehilangan layanan PG18](docs/architecture/native-engine/W5_CUTOVER_PLAN.md#recovery-drills-r13)
   hingga transaksi baru tercatat dan kedua snapshot terbaca.
 - [ ] Retensi off-host 90 hari dengan object lock dikonfigurasi di produksi (keputusan 6 Desember)
-- [ ] Restore site-loss berwaktu pada ukuran produksi
+- [x] Drill off-host pada ukuran terbesar yang bisa dijalankan satu host cloud (1 Januari 2027, `LAKESPACE_DR_ORDERS=50000000`): 50 juta baris, 31 objek, 151,6 MB. Checkpoint 2,9 detik, salin 5,1 detik, retensi COMPLIANCE 90 hari terverifikasi. Setelah checkpoint lokal dan objek tabel dihapus, fetch 2,3 detik, muat ulang objek 0,7 detik, restore 4,1 detik sampai `VERIFIED`, dan total serta jumlah per wilayah cocok. Pemulihan dari salinan 7,3 detik, dari kehilangan sampai baca 29 detik. Object store salinan masih berjalan di host yang sama.
+- [ ] Restore site-loss berwaktu pada ukuran produksi di host terpisah (perlu lingkungan produksi, lihat [runbook](deploy/production/PRODUCTION_VALIDATION.md#3-disaster-recovery-at-production-size-ops-7))
 - [ ] Replay konektor produksi dan DR-006. Uji #921 mencakup permintaan
   setelah peran dicabut. Periksa juga transaksi yang sudah diterima
   katalog ketika kendali beralih ke penulis pengganti.

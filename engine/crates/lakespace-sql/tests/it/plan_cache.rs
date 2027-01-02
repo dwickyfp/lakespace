@@ -422,3 +422,18 @@ fn dropping_an_unfinished_stream_discards_its_plan() {
         assert_eq!(f.hits(), 2);
     });
 }
+
+#[test]
+fn a_kept_plan_holds_no_memory_between_runs() {
+    run(|| async {
+        let f = Fixture::new();
+        let mut s = f.session("alice", "analyst", emp(1, &["eng", "ops"])).await;
+        let join = "select a.name, b.salary from emp a join emp b on a.dept = b.dept";
+        let pool = s.context().runtime_env().memory_pool.clone();
+        let expected = rows(&mut s, join).await;
+        assert_eq!(pool.reserved(), 0, "the first run's kept plan");
+        assert_eq!(rows(&mut s, join).await, expected);
+        assert_eq!(f.hits(), 1);
+        assert_eq!(pool.reserved(), 0, "the reused plan, kept again");
+    });
+}

@@ -805,6 +805,11 @@ the copy store must refuse the fetch, and no output may contain the copy
 store's credentials. The job summary records the recovery point gap at
 simulated loss and elapsed time through the native read. Writes remain
 closed during the drill, so the measurement stops short of full RTO.
+`LAKESPACE_DR_ORDERS=<rows>` runs the same drill on a larger table,
+written in commits of at most five million rows and checked by its
+totals, and `LAKESPACE_DR_COPY_STORE_SIZE` (default `1g`) sizes the copy
+store's memory file system for it
+([production validation](../deploy/production/PRODUCTION_VALIDATION.md#3-disaster-recovery-at-production-size-ops-7)).
 
 The Linux catalog-stack test `independent_copy::restores_checkpoint_and_warehouse_objects_from_an_independent_copy`
 copies both dumps, the manifest and its digest, the inventory, and every
