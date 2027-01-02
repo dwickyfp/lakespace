@@ -487,7 +487,7 @@ Sebelumnya `GRANT OWNERSHIP ON ALERT` dan grant ALL/FUTURE untuk alert ditolak
 
 - [x] `CONSTRAINT <nama> EXPECT (<kondisi>) [ON VIOLATION DROP ROW | FAIL]` di stream pipeline: dicek di jalur tulis full dan keyed; tanpa `ON VIOLATION` baris ditulis dan dihitung. Migrasi engine 0049.
 - [x] Hitungan baris gagal per expectation di `SHOW PIPELINE EVENTS` (kind `expectation`, kolom `row_count`)
-- [ ] `ON VIOLATION QUARANTINE`: baris gagal ditulis ke tabel karantina Iceberg
+- [x] `ON VIOLATION QUARANTINE INTO <tabel>`: baris gagal ditulis ke tabel Iceberg milik pengguna (kolom hasil menurut nama, plus `expectation` dan `run_id`), dengan hak `INSERT` pemilik pipeline. Run yang gagal setelah itu meninggalkan barisnya dengan `run_id`-nya.
 - [ ] `EXPECT` di dynamic table dan COPY INTO
 - [ ] Tes, docs, PR
 

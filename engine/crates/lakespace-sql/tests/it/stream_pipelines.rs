@@ -201,6 +201,7 @@ fn expectations_parse_in_order_and_write_back() {
         CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW \
         CONSTRAINT named EXPECT (city IS NOT NULL) \
         CONSTRAINT sane EXPECT (amount < 1000000) ON VIOLATION FAIL \
+        CONSTRAINT cited EXPECT (city <> '') ON VIOLATION QUARANTINE INTO lake.s.bad_orders \
         CHECK_INTERVAL = 5 SECONDS \
         AS SELECT id, city, amount FROM orders";
     let parsed = LakeSpaceParser::new().parse_one(sql).unwrap();
@@ -226,9 +227,19 @@ fn expectations_parse_in_order_and_write_back() {
         [
             ("positive".into(), ExpectAction::Drop),
             ("named".into(), ExpectAction::Keep),
-            ("sane".into(), ExpectAction::Fail)
+            ("sane".into(), ExpectAction::Fail),
+            ("cited".into(), ExpectAction::Quarantine)
         ]
     );
+    assert_eq!(
+        p.expectations[3]
+            .quarantine
+            .as_ref()
+            .map(|t| t.to_string())
+            .as_deref(),
+        Some("lake.s.bad_orders")
+    );
+    assert!(p.expectations[..3].iter().all(|e| e.quarantine.is_none()));
     assert_eq!(p.properties.len(), 1);
     let text = c.to_string();
     assert!(
@@ -239,7 +250,7 @@ fn expectations_parse_in_order_and_write_back() {
     for (bad, message) in [
         (
             "CREATE STREAM PIPELINE t CONSTRAINT c EXPECT (x > 0) ON VIOLATION WARN AS SELECT 1 AS x",
-            "ON VIOLATION takes DROP ROW or FAIL",
+            "ON VIOLATION takes DROP ROW, FAIL or QUARANTINE INTO <table>",
         ),
         (
             "CREATE STREAM PIPELINE t CONSTRAINT c EXPECT x > 0 AS SELECT 1 AS x",

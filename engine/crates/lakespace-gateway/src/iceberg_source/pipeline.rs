@@ -1067,6 +1067,10 @@ impl super::IcebergDdl {
             .objects
             .record_expectations(claim, &expectations.counts())
             .await?;
+        // The failing rows reach their quarantine tables before the target
+        // changes; a run that then fails leaves them, tagged with its ID.
+        self.write_quarantined(session, &claim.id, expectations.take_quarantined())
+            .await?;
         let occurrence =
             uuid::Uuid::parse_str(&claim.id).map_err(|_| crate::dynamic_refresh::unverifiable())?;
         let report = lakespace_iceberg_write::pipeline::keyed_refresh_write(

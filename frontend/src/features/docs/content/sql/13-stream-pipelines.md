@@ -163,6 +163,8 @@ that fails it:
 
 - No `ON VIOLATION`: the row is written, and counted.
 - `ON VIOLATION DROP ROW`: the row is left out of the target, and counted.
+- `ON VIOLATION QUARANTINE INTO <table>`: the row goes to that table instead
+  of the target, and is counted.
 - `ON VIOLATION FAIL`: the run fails and writes nothing. The target keeps its
   last rows until the source rows are fixed.
 
@@ -200,6 +202,40 @@ WHERE kind = 'expectation' AND name = 'shop_checked_orders';
 event            state  row_count
 positive_amount  drop   1
 ```
+
+To keep the failing rows, create a table for them first. Give it the result
+columns you want to keep, and two optional columns: `expectation`, which
+gets the name of the expectation the row failed, and `run_id`, which gets
+the ID of the run. Any other column must allow `NULL`.
+
+```sql
+CREATE TABLE shop_bad_orders (
+  order_id BIGINT, customer_id BIGINT, amount BIGINT,
+  expectation VARCHAR, run_id VARCHAR
+);
+
+CREATE STREAM PIPELINE INTO shop_kept_orders PRIMARY KEY (order_id)
+  CONSTRAINT positive_amount EXPECT (amount > 0)
+    ON VIOLATION QUARANTINE INTO shop_bad_orders
+AS SELECT order_id, customer_id, amount FROM shop_orders;
+```
+
+```sql waits
+SELECT order_id, amount, expectation FROM shop_bad_orders;
+```
+
+```text
+order_id  amount  expectation
+15        -3      positive_amount
+```
+
+- Your role needs `INSERT` on the quarantine table. The pipeline writes to
+  it as the pipeline's owner role, so other roles can read or clean it up
+  with their own grants.
+- The rows reach the quarantine table before the pipeline's target changes.
+  If the run then fails, its rows stay there, with that run's `run_id`.
+- A full run checks every row again, so a row that still fails is added
+  again on each full run.
 
 `SHOW STREAM PIPELINES` and `DESCRIBE STREAM PIPELINE` list the expectations.
 They are set when the pipeline is created; to change them, create the
@@ -269,6 +305,8 @@ to confirm before it runs.
 ```sql
 DROP STREAM PIPELINE shop_order_copy;
 DROP STREAM PIPELINE shop_checked_orders;
+DROP STREAM PIPELINE shop_kept_orders;
+DROP TABLE shop_bad_orders;
 DROP STREAM PIPELINE shop_order_cities;
 DROP STREAM PIPELINE shop_city_revenue;
 DROP TABLE shop_orders;
@@ -283,6 +321,7 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 | --- | --- |
 | `the stream pipeline cannot apply changes incrementally` | `REFRESH_MODE = INCREMENTAL` was given for a query that runs as `full`. Change the query or leave out `REFRESH_MODE`. |
 | `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`, or rows fail an expectation with `ON VIOLATION FAIL`. Choose a key that is unique in the result, or fix the source rows. |
+| `quarantine table ... does not exist` or `... is NOT NULL and the result has no such column` | Create the quarantine table first, with the result's columns, and let every other column allow `NULL`. |
 | `expectation ... does not compile` | An `EXPECT` condition reads a column the result does not have, is not a true or false condition, or reads another table. |
 | `the stream pipeline query no longer produces column ...` | A column the query uses was dropped, renamed or changed type in a source. |
 

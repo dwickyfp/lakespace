@@ -45,6 +45,9 @@ pub struct ExpectationSpec {
     pub name: String,
     pub condition: String,
     pub action: String,
+    /// For `quarantine`, the table (database.schema.table) failing rows go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<String>,
 }
 
 /// The commits between compactions without `COMPACT_EVERY`.
@@ -120,6 +123,16 @@ impl LakeSpaceSession {
         Ok(analyzed.schema().fields().clone())
     }
 
+    /// A refresh's owner role may insert into `table` (a quarantine table).
+    pub async fn authorize_refresh_insert(&self, table: &TableReference) -> Result<()> {
+        self.refresh_context()?;
+        self.authorize(
+            policy::Privilege::Insert,
+            &policy::Securable::Table(table.clone()),
+        )
+        .await
+    }
+
     pub async fn authorize_refresh_owner(&self, target: &TableReference) -> Result<()> {
         self.refresh_context()?;
         self.authorize(
@@ -157,10 +170,24 @@ impl LakeSpaceSession {
                             format!("the stream pipeline has two expectations named {name}"),
                         ));
                     }
+                    let quarantine = match &e.quarantine {
+                        Some(table) => {
+                            let table = self.full_name(table)?;
+                            // The pipeline's owner role writes the failing rows.
+                            self.authorize(
+                                policy::Privilege::Insert,
+                                &policy::Securable::Table(table.clone()),
+                            )
+                            .await?;
+                            Some(table.to_string())
+                        }
+                        None => None,
+                    };
                     options.expectations.push(ExpectationSpec {
                         name,
                         condition: e.condition.to_string(),
                         action: e.action.word().to_owned(),
+                        quarantine,
                     });
                 }
                 let properties = options.apply(&spec.properties)?;
@@ -690,7 +717,15 @@ impl LakeSpaceSession {
                     option(|p| {
                         p.expectations
                             .iter()
-                            .map(|e| format!("{} EXPECT ({}) {}", e.name, e.condition, e.action))
+                            .map(|e| match &e.quarantine {
+                                Some(q) => {
+                                    format!(
+                                        "{} EXPECT ({}) quarantine into {q}",
+                                        e.name, e.condition
+                                    )
+                                }
+                                None => format!("{} EXPECT ({}) {}", e.name, e.condition, e.action),
+                            })
                             .collect::<Vec<_>>()
                             .join("; ")
                     }),

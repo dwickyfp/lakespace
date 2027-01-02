@@ -743,6 +743,8 @@ pub struct Expectation {
     pub name: Ident,
     pub condition: Box<Expr>,
     pub action: ExpectAction,
+    /// `ON VIOLATION QUARANTINE INTO table`: the table the failing rows go to.
+    pub quarantine: Option<ObjectName>,
 }
 
 /// What a row that fails an expectation does.
@@ -754,6 +756,9 @@ pub enum ExpectAction {
     Drop,
     /// `ON VIOLATION FAIL`: the run fails and writes nothing.
     Fail,
+    /// `ON VIOLATION QUARANTINE INTO table`: the row goes to that table
+    /// instead of the target, and is counted.
+    Quarantine,
 }
 
 impl ExpectAction {
@@ -763,6 +768,7 @@ impl ExpectAction {
             ExpectAction::Keep => "keep",
             ExpectAction::Drop => "drop",
             ExpectAction::Fail => "fail",
+            ExpectAction::Quarantine => "quarantine",
         }
     }
 }
@@ -774,6 +780,10 @@ impl fmt::Display for Expectation {
             ExpectAction::Keep => Ok(()),
             ExpectAction::Drop => write!(f, " ON VIOLATION DROP ROW"),
             ExpectAction::Fail => write!(f, " ON VIOLATION FAIL"),
+            ExpectAction::Quarantine => match &self.quarantine {
+                Some(t) => write!(f, " ON VIOLATION QUARANTINE INTO {t}"),
+                None => write!(f, " ON VIOLATION QUARANTINE"),
+            },
         }
     }
 }
