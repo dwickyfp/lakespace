@@ -552,7 +552,7 @@ fn calendar_shift(value: NaiveDateTime, interval: Interval, direction: i64) -> N
 
 /// A wall-clock time in a zone: an ambiguous time takes its first offset and
 /// a skipped time the offset before the change, as the app's calendar does.
-fn zoned(zone: Tz, wall: NaiveDateTime) -> DateTime<Tz> {
+pub(crate) fn zoned(zone: Tz, wall: NaiveDateTime) -> DateTime<Tz> {
     use chrono::LocalResult;
     match zone.from_local_datetime(&wall) {
         LocalResult::Single(t) => t,

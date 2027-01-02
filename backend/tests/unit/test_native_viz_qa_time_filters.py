@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.viz import aggregate as module
-from app.modules.viz.aggregate import _shift_months, plan_aggregate, relative_bounds
+from app.modules.viz.aggregate import plan_aggregate, relative_bounds
 from app.modules.viz.contracts.datasets import DatasetField
 from app.modules.viz.contracts.filters import FilterTree, RelativeWindow
 from app.modules.viz.contracts.queries import DatasetQueryRequest
@@ -53,6 +53,7 @@ def _window(**values):
 # ── NDV-METRIC-013: month over month across December to January ──────────
 
 
+@pytest.mark.requires_gateway
 def test_previous_month_in_january_is_the_whole_of_december():
     january = datetime(2024, 1, 15, 5, tzinfo=UTC)
     assert relative_bounds(_window(unit="month", mode="previous"), january) == (
@@ -68,6 +69,7 @@ def test_previous_month_in_january_is_the_whole_of_december():
         date(2023, 12, 1), date(2024, 1, 16))
 
 
+@pytest.mark.requires_gateway
 def test_new_year_in_the_dashboard_time_zone_decides_the_previous_month():
     # 31 Dec 20:00 UTC is already 1 January in Jakarta (UTC+7).
     eve = datetime(2023, 12, 31, 20, tzinfo=UTC)
@@ -80,15 +82,11 @@ def test_new_year_in_the_dashboard_time_zone_decides_the_previous_month():
 # ── NDV-METRIC-014: leap day boundaries ──────────────────────────────────
 
 
-def test_month_shifts_from_a_leap_day_clamp_to_the_last_day_of_the_month():
-    # The policy: a shifted date past the end of a shorter month lands on its last day.
-    assert _shift_months(date(2024, 2, 29), -12) == date(2023, 2, 28)
-    assert _shift_months(date(2024, 2, 29), 12) == date(2025, 2, 28)
-    assert _shift_months(date(2024, 2, 29), 48) == date(2028, 2, 29)
-    assert _shift_months(date(2024, 1, 31), 1) == date(2024, 2, 29)
-    assert _shift_months(date(2023, 1, 31), 1) == date(2023, 2, 28)
+# The month-shift clamp itself is tested beside it in the engine
+# (lakespace_sql::calc::aggregate).
 
 
+@pytest.mark.requires_gateway
 def test_windows_on_and_around_a_leap_day_stay_on_calendar_units():
     leap_day = datetime(2024, 2, 29, 5, tzinfo=UTC)
     assert relative_bounds(_window(unit="year", mode="to_date"), leap_day) == (
@@ -113,6 +111,7 @@ def test_windows_on_and_around_a_leap_day_stay_on_calendar_units():
 # ── NDV-METRIC-015: ISO weeks at the calendar year boundary ──────────────
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(("today", "start"), [
     (date(2020, 12, 31), date(2020, 12, 28)),  # Thursday of ISO week 2020-W53
     (date(2021, 1, 1), date(2020, 12, 28)),
@@ -131,6 +130,7 @@ def test_iso_weeks_cross_the_year_with_their_iso_week_year(today, start):
         date.fromordinal(start.toordinal() - 7), start)
 
 
+@pytest.mark.requires_gateway
 def test_sunday_weeks_at_the_year_boundary():
     now = datetime(2021, 1, 2, 5, tzinfo=UTC)  # Saturday
     assert relative_bounds(_window(unit="week", mode="to_date", week_start="sunday"), now) == (
@@ -140,6 +140,7 @@ def test_sunday_weeks_at_the_year_boundary():
 # ── NDV-FILTER-005: the same relative filter at two different times ──────
 
 
+@pytest.mark.requires_gateway
 def test_the_same_relative_filter_moves_with_the_evaluation_time():
     seven_days = _predicate("f_day", "relative_date",
                             relative={"unit": "day", "count": 7, "timezone": ZONE})
@@ -156,6 +157,7 @@ def test_the_same_relative_filter_moves_with_the_evaluation_time():
     assert dict(first.values) != dict(second.values)
 
 
+@pytest.mark.requires_gateway
 def test_the_server_clock_is_used_when_no_time_is_given(monkeypatch):
     class Frozen(datetime):
         current = datetime(2024, 5, 20, 5, tzinfo=UTC)
@@ -197,6 +199,7 @@ UNICODE = [
 ]
 
 
+@pytest.mark.requires_gateway
 def test_unicode_text_entry_escapes_only_like_wildcards():
     result = _plan(
         _predicate("f_city", "like_literal", {"type": "string", "value": "東京_50%\\Café"})

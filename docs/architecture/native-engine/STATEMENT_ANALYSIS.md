@@ -229,6 +229,44 @@ and a `mode`:
 The result format is `lakespace-semantic-compiled/1`, with `dialect`. A
 request is at most 4 MiB with at most 4,096 names or items.
 
+## Calculation formulas
+
+The `AnalyzeCalculations` Flight action is the calculation language of charts
+and dashboards (`lakespace_sql::calc`): the parser, the type and level checker,
+the function catalog and the lowering of a calculated measure to SQL. The app
+sends a dataset's fields (`name`, `logical_type`, `source_column`), the
+calculated fields in scope (`calculations`, each `name` and `formula`) and the
+what-if values (`constants`, each `name` and its decimal `value`). Nothing is
+read or bound: the answer is the same under any role, and the SQL runs inside
+the governed aggregate query under the caller's session. The app asks as the
+syntax analysis service on its held session and caches answers by the
+request's SHA-256.
+
+The request format is `lakespace-calculation-request/1`, with a `mode`:
+
+- `check`: `formula` and an optional `name` it replaces. The answer holds
+  `checked` (`data_type`, `level`, `references`, `role`) or `error`.
+- `check_all`: every calculated field; `checked` lists each in order.
+- `measure`: `name` and `aggregation`; `measure` holds the SELECT
+  expression (`sql`) and its `logical_type`.
+- `aggregate`: `plan`, one chart query over one dataset: the dataset's
+  authorized source query (`inner_sql`), its `fields`, the chart's `query`
+  (dimensions, measures, the filter tree, sort and page), the planning clock
+  (`now`), the parameter names already taken and, for a dashboard, its
+  calculated fields. The answer's `aggregate` holds the SQL, its `columns`
+  and `output_fields`, and the `parameters` to bind: each slot's name, type,
+  precision, scale and value. Identifiers are quoted and every filter value is
+  a parameter, never SQL text. Relative date filters are local calendar
+  windows in the filter's time zone.
+- `relative_bounds`: `window` and `now`; `bounds` is the window's half-open
+  local calendar range.
+- `catalog`: the function reference the formula editor shows.
+
+An `error` has `kind` `calculation` (the formula is invalid; `start` and
+`end` locate the text, in characters) or `query` (the query cannot use the
+measure as asked). The answer format is `lakespace-calculations/1`. A request is
+at most 4 MiB with at most 4,096 fields, calculations or constants.
+
 ## Semantic expressions
 
 The `AnalyzeExpressions` Flight action reads the metric and field expressions of
@@ -394,7 +432,7 @@ It signs in with a `service` assertion with the purpose `syntax_analysis` and
 the role `syntax_analysis` (`LAKESPACE_SYNTAX_ANALYSIS_ROLE`), which holds no
 privilege. The gateway needs one named active role on every session; this one
 grants nothing. On a session of that purpose, the gateway answers only
-`AnalyzeExpressions`, `AnalyzeJoins`, `AnalyzeAuditText`, `CompileSemanticPlan` and `CloseSession`. It refuses every other Flight and
+`AnalyzeExpressions`, `AnalyzeJoins`, `AnalyzeAuditText`, `CompileSemanticPlan`, `AnalyzeCalculations` and `CloseSession`. It refuses every other Flight and
 Spark Connect request with `PERMISSION_DENIED` and an audit record with the
 reason `syntax_analysis_only`. The engine bootstrap adds the service to the
 operator policy file when the file does not name it. A governance script holds
