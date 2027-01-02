@@ -6,7 +6,7 @@
   ],
   "result": {
     "format": "lakespace-expressions/1",
-    "dialect": "lakespace-sql/1",
+    "dialect": "lakespace-sql/2",
     "expressions": [
       {
         "columns": [

@@ -389,11 +389,13 @@ fn single(
         .map(|m| m.base_dataset.clone())
         .filter(|b| !b.is_empty())
         .or_else(|| {
-            dimensions
-                .iter()
-                .flatten()
-                .next()
-                .map(|f| f.dataset.clone())
+            dimension_root(
+                model,
+                &dimensions,
+                &filter_fields,
+                time_field,
+                &plan.join_datasets,
+            )
         })
         .filter(|b| !b.is_empty())
         .ok_or_else(|| CompileError::plan("The plan has no resolvable base dataset."))?;
@@ -427,6 +429,12 @@ fn single(
             .iter()
             .filter(|d| **d != base_dataset)
             .map(|d| (*d).to_owned()),
+    );
+    needed.extend(
+        plan.join_datasets
+            .iter()
+            .filter(|d| **d != base_dataset)
+            .cloned(),
     );
     let mut metric_sql = BTreeMap::new();
     for metric in &metrics {
@@ -702,11 +710,53 @@ fn single(
     })
 }
 
+/// Without a metric, the first requested dataset from which one safe path
+/// reaches every other requested dataset; the first requested dataset when
+/// none does, so the path search explains why.
+fn dimension_root(
+    model: &Model,
+    dimensions: &[Option<&Field>],
+    filters: &[Option<&Field>],
+    time: Option<&Field>,
+    joins: &[String],
+) -> Option<String> {
+    let mut datasets: Vec<&str> = vec![];
+    let named = dimensions
+        .iter()
+        .chain(filters)
+        .flatten()
+        .copied()
+        .chain(time);
+    for dataset in named
+        .map(|f| f.dataset.as_str())
+        .chain(joins.iter().map(String::as_str))
+    {
+        if !datasets.contains(&dataset) {
+            datasets.push(dataset);
+        }
+    }
+    let graph = Graph::new(model);
+    datasets
+        .iter()
+        .find(|root| {
+            datasets.iter().all(|other| {
+                graph
+                    .path(root, other, &[])
+                    .is_ok_and(|path| !path.ambiguous)
+            })
+        })
+        .or(datasets.first())
+        .map(|d| (*d).to_owned())
+}
+
 fn normalise(cardinality: &str) -> String {
     cardinality.replace('-', "_").to_lowercase()
 }
 
-fn validate_fanout(base: &str, relationships: &[&Relationship]) -> Result<(), CompileError> {
+pub(super) fn validate_fanout(
+    base: &str,
+    relationships: &[&Relationship],
+) -> Result<(), CompileError> {
     let mut current = base;
     for relationship in relationships {
         let cardinality = normalise(&relationship.cardinality);

@@ -125,6 +125,15 @@ pub fn compile(request: &Request) -> Result<Compiled, CompileError> {
     compile::compile(&request.model, &plan, request.time_context.as_ref())
 }
 
+/// Compiles a plan the engine built itself (`SEMANTIC_VIEW`), with no
+/// execution clock.
+pub(crate) fn compile_model(
+    model: &ir::Model,
+    plan: &plan::Plan,
+) -> Result<Compiled, CompileError> {
+    compile::compile(model, plan, None)
+}
+
 /// Validates a plan against a model without compiling it: every reason, in
 /// the app's words. Planners check candidate plans with this.
 pub fn validate(model: &ir::Model, plan: &plan::Plan) -> Vec<String> {

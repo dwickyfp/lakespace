@@ -258,3 +258,58 @@ fn two_whole_months_compared_month_over_month_are_those_two_months() {
     assert_eq!(weeks.grain.as_deref(), Some("week"));
     assert_eq!(weeks.compare, None);
 }
+
+/// orders reaches regions directly and through stores: two totals.
+fn diamond(preferred: bool) -> Request {
+    let mut model = model();
+    model["datasets"].as_array_mut().unwrap().push(json!(
+        {"name": "stores", "source": "analytics.sales.stores", "fields": [
+            {"name": "store_id", "dataset": "stores", "expression": "store_id", "kind": "dimension"},
+            {"name": "region_id", "dataset": "stores", "expression": "region_id", "kind": "dimension"}
+        ]}
+    ));
+    model["datasets"][0]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(
+            {"name": "store_id", "dataset": "orders", "expression": "store_id", "kind": "dimension"}
+        ));
+    let relationships = model["relationships"].as_array_mut().unwrap();
+    relationships.push(json!({"name": "orders_store", "from_dataset": "orders",
+        "to_dataset": "stores", "from_columns": ["store_id"], "to_columns": ["store_id"],
+        "cardinality": "many_to_one", "preferred": preferred}));
+    relationships.push(json!({"name": "store_region", "from_dataset": "regions",
+        "to_dataset": "stores", "from_columns": ["region_id"], "to_columns": ["region_id"],
+        "cardinality": "one_to_many", "preferred": preferred}));
+    serde_json::from_value(json!({"model": model,
+        "plan": {"metrics": ["total_revenue"], "dimensions": ["region"]}}))
+    .expect("request")
+}
+
+#[test]
+fn two_safe_paths_of_different_lengths_are_ambiguous_until_the_model_picks_one() {
+    let error = compile(&diamond(false)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Plan);
+    assert!(
+        error.message.starts_with("More than one relationship path"),
+        "{}",
+        error.message
+    );
+    let compiled = compile(&diamond(true)).expect("the preferred path compiles");
+    assert_eq!(compiled.relationship_path, ["orders_store", "store_region"]);
+}
+
+#[test]
+fn a_dimension_only_plan_starts_where_one_path_reaches_every_dataset() {
+    let compiled = compile(&request(json!({
+        "dimensions": ["region", "order_id"], "distinct": true
+    })))
+    .expect("compiles");
+    assert!(
+        compiled
+            .sql
+            .contains("FROM `analytics`.`sales`.`orders` AS `orders`"),
+        "{}",
+        compiled.sql
+    );
+}

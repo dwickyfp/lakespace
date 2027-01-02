@@ -201,14 +201,21 @@ and writer configuration for stable IDs.
    agent execution still compile the original source names. They check
    bound versions for changed identities and require review and republication
    when those names now identify other objects.
-4. Public additive metrics share a single base dataset. The planner accepts
-   column arithmetic and SUM, COUNT, MIN, MAX and AVG. Each dimension needs
-   an unambiguous forward many-to-one or one-to-one path, with equality on
-   all declared key expressions. Unknown cardinality cannot establish a
-   safe path. The planner uses left joins and shares path prefixes. It rejects
-   unsupported metric definitions, incompatible dimensions and ambiguous
-   names or paths. Model owners must validate the declared grain against
-   their data.
+4. The planner checks the catalog model's own rules: public additive metrics
+   of column arithmetic and SUM, COUNT, MIN, MAX and AVG, each metric's
+   allowed and non-additive dimensions, and a WHERE of dimensions and
+   parameters. It then builds a semantic plan and compiles it with the
+   engine's semantic compiler (`lakespace_sql::semantic_compile`, the same
+   rules as `CompileSemanticPlan`): a path only follows a relationship to the
+   side with one row per key (many-to-one forward, one-to-many backward,
+   one-to-one either way), two such paths to one dataset of any length are
+   ambiguous, and metrics of several base datasets are aggregated alone and
+   joined on the requested dimensions. Without a metric, the query starts at
+   the first requested dataset from which one path reaches the others and
+   returns distinct rows. The WHERE stays an AST node: it is added to the
+   compiled row-level SELECT, so it needs metrics of one base dataset.
+   Unknown cardinality cannot establish a safe path. Model owners must
+   validate the declared grain against their data.
 
 ### P2 local verification
 

@@ -117,6 +117,10 @@ pub struct Plan {
     pub distinct: Value,
     #[serde(default)]
     pub readings: Vec<Reading>,
+    /// Datasets the query must join though no plan member names them: the
+    /// datasets a `SEMANTIC_VIEW` WHERE clause reads. Never from a request.
+    #[serde(skip)]
+    pub(crate) join_datasets: Vec<String>,
 }
 
 impl Default for Plan {
@@ -140,6 +144,7 @@ impl Default for Plan {
             week_start: zero(),
             distinct: no(),
             readings: vec![],
+            join_datasets: vec![],
         }
     }
 }

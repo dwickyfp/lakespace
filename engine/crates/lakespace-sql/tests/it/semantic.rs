@@ -333,11 +333,66 @@ fn joins_a_shared_path_once_and_rejects_conflicting_grains() {
                 "DIMENSIONS customer_id METRICS total",
                 ErrorCode::FeatureUnsupported,
             ),
-            ("METRICS total, num_orders", ErrorCode::FeatureUnsupported),
+            (
+                "METRICS total, num_orders WHERE customer.segment = 'B'",
+                ErrorCode::FeatureUnsupported,
+            ),
         ] {
             let sql = format!("SELECT * FROM SEMANTIC_VIEW(sales {clause})");
             assert_eq!(s.execute(&sql).await.unwrap_err().code, code);
         }
+        // Metrics of two facts are aggregated on their own and then joined
+        // (drill-across), so neither repeats the other's rows.
+        assert_eq!(
+            rows(
+                &mut s,
+                "SELECT * FROM SEMANTIC_VIEW(sales METRICS total, num_orders)"
+            )
+            .await,
+            ["150|3"]
+        );
+    });
+}
+
+#[test]
+fn follows_relationships_to_the_one_side_whichever_way_they_are_declared() {
+    run(|| async {
+        let (mut s, resolver) = session();
+        {
+            // The same key, declared from the customer side.
+            let mut m = resolver.model.lock().unwrap();
+            let edge = &mut m.relationships[0];
+            std::mem::swap(&mut edge.from_dataset, &mut edge.to_dataset);
+            std::mem::swap(&mut edge.from_columns, &mut edge.to_columns);
+            edge.cardinality = "one_to_many".into();
+        }
+        assert_eq!(rows(&mut s, GROUPED).await, ["A|70", "B|80"]);
+    });
+}
+
+#[test]
+fn refuses_two_safe_paths_of_any_length_to_one_dataset() {
+    run(|| async {
+        let (mut s, resolver) = session();
+        {
+            // orders -> customer directly, and orders -> market -> customer.
+            let mut m = resolver.model.lock().unwrap();
+            let mut market = m.datasets[1].clone();
+            market.name = "market".into();
+            market.dimensions.clear();
+            m.datasets.push(market);
+            let mut to_market = m.relationships[0].clone();
+            to_market.to_dataset = "market".into();
+            m.relationships.push(to_market);
+            let mut market_to_customer = m.relationships[0].clone();
+            market_to_customer.from_dataset = "market".into();
+            market_to_customer.from_columns = vec!["id".into()];
+            m.relationships.push(market_to_customer);
+        }
+        assert_eq!(
+            s.execute(GROUPED).await.unwrap_err().code,
+            ErrorCode::AmbiguousName
+        );
     });
 }
 
