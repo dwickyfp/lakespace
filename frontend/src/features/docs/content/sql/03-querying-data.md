@@ -411,6 +411,56 @@ A name from another database is refused, and the message names the one to
 use: `NOW()` is `CURRENT_TIMESTAMP`, `GROUP_CONCAT` is `LISTAGG` and
 `DATE_FORMAT` is `TO_VARCHAR`.
 
+## Places and distances
+
+A `GEOGRAPHY` column holds a point, line or shape on the earth, written
+in longitude and latitude. Make points with `ST_MAKEPOINT(longitude,
+latitude)`, or read text with `TO_GEOGRAPHY`, which takes WKT such as
+`'POINT(106.8272 -6.1754)'` or GeoJSON:
+
+```sql
+CREATE TABLE store_locations (
+  store_id INT,
+  name VARCHAR(50),
+  location GEOGRAPHY
+);
+
+INSERT INTO store_locations VALUES
+  (1, 'Monas', TO_GEOGRAPHY('POINT(106.8272 -6.1754)')),
+  (2, 'Blok M', ST_MAKEPOINT(106.7990, -6.2443)),
+  (3, 'Bogor', ST_MAKEPOINT(106.7942, -6.5971));
+```
+
+Distances, lengths and areas are measured on the earth, in metres and
+square metres. This finds the stores within 10 km of a point:
+
+```sql
+SELECT name,
+  ROUND(ST_DISTANCE(location, ST_MAKEPOINT(106.8456, -6.2088)) / 1000, 1) AS km_away,
+  ST_ASWKT(location) AS wkt
+FROM store_locations
+WHERE ST_DWITHIN(location, ST_MAKEPOINT(106.8456, -6.2088), 10000)
+ORDER BY km_away;
+```
+
+Shapes work the same way:
+
+```sql
+SELECT
+  ROUND(ST_AREA(TO_GEOGRAPHY('POLYGON((106.8 -6.2, 106.9 -6.2, 106.9 -6.1, 106.8 -6.1, 106.8 -6.2))')) / 1000000, 1) AS square_km,
+  ST_CONTAINS(
+    TO_GEOGRAPHY('POLYGON((106.8 -6.2, 106.9 -6.2, 106.9 -6.1, 106.8 -6.1, 106.8 -6.2))'),
+    ST_MAKEPOINT(106.8272, -6.1754)) AS monas_inside;
+```
+
+The other functions are `TRY_TO_GEOGRAPHY` (gives `NULL` for text it
+cannot read), `ST_ASGEOJSON`, `ST_ASWKB`, `ST_X`, `ST_Y`, `ST_NPOINTS`,
+`ST_DIMENSION`, `ST_LENGTH`, `ST_PERIMETER`, `ST_INTERSECTS`, `ST_WITHIN`,
+`ST_DISJOINT`, `ST_CENTROID` and `ST_ENVELOPE`. A value that is not a
+place, or a longitude outside -180 to 180 or latitude outside -90 to 90,
+is refused. `GEOMETRY` (flat coordinates) is not available yet; use
+`GEOGRAPHY`.
+
 ## See how a query runs
 
 `EXPLAIN` shows the plan of a query without running it:

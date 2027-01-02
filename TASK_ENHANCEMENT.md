@@ -538,9 +538,10 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 
 #### FEAT-25: geospasial
 
-- [ ] Rancangan (kandidat SedonaDB dan geoarrow di atas DataFusion)
+- [x] Rancangan: tipe `GEOGRAPHY` (WKB di kolom binary Iceberg) dan fungsi `ST_*` di engine Rust (GeoRust: `geo`, `wkb`); SedonaDB tidak dipakai agar tidak ada engine kedua
 - [x] REV-5 — Setujui prototipe sesuai urutan di bagian 1.
-- [ ] Implementasi, tes, docs
+- [x] Implementasi, tes, docs (NSQL-FN-009; grammar/query.md §3.5; /docs "Places and distances")
+- [ ] `GEOMETRY` (koordinat datar) dan indeks spasial (filter `ST_DWITHIN` tanpa pruning)
 
 #### FEAT-26: Python UDF
 

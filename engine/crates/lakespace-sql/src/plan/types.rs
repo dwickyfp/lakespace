@@ -35,6 +35,17 @@ pub fn is_variant(field: &Field) -> bool {
     field.extension_type_name() == Some(VariantType::NAME)
 }
 
+/// The field metadata that marks a binary column as `GEOGRAPHY` (WKB).
+pub const GEOGRAPHY_METADATA: (&str, &str) = ("lakespace.type", "GEOGRAPHY");
+
+pub(crate) fn is_geography(field: &Field) -> bool {
+    field
+        .metadata()
+        .get(GEOGRAPHY_METADATA.0)
+        .map(String::as_str)
+        == Some(GEOGRAPHY_METADATA.1)
+}
+
 pub(crate) fn is_uuid(field: &Field) -> bool {
     field.extension_type_name() == Some(UuidType::NAME)
 }
@@ -56,6 +67,14 @@ pub fn lakespace_type(field: &Field) -> Option<LakeSpaceType> {
     }
     if is_uuid(field) {
         return Some(LakeSpaceType::Uuid);
+    }
+    if is_geography(field)
+        && matches!(
+            field.data_type(),
+            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+        )
+    {
+        return Some(LakeSpaceType::Geography);
     }
     Some(match field.data_type() {
         DataType::Boolean => LakeSpaceType::Boolean,
@@ -149,8 +168,14 @@ pub fn arrow_field(name: &str, t: &LakeSpaceType) -> Field {
                 .map(|f| arrow_field(&f.name.value, &f.data_type))
                 .collect::<Vec<_>>(),
         ))),
-        // The validator gates these to a later phase before planning.
-        LakeSpaceType::Geometry | LakeSpaceType::Geography => plain(DataType::BinaryView),
+        LakeSpaceType::Geography => {
+            let mut f = plain(DataType::BinaryView);
+            f.metadata_mut()
+                .insert(GEOGRAPHY_METADATA.0, GEOGRAPHY_METADATA.1);
+            f
+        }
+        // The validator gates this to a later phase before planning.
+        LakeSpaceType::Geometry => plain(DataType::BinaryView),
     }
 }
 

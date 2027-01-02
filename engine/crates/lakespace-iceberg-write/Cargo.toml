@@ -10,6 +10,9 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+geo = { workspace = true }
+wkb = { workspace = true }
+geo-traits = { workspace = true }
 lakespace-iceberg = { path = "../lakespace-iceberg" }
 datafusion = { workspace = true }
 datafusion-proto = { workspace = true }

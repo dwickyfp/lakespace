@@ -243,7 +243,8 @@ Iceberg v3 type in managed tables
 | `MAP(K, V)` | Map | `map` | Keys are non-null; a duplicate key on write is an error. |
 | `STRUCT(name T, ...)` | Struct | `struct` | Fields evolve by field ID, not by name. |
 | `VARIANT` | `arrow.parquet.variant` (metadata and value, optionally shredded) | `variant` | v3 type. SQL `NULL` and variant null are different values. Must default to null in Iceberg. LakeSpace writes it unshredded, as a Parquet `VARIANT` group (NSQL-TYPE-009). A value written to a `VARIANT` column becomes a variant, as a cast to `VARIANT` would make it. |
-| `GEOMETRY`, `GEOGRAPHY` | WKB | `geometry`, `geography` | Phase 3; rejected until then. |
+| `GEOGRAPHY` | Binary (WKB) + `lakespace.type` = `GEOGRAPHY` | `binary`, declared in `lakespace.declared-types` | WGS 84 longitude and latitude. Every write checks that the bytes are WKB with longitude in -180..180 and latitude in -90..90 (NSQL-FN-009). Functions: [query.md §3.5](grammar/query.md#35-geography-functions-v1). |
+| `GEOMETRY` | WKB | `geometry` | Phase 3; rejected with a hint to use `GEOGRAPHY`. |
 | `INTERVAL` | Interval | — | Expressions only (durations and date arithmetic); not a column type. |
 
 Iceberg v3 features that surface in the dialect:
@@ -1289,10 +1290,10 @@ and `REVOKE ROLE` as statements) and `NSQL-GOV-005` (`GRANT OWNERSHIP` with
 
 | Phase | Gate | Content |
 |---|---|---|
-| v1 | M0–M3 | Lexical rules and names; common forms for database, schema, table, view, stage, role and user; `SHOW`/`DESCRIBE`/`USE`/session/`EXPLAIN`; full v1 query grammar including `AT/BEFORE` and `SAMPLE`; `INSERT [OVERWRITE]`, `UPDATE ... FROM`, `DELETE ... USING`, `MERGE`; one-table transactions; all types except geo; `GRANT`/`REVOKE`; table maintenance and `SHOW TABLE HEALTH` (moved from v1.x on 2026-12-01); `PIVOT`/`UNPIVOT` (moved from Phase 2 on 2026-12-01); single-node `ASOF JOIN`; streams, root SQL tasks and task graphs. |
+| v1 | M0–M3 | Lexical rules and names; common forms for database, schema, table, view, stage, role and user; `SHOW`/`DESCRIBE`/`USE`/session/`EXPLAIN`; full v1 query grammar including `AT/BEFORE` and `SAMPLE`; `INSERT [OVERWRITE]`, `UPDATE ... FROM`, `DELETE ... USING`, `MERGE`; one-table transactions; all types except `GEOMETRY`; `GRANT`/`REVOKE`; table maintenance and `SHOW TABLE HEALTH` (moved from v1.x on 2026-12-01); `PIVOT`/`UNPIVOT` (moved from Phase 2 on 2026-12-01); single-node `ASOF JOIN`; streams, root SQL tasks and task graphs. |
 | v1.x | M5 | Dynamic table, pipe, `COPY INTO`, `UNDROP`, `CHANGES`, connection and linked database, model, row access and masking policies. |
 | Phase 2 | — | `CREATE OR ALTER`, `CLONE` (after OBJ-004), `SWAP WITH`, secure view, tags (Q6), semantic view DDL, named file format, `INSERT ALL/FIRST`, `MERGE ... NOT MATCHED BY SOURCE`. |
-| Phase 3 | — | `MATCH_RECOGNIZE`, `GEOMETRY`/`GEOGRAPHY`. |
+| Phase 3 | — | `MATCH_RECOGNIZE`, `GEOMETRY` (`GEOGRAPHY` moved to v1 on 2027-01-02). |
 
 The P2 query form [SEMANTIC_VIEW](grammar/query.md#34-semantic-view-query)
 expands to a governed relation in the Rust planner. The application publishes

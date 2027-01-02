@@ -56,6 +56,9 @@ fn provision(canonical: &str) -> Provision {
     if let Some(internal) = super::arrays::internal_name(canonical) {
         return Renamed(internal);
     }
+    if let Some(internal) = super::geo::internal_name(canonical) {
+        return Renamed(internal);
+    }
     match canonical {
         "COALESCE" | "NULLIF" | "GREATEST" | "LEAST" | "LENGTH" | "UPPER" | "LOWER" | "INITCAP"
         | "CONCAT" | "LTRIM" | "RTRIM" | "REPLACE" | "REVERSE" | "REPEAT" | "LPAD" | "RPAD"

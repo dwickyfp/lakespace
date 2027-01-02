@@ -1887,6 +1887,7 @@ fn declare(t: &LakeSpaceType, id: i32, declared: &mut DeclaredTypes) -> LakeSpac
 fn declared_type(t: &LakeSpaceType) -> LakeSpaceResult<Option<Declared>> {
     match t {
         LakeSpaceType::SmallInt => Ok(Some(Declared::SmallInt)),
+        LakeSpaceType::Geography => Ok(Some(Declared::Geography)),
         LakeSpaceType::Varchar(Some(n)) => {
             let n = u32::try_from(*n).map_err(|_| {
                 LakeSpaceError::new(
@@ -1963,7 +1964,9 @@ fn iceberg_type(
         }
         // Stored unshredded (`lakespace_iceberg_write::parquet_files`).
         LakeSpaceType::Variant => return Ok(Type::Variant(VariantType)),
-        LakeSpaceType::Geometry | LakeSpaceType::Geography => {
+        // WKB; the declared type marks it (`declared_type`).
+        LakeSpaceType::Geography => PrimitiveType::Binary,
+        LakeSpaceType::Geometry => {
             return Err(LakeSpaceError::new(
                 ErrorCode::FeatureUnsupported,
                 format!("a {t} column in a table is not served yet"),
@@ -4928,6 +4931,7 @@ pub fn write_failed(e: &iceberg::Error) -> LakeSpaceError {
             Refusal::DuplicateKey => ErrorCode::ConstraintViolation,
             Refusal::OutOfRange => ErrorCode::NumericOutOfRange,
             Refusal::TooLong => ErrorCode::ValueTooLong,
+            Refusal::Geography => ErrorCode::InvalidCast,
             Refusal::Check => ErrorCode::ConstraintViolation,
         };
         return LakeSpaceError::new(code, rule);

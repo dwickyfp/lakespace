@@ -51,7 +51,8 @@ pub enum LakeSpaceType {
     Struct(Vec<StructField>),
     /// Phase 3; parsed so it can be rejected with a feature ID.
     Geometry,
-    /// Phase 3; parsed so it can be rejected with a feature ID.
+    /// A shape on the earth in longitude and latitude (WGS 84), stored as
+    /// WKB ([`crate::plan`], `geo`).
     Geography,
 }
 
@@ -66,7 +67,7 @@ impl LakeSpaceType {
     /// Feature ID of a type that belongs to a later phase.
     pub fn later_phase_feature(&self) -> Option<&'static str> {
         match self {
-            LakeSpaceType::Geometry | LakeSpaceType::Geography => Some("type.geo"),
+            LakeSpaceType::Geometry => Some("type.geo"),
             LakeSpaceType::Array(t) => t.later_phase_feature(),
             LakeSpaceType::Map(k, v) => k.later_phase_feature().or_else(|| v.later_phase_feature()),
             LakeSpaceType::Struct(fields) => fields
