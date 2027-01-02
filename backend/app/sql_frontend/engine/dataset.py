@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pyarrow as pa
 
 from app.sql_frontend.binding.models import BoundColumn
+from app.sql_frontend.binding.types import logical_type
 from app.sql_frontend.errors import SemanticError
 from app.sql_frontend.parameters import BoundParameters, ParameterSpec, _session_datetime
 
@@ -43,15 +45,20 @@ class DatasetQuery:
                 ):
                     raise ValueError
                 relations.append((relation[0], relation[1], relation[2]))
+            schema = _schema(result["schema"])
+            if len(schema) != len(result["columns"]):
+                raise ValueError
             columns = []
-            for i, column in enumerate(result["columns"], 1):
+            for i, (column, field) in enumerate(zip(result["columns"], schema, strict=True), 1):
                 if (
                     not isinstance(column["name"], str)
                     or not isinstance(column["type"], str)
                     or type(column["nullable"]) is not bool
+                    or field.name != column["name"]
                 ):
                     raise ValueError
-                columns.append(BoundColumn(column["name"], column["type"], i, column["nullable"]))
+                columns.append(BoundColumn(column["name"], column["type"], i, column["nullable"],
+                                           logical=logical_type(field.type)))
             slots = []
             for name, index in result["slots"]:
                 if not isinstance(name, str) or type(index) is not int or index < 0:
@@ -60,8 +67,15 @@ class DatasetQuery:
             if not 1 <= len(relations) <= 64 or not 1 <= len(columns) <= 512 or len(slots) > 4096:
                 raise ValueError
             return cls(inner, prepared, digest, tuple(columns), tuple(relations), tuple(slots))
-        except (TypeError, KeyError, ValueError):
+        except (TypeError, KeyError, ValueError, pa.ArrowException):
             raise SemanticError("Invalid dataset query description from gateway") from None
+
+
+def _schema(encoded: Any) -> pa.Schema:
+    """The output schema the gateway sends as a base64 Arrow IPC stream."""
+    if not isinstance(encoded, str) or len(encoded) > 4_000_000:
+        raise ValueError
+    return pa.ipc.open_stream(pa.py_buffer(base64.b64decode(encoded, validate=True))).schema
 
 
 def declarations(specs: tuple[ParameterSpec, ...], bound: BoundParameters | None) -> list[dict]:

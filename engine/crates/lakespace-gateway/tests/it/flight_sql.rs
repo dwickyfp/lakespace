@@ -2067,6 +2067,15 @@ fn dataset_binding_keeps_values_out_of_the_sql_and_refuses_non_reads() {
                 );
                 assert_eq!(output["columns"][0]["name"], "v");
                 assert_eq!(output["relations"][0][2], "t");
+                // The output schema comes as an Arrow IPC stream too.
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(output["schema"].as_str().unwrap())
+                    .unwrap();
+                let reader =
+                    arrow::ipc::reader::StreamReader::try_new(std::io::Cursor::new(bytes), None)
+                        .unwrap();
+                assert_eq!(reader.schema().field(0).name(), "v");
             } else {
                 assert!(result.is_err(), "{sql}");
             }

@@ -307,11 +307,25 @@ pub(crate) async fn prepare(
         .iter()
         .map(|f| json!({"name":f.name(),"type":type_name(f),"nullable":f.is_nullable()}))
         .collect();
+    // The output schema as an Arrow IPC stream, so a client reads the types
+    // of a query's columns the way it reads a table's.
+    let schema = schema_stream(&output)?;
     Ok(
         json!({"format":"lakespace-dataset-query/1","inner":&req.sql[source.bytes],"prepared":sql,
+        "schema":schema,
         "digest":hex::encode(Sha256::digest(source.statement.to_sql().as_bytes())),
         "slots":slots,"columns":columns,"relations":analysis.objects.iter().map(|o|&o.name).collect::<Vec<_>>() }),
     )
+}
+
+/// `schema` as a base64 Arrow IPC stream with no batches.
+fn schema_stream(schema: &arrow::datatypes::Schema) -> Result<String, Status> {
+    use base64::Engine;
+    let mut bytes = Vec::new();
+    arrow::ipc::writer::StreamWriter::try_new(&mut bytes, schema)
+        .and_then(|mut writer| writer.finish())
+        .map_err(|_| Status::internal("dataset query schema could not be encoded"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 #[cfg(test)]

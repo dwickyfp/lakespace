@@ -460,8 +460,8 @@ async def test_the_catalog_reads_columns_the_role_can_see(server, client) -> Non
     async with acting_as(_actor()):
         table = await catalog.resolve_table(TableName("orders"))
         assert table is not None
-        assert [(c.name, c.data_type, c.sql_type.kind) for c in table.columns] == [
-            ("region", "VARCHAR", "VARCHAR"), ("amount", "BIGINT", "INTEGER")
+        assert [(c.name, c.data_type, c.logical) for c in table.columns] == [
+            ("region", "VARCHAR", "string"), ("amount", "BIGINT", "integer")
         ]
         assert await catalog.resolve_table(TableName("missing")) is None  # not listed
         with pytest.raises(BindingError):

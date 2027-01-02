@@ -1,7 +1,5 @@
 {
-  "second_engine": {
-    "backend/app/sql_frontend/binding/types.py": 2
-  },
+  "second_engine": {},
   "switches": {
     "backend/app/core/config.py": 1,
     "deploy/production/compose.multi-node.yaml": 3,
