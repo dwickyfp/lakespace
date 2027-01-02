@@ -9,7 +9,8 @@
 //! - a row whose condition is false fails the expectation; `NULL` passes,
 //!   as a `CHECK` constraint's does;
 //! - `keep` writes the row and counts it, `drop` leaves it out and counts
-//!   it, `fail` fails the run before anything is committed.
+//!   it, `quarantine` leaves it out, counts it and sends it to its
+//!   quarantine table, `fail` fails the run before anything is committed.
 //!
 //! The counts of each run are recorded with its refresh and listed by
 //! `SHOW PIPELINE EVENTS`.
@@ -36,6 +37,7 @@ pub(crate) enum Action {
     Keep,
     Drop,
     Fail,
+    Quarantine,
 }
 
 impl Action {
@@ -44,6 +46,7 @@ impl Action {
             "keep" => Ok(Action::Keep),
             "drop" => Ok(Action::Drop),
             "fail" => Ok(Action::Fail),
+            "quarantine" => Ok(Action::Quarantine),
             other => Err(LakeSpaceError::new(
                 ErrorCode::Internal,
                 format!("a stream pipeline expectation has the unknown action {other}"),
@@ -56,12 +59,23 @@ struct Compiled {
     name: String,
     action: Action,
     condition: Arc<dyn PhysicalExpr>,
+    /// For `quarantine`, the table the failing rows go to.
+    quarantine: Option<String>,
+}
+
+/// The rows one run sends to one quarantine table, with the expectation
+/// each failed.
+pub(crate) struct Quarantined {
+    pub table: String,
+    pub expectation: String,
+    pub rows: RecordBatch,
 }
 
 /// The compiled conditions of one run and the rows each has failed so far.
 pub(crate) struct Expectations {
     compiled: Vec<Compiled>,
     failed: Mutex<BTreeMap<String, u64>>,
+    quarantined: Mutex<Vec<Quarantined>>,
 }
 
 impl std::fmt::Debug for Expectations {
@@ -145,15 +159,24 @@ impl Expectations {
                     ),
                 ));
             }
+            let action = Action::parse(&spec.action)?;
+            if (action == Action::Quarantine) != spec.quarantine.is_some() {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::Internal,
+                    format!("expectation {} has no quarantine table", spec.name),
+                ));
+            }
             compiled.push(Compiled {
                 name: spec.name.clone(),
-                action: Action::parse(&spec.action)?,
+                action,
                 condition,
+                quarantine: spec.quarantine.clone(),
             });
         }
         Ok(Self {
             compiled,
             failed: Mutex::new(BTreeMap::new()),
+            quarantined: Mutex::new(vec![]),
         })
     }
 
@@ -203,7 +226,20 @@ impl Expectations {
                 .expect("expectation counts")
                 .entry(c.name.clone())
                 .or_default() += failures;
-            if c.action == Action::Drop {
+            if let (Action::Quarantine, Some(table)) = (c.action, &c.quarantine) {
+                let failing = datafusion::arrow::compute::not(&passed)
+                    .map_err(|e| lakespace_sql::plan::engine_error(e.into()))?;
+                self.quarantined
+                    .lock()
+                    .expect("quarantined rows")
+                    .push(Quarantined {
+                        table: table.clone(),
+                        expectation: c.name.clone(),
+                        rows: filter_record_batch(batch, &failing)
+                            .map_err(|e| lakespace_sql::plan::engine_error(e.into()))?,
+                    });
+            }
+            if matches!(c.action, Action::Drop | Action::Quarantine) {
                 keep = Some(match keep {
                     None => passed,
                     Some(k) => datafusion::arrow::compute::and(&k, &passed)
@@ -218,6 +254,11 @@ impl Expectations {
         }
     }
 
+    /// The rows a `quarantine` expectation took out so far.
+    pub(crate) fn take_quarantined(&self) -> Vec<Quarantined> {
+        std::mem::take(&mut *self.quarantined.lock().expect("quarantined rows"))
+    }
+
     /// Each expectation with its action and the rows it failed, in order.
     pub(crate) fn counts(&self) -> Vec<(String, &'static str, u64)> {
         let failed = self.failed.lock().expect("expectation counts");
@@ -230,11 +271,166 @@ impl Expectations {
                         Action::Keep => "keep",
                         Action::Drop => "drop",
                         Action::Fail => "fail",
+                        Action::Quarantine => "quarantine",
                     },
                     failed.get(&c.name).copied().unwrap_or(0),
                 )
             })
             .collect()
+    }
+}
+
+/// The columns a quarantine table may have besides the result's: filled
+/// with the expectation's name and the refresh's ID.
+const EXPECTATION_COLUMN: &str = "expectation";
+const RUN_COLUMN: &str = "run_id";
+
+impl super::IcebergDdl {
+    /// At `CREATE`: each quarantine table exists and can take the result's
+    /// rows (every column it has that the result lacks, but `expectation`
+    /// and `run_id`, allows NULL).
+    pub(super) async fn check_quarantine_tables(
+        &self,
+        specs: &[ExpectationSpec],
+        output: &SchemaRef,
+    ) -> Result<()> {
+        use lakespace_sql::plan::dml::TableWrite;
+        for spec in specs {
+            let Some(name) = &spec.quarantine else {
+                continue;
+            };
+            let parts: Vec<&str> = name.splitn(3, '.').collect();
+            let [db, schema, table] = parts.as_slice() else {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::Internal,
+                    "a quarantine table name is not database.schema.table",
+                ));
+            };
+            let reference = datafusion::common::TableReference::full(*db, *schema, *table);
+            let columns = self.insert_target(&reference).await?.ok_or_else(|| {
+                LakeSpaceError::new(
+                    ErrorCode::ObjectNotFound,
+                    format!("quarantine table {name} does not exist"),
+                )
+                .with_hint("create the table first, with the pipeline's result columns")
+            })?;
+            for c in &columns {
+                let known = output.field_with_name(&c.name).is_ok()
+                    || c.name == EXPECTATION_COLUMN
+                    || c.name == RUN_COLUMN;
+                if !known && !c.nullable {
+                    return Err(LakeSpaceError::new(
+                        ErrorCode::ConstraintViolation,
+                        format!(
+                            "quarantine table {name} column {} is NOT NULL and the result has no such column",
+                            c.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends each quarantine table's rows, as the refresh's owner role
+    /// (`INSERT` on the table). A column of the result's name gets its
+    /// value, `expectation` and `run_id` the expectation and the refresh;
+    /// any other column must allow NULL. One append per table.
+    pub(super) async fn write_quarantined(
+        &self,
+        session: &LakeSpaceSession,
+        run_id: &str,
+        quarantined: Vec<Quarantined>,
+    ) -> Result<()> {
+        use datafusion::arrow::array::{ArrayRef, StringArray, new_null_array};
+        use lakespace_sql::plan::dml::TableWrite;
+        let mut by_table: BTreeMap<String, Vec<Quarantined>> = BTreeMap::new();
+        for q in quarantined.into_iter().filter(|q| q.rows.num_rows() > 0) {
+            by_table.entry(q.table.clone()).or_default().push(q);
+        }
+        for (name, parts) in by_table {
+            let mut segments = name.splitn(3, '.');
+            let (Some(db), Some(schema), Some(table)) =
+                (segments.next(), segments.next(), segments.next())
+            else {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::Internal,
+                    "a quarantine table name is not database.schema.table",
+                ));
+            };
+            let reference = datafusion::common::TableReference::full(db, schema, table);
+            session.authorize_refresh_insert(&reference).await?;
+            let columns = self.insert_target(&reference).await?.ok_or_else(|| {
+                LakeSpaceError::new(
+                    ErrorCode::ObjectNotFound,
+                    format!("quarantine table {name} does not exist"),
+                )
+            })?;
+            let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(
+                columns
+                    .iter()
+                    .map(|c| {
+                        datafusion::arrow::datatypes::Field::new(
+                            &c.name,
+                            c.data_type.clone(),
+                            c.nullable,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ));
+            let mut batches = vec![];
+            for part in &parts {
+                let n = part.rows.num_rows();
+                let mut values: Vec<ArrayRef> = vec![];
+                for c in &columns {
+                    let value: ArrayRef = if let Some(found) = part.rows.column_by_name(&c.name) {
+                        datafusion::arrow::compute::cast(found, &c.data_type).map_err(|_| {
+                            LakeSpaceError::new(
+                                ErrorCode::TypeMismatch,
+                                format!(
+                                    "quarantine table {name} column {} cannot hold the result's values",
+                                    c.name
+                                ),
+                            )
+                        })?
+                    } else if c.name == EXPECTATION_COLUMN || c.name == RUN_COLUMN {
+                        let text = if c.name == EXPECTATION_COLUMN {
+                            part.expectation.as_str()
+                        } else {
+                            run_id
+                        };
+                        datafusion::arrow::compute::cast(
+                            &(Arc::new(StringArray::from(vec![text; n])) as ArrayRef),
+                            &c.data_type,
+                        )
+                        .map_err(|e| lakespace_sql::plan::engine_error(e.into()))?
+                    } else if c.nullable {
+                        new_null_array(&c.data_type, n)
+                    } else {
+                        return Err(LakeSpaceError::new(
+                            ErrorCode::ConstraintViolation,
+                            format!(
+                                "quarantine table {name} column {} is NOT NULL and the result has no such column",
+                                c.name
+                            ),
+                        ));
+                    };
+                    values.push(value);
+                }
+                batches.push(
+                    RecordBatch::try_new(schema.clone(), values)
+                        .map_err(|e| lakespace_sql::plan::engine_error(e.into()))?,
+                );
+            }
+            let stream: datafusion::execution::SendableRecordBatchStream = Box::pin(
+                datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(
+                    schema,
+                    futures::stream::iter(batches.into_iter().map(Ok)),
+                ),
+            );
+            self.insert(&reference, false, stream, &[]).await?;
+        }
+        Ok(())
     }
 }
 
@@ -249,6 +445,7 @@ mod tests {
             name: name.into(),
             condition: condition.into(),
             action: action.into(),
+            quarantine: (action == "quarantine").then(|| "lake.s.bad_rows".into()),
         }
     }
 
@@ -311,6 +508,33 @@ mod tests {
             );
             e.check(&batch).unwrap();
             assert_eq!(e.counts()[0].2, 2, "counts add up across batches");
+        });
+    }
+
+    #[test]
+    fn quarantine_takes_the_failing_rows_out_with_their_expectation() {
+        run(async {
+            let (schema, batch) = rows();
+            let e = Expectations::compile(&[spec("positive", "id > 0", "quarantine")], &schema)
+                .await
+                .unwrap();
+            let out = e.check(&batch).unwrap();
+            assert_eq!(out.num_rows(), 3);
+            let q = e.take_quarantined();
+            assert_eq!(q.len(), 1);
+            assert_eq!(
+                (q[0].table.as_str(), q[0].expectation.as_str()),
+                ("lake.s.bad_rows", "positive")
+            );
+            let ids = q[0]
+                .rows
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            assert_eq!(ids.iter().collect::<Vec<_>>(), [Some(-2)]);
+            assert!(e.take_quarantined().is_empty(), "taken once");
+            assert_eq!(e.counts(), [("positive".into(), "quarantine", 1)]);
         });
     }
 

@@ -315,6 +315,8 @@ impl IcebergDdl {
                         .collect::<Vec<_>>(),
                 ));
                 super::expect::Expectations::compile(&options.expectations, &schema).await?;
+                self.check_quarantine_tables(&options.expectations, &schema)
+                    .await?;
             }
             let names: Vec<&str> = new.table.columns.iter().map(|c| c.name.as_str()).collect();
             let key: Vec<usize> = options
@@ -816,6 +818,10 @@ impl IcebergDdl {
         writer
             .objects
             .record_expectations(claim, &expectations.counts())
+            .await?;
+        // The failing rows streamed past the write; they reach their
+        // quarantine tables before the refresh is published.
+        self.write_quarantined(session, &claim.id, expectations.take_quarantined())
             .await?;
         if !matches!(
             report.state,

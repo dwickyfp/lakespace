@@ -751,6 +751,32 @@ async fn extremes_and_having_keep_aggregate_state() {
         .await
         .unwrap();
     caught_up(&mut c, &totals, &ordered).await;
+    // A run that finds no source change (one queued for a source snapshot
+    // that its read of the sources does not yet show) keeps the totals
+    // and publishes them again, instead of computing them in full.
+    let published = runs(&pg, &totals)
+        .await
+        .iter()
+        .filter(|r| r.1 == "succeeded")
+        .count();
+    let queued = pg
+        .execute(
+            "INSERT INTO lakespace_engine.engine_dynamic_refreshes
+               (run_id, object_id, definition_revision, reason, owner_principal, run_role,
+                policy_revision, state)
+             SELECT gen_random_uuid(), d.object_id, o.revision, 'change', d.creator, d.run_role,
+                    'awaiting admission', 'pending'
+             FROM lakespace_engine.engine_dynamic_tables d
+             JOIN lakespace_engine.engine_objects o ON o.object_id = d.object_id
+             WHERE o.database_name || '.' || o.schema_name || '.' || o.object_name = $1
+               AND o.dropped_at IS NULL",
+            &[&totals],
+        )
+        .await
+        .unwrap();
+    assert_eq!(queued, 1);
+    assert_eq!(succeeded(&pg, &totals, published + 1).await, "aggregate");
+    caught_up(&mut c, &totals, &ordered).await;
     let all = runs(&pg, &totals).await;
     assert!(all.iter().all(|r| r.1 != "failed"), "{all:?}");
     let modes: Vec<_> = all
@@ -793,6 +819,7 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     let orders = format!("{schema}.orders_{suffix}");
     let customers = format!("{schema}.customers_{suffix}");
     let totals = format!("{schema}.totals_{suffix}");
+    let bad = format!("{schema}.bad_{suffix}");
     let settings = json!({
         "listen": "127.0.0.1:0",
         "coordinator": {"db":stack.engine_db_config(),"name":database},
@@ -808,11 +835,12 @@ async fn expectations_keep_drop_and_fail_result_rows() {
         ],
         "roles": [
             {"name": "builder", "grants": [{"table": orders}, {"table": customers},
-                {"table": totals}], "privileges": [
+                {"table": totals}, {"table": bad}], "privileges": [
                 {"privilege": "create", "on": schema},
                 {"privilege": "create dynamic table", "on": schema},
                 {"privilege": "ownership", "on": orders},
                 {"privilege": "ownership", "on": customers},
+                {"privilege": "ownership", "on": bad},
                 {"kind": "dynamic_table", "privilege": "ownership", "on": totals},
                 {"kind": "dynamic_table", "privilege": "select", "on": totals},
                 {"kind": "dynamic_table", "privilege": "operate", "on": totals},
@@ -835,12 +863,17 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     for sql in [
         format!("CREATE TABLE {orders} (id BIGINT, customer_id BIGINT, amount BIGINT)"),
         format!("CREATE TABLE {customers} (customer_id BIGINT, city VARCHAR)"),
+        format!(
+            "CREATE TABLE {bad} (id BIGINT, city VARCHAR, amount BIGINT, \
+             expectation VARCHAR, run_id VARCHAR, note VARCHAR)"
+        ),
         format!("INSERT INTO {customers} VALUES (1,'Jakarta'),(2,NULL)"),
         format!("INSERT INTO {orders} VALUES (10,1,100),(11,1,-5),(12,2,7),(13,1,NULL)"),
         format!(
             "CREATE STREAM PIPELINE INTO {totals} PRIMARY KEY (id) \
              CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW \
-             CONSTRAINT named EXPECT (city IS NOT NULL) \
+             CONSTRAINT has_amount EXPECT (amount IS NOT NULL) \
+             CONSTRAINT has_city EXPECT (city IS NOT NULL) ON VIOLATION QUARANTINE INTO {bad} \
              CONSTRAINT bounded EXPECT (amount < 1000) ON VIOLATION FAIL \
              AS {checked}"
         ),
@@ -851,11 +884,19 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     }
     assert_eq!(succeeded(&pg, &totals, 1).await, "full");
     let read = format!("SELECT * FROM {totals} ORDER BY id");
-    // -5 is dropped; NULL passes; the order without a city is kept.
+    // -5 is dropped; NULL passes `positive` and is counted by
+    // `has_amount`; the order without a city goes to the quarantine table.
     assert_eq!(
         must_read(&mut c, &read).await,
-        ["10|Jakarta|100", "12|NULL|7", "13|Jakarta|NULL"]
+        ["10|Jakarta|100", "13|Jakarta|NULL"]
     );
+    let quarantined = format!("SELECT id, city, amount, expectation, note FROM {bad} ORDER BY id");
+    assert_eq!(
+        must_read(&mut c, &quarantined).await,
+        ["12|NULL|7|has_city|NULL"]
+    );
+    let tagged = must_read(&mut c, &format!("SELECT run_id FROM {bad}")).await;
+    assert_eq!(tagged[0].len(), 36, "the refresh ID: {tagged:?}");
     // event_at|kind|database|schema|name|event|state|error_code|role|id|row_count
     let shown = must_read(
         &mut c,
@@ -869,7 +910,15 @@ async fn expectations_keep_drop_and_fail_result_rows() {
         .map(|f| format!("{}|{}|{}", f[5], f[6], f[10]))
         .collect();
     expected.sort();
-    assert_eq!(expected, ["named|keep|1", "positive|drop|1"], "{shown:?}");
+    assert_eq!(
+        expected,
+        [
+            "has_amount|keep|1",
+            "has_city|quarantine|1",
+            "positive|drop|1"
+        ],
+        "{shown:?}"
+    );
     // A keyed change run checks its rows the same way.
     query(
         &mut c,
@@ -880,12 +929,11 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     assert_eq!(succeeded(&pg, &totals, 2).await, "keyed");
     assert_eq!(
         must_read(&mut c, &read).await,
-        [
-            "10|Jakarta|100",
-            "12|NULL|7",
-            "13|Jakarta|NULL",
-            "15|NULL|3"
-        ]
+        ["10|Jakarta|100", "13|Jakarta|NULL"]
+    );
+    assert_eq!(
+        must_read(&mut c, &quarantined).await,
+        ["12|NULL|7|has_city|NULL", "15|NULL|3|has_city|NULL"]
     );
     // A row that fails a FAIL expectation fails the run and writes nothing.
     query(
@@ -908,12 +956,7 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     assert!(failed.is_ok(), "{:?}", runs(&pg, &totals).await);
     assert_eq!(
         must_read(&mut c, &read).await,
-        [
-            "10|Jakarta|100",
-            "12|NULL|7",
-            "13|Jakarta|NULL",
-            "15|NULL|3"
-        ]
+        ["10|Jakarta|100", "13|Jakarta|NULL"]
     );
     let described = query(&mut c, &format!("DESCRIBE STREAM PIPELINE {totals}"))
         .await
@@ -929,7 +972,7 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     query(&mut c, &format!("DROP STREAM PIPELINE {totals}"))
         .await
         .unwrap();
-    for table in [&orders, &customers] {
+    for table in [&orders, &customers, &bad] {
         query(&mut c, &format!("DROP TABLE {table}")).await.unwrap();
     }
     drop(gateway);

@@ -426,14 +426,21 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 if !p.consume_token(&Token::RParen) {
                     return Err(syntax_at(&close, "expected ) after the EXPECT condition"));
                 }
+                let mut quarantine = None;
                 let action = if eat_all(p, &["ON", "VIOLATION"]) {
                     if eat_all(p, &["DROP", "ROW"]) {
                         ExpectAction::Drop
                     } else if eat(p, "FAIL") {
                         ExpectAction::Fail
+                    } else if eat_all(p, &["QUARANTINE", "INTO"]) {
+                        quarantine = Some(parse_object_name(p)?);
+                        ExpectAction::Quarantine
                     } else {
                         let next = p.peek_token();
-                        return Err(syntax_at(&next, "ON VIOLATION takes DROP ROW or FAIL"));
+                        return Err(syntax_at(
+                            &next,
+                            "ON VIOLATION takes DROP ROW, FAIL or QUARANTINE INTO <table>",
+                        ));
                     }
                 } else {
                     ExpectAction::Keep
@@ -442,6 +449,7 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                     name,
                     condition,
                     action,
+                    quarantine,
                 });
             }
             let properties = parse_properties(p, table)?;
