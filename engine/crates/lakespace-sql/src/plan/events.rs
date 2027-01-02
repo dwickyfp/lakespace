@@ -3,8 +3,8 @@
 //! §8): one newest-first list of what the pipelines did.
 //!
 //! - **What it lists.** Task, pipe and alert runs (`SHOW TASK RUNS`), loads
-//!   (`SHOW LOADS`), refreshes of dynamic tables and stream pipelines, and
-//!   notification deliveries. Each row is one event: when, its kind, the
+//!   (`SHOW LOADS`), refreshes of dynamic tables and stream pipelines, runs
+//!   of stream pipeline tests, and notification deliveries. Each row is one event: when, its kind, the
 //!   object, what started it, its state and its error code. Never a value a
 //!   run read, a statement's text or a message.
 //! - **Who sees what.** Each source keeps its own rule: runs of the tasks,
@@ -36,8 +36,8 @@ use super::{LakeSpaceSession, engine_error, policy};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineEvent {
     pub at: SystemTime,
-    /// `task`, `pipe`, `alert`, `load`, `dynamic_table`, `stream_pipeline`
-    /// `freshness` or `notification`.
+    /// `task`, `pipe`, `alert`, `load`, `dynamic_table`, `stream_pipeline`,
+    /// `pipeline_test`, `freshness` or `notification`.
     pub kind: &'static str,
     pub database: Option<String>,
     pub schema: Option<String>,
@@ -52,7 +52,8 @@ pub struct PipelineEvent {
     pub role: Option<String>,
     /// The run, load, refresh or message ID.
     pub id: String,
-    /// For an `expectation` event, the result rows that failed it.
+    /// For an `expectation` event, the result rows that failed it; for a
+    /// `pipeline_test` event, the rows the test returned.
     pub rows: Option<i64>,
 }
 
@@ -172,6 +173,7 @@ impl LakeSpaceSession {
         for database in self.event_databases(&within) {
             let mut ids = vec![];
             let mut pipelines = BTreeMap::new();
+            let mut names = BTreeMap::new();
             for row in hook.dynamic_status(&database, None).await? {
                 if let Within::Schema(_, s) = &within
                     && row.name.schema() != Some(s.as_str())
@@ -182,10 +184,36 @@ impl LakeSpaceSession {
                     continue;
                 }
                 pipelines.insert(row.id.clone(), row.pipeline.is_some());
+                names.insert(row.id.clone(), row.name.clone());
                 ids.push(row.id);
             }
             if ids.is_empty() {
                 continue;
+            }
+            let tested: Vec<String> = ids
+                .iter()
+                .filter(|id| pipelines.get(*id).copied().unwrap_or(false))
+                .cloned()
+                .collect();
+            if !tested.is_empty() {
+                for run in hook.pipeline_test_runs(&database, &tested, cap).await? {
+                    let Some(name) = names.get(&run.pipeline_id) else {
+                        continue;
+                    };
+                    events.push(PipelineEvent {
+                        at: run.started_at,
+                        kind: "pipeline_test",
+                        database: name.catalog().map(str::to_owned),
+                        schema: name.schema().map(str::to_owned),
+                        name: name.table().to_owned(),
+                        event: run.trigger,
+                        state: run.state,
+                        error_code: run.error_code,
+                        role: Some(run.run_as_role),
+                        id: run.run_id,
+                        rows: Some(run.violations),
+                    });
+                }
             }
             for r in hook.dynamic_refreshes(&database, &ids, cap).await? {
                 let pipeline = pipelines.get(&r.id).copied().unwrap_or(false);

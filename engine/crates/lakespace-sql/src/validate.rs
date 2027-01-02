@@ -224,6 +224,10 @@ impl Validator<'_> {
                 self.statement(&e.statement)
             }
             Statement::Copy(c) => self.copy(c),
+            Statement::PipelineTest(t) => match &t.action {
+                crate::ast::PipelineTestAction::Create { query, .. } => self.statement(query),
+                _ => Ok(()),
+            },
             Statement::Drop(_)
             | Statement::Undrop(_)
             | Statement::Environment(_)

@@ -269,6 +269,23 @@ impl Runner {
                     Ok(()) => crate::queries::Outcome::Succeeded,
                     Err(e) => crate::queries::Outcome::Failed(e.code),
                 });
+                // A compaction keeps the rows; any other published run is
+                // checked by the pipeline's tests, as the pipeline's role.
+                // A test that fails is recorded and never fails the refresh.
+                if result.is_ok() && claim.reason != "compact" {
+                    let target = datafusion::common::TableReference::full(
+                        claim.name.database.clone(),
+                        claim.name.schema.clone(),
+                        claim.name.name.clone(),
+                    );
+                    match Box::pin(lakespace.run_tests_after_refresh(&target, &claim.object_id))
+                        .await
+                    {
+                        Ok(0) => {}
+                        Ok(n) => log::info!("stream pipeline {target}: {n} test(s) did not pass"),
+                        Err(e) => log::warn!("stream pipeline {target} tests: {}", e.code),
+                    }
+                }
                 result
             };
             match session.pool.statement_timeout() {

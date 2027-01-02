@@ -81,6 +81,7 @@ features! {
     "pipeline.alert", V1, "ALERT", None;
     "pipeline.events", V1, "SHOW PIPELINE EVENTS", None;
     "pipeline.expect", V1, "stream pipeline EXPECT", None;
+    "pipeline.test", V1, "stream pipeline TEST", None;
     "pipeline.freshness", V1, "FRESHNESS targets and SHOW FRESHNESS", None;
     "pipeline.stream", V1, "STREAM", None;
     "pipeline.task", V1, "TASK", None;

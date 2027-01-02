@@ -3495,3 +3495,52 @@ fn nsql_ddl_035_environment_statements_parse_and_print() {
         );
     }
 }
+
+#[test]
+fn nsql_task_011_pipeline_test_statements_parse_and_print() {
+    use lakespace_sql::parser::LakeSpaceParser;
+    let parse = |sql: &str| LakeSpaceParser::new().parse_one(sql);
+    for (written, printed) in [
+        (
+            "create test positive for stream pipeline db.s.p as select * from db.s.p where amount < 0",
+            "CREATE TEST positive FOR STREAM PIPELINE db.s.p AS SELECT * FROM db.s.p WHERE amount < 0",
+        ),
+        (
+            "create or replace test t for stream pipeline p as select 1",
+            "CREATE OR REPLACE TEST t FOR STREAM PIPELINE p AS SELECT 1",
+        ),
+        (
+            "create test if not exists t for stream pipeline p as select 1",
+            "CREATE TEST IF NOT EXISTS t FOR STREAM PIPELINE p AS SELECT 1",
+        ),
+        (
+            "drop test if exists t for stream pipeline p",
+            "DROP TEST IF EXISTS t FOR STREAM PIPELINE p",
+        ),
+        (
+            "execute tests for stream pipeline p",
+            "EXECUTE TESTS FOR STREAM PIPELINE p",
+        ),
+        (
+            "show tests for stream pipeline p",
+            "SHOW TESTS FOR STREAM PIPELINE p",
+        ),
+        (
+            "call system$pipeline_test_report('db.s.p')",
+            "CALL SYSTEM$PIPELINE_TEST_REPORT('db.s.p')",
+        ),
+    ] {
+        assert_eq!(parse(written).unwrap().to_sql(), printed, "{written}");
+    }
+    for bad in [
+        "create test t as select 1",
+        "create test t for stream pipeline p as insert into x values (1)",
+        "create or replace test if not exists t for stream pipeline p as select 1",
+        "drop test t",
+        "execute tests p",
+        "show tests",
+        "call system$pipeline_test_report()",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}

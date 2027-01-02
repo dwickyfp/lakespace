@@ -107,6 +107,17 @@ fn parse_statement_inner(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
         "MERGE" => parse_merge(p, ctx),
         "CREATE" | "DROP" if peek_nth_is(p, 1, "ENVIRONMENT") => parse_environment(p, ctx),
         "PROMOTE" => parse_environment(p, ctx),
+        "CREATE"
+            if peek_nth_is(p, 1, "TEST")
+                || (peek_nth_is(p, 1, "OR")
+                    && peek_nth_is(p, 2, "REPLACE")
+                    && peek_nth_is(p, 3, "TEST")) =>
+        {
+            parse_pipeline_test(p, ctx)
+        }
+        "DROP" | "SHOW" if peek_nth_is(p, 1, "TEST") || peek_nth_is(p, 1, "TESTS") => {
+            parse_pipeline_test(p, ctx)
+        }
         "CREATE" => parse_create(p, ctx),
         "ALTER" => parse_alter(p, ctx),
         "DROP" => parse_drop(p, ctx),
@@ -128,10 +139,17 @@ fn parse_statement_inner(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             } else if eat(p, "ALERT") {
                 ctx.use_feature("pipeline.alert", &at)?;
                 Ok(Statement::ExecuteAlert(parse_object_name(p)?))
+            } else if eat(p, "TESTS") {
+                ctx.use_feature("pipeline.test", &at)?;
+                let pipeline = parse_test_pipeline(p)?;
+                Ok(Statement::PipelineTest(Box::new(PipelineTest {
+                    pipeline,
+                    action: PipelineTestAction::Execute,
+                })))
             } else {
                 Err(syntax_at(
                     &at,
-                    "EXECUTE TASK and EXECUTE ALERT are the LakeSpace EXECUTE statements",
+                    "EXECUTE TASK, EXECUTE ALERT and EXECUTE TESTS are the LakeSpace EXECUTE statements",
                 ))
             }
         }
@@ -1896,6 +1914,83 @@ fn parse_environment(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
     }))
 }
 
+/// `FOR STREAM PIPELINE p` of a test statement.
+fn parse_test_pipeline(p: &mut Parser) -> Result<ObjectName> {
+    let at = p.peek_token();
+    if !eat_all(p, &["FOR", "STREAM", "PIPELINE"]) {
+        return Err(syntax_at(&at, "a test belongs to a stream pipeline")
+            .with_hint("write ... FOR STREAM PIPELINE <pipeline>"));
+    }
+    parse_object_name(p)
+}
+
+/// `CREATE [OR REPLACE] TEST [IF NOT EXISTS] name FOR STREAM PIPELINE p AS
+/// query`, `DROP TEST [IF EXISTS] name FOR STREAM PIPELINE p` and `SHOW
+/// TESTS FOR STREAM PIPELINE p` (grammar/pipelines.md §7a).
+fn parse_pipeline_test(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
+    let verb = word_upper(&p.next_token()).unwrap_or_default();
+    let or_replace = verb == "CREATE" && eat_all(p, &["OR", "REPLACE"]);
+    let at = p.peek_token();
+    if verb == "SHOW" {
+        if !eat(p, "TESTS") {
+            return Err(syntax_at(
+                &at,
+                "expected SHOW TESTS FOR STREAM PIPELINE <pipeline>",
+            ));
+        }
+        ctx.use_feature("pipeline.test", &at)?;
+        let pipeline = parse_test_pipeline(p)?;
+        return Ok(Statement::PipelineTest(Box::new(PipelineTest {
+            pipeline,
+            action: PipelineTestAction::Show,
+        })));
+    }
+    if !eat(p, "TEST") {
+        return Err(syntax_at(&at, format!("expected {verb} TEST")));
+    }
+    ctx.use_feature("pipeline.test", &at)?;
+    let action = if verb == "CREATE" {
+        let if_not_exists = eat_all(p, &["IF", "NOT", "EXISTS"]);
+        let name = parse_ident(p)?;
+        let pipeline = parse_test_pipeline(p)?;
+        let at = p.peek_token();
+        if !eat(p, "AS") {
+            return Err(syntax_at(&at, "expected AS <query>")
+                .with_hint("a test is a query that returns the rows that break it"));
+        }
+        let at = p.peek_token();
+        let query = parse_statement(p, ctx)?;
+        if !matches!(query, Statement::Query(_)) {
+            return Err(syntax_at(&at, "a test is one query")
+                .with_hint("write AS SELECT ... that returns the rows that break the test"));
+        }
+        if or_replace && if_not_exists {
+            return Err(syntax_at(
+                &at,
+                "OR REPLACE and IF NOT EXISTS cannot both be given",
+            ));
+        }
+        return Ok(Statement::PipelineTest(Box::new(PipelineTest {
+            pipeline,
+            action: PipelineTestAction::Create {
+                name,
+                query: Box::new(query),
+                or_replace,
+                if_not_exists,
+            },
+        })));
+    } else {
+        let if_exists = eat_all(p, &["IF", "EXISTS"]);
+        let name = parse_ident(p)?;
+        PipelineTestAction::Drop { name, if_exists }
+    };
+    let pipeline = parse_test_pipeline(p)?;
+    Ok(Statement::PipelineTest(Box::new(PipelineTest {
+        pipeline,
+        action,
+    })))
+}
+
 fn parse_explain(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
     p.next_token();
     let mode = if eat(p, "LOGICAL") {
@@ -2481,6 +2576,12 @@ const SEND_NOTIFICATION: &[(bool, &str)] = &[
     (true, "the message"),
 ];
 
+/// The argument of `SYSTEM$PIPELINE_TEST_REPORT`.
+const PIPELINE_TEST_REPORT: &[(bool, &str)] = &[(
+    true,
+    "the stream pipeline, '<database>.<schema>.<pipeline>'",
+)];
+
 /// The arguments of `SYSTEM$SEND_EMAIL`.
 const SEND_EMAIL: &[(bool, &str)] = &[
     (true, "the email integration"),
@@ -2502,6 +2603,7 @@ fn check_call_arguments(
         SystemProcedure::ReadOssieYamlFromSemanticView => (READ_OSSIE, 1),
         SystemProcedure::SendNotification => (SEND_NOTIFICATION, 2),
         SystemProcedure::SendEmail => (SEND_EMAIL, 4),
+        SystemProcedure::PipelineTestReport => (PIPELINE_TEST_REPORT, 1),
     };
     let usage = || {
         let written = signature

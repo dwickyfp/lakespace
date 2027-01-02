@@ -68,6 +68,7 @@ pub mod notifications;
 mod numeric;
 mod object;
 mod params;
+pub mod pipeline_tests;
 pub mod pipes;
 mod pivot;
 pub mod plan_cache;
@@ -1717,6 +1718,16 @@ impl LakeSpaceSession {
             Statement::Use(Use::Environment(name)) => {
                 self.environment = name.as_ref().map(ddl::column_name);
                 Ok(Output::Done)
+            }
+            Statement::PipelineTest(t) => {
+                // Boxed: keeps this arm out of every statement's future.
+                match Box::pin(self.run_pipeline_test(t))
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?
+                {
+                    Some(batch) => Ok(rows_of(batch)),
+                    None => Ok(Output::Done),
+                }
             }
             Statement::Environment(e) => {
                 // Boxed: keeps this arm out of every statement's future.

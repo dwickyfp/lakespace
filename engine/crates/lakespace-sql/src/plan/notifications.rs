@@ -661,6 +661,7 @@ impl LakeSpaceSession {
     pub(crate) async fn engine_procedure(&self, c: &Call) -> Result<RecordBatch> {
         match c.procedure {
             crate::ast::SystemProcedure::SendEmail => self.send_email(c).await,
+            crate::ast::SystemProcedure::PipelineTestReport => self.pipeline_test_report(c).await,
             _ => self.send_notification(c).await,
         }
     }

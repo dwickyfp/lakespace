@@ -541,6 +541,67 @@ pub trait TableDdl: Debug + Send + Sync {
         Err(unsupported("changing a dynamic table"))
     }
 
+    /// The tests of the stream pipeline `pipeline` (object ID `id`), by
+    /// name (grammar/pipelines.md §7a).
+    async fn pipeline_tests(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+    ) -> Result<Vec<super::pipeline_tests::PipelineTestDefinition>> {
+        let _ = (pipeline, id);
+        Ok(vec![])
+    }
+
+    /// Records `test` on the live pipeline `id`; with `replace` a test of
+    /// the name is replaced and its runs dropped. A test of the name
+    /// otherwise is `LAKESPACE_OBJECT_EXISTS`.
+    async fn create_pipeline_test(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        test: &super::pipeline_tests::PipelineTestDefinition,
+        replace: bool,
+    ) -> Result<()> {
+        let _ = (pipeline, id, test, replace);
+        Err(unsupported("CREATE TEST"))
+    }
+
+    /// Drops the test `name` of the pipeline `id` and its runs; whether it
+    /// existed.
+    async fn drop_pipeline_test(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let _ = (pipeline, id, name);
+        Err(unsupported("DROP TEST"))
+    }
+
+    /// Records the runs of tests of the pipeline `id`, keeping the newest
+    /// [`RUNS_KEPT`](super::pipeline_tests::RUNS_KEPT) of each test.
+    async fn record_pipeline_test_runs(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        runs: &[super::pipeline_tests::PipelineTestRun],
+    ) -> Result<()> {
+        let _ = (pipeline, id, runs);
+        Err(unsupported("EXECUTE TESTS"))
+    }
+
+    /// The newest `limit` test runs of the live pipelines of `database`
+    /// whose object IDs are `ids`, newest first.
+    async fn pipeline_test_runs(
+        &self,
+        database: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<super::pipeline_tests::PipelineTestRun>> {
+        let _ = (database, ids, limit);
+        Ok(vec![])
+    }
+
     /// Whether `PUBLISH BRANCH branch` on `table` would succeed now, without
     /// changing it (grammar/ddl.md §3 (environments)).
     async fn publishable(&self, table: &TableReference, branch: &str) -> Result<()> {
