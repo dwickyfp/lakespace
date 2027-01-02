@@ -1682,6 +1682,8 @@ const SHOW_KINDS: &[(&[&str], Option<&str>)] = &[
     (&["QUERIES"], None),
     (&["TABLE", "HEALTH"], Some("maint.table_health")),
     (&["BRANCHES"], Some("ddl.table_refs")),
+    (&["COLUMN", "LINEAGE"], Some("ddl.column_lineage")),
+    (&["IMPACT"], Some("ddl.column_lineage")),
 ];
 
 fn parse_show_kind(p: &mut Parser, ctx: &mut Ctx) -> Result<Vec<&'static str>> {

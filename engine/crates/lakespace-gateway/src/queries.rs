@@ -508,6 +508,53 @@ impl QueryLog {
             .collect()
     }
 
+    /// The column lineage of the latest writes into `key` (`downstream`
+    /// false) or from it (`downstream` true), among the `visible` tables:
+    /// the anchor's column, the other table and its column, the statement
+    /// kind and when it was last seen, newest first.
+    pub(crate) async fn column_lineage(
+        &self,
+        key: &crate::lineage::Endpoint,
+        downstream: bool,
+        visible: &[&crate::lineage::Endpoint],
+    ) -> Result<Vec<crate::lineage::ColumnEdge>> {
+        let rows = self.client().await?.query(&format!(
+            "WITH anchor AS (SELECT $1::text::jsonb AS key), edges AS (
+                SELECT c->>'column' AS mine, src->'endpoint' AS node, src->>'column' AS theirs,
+                       l.statement_kind, l.committed_at, l.query_id
+                FROM {schema}.query_write_lineage l, anchor,
+                     jsonb_array_elements(l.columns) c, jsonb_array_elements(c->'sources') src
+                WHERE NOT $2 AND l.target_id=(anchor.key->>'object_id')::uuid AND l.columns IS NOT NULL
+                UNION ALL
+                SELECT src->>'column', jsonb_build_object('kind','engine','object_id',l.target_id), c->>'column',
+                       l.statement_kind, l.committed_at, l.query_id
+                FROM {schema}.query_write_lineage l, anchor,
+                     jsonb_array_elements(l.columns) c, jsonb_array_elements(c->'sources') src
+                WHERE $2 AND l.sources @> jsonb_build_array(anchor.key) AND src->'endpoint'=anchor.key
+            ), latest AS (
+                SELECT DISTINCT ON (mine,node,theirs) * FROM edges
+                WHERE $3::text::jsonb @> jsonb_build_array(node)
+                ORDER BY mine,node,theirs,committed_at DESC,query_id DESC
+            ) SELECT mine,node::text,theirs,statement_kind,
+                to_char(committed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+              FROM latest ORDER BY mine,committed_at DESC,node,theirs LIMIT 2000",
+            schema=self.schema
+        ), &[&serde_json::json!(key).to_string(), &downstream, &serde_json::json!(visible).to_string()])
+        .await.map_err(|_| unavailable())?;
+        rows.into_iter()
+            .map(|r| {
+                let raw: &str = r.try_get(1).map_err(|_| unavailable())?;
+                Ok(crate::lineage::ColumnEdge {
+                    column: r.try_get(0).map_err(|_| unavailable())?,
+                    other: serde_json::from_str(raw).map_err(|_| unavailable())?,
+                    other_column: r.try_get(2).map_err(|_| unavailable())?,
+                    statement_kind: r.try_get(3).map_err(|_| unavailable())?,
+                    last_seen_at: r.try_get(4).map_err(|_| unavailable())?,
+                })
+            })
+            .collect()
+    }
+
     /// Binds the lineage of statement `id` to `target`, once: a later,
     /// different target of the same statement is not recorded.
     pub(crate) async fn bind_lineage(
@@ -516,8 +563,13 @@ impl QueryLog {
         target: &str,
         kind: &str,
         sources: &std::collections::BTreeSet<crate::lineage::Endpoint>,
+        columns: Option<serde_json::Value>,
     ) -> Result<()> {
-        let value = serde_json::json!({"target_id":target,"statement_kind":kind,"sources":sources});
+        let mut value =
+            serde_json::json!({"target_id":target,"statement_kind":kind,"sources":sources});
+        if let Some(columns) = columns {
+            value["columns"] = columns;
+        }
         let n = self
             .client()
             .await?

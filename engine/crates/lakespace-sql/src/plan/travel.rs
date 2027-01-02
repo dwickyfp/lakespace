@@ -98,6 +98,31 @@ pub trait QueryHistory: Send + Sync + Debug {
 
     fn resume_lineage(&self, _sources: std::collections::BTreeSet<LineageEndpoint>) {}
 
+    /// The source columns of each column a write is about to fill
+    /// ([`super::column_lineage`]), by target column name, with the
+    /// providers the write's query scans by table name.
+    fn note_columns(
+        &self,
+        _columns: &super::column_lineage::WriteColumns,
+        _scans: &[(TableReference, Arc<dyn TableProvider>)],
+    ) {
+    }
+
+    /// The recorded column lineage into `table` (`downstream` false) or
+    /// out of it (`downstream` true), among the tables `session`'s role may
+    /// read ([`super::column_lineage::ColumnEdge`]).
+    async fn column_lineage(
+        &self,
+        _session: &super::LakeSpaceSession,
+        _table: &TableReference,
+        _downstream: bool,
+    ) -> Result<Vec<super::column_lineage::ColumnEdge>> {
+        Err(crate::error::LakeSpaceError::new(
+            crate::error::ErrorCode::FeatureUnsupported,
+            "this database records no lineage",
+        ))
+    }
+
     /// Resolve an authorized statement's immutable table binding.
     async fn at_query(
         &self,

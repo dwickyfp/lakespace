@@ -24,6 +24,7 @@ use tonic::transport::Channel;
 mod answered;
 mod changes;
 mod cluster;
+mod column_lineage;
 mod composite_join;
 mod ctas;
 mod distributed;

@@ -86,6 +86,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-SHOW-008 | v1 | `DESCRIBE QUERY` `function_calls` maps each user function (SQL function `database.schema.function`, AI function `database.function`) to the rows it evaluated; built-ins are not counted; `{}` when none ran |
 | NSQL-SHOW-009 | v1 | `SHOW QUERIES` and `DESCRIBE QUERY` carry `cpu_time_ms`, the milliseconds a statement's operators spent computing |
 | NSQL-SHOW-010 | v1 | `SHOW QUERIES` and `DESCRIBE QUERY` carry `rows_produced`, the rows a statement returned, beside `rows_scanned` |
+| NSQL-SHOW-011 | v1 | `INSERT ... SELECT` and `CREATE TABLE ... AS SELECT` record which source columns give each target column its value; `SHOW COLUMN LINEAGE IN TABLE` and `SHOW IMPACT IN TABLE` list them, leaving out tables the role cannot read |
 | NSQL-SESS-001 | v1 | `USE ROLE` switches the active role; a role not granted fails closed |
 | NSQL-SESS-002 | v1 | `USE SECONDARY ROLES` is rejected |
 | NSQL-SESS-003 | v1 | `ALTER SESSION SET TIMEZONE` changes display and `CURRENT_DATE`, not stored instants |

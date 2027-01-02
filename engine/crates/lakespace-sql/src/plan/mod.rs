@@ -24,6 +24,7 @@ pub mod autoload;
 pub mod checks;
 mod clones;
 pub mod cluster;
+pub mod column_lineage;
 pub mod connections;
 mod context;
 mod conversion;
@@ -1869,6 +1870,16 @@ impl LakeSpaceSession {
             Statement::CancelQuery(id) => {
                 let batch = self
                     .cancel_query(id)
+                    .await
+                    .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
+                Ok(rows_of(batch))
+            }
+            Statement::Show(show)
+                if show.kind == ["COLUMN", "LINEAGE"] || show.kind == ["IMPACT"] =>
+            {
+                let downstream = show.kind == ["IMPACT"];
+                // Boxed: keeps this arm out of every statement's future.
+                let batch = Box::pin(self.show_column_lineage(show, downstream))
                     .await
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 Ok(rows_of(batch))

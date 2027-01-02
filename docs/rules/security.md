@@ -232,7 +232,7 @@ the stores themselves.
 - **Scope:** all
 - **Rule:** User-data access MUST NOT run with root, system, service, agent-owner or any more privileged credentials in place of the caller's own identity.
 - **Why:** The privileged identity bypasses the caller's role, row filters and masks.
-- **Check:** Script `backend/scripts/check_user_data_system_access.py`; Review
+- **Check:** CI `backend-static`; Script `backend/scripts/check_user_data_system_access.py`; Review
 - **Exceptions:** Explicitly authorized service-principal work under SEC-025.
 - **Bad:** An agent tool calls `execute_system(` to read a table the caller asked about.
 
@@ -251,7 +251,7 @@ the stores themselves.
 - **Scope:** `backend/`, `engine/`
 - **Rule:** Control-plane, bootstrap and health-check privileges MUST NOT authorize reads of user data.
 - **Why:** Those logins exist to run the platform, not to read what users stored.
-- **Check:** Script `backend/scripts/check_user_data_system_access.py`; Review
+- **Check:** CI `backend-static`; Script `backend/scripts/check_user_data_system_access.py`; Review
 - **Exceptions:** None.
 
 ### SEC-027 · ACCOUNTADMIN guards are preserved
