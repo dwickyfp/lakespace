@@ -126,6 +126,7 @@ def test_extra_filters_replace_the_same_field() -> None:
 # ── Compiler ───────────────────────────────────────────────────
 
 
+@pytest.mark.requires_gateway
 def test_compile_grouped_aggregation_with_sort_and_limit() -> None:
     spec = worksheet(
         sort=[{"field": "sum(revenue)", "direction": "desc"}],
@@ -139,6 +140,7 @@ def test_compile_grouped_aggregation_with_sort_and_limit() -> None:
     assert [pill.label for pill in compiled.output_fields] == ["region", "sum(revenue)"]
 
 
+@pytest.mark.requires_gateway
 def test_compile_rejects_fields_that_are_not_source_columns() -> None:
     with pytest.raises(CompileError, match="not a column"):
         compile_worksheet(worksheet(columns=[FieldRef(field="nope")]), known_columns=COLUMNS)
@@ -148,6 +150,7 @@ def test_compile_rejects_fields_that_are_not_source_columns() -> None:
         )
 
 
+@pytest.mark.requires_gateway
 def test_compile_filters_cover_quantitative_categorical_and_relative_dates() -> None:
     spec = worksheet(
         filters=[
@@ -162,6 +165,7 @@ def test_compile_filters_cover_quantitative_categorical_and_relative_dates() -> 
     assert "`month` >= DATE_ADD(DAY, -7, CURRENT_DATE)" in sql
 
 
+@pytest.mark.requires_gateway
 def test_compile_escapes_filter_literals_and_quotes_identifiers() -> None:
     spec = worksheet(filters=[CategoricalFilter(field="region", values=["O'Brien; DROP"])])
     sql = compile_worksheet(spec, known_columns=COLUMNS).sql
@@ -173,12 +177,14 @@ def test_compile_escapes_filter_literals_and_quotes_identifiers() -> None:
     assert "`weird col``name`" in sql
 
 
+@pytest.mark.requires_gateway
 def test_compile_rejects_a_multi_statement_source() -> None:
     spec = worksheet(source=VizSourceSql(sql="SELECT 1; DROP TABLE x"))
     with pytest.raises(CompileError, match="exactly one"):
         compile_worksheet(spec)
 
 
+@pytest.mark.requires_gateway
 def test_compile_table_calcs_become_window_functions() -> None:
     spec = worksheet(table_calcs=[TableCalc(kind="percent_of_total", field="revenue")])
     sql = compile_worksheet(spec, known_columns=COLUMNS).sql
@@ -188,6 +194,7 @@ def test_compile_table_calcs_become_window_functions() -> None:
     assert "AS `percent_of_total(sum(revenue))`" in sql
 
 
+@pytest.mark.requires_gateway
 def test_compile_table_source_and_probe() -> None:
     from app.modules.viz.spec import VizSourceTable
 

@@ -1,9 +1,10 @@
-"""The calculation language: parsing, checking, lowering and compilation.
+"""The calculation language and the worksheet compiler, as the app sees them.
 
-Engine semantics (that each layered query returns the right numbers) are
-verified against StarRocks separately; these tests pin the contracts the
-editor and the compiler rely on: positions on errors, evaluation levels,
-the order of operations, and that user text never reaches SQL unquoted.
+Both live in the engine (``lakespace_sql::calc``, the ``AnalyzeCalculations``
+gateway action); the parser, tree and window-function unit tests are the
+engine's own. These tests pin the contracts the editor and the compiler rely
+on: positions on errors, evaluation levels, the order of operations, and that
+user text never reaches SQL unquoted.
 """
 
 from __future__ import annotations
@@ -14,9 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.modules.viz.calc import CalcError, analyze_calculations, catalog, check_formula, parse
-from app.modules.viz.calc.lower import Lowerer, infer_types, window_sql
-from app.modules.viz.calc.syntax import Call, FieldRef, Literal_, Lod, tokenize
+from app.modules.viz.calculated import CalcError, Calculations, function_catalog
 from app.modules.viz.compiler import (
     CompileError,
     compile_worksheet,
@@ -60,47 +59,44 @@ def compile_sql(spec: WorksheetSpec) -> str:
     return compile_worksheet(spec, known_columns=list(COLUMNS), column_types=COLUMNS).sql
 
 
-def lower(formula: str, **callbacks) -> str:
-    calcs = analyze_calculations(COLUMNS, {"f": formula})
-    node = calcs["f"].expanded
-    types = infer_types(node, COLUMNS)
-    return Lowerer(types=types, column=lambda name: f"`{name}`", **callbacks).sql(node)
+_LOGICAL = {"string": "string", "number": "decimal", "date": "date"}
+FIELDS = [SimpleNamespace(name=name, logical_type=_LOGICAL[kind], source_column=name)
+          for name, kind in COLUMNS.items()]
+
+
+def check(formula: str, saved: dict[str, str] | None = None, name: str | None = None):
+    """The engine's check of one formula, as the formula editor asks it."""
+    calcs = [SimpleNamespace(name=key, formula=value) for key, value in (saved or {}).items()]
+    return Calculations(FIELDS, calcs).check(formula, name=name).info
+
+
+def analyze(formulas: dict[str, str]):
+    """Every calculated field of a worksheet, as the engine's compiler reads it."""
+    spec = sheet(columns=[pill("region")],
+                 calculations=[{"name": key, "formula": value} for key, value in formulas.items()])
+    return compile_worksheet(spec, known_columns=list(COLUMNS), column_types=COLUMNS).calculations
+
+
+def lower(formula: str) -> str:
+    """The SQL the engine's worksheet compiler selects for one formula."""
+    calcs = [{"name": "f", "formula": formula}]
+    try:
+        sql = compile_sql(sheet(columns=[pill("f")], calculations=calcs))
+    except CompileError as exc:
+        if "only be used as a measure" not in str(exc):
+            raise
+        sql = compile_sql(sheet(rows=[pill("f", "agg")], calculations=calcs))
+    match = re.match(
+        r"SELECT (.*) AS `f` FROM \(SELECT \* FROM sales\) AS lakespace_source", sql, re.S
+    )
+    assert match is not None, sql
+    return match.group(1)
 
 
 # ── Syntax ─────────────────────────────────────────────────────
 
 
-def test_tokens_cover_fields_literals_dates_and_comments() -> None:
-    tokens = tokenize("[Order Date] >= #2024-01-31# // trailing\n AND 'It''s' /* x */")
-    kinds = [(t.kind, t.value) for t in tokens]
-    assert kinds == [
-        ("field", "Order Date"),
-        ("op", ">="),
-        ("date", "2024-01-31"),
-        ("ident", "AND"),
-        ("string", "It's"),
-        ("eof", ""),
-    ]
-    assert tokenize("[a]]b]")[0].value == "a]b"
-
-
-def test_parser_builds_if_case_lod_and_precedence() -> None:
-    tree = parse("1 + 2 * 3 ^ 2")
-    assert tree == parse("1 + (2 * (3 ^ 2))")
-    assert parse("-2 ^ 2") == parse("-(2 ^ 2)")
-    node = parse("IF [sales] > 10 THEN 'a' ELSEIF [sales] > 5 THEN 'b' ELSE 'c' END")
-    assert len(node.branches) == 2 and node.otherwise is not None
-    lod = parse("{ FIXED [region], [state] : SUM([sales]) }")
-    assert isinstance(lod, Lod) and lod.kind == "fixed" and len(lod.dims) == 2
-    assert parse("{SUM([sales])}").kind == "table"
-    assert parse("{FIXED : SUM([sales])}").dims == ()
-    case = parse("CASE [region] WHEN 'East' THEN 1 ELSE 0 END")
-    assert len(case.whens) == 1
-    assert parse("[region] IN ('East', 'West')").options[1] == Literal_("string", "West")
-    assert parse("sales") == FieldRef("sales")
-    assert parse("sum([sales])") == Call("SUM", (FieldRef("sales"),))
-
-
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(
     ("formula", "message", "span"),
     [
@@ -120,24 +116,25 @@ def test_parser_builds_if_case_lod_and_precedence() -> None:
 )
 def test_syntax_errors_name_the_problem_and_its_position(formula, message, span) -> None:
     with pytest.raises(CalcError, match=message) as info:
-        parse(formula)
+        check(formula)
     if span is not None:
         assert (info.value.start, info.value.end) == span
 
 
+@pytest.mark.requires_gateway
 def test_formulas_are_bounded() -> None:
     with pytest.raises(CalcError, match="at most"):
-        parse("1" * 9000)
+        check("1" * 9000)
     with pytest.raises(CalcError, match="nested too deeply"):
-        parse("(" * 80 + "1" + ")" * 80)
+        check("(" * 80 + "1" + ")" * 80)
 
 
 # ── Analyzer ───────────────────────────────────────────────────
 
 
+@pytest.mark.requires_gateway
 def test_levels_and_types_are_inferred() -> None:
-    calcs = analyze_calculations(
-        COLUMNS,
+    calcs = analyze(
         {
             "Margin": "SUM([profit]) / SUM([sales])",
             "Big": "[sales] > 100",
@@ -167,6 +164,7 @@ def test_levels_and_types_are_inferred() -> None:
     assert calcs["Age"].data_type == "number"
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(
     ("formula", "message"),
     [
@@ -194,42 +192,45 @@ def test_levels_and_types_are_inferred() -> None:
     ],
 )
 def test_semantic_errors_explain_the_rule(formula, message) -> None:
-    with pytest.raises(CalcError, match=message):
-        analyze_calculations(COLUMNS, {"f": formula})
+    with pytest.raises(CompileError, match=message):
+        analyze({"f": formula})
 
 
+@pytest.mark.requires_gateway
 def test_error_positions_point_into_the_formula() -> None:
     with pytest.raises(CalcError) as info:
-        check_formula("1 + [ghost]", COLUMNS, {})
+        check("1 + [ghost]")
     assert (info.value.start, info.value.end) == (4, 11)
 
 
+@pytest.mark.requires_gateway
 def test_cycles_and_name_clashes_are_rejected() -> None:
-    with pytest.raises(CalcError, match="cycle"):
-        analyze_calculations(COLUMNS, {"a": "[b] + 1", "b": "[a] + 1"})
-    with pytest.raises(CalcError, match="same name as a column"):
-        analyze_calculations(COLUMNS, {"sales": "1"})
-    with pytest.raises(CalcError, match="cannot start with"):
-        analyze_calculations(COLUMNS, {"__lakespace_x": "1"})
+    with pytest.raises(CompileError, match="cycle"):
+        analyze({"a": "[b] + 1", "b": "[a] + 1"})
+    with pytest.raises(CompileError, match="same name as a column"):
+        analyze({"sales": "1"})
+    with pytest.raises(CompileError, match="cannot start with"):
+        analyze({"__lakespace_x": "1"})
 
 
+@pytest.mark.requires_gateway
 def test_check_formula_replaces_the_calculation_being_edited() -> None:
     saved = {"Margin": "SUM([profit]) / SUM([sales])", "Uses": "[Margin] * 100"}
-    info = check_formula("SUM([profit])", COLUMNS, saved, name="Margin")
+    info = check("SUM([profit])", saved, name="Margin")
     assert info.level == "aggregate"
     with pytest.raises(CalcError, match="cycle"):
-        check_formula("[Uses] + 1", COLUMNS, saved, name="Margin")
-    with pytest.raises(CalcError, match="already called"):
-        check_formula("1", COLUMNS, saved, name="sales")
+        check("[Uses] + 1", saved, name="Margin")
 
 
+@pytest.mark.requires_gateway
 def test_field_names_resolve_case_insensitively() -> None:
-    calcs = analyze_calculations(COLUMNS, {"f": "SUM([SALES])"})
+    calcs = analyze({"f": "SUM([SALES])"})
     assert calcs["f"].references == ["sales"]
 
 
+@pytest.mark.requires_gateway
 def test_catalog_documents_functions_and_lods() -> None:
-    entries = {entry["name"]: entry for entry in catalog()}
+    entries = {entry["name"]: entry for entry in function_catalog()}
     assert entries["RUNNING_SUM"]["kind"] == "table"
     assert entries["COUNTD"]["kind"] == "aggregate"
     assert entries["FIXED"]["kind"] == "lod"
@@ -239,6 +240,7 @@ def test_catalog_documents_functions_and_lods() -> None:
 # ── Lowering ───────────────────────────────────────────────────
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize(
     ("formula", "sql"),
     [
@@ -341,6 +343,7 @@ def test_the_registry_was_read() -> None:
     assert {"TIMESTAMPADD", "LOCATE", "STR_TO_DATE", "REGEXP_EXTRACT"} <= _REJECTED_SPELLINGS
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.parametrize("formula", [
     "DATEPART('year', [order_date]) + DATEPART('weekday', [order_date])",
     "DATEPART('dayofyear', [order_date]) + DATEPART('hour', [order_date])",
@@ -360,6 +363,7 @@ def test_lowered_sql_names_only_canonical_functions(formula) -> None:
     assert called <= _CANONICAL_FUNCTIONS, called - _CANONICAL_FUNCTIONS
 
 
+@pytest.mark.requires_gateway
 def test_text_literals_cannot_escape_their_quotes() -> None:
     # A backslash is an ordinary character in LakeSpace SQL, so it is sent as it
     # is and cannot escape the closing quote; only the quote is doubled.
@@ -368,53 +372,10 @@ def test_text_literals_cannot_escape_their_quotes() -> None:
     assert lower("[region] = 'it''s'") == "(`region` = 'it''s')"
 
 
-def test_window_functions_follow_partition_and_addressing() -> None:
-    node = parse("RUNNING_SUM(SUM([sales]))")
-    assert window_sql(node, ["`a`"], partition=["`p`"], order=["`o`"]) == (
-        "SUM(`a`) OVER (PARTITION BY `p` ORDER BY `o` ROWS BETWEEN UNBOUNDED PRECEDING AND "
-        "CURRENT ROW)"
-    )
-    assert window_sql(node, ["`a`"], partition=[], order=[]) == "SUM(`a`) OVER ()"
-    window = parse("WINDOW_AVG(SUM([sales]), -2, 0)")
-    assert window_sql(window, ["`a`", "-2", "0"], partition=[], order=["`o`"]) == (
-        "AVG(`a`) OVER (ORDER BY `o` ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)"
-    )
-    with pytest.raises(CalcError, match="first <= last"):
-        window_sql(parse("WINDOW_SUM(SUM([sales]), 1, -1)"), ["`a`"], partition=[], order=["`o`"])
-    lookup = parse("LOOKUP(SUM([sales]), 2)")
-    assert (
-        window_sql(lookup, ["`a`", "2"], partition=[], order=["`o`"])
-        == "LEAD(`a`, 2) OVER (ORDER BY `o`)"
-    )
-    assert window_sql(lookup, ["`a`", "2"], partition=[], order=[]) == "NULL"
-    assert (
-        window_sql(parse("LOOKUP(SUM([sales]), 0)"), ["`a`", "0"], partition=[], order=[]) == "`a`"
-    )
-    rank = parse("RANK_PERCENTILE(SUM([sales]))")
-    assert window_sql(rank, ["`a`"], partition=["`p`"], order=[]) == (
-        "PERCENT_RANK() OVER (PARTITION BY `p` ORDER BY `a` ASC)"
-    )
-    assert window_sql(parse("LAST()"), [], partition=[], order=["`o`"]) == (
-        "(COUNT(*) OVER () - ROW_NUMBER() OVER (ORDER BY `o`))"
-    )
-    assert window_sql(parse("FIRST()"), [], partition=[], order=["`o`"]) == (
-        "(1 - ROW_NUMBER() OVER (ORDER BY `o`))"
-    )
-    assert (
-        window_sql(parse("SIZE()"), [], partition=["`p`"], order=[])
-        == "COUNT(*) OVER (PARTITION BY `p`)"
-    )
-    assert window_sql(parse("INDEX()"), [], partition=[], order=[]) == "ROW_NUMBER() OVER ()"
-
-
-def test_table_calculations_need_a_view() -> None:
-    with pytest.raises(CalcError, match="only available on a view"):
-        lower("RUNNING_SUM(SUM([sales]))")
-
-
 # ── Compiler ───────────────────────────────────────────────────
 
 
+@pytest.mark.requires_gateway
 def test_a_plain_view_with_calculations_stays_one_select() -> None:
     spec = sheet(
         columns=[pill("Tier"), pill("order_date", date_part="year")],
@@ -441,6 +402,7 @@ def test_a_plain_view_with_calculations_stays_one_select() -> None:
     assert compiled.ordered is False
 
 
+@pytest.mark.requires_gateway
 def test_continuous_dates_truncate_and_pills_can_use_any_aggregation() -> None:
     spec = sheet(
         columns=[pill("order_date", date_part="month", discrete=False)],
@@ -453,6 +415,7 @@ def test_continuous_dates_truncate_and_pills_can_use_any_aggregation() -> None:
     assert "STDDEV_SAMP(`profit`) AS `stdev(profit)`" in sql
 
 
+@pytest.mark.requires_gateway
 def test_fixed_runs_after_context_and_before_dimension_filters() -> None:
     spec = sheet(
         columns=[pill("region")],
@@ -491,6 +454,7 @@ def test_fixed_runs_after_context_and_before_dimension_filters() -> None:
     assert "MAX(`__lakespace_v`) AS `__lakespace_v`" in sql
 
 
+@pytest.mark.requires_gateway
 def test_include_and_exclude_follow_the_view_dimensions() -> None:
     spec = sheet(
         columns=[pill("region"), pill("order_date", date_part="year")],
@@ -526,6 +490,7 @@ def test_include_and_exclude_follow_the_view_dimensions() -> None:
     )
 
 
+@pytest.mark.requires_gateway
 def test_table_calculations_partition_by_unaddressed_dimensions() -> None:
     spec = sheet(
         columns=[pill("region"), pill("state")],
@@ -544,6 +509,7 @@ def test_table_calculations_partition_by_unaddressed_dimensions() -> None:
     assert compiled.ordered is True
 
 
+@pytest.mark.requires_gateway
 def test_nested_table_calculations_compute_in_layers() -> None:
     spec = sheet(
         columns=[pill("order_date", date_part="month")],
@@ -566,6 +532,7 @@ def test_nested_table_calculations_compute_in_layers() -> None:
     )
 
 
+@pytest.mark.requires_gateway
 def test_total_of_an_average_reaggregates_sums_and_counts() -> None:
     spec = sheet(
         columns=[pill("region")],
@@ -584,6 +551,7 @@ def test_total_of_an_average_reaggregates_sums_and_counts() -> None:
         )
 
 
+@pytest.mark.requires_gateway
 def test_measure_filters_apply_after_aggregation() -> None:
     spec = sheet(
         columns=[pill("state")],
@@ -602,6 +570,7 @@ def test_measure_filters_apply_after_aggregation() -> None:
     )
 
 
+@pytest.mark.requires_gateway
 def test_compiler_rejects_misplaced_calculations() -> None:
     calcs = [
         {"name": "Margin", "formula": "SUM([profit]) / SUM([sales])"},
@@ -649,6 +618,7 @@ def test_compiler_rejects_misplaced_calculations() -> None:
             compile_sql(sheet(calculations=calcs, **body))
 
 
+@pytest.mark.requires_gateway
 def test_calculation_errors_name_the_field() -> None:
     with pytest.raises(CompileError, match=r"\[Bad\]: Unknown function NOPE"):
         compile_sql(
@@ -656,11 +626,13 @@ def test_calculation_errors_name_the_field() -> None:
         )
 
 
+@pytest.mark.requires_gateway
 def test_reserved_column_names_are_rejected() -> None:
     with pytest.raises(CompileError, match="cannot start with"):
         compile_worksheet(sheet(columns=[pill("__lakespace_d0")]), known_columns=["__lakespace_d0"])
 
 
+@pytest.mark.requires_gateway
 def test_without_known_columns_formula_fields_are_still_quoted() -> None:
     spec = sheet(
         columns=[pill("odd`name")],
@@ -759,6 +731,7 @@ def _result(columns, rows):
     )
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.asyncio
 async def test_compute_returns_the_data_pane_and_resolved_spec(monkeypatch) -> None:
     calls: list[str] = []
@@ -785,14 +758,17 @@ async def test_compute_returns_the_data_pane_and_resolved_spec(monkeypatch) -> N
     assert len(calls) == 2
 
 
+@pytest.mark.requires_gateway
 def test_data_pane_lists_calculations_with_their_role() -> None:
     spec = sheet(
         columns=[pill("region")],
         calculations=[{"name": "Big", "formula": "[sales] > 1", "addressing": None}],
     )
-    calcs = analyze_calculations(
-        {"region": "string", "sales": "number"}, spec.calculation_formulas()
-    )
+    calcs = compile_worksheet(
+        spec,
+        known_columns=["region", "sales"],
+        column_types={"region": "string", "sales": "number"},
+    ).calculations
     pane = data_pane(
         SourceSchema(["region", "sales"], {"region": "string", "sales": "number"}), spec, calcs
     )

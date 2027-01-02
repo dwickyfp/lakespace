@@ -260,6 +260,14 @@ The request format is `lakespace-calculation-request/1`, with a `mode`:
   windows in the filter's time zone.
 - `relative_bounds`: `window` and `now`; `bounds` is the window's half-open
   local calendar range.
+- `worksheet`: `worksheet`, a legacy worksheet to compile: its `spec` (the
+  shelves, marks card, filters, sort, limit, quick table calculations and
+  calculated fields), the source's `known_columns` and sampled
+  `column_types`, and how many statements the SQL source holds
+  (`source_statements`). The answer's `worksheet` holds the one layered
+  `sql`, the `output_fields`, the pills as `resolved` (real field types,
+  `agg` on aggregate calculations), whether the SQL order is `ordered` (table
+  calculations run along it) and each calculated field as `calculations`.
 - `catalog`: the function reference the formula editor shows.
 
 An `error` has `kind` `calculation` (the formula is invalid; `start` and

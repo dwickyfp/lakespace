@@ -12,6 +12,7 @@ pub mod analyzer;
 pub mod functions;
 pub mod lower;
 pub mod syntax;
+pub mod worksheet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -342,7 +343,8 @@ pub const ANSWER_FORMAT: &str = "lakespace-calculations/1";
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub format: String,
-    /// `check`, `check_all`, `measure`, `aggregate`, `relative_bounds` or `catalog`.
+    /// `check`, `check_all`, `measure`, `aggregate`, `relative_bounds`, `worksheet`
+    /// or `catalog`.
     pub mode: String,
     #[serde(default)]
     pub fields: Vec<Field>,
@@ -364,6 +366,9 @@ pub struct Request {
     pub window: Option<aggregate::RelativeWindow>,
     #[serde(default)]
     pub now: Option<String>,
+    /// For `worksheet`: a legacy worksheet specification to compile.
+    #[serde(default)]
+    pub worksheet: Option<worksheet::Request>,
 }
 
 fn info_json(info: &CalcInfo) -> Value {
@@ -423,6 +428,13 @@ pub fn answer(request: Request) -> Result<Value, String> {
         return Ok(match aggregate::plan(&plan) {
             Ok(planned) => json!({"aggregate": planned}),
             Err(e) => query_error(e),
+        });
+    }
+    if request.mode == "worksheet" {
+        let sheet = request.worksheet.ok_or("worksheet needs a worksheet")?;
+        return Ok(match worksheet::compile(&sheet) {
+            Ok(compiled) => json!({"worksheet": compiled}),
+            Err(e) => query_error(QueryError(e.0)),
         });
     }
     let calculations =

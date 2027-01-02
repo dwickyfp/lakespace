@@ -59,7 +59,7 @@ workspace registry or implicit shared workspace.
 | Workspace membership | `backend/app/modules/workspaces/metadata_sharing.py` | Existing assigned-role membership; separate artifact action ACL |
 | Aggregate planning | `engine/crates/lakespace-sql/src/calc/aggregate.rs` (the `aggregate` mode of `AnalyzeCalculations`); `backend/app/modules/viz/aggregate.py` is its client | Quoted identifiers and typed parameter slots only; the app adds no SQL of its own |
 | Data execution | `backend/app/modules/query/service.py` | Caller identity and exactly one active role; the gateway enforces the policy store |
-| Formula language | `engine/crates/lakespace-sql/src/calc/` (the `AnalyzeCalculations` action); `backend/app/modules/viz/calculated.py` is its client | Extend the engine's language, never a parser in the app. The legacy worksheet compiler still reads formulas with `backend/app/modules/viz/calc/` until it moves to the engine |
+| Formula language | `engine/crates/lakespace-sql/src/calc/` (the `AnalyzeCalculations` action); `backend/app/modules/viz/calculated.py` is its client | Extend the engine's language, never a parser in the app. The legacy worksheet compiler is the engine's too (`calc::worksheet`, the action's `worksheet` mode); `backend/app/modules/viz/compiler.py` is its client |
 | Astro | `backend/app/modules/assistant/` and `modules/agents/tools/` | Same command service and receipts, one selected agent |
 | Payloads and long jobs | Existing storage and worker owners | Private verified export objects and durable execution intent |
 

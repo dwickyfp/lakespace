@@ -20,8 +20,7 @@ from app.core.deps import get_current_user
 from app.core.exceptions import LakeSpaceException
 
 from . import rebind_review
-from .calc import catalog as calculation_catalog
-from .calculated import FUNCTION_RETURNS
+from .calculated import function_catalog
 from .calculation_drafts import draft_calculation
 from .contracts.authoring import (
     DashboardDatasetCreate,
@@ -290,9 +289,7 @@ async def draft_dataset_calculation(
 async def calculation_functions(user: User) -> list[FunctionDoc]:
     """The calculation language's functions, for the formula editor's suggestions."""
     del user
-    return [FunctionDoc.model_validate(
-        {**item, "returns": FUNCTION_RETURNS.get(str(item["name"]), "Any")})
-        for item in calculation_catalog()]
+    return [FunctionDoc.model_validate(item) for item in function_catalog()]
 
 
 @router.patch("/datasets/{identity}/draft", response_model=OperationReceipt)

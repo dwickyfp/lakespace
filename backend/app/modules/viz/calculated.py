@@ -25,8 +25,6 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.modules.viz.calc.functions import FUNCTIONS
-from app.modules.viz.calc.syntax import CalcError
 from app.sql_frontend.errors import SemanticError
 
 from .contracts.charts import ChartDefinition, Measure
@@ -38,15 +36,32 @@ from .contracts.datasets import DatasetDefinition, DatasetField
 CALC_PREFIX = "calc:"
 
 
+class CalcError(ValueError):
+    """A formula is invalid; ``start``/``end`` locate the offending text."""
+
+    def __init__(self, message: str, start: int = 0, end: int = 0) -> None:
+        super().__init__(message)
+        self.message = message
+        self.start = start
+        self.end = max(end, start)
+
+
 def _returns(rule: str) -> str:
     return {"number": "Number", "string": "Text", "boolean": "True or false", "date": "Date",
             "datetime": "Date and time"}.get(rule, "Any")
 
 
-#: What each function returns, in the words the formula editor shows.
-FUNCTION_RETURNS: dict[str, str] = {
-    name: _returns(spec.returns) for name, spec in FUNCTIONS.items()
-}
+def function_catalog() -> list[dict[str, Any]]:
+    """The formula editor's function reference, in catalog order, from the engine.
+
+    ``returns`` is what each function returns, in the words the editor shows.
+    """
+    from app.sql_frontend.engine.calculations import ask, request_body
+
+    return [
+        {**item, "returns": _returns(str(item.get("returns") or ""))}
+        for item in ask(request_body("catalog"))["catalog"]
+    ]
 
 
 def calc_name(field_id: str) -> str | None:
