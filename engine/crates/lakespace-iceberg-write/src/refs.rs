@@ -266,6 +266,40 @@ fn is_ancestor(md: &TableMetadata, ancestor: i64, id: i64) -> bool {
 /// `main` already is the branch's head; otherwise the snapshot `main` now
 /// names. A `main` that moved on since the branch left it is refused: the
 /// branch's changes were checked against rows that are no longer current.
+/// Branch `name`'s head and `main`'s current snapshot, when `main` can be
+/// moved to the head: the branch exists and its history holds `main`.
+fn publish_head(md: &TableMetadata, name: &str) -> Result<(i64, Option<SnapshotReference>)> {
+    let refs = crate::expire::refs(md)?;
+    let head = match refs.get(name) {
+        Some(r) if r.is_branch() => r.snapshot_id,
+        Some(_) => {
+            return Err(invalid(format!(
+                "{name} is a tag; only a branch is published"
+            )));
+        }
+        None => return Err(invalid(format!("the table has no branch {name}"))),
+    };
+    let main = refs.get(MAIN_BRANCH).cloned();
+    if let Some(m) = main.as_ref().map(|r| r.snapshot_id)
+        && m != head
+        && !is_ancestor(md, m, head)
+    {
+        return Err(invalid(format!(
+            "main has changed since branch {name} left it; \
+             publish only a branch whose history holds main's current snapshot"
+        )));
+    }
+    Ok((head, main))
+}
+
+/// Whether `PUBLISH BRANCH name` would succeed now, without changing the table.
+pub async fn publishable(c: &Coordinator, table: &str, name: &str) -> Result<()> {
+    check_name(name)?;
+    let ident = parse_ident(table)?;
+    let base = c.load(&ident).await?;
+    publish_head(base.metadata(), name).map(|_| ())
+}
+
 pub async fn publish(c: &Coordinator, table: &str, name: &str) -> Result<Option<i64>> {
     check_name(name)?;
     let ident = parse_ident(table)?;
@@ -273,29 +307,11 @@ pub async fn publish(c: &Coordinator, table: &str, name: &str) -> Result<Option<
     gated(c, table, async |c: &Coordinator| {
         let base = c.load(&ident).await?;
         let md = base.metadata();
-        let refs = crate::expire::refs(md)?;
-        let head = match refs.get(name) {
-            Some(r) if r.is_branch() => r.snapshot_id,
-            Some(_) => {
-                return Err(invalid(format!(
-                    "{name} is a tag; only a branch is published"
-                )));
-            }
-            None => return Err(invalid(format!("the table has no branch {name}"))),
-        };
-        let main = refs.get(MAIN_BRANCH).cloned();
+        let (head, main) = publish_head(md, name)?;
         let main_id = main.as_ref().map(|r| r.snapshot_id);
         if main_id == Some(head) {
             published = None;
             return Ok(report(table));
-        }
-        if let Some(m) = main_id
-            && !is_ancestor(md, m, head)
-        {
-            return Err(invalid(format!(
-                "main has changed since branch {name} left it; \
-                 publish only a branch whose history holds main's current snapshot"
-            )));
         }
         let retention = main
             .map(|r| r.retention)

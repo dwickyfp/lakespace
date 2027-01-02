@@ -255,6 +255,15 @@ show_freshness ::= SHOW FRESHNESS [ LIKE string_literal ]
 show_branches ::= SHOW BRANCHES [ LIKE string_literal ] IN TABLE object_name
                   [ LIMIT integer_literal ]
 
+-- source: ddl.md#environments
+environment_stmt ::= CREATE ENVIRONMENT [ IF NOT EXISTS ] identifier [ IN SCHEMA schema_name ]
+                   | DROP ENVIRONMENT [ IF EXISTS ] identifier [ IN SCHEMA schema_name ]
+                   | PROMOTE ENVIRONMENT identifier [ IN SCHEMA schema_name ]
+                   | USE ENVIRONMENT ( identifier | NONE )
+
+-- source: ddl.md#environments
+show_environments ::= SHOW ENVIRONMENTS [ LIKE string_literal ] [ IN SCHEMA schema_name ]
+
 -- source: ddl.md#4-view-v1
 create_view ::= CREATE [ OR REPLACE ] [ SECURE ] VIEW [ IF NOT EXISTS ] object_name
                 [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]

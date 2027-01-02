@@ -2647,6 +2647,14 @@ impl TableDdl for IcebergDdl {
         }
     }
 
+    async fn publishable(&self, table: &TableReference, branch: &str) -> LakeSpaceResult<()> {
+        let (writer, ident) = self.writer(table)?;
+        let name = format!("{}.{}", ident.namespace().join("."), ident.name());
+        lakespace_iceberg_write::refs::publishable(&writer.coordinator, &name, branch)
+            .await
+            .map_err(|e| ref_error(&e))
+    }
+
     async fn materializations(&self, database: &str) -> LakeSpaceResult<Materializations> {
         let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(Arc::default());

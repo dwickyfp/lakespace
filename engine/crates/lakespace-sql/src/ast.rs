@@ -57,6 +57,9 @@ pub enum Statement {
     Alter(Box<Alter>),
     Drop(Drop),
     Undrop(Undrop),
+    /// `CREATE | DROP | PROMOTE ENVIRONMENT name IN SCHEMA s`
+    /// (grammar/ddl.md §3 (environments)).
+    Environment(Environment),
     Show(Show),
     ShowGrants(ShowGrants),
     Describe(Describe),
@@ -222,6 +225,11 @@ impl Statement {
             Statement::Alter(a) => format!("alter {}", a.kind.to_string().to_lowercase()),
             Statement::Drop(d) => format!("drop {}", d.kind.to_string().to_lowercase()),
             Statement::Undrop(u) => format!("undrop {}", u.kind.to_string().to_lowercase()),
+            Statement::Environment(e) => match e.action {
+                EnvironmentAction::Create { .. } => "create environment".into(),
+                EnvironmentAction::Drop { .. } => "drop environment".into(),
+                EnvironmentAction::Promote => "promote environment".into(),
+            },
             Statement::Show(_) | Statement::ShowGrants(_) => "show".into(),
             Statement::Describe(_) => "describe".into(),
             Statement::Use(_) => "use".into(),
@@ -1022,6 +1030,22 @@ pub struct Drop {
     pub behavior: Option<DropBehavior>,
 }
 
+/// A development environment: branch `name` on every table of a schema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Environment {
+    pub action: EnvironmentAction,
+    pub name: Ident,
+    /// `None`: the current schema.
+    pub schema: Option<ObjectName>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentAction {
+    Create { if_not_exists: bool },
+    Drop { if_exists: bool },
+    Promote,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Undrop {
     pub kind: ObjectKind,
@@ -1076,6 +1100,8 @@ pub enum Use {
     Database(ObjectName),
     Schema(ObjectName),
     Role(Ident),
+    /// `USE ENVIRONMENT name`; `None` for `USE ENVIRONMENT NONE`.
+    Environment(Option<Ident>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1559,7 +1585,27 @@ impl fmt::Display for Statement {
                 Use::Database(n) => write!(f, "USE DATABASE {n}"),
                 Use::Schema(n) => write!(f, "USE SCHEMA {n}"),
                 Use::Role(r) => write!(f, "USE ROLE {r}"),
+                Use::Environment(Some(n)) => write!(f, "USE ENVIRONMENT {n}"),
+                Use::Environment(None) => f.write_str("USE ENVIRONMENT NONE"),
             },
+            Statement::Environment(e) => {
+                let verb = match e.action {
+                    EnvironmentAction::Create {
+                        if_not_exists: false,
+                    } => "CREATE ENVIRONMENT",
+                    EnvironmentAction::Create {
+                        if_not_exists: true,
+                    } => "CREATE ENVIRONMENT IF NOT EXISTS",
+                    EnvironmentAction::Drop { if_exists: false } => "DROP ENVIRONMENT",
+                    EnvironmentAction::Drop { if_exists: true } => "DROP ENVIRONMENT IF EXISTS",
+                    EnvironmentAction::Promote => "PROMOTE ENVIRONMENT",
+                };
+                write!(f, "{verb} {}", e.name)?;
+                if let Some(s) = &e.schema {
+                    write!(f, " IN SCHEMA {s}")?;
+                }
+                Ok(())
+            }
             Statement::AlterSession(c) | Statement::AlterAccount(c) => {
                 let target = if matches!(self, Statement::AlterSession(_)) {
                     "SESSION"

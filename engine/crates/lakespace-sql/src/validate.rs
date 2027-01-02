@@ -226,6 +226,7 @@ impl Validator<'_> {
             Statement::Copy(c) => self.copy(c),
             Statement::Drop(_)
             | Statement::Undrop(_)
+            | Statement::Environment(_)
             | Statement::Show(_)
             | Statement::ShowGrants(_)
             | Statement::Describe(_)

@@ -52,6 +52,7 @@ features! {
     "ddl.clone", V1, "CLONE", None;
     "ddl.table_refs", V1, "table BRANCH and TAG", None;
     "ddl.column_lineage", V1, "SHOW COLUMN LINEAGE and SHOW IMPACT", None;
+    "ddl.environment", V1, "development environments", None;
     "ddl.swap_with", P2, "SWAP WITH", None;
     "ddl.secure_view", P2, "SECURE VIEW", None;
     "ddl.linked_database", V1, "CREATE DATABASE ... FROM CONNECTION", None;
