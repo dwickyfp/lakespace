@@ -117,23 +117,25 @@ impl IcebergSource {
         let mut sources = vec![];
         let mut seen = BTreeSet::new();
         enum Visit {
-            Source(crate::dynamic_refresh::SourceSnapshot),
+            /// A source, and whether the definition reads it directly.
+            Source(crate::dynamic_refresh::SourceSnapshot, bool),
             Leave(String),
         }
-        let mut pending: Vec<_> = direct.into_iter().map(Visit::Source).collect();
+        let mut pending: Vec<_> = direct.into_iter().map(|s| Visit::Source(s, true)).collect();
         let mut ancestors = BTreeSet::from([target.id.clone()]);
         while let Some(visit) = pending.pop() {
-            let stamp = match visit {
+            let (stamp, is_direct) = match visit {
                 Visit::Leave(id) => {
                     ancestors.remove(&id);
                     continue;
                 }
-                Visit::Source(stamp) => stamp,
+                Visit::Source(stamp, is_direct) => (stamp, is_direct),
             };
             if ancestors.contains(&stamp.object_id) {
                 return Err(unverifiable());
             }
             if !seen.insert((
+                is_direct,
                 stamp.object_id.clone(),
                 stamp.table_uuid.clone(),
                 stamp.schema_id,
@@ -171,7 +173,7 @@ impl IcebergSource {
                         .await?;
                     ancestors.insert(object.id.clone());
                     pending.push(Visit::Leave(object.id.clone()));
-                    pending.extend(dependencies.into_iter().map(Visit::Source));
+                    pending.extend(dependencies.into_iter().map(|s| Visit::Source(s, false)));
                 }
                 Kind::Table
                     if object.table_uuid.as_deref() == Some(stamp.table_uuid.as_str())
@@ -189,6 +191,11 @@ impl IcebergSource {
                 schema: Arc::new(schema),
                 digest: stamp.policy_digest,
                 dynamic: object.kind == Kind::DynamicTable,
+                read: is_direct.then(|| lakespace_sql::plan::materialized::SourceRead {
+                    table_uuid: stamp.table_uuid.clone(),
+                    snapshot_id: stamp.snapshot_id,
+                    schema_id: stamp.schema_id,
+                }),
             });
         }
         if clock != catalog.change_counter().await? {

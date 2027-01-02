@@ -33,6 +33,19 @@ pub struct SourceAccess {
     pub schema: SchemaRef,
     pub digest: String,
     pub dynamic: bool,
+    /// For a source the definition reads directly: the snapshot the
+    /// published snapshot was computed from. `None` for the sources of a
+    /// nested dynamic table.
+    pub read: Option<SourceRead>,
+}
+
+/// One table snapshot: the one a refresh read, or the one a query is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRead {
+    pub table_uuid: String,
+    /// `None`: the table had no snapshot.
+    pub snapshot_id: Option<i64>,
+    pub schema_id: i32,
 }
 
 #[derive(Debug)]

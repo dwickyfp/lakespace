@@ -208,7 +208,17 @@ struct Writer {
     /// role ownership of the new object after recording it. `None` without
     /// a policy store (the static configuration grants by name).
     ownership: Option<Arc<dyn OwnershipStore>>,
+    /// The published dynamic tables by canonical definition
+    /// ([`lakespace_sql::plan::rewrite`]), and when they were listed.
+    materializations: tokio::sync::Mutex<Option<(std::time::Instant, Materializations)>>,
 }
+
+type Materializations = Arc<HashMap<String, TableReference>>;
+
+/// How long a listing of the published dynamic tables is used before the
+/// catalog is read again: a table created meanwhile answers no query yet,
+/// and one dropped is verified before it is read.
+const MATERIALIZATIONS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Writer {
     /// Grants `role` ownership of the recorded object `object`. A failed
@@ -330,6 +340,7 @@ impl IcebergSource {
                     objects: Arc::new(objects),
                     lake_root: config.iceberg.lake_root.clone(),
                     ownership,
+                    materializations: Default::default(),
                     coordinator: Coordinator {
                         port: Arc::new(port),
                         store,
@@ -2633,6 +2644,57 @@ impl TableDdl for IcebergDdl {
             }
             None => Ok(vec![]),
         }
+    }
+
+    async fn materializations(&self, database: &str) -> LakeSpaceResult<Materializations> {
+        let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
+            return Ok(Arc::default());
+        };
+        let mut held = writer.materializations.lock().await;
+        if let Some((at, listed)) = held.as_ref()
+            && at.elapsed() < MATERIALIZATIONS_FOR
+        {
+            return Ok(listed.clone());
+        }
+        let full = |n: &ObjectName| {
+            TableReference::full(n.database.clone(), n.schema.clone(), n.name.clone())
+        };
+        let mut listed = HashMap::new();
+        for (name, definition, sources) in writer.objects.published_definitions(database).await? {
+            let sources = sources.iter().map(|(w, n)| (w.clone(), full(n))).collect();
+            if let Some(canonical) =
+                lakespace_sql::plan::rewrite::canonical_definition(&definition, &sources)
+            {
+                listed.entry(canonical).or_insert_with(|| full(&name));
+            }
+        }
+        let listed = Arc::new(listed);
+        *held = Some((std::time::Instant::now(), listed.clone()));
+        Ok(listed)
+    }
+
+    fn bound_read(
+        &self,
+        provider: &dyn TableProvider,
+    ) -> Option<lakespace_sql::plan::rewrite::BoundRead> {
+        let provider =
+            match provider.downcast_ref::<lakespace_sql::plan::materialized::PublishedTable>() {
+                Some(published) => published.physical_provider(),
+                None => provider,
+            };
+        let binding = if let Some(t) = provider.downcast_ref::<IcebergTable>() {
+            t.probe.binding()
+        } else {
+            provider
+                .downcast_ref::<LakeSpaceIcebergTableProvider>()?
+                .binding()
+        };
+        Some(lakespace_sql::plan::rewrite::BoundRead {
+            table_uuid: binding.table_uuid.clone(),
+            snapshot_id: binding.snapshot_id,
+            data_snapshot_id: binding.data_snapshot_id,
+            schema_id: binding.schema_id,
+        })
     }
 
     async fn freshness(

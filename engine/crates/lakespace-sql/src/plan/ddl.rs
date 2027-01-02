@@ -41,6 +41,7 @@
 //! Each statement is one catalog commit.
 
 use std::fmt::Debug;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -538,6 +539,27 @@ pub trait TableDdl: Debug + Send + Sync {
         _revision: &str,
     ) -> Result<()> {
         Err(unsupported("changing a dynamic table"))
+    }
+
+    /// The dynamic tables of `database` a query may be answered from
+    /// ([`super::rewrite`]), by the definition's canonical text
+    /// ([`super::rewrite::canonical_definition`]). It may lag the catalog by
+    /// a few seconds: a listed table is verified before it is read.
+    async fn materializations(
+        &self,
+        database: &str,
+    ) -> Result<Arc<std::collections::HashMap<String, TableReference>>> {
+        let _ = database;
+        Ok(Arc::default())
+    }
+
+    /// The table snapshot `provider` reads, when it is a bound table read.
+    fn bound_read(
+        &self,
+        provider: &dyn datafusion::catalog::TableProvider,
+    ) -> Option<super::rewrite::BoundRead> {
+        let _ = provider;
+        None
     }
 
     async fn create_dynamic(

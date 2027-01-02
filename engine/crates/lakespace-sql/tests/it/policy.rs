@@ -922,12 +922,14 @@ async fn check_materialized_aggregate_access() {
             schema: result_schema,
             digest: intermediate_policy,
             dynamic: true,
+            read: None,
         },
         SourceAccess {
             name: source,
             schema: schema.clone(),
             digest,
             dynamic: false,
+            read: None,
         },
     ];
     session
@@ -1675,6 +1677,7 @@ async fn check_store_owned_source() {
         schema: schema.clone(),
         digest,
         dynamic: false,
+        read: None,
     }];
     session
         .context()

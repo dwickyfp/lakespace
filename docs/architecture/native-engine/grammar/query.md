@@ -364,6 +364,44 @@ the new side.
 - The planner expands the form into a full outer join of the two inputs on
   the key; `EXPLAIN` shows that join.
 
+### 2.8 Answers from a dynamic table `[v1]`
+
+A query that is the definition of a dynamic table or stream pipeline of the
+current database reads that table's stored rows instead of running again,
+when the stored rows are its answer at that moment (NSQL-QRY-021). There is
+no syntax and no setting: the answer is the same either way, and only where
+it is read from changes. `EXPLAIN` shows which is read.
+
+- **Same text.** The query and the definition are the same after every
+  table they read is named in full, unquoted words are folded to lower case
+  and spacing is ignored. Another column order, another alias, a filter
+  added or a reordered expression is another query.
+- **Whole query.** The query groups, joins, removes duplicates or uses a
+  window; has no `ORDER BY`, `LIMIT`, `OFFSET` or `FETCH` at its top; uses
+  no function whose answer can change between runs (the current time,
+  random values, user functions); has no parameters, complex casts or stage
+  reads; and does not run in a transaction.
+- **Current.** The published snapshot of the dynamic table was computed from
+  exactly the snapshots the query is bound to, for every table its
+  definition reads. A commit that keeps the rows (compaction) counts as the
+  same. Otherwise the query reads its sources as written; it never reads
+  rows older than the sources it names.
+- **Same policies.** The role may read the dynamic table, no row filter or
+  mask of the dynamic table itself applies to the role, and the role's row
+  filters and masks on every source are those the refresh ran under
+  (the check a read of the dynamic table makes). Otherwise the query runs as
+  written under the role's policies.
+- The stored columns hold the query's types: the same type, text in another
+  layout, or a whole number the dynamic table stores as `DECIMAL(p, 0)` (a
+  `SUM` of integers), which the read casts back, so a sum that no longer
+  fits fails instead of answering with another value. The output takes the
+  query's column names. A definition that lists its columns under other
+  names still matches.
+- The query's tables are all in one database, and the planner matches the
+  definitions of that database, which it keeps for at
+  most five seconds between catalog reads: one created meanwhile answers no
+  query yet, and one dropped is checked before it is read.
+
 ## 3. Expressions `[v1]`
 
 ```ebnf
