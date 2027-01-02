@@ -347,6 +347,21 @@ ALTER STREAM PIPELINE shop_city_revenue REFRESH;
 - `SET` takes `SCHEMA_EVOLUTION`, `AUTO_COMPACT`, `COMPACT_EVERY` and
   `CHECK_INTERVAL`.
 
+To see how each run went, read the pipeline's events. `duration_ms` is how
+long a run took, and `lag_ms` is how long the oldest source change it
+applied waited before the target showed it:
+
+```sql waits
+SELECT event_at, event, state, duration_ms, lag_ms
+FROM information_schema.pipeline_events
+WHERE kind = 'stream_pipeline' AND name = 'shop_city_revenue'
+ORDER BY event_at DESC;
+```
+
+Rows that an expectation dropped or quarantined are listed as separate
+`expectation` events of the same run, as shown in
+[Check the rows a pipeline writes](#check-the-rows-a-pipeline-writes).
+
 ### Replay changes from a point in time
 
 When the target needs the sources' changes applied again, for example after
