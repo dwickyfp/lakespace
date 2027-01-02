@@ -391,10 +391,14 @@ it is read from changes. `EXPLAIN` shows which is read.
   filters and masks on every source are those the refresh ran under
   (the check a read of the dynamic table makes). Otherwise the query runs as
   written under the role's policies.
-- The stored columns have the query's types, and the output takes the
+- The stored columns hold the query's types: the same type, text in another
+  layout, or a whole number the dynamic table stores as `DECIMAL(p, 0)` (a
+  `SUM` of integers), which the read casts back, so a sum that no longer
+  fits fails instead of answering with another value. The output takes the
   query's column names. A definition that lists its columns under other
   names still matches.
-- The planner keeps the current database's dynamic table definitions for at
+- The query's tables are all in one database, and the planner matches the
+  definitions of that database, which it keeps for at
   most five seconds between catalog reads: one created meanwhile answers no
   query yet, and one dropped is checked before it is read.
 

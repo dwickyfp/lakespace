@@ -18,6 +18,7 @@
 //!
 //! Otherwise the query runs as written. The answer is the same either way:
 //! only where it is read from changes.
+use arrow::datatypes::DataType;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -154,6 +155,19 @@ fn worth_answering(plan: &LogicalPlan) -> bool {
     derived && eligible
 }
 
+/// Whether a stored column of type `stored` holds the values of a query
+/// column of type `wanted`: the same type, text in another layout, or a
+/// whole number a dynamic table stores as `DECIMAL(p, 0)` (a `SUM` of
+/// integers). The read casts it back; a value that no longer fits fails the
+/// query rather than answering it with another value.
+fn same_values(stored: &DataType, wanted: &DataType) -> bool {
+    use DataType as D;
+    let text = |t: &DataType| matches!(t, D::Utf8 | D::LargeUtf8 | D::Utf8View);
+    stored == wanted
+        || (text(stored) && text(wanted))
+        || (wanted.is_integer() && matches!(stored, D::Decimal128(_, 0) | D::Decimal256(_, 0)))
+}
+
 /// Each table scan of `plan`, with the provider behind it.
 fn scans(plan: &LogicalPlan) -> Vec<Arc<dyn datafusion::catalog::TableProvider>> {
     let mut out = vec![];
@@ -190,19 +204,28 @@ impl LakeSpaceSession {
         {
             return Ok(None);
         }
-        let (database, _) = self.current();
+        // A dynamic table reads tables of its own database, so the query's
+        // tables name the one database whose definitions can match.
+        let mut names = HashMap::new();
+        let mut database = None;
+        for name in views::table_names(query.as_ref()) {
+            let Ok(full) = self.full_name(&name) else {
+                return Ok(None);
+            };
+            let catalog = full.catalog().unwrap_or_default().to_owned();
+            if database.get_or_insert_with(|| catalog.clone()) != &catalog {
+                return Ok(None);
+            }
+            names.insert(name.to_string(), views::object_name(&full));
+        }
+        let Some(database) = database else {
+            return Ok(None);
+        };
         let Ok(index) = hook.materializations(&database).await else {
             return Ok(None);
         };
         if index.is_empty() {
             return Ok(None);
-        }
-        let mut names = HashMap::new();
-        for name in views::table_names(query.as_ref()) {
-            let Ok(full) = self.full_name(&name) else {
-                return Ok(None);
-            };
-            names.insert(name.to_string(), views::object_name(&full));
         }
         let Some(target) = index.get(&canonical((**query).clone(), &names)) else {
             return Ok(None);
@@ -244,7 +267,7 @@ impl LakeSpaceSession {
                 .fields()
                 .iter()
                 .zip(stored.fields())
-                .any(|(w, s)| w.data_type() != s.data_type())
+                .any(|(w, s)| !same_values(s.data_type(), w.data_type()))
         {
             return Ok(None);
         }
@@ -258,11 +281,19 @@ impl LakeSpaceSession {
             .map(|i| {
                 let (qualifier, field) = wanted.qualified_field(i);
                 let (from, stored) = stored.qualified_field(i);
-                Expr::Column(datafusion::common::Column::new(
+                let column = Expr::Column(datafusion::common::Column::new(
                     from.cloned(),
                     stored.name(),
-                ))
-                .alias_qualified(qualifier.cloned(), field.name())
+                ));
+                let column = if stored.data_type() == field.data_type() {
+                    column
+                } else {
+                    Expr::Cast(datafusion::logical_expr::Cast::new(
+                        Box::new(column),
+                        field.data_type().clone(),
+                    ))
+                };
+                column.alias_qualified(qualifier.cloned(), field.name())
             })
             .collect();
         let answered = LogicalPlanBuilder::from(read)
