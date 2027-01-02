@@ -124,6 +124,14 @@ UDF_TEMPLATES: dict[str, dict] = {
             '"true" or "false".\nCriteria: {criteria}\n\nText: '
         ),
     },
+    # No prompt: the text goes to the provider's embeddings endpoint and the
+    # value is the embedding (engine_api._embed_rows).
+    "embed": {
+        "function_name": "AI_EMBED",
+        "params": ["txt STRING"],
+        "body": "",
+        "system_prompt": "",
+    },
 }
 
 

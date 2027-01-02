@@ -578,7 +578,7 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 - [ ] FEAT-33: I13 Autopilot untuk desain tabel (CLUSTER BY, partisi, TARGET_LAG)
 - [ ] FEAT-34: I15 database contoh bawaan (TPC-H, SSB, data docs)
 - [x] FEAT-35: `AI_EMBED` disebut di /docs (halaman AI providers) tapi tidak ada di engine: docs diperbaiki (tujuh fungsi yang bisa dipanggil, baris `AI_EMBED` hanya menyimpan model embedding)
-- [ ] FEAT-35b: fungsi SQL `AI_EMBED` sungguhan, dikerjakan bersama tipe VECTOR (FEAT-24)
+- [x] FEAT-35b: fungsi SQL `AI_EMBED(teks)` sungguhan: model embedding dipilih di LakeStudio (baris `AI_EMBED`), hasil `ARRAY(REAL)` untuk di-cast ke `VECTOR` (FEAT-24)
 
 **Ditunda tanpa jadwal** — Data sharing (G16) serta pembacaan Delta dan Hudi.
 

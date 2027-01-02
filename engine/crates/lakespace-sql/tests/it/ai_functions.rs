@@ -50,6 +50,9 @@ impl AiProvider for Echo {
                             "false".to_owned()
                         }
                     }
+                    // A text's length and 1; "broken" gets no embedding.
+                    AiFunction::Embed if row[0] == "broken" => "not a vector".to_owned(),
+                    AiFunction::Embed => format!("[{}, 1]", row[0].len()),
                     _ => format!("{}:{}", request.function.kind(), row.join("|")),
                 })
             })
@@ -243,6 +246,57 @@ async fn filter_in_where() {
 }
 
 #[test]
+fn ai_embed_is_an_array_of_reals_to_cast_to_a_vector() {
+    on_large_stack(embed);
+}
+
+async fn embed() {
+    let echo = Arc::new(Echo::default());
+    let (mut s, _) = session(echo.clone(), AiLimits::default(), 10);
+    let batches = rows(
+        &mut s,
+        "select id, ai_embed(body) as e, \
+         vector_l2_distance(cast(ai_embed(body) as vector(float, 2)), '[6, 1]'::vector(float, 2)) as d \
+         from notes where id in (0, 4) order by id",
+    )
+    .await
+    .unwrap();
+    let b = &batches[0];
+    assert_eq!(
+        b.schema().field(1).data_type(),
+        &DataType::List(Arc::new(Field::new_list_field(DataType::Float32, true)))
+    );
+    let shown: Vec<String> = (0..b.num_rows())
+        .map(|r| {
+            (1..3)
+                .map(|c| {
+                    arrow::util::display::ArrayFormatter::try_new(
+                        b.column(c).as_ref(),
+                        &Default::default(),
+                    )
+                    .unwrap()
+                    .value(r)
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect();
+    // "note 0" has six characters; the NULL body of row 4 is not sent.
+    assert_eq!(shown, ["[6.0, 1.0]|0.0", "|"]);
+    assert!(
+        echo.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.function == AiFunction::Embed && r.rows.len() == 1)
+    );
+    let err = rows(&mut s, "select ai_embed('broken')").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Internal);
+    assert!(!err.message.contains("not a vector"), "{}", err.message);
+}
+
+#[test]
 fn a_statement_stops_at_its_row_and_token_caps() {
     on_large_stack(caps);
 }
@@ -355,7 +409,8 @@ fn limits_out_of_range_are_refused() {
         .contains("max_tokens")
     );
     assert!(AiLimits::default().check().is_ok());
-    assert_eq!(AiFunction::ALL.len(), 7);
+    assert_eq!(AiFunction::ALL.len(), 8);
+    assert_eq!(AiFunction::Embed.arity(), 1);
     assert_eq!(AiFunction::Classify.arity(), 2);
     assert_eq!(AiFunction::Filter.counted_as(), "lakespace.ai_filter");
 }

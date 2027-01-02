@@ -1,8 +1,8 @@
 # AI functions
 
 The registered AI functions of the LakeSpace dialect: `AI_COMPLETE`,
-`AI_SENTIMENT`, `AI_CLASSIFY`, `AI_SUMMARIZE`, `AI_EXTRACT`, `AI_TRANSLATE`
-and `AI_FILTER` (W5 R9, M6-001). Python UDFs are not part of this (deferred, K1–K5).
+`AI_SENTIMENT`, `AI_CLASSIFY`, `AI_SUMMARIZE`, `AI_EXTRACT`, `AI_TRANSLATE`,
+`AI_FILTER` and `AI_EMBED` (W5 R9, M6-001; `AI_EMBED` FEAT-35b). Python UDFs are not part of this (deferred, K1–K5).
 
 ## What they do
 
@@ -15,10 +15,16 @@ and `AI_FILTER` (W5 R9, M6-001). Python UDFs are not part of this (deferred, K1�
 | `AI_EXTRACT(text, json_schema)` | text, JSON schema | `STRING` | JSON matching the schema |
 | `AI_TRANSLATE(text, language)` | text, language name | `STRING` | The text in the language |
 | `AI_FILTER(text, criteria)` | text, criteria | `BOOLEAN` | Whether the text matches the criteria |
+| `AI_EMBED(text)` | text | `ARRAY(REAL)` | The embedding from the function's embedding model; cast it to `VECTOR(FLOAT, n)` ([query.md §3.6](query.md#36-vectors-v1)) |
 
 Arguments are text; another type is cast to `STRING`. A row with a `NULL`
 argument is not sent to the model and its value is `NULL`. The model's answer
 is returned as written, so check it before relying on its structure.
+`AI_EMBED` does not send an empty or blank text either. The app sends its
+texts to the alias's provider's OpenAI-compatible `/embeddings` endpoint, at
+most 64 per request, and answers each as a JSON array of numbers; an answer
+that is not one finite vector per text, all of one length, fails the batch.
+The usage the provider reports counts toward the token cap.
 `AI_FILTER` reads the answer `true` or `false` (ignoring case, spaces,
 quotes and a final full stop); any other answer is `NULL`, which a `WHERE`
 treats as not matching. It returns a
