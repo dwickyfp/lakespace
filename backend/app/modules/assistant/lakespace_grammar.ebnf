@@ -719,6 +719,22 @@ expectation ::= CONSTRAINT name EXPECT '(' expr ')'
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
                          | REPLAY FROM TIMESTAMP '=>' string
 
+-- source: pipelines.md#7a-stream-pipeline-test-v1
+create_test ::= CREATE [ OR REPLACE ] TEST [ IF NOT EXISTS ] identifier
+                FOR STREAM PIPELINE object_name AS query
+
+-- source: pipelines.md#7a-stream-pipeline-test-v1
+drop_test ::= DROP TEST [ IF EXISTS ] identifier FOR STREAM PIPELINE object_name
+
+-- source: pipelines.md#7a-stream-pipeline-test-v1
+execute_tests ::= EXECUTE TESTS FOR STREAM PIPELINE object_name
+
+-- source: pipelines.md#7a-stream-pipeline-test-v1
+show_tests ::= SHOW TESTS FOR STREAM PIPELINE object_name
+
+-- source: pipelines.md#7a-stream-pipeline-test-v1
+test_report ::= CALL SYSTEM$PIPELINE_TEST_REPORT '(' string_literal ')'
+
 -- source: pipelines.md#8-pipeline-events-v1
 show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
                          [ IN ( ACCOUNT | DATABASE object_name | SCHEMA object_name ) ]

@@ -560,6 +560,29 @@ impl Analyzer<'_> {
                 self.target(Some(d.kind), &d.name, Access::Drop);
                 security_or_schema(d.kind).or(DROPS)
             }
+            Statement::PipelineTest(t) => match &t.action {
+                crate::ast::PipelineTestAction::Create { query, .. } => {
+                    self.target(Some(ObjectKind::StreamPipeline), &t.pipeline, Access::Alter);
+                    METADATA.or(self.statement(query))
+                }
+                crate::ast::PipelineTestAction::Drop { .. } => {
+                    self.target(Some(ObjectKind::StreamPipeline), &t.pipeline, Access::Alter);
+                    METADATA
+                }
+                crate::ast::PipelineTestAction::Execute => {
+                    // The tests are stored, not written here.
+                    self.target(
+                        Some(ObjectKind::StreamPipeline),
+                        &t.pipeline,
+                        Access::Execute,
+                    );
+                    READS.or(METADATA)
+                }
+                crate::ast::PipelineTestAction::Show => {
+                    self.object(Some(ObjectKind::StreamPipeline), &t.pipeline, Access::Read);
+                    METADATA
+                }
+            },
             Statement::Environment(e) => {
                 if let Some(schema) = &e.schema {
                     self.object(Some(ObjectKind::Schema), schema, Access::Usage);

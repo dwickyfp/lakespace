@@ -100,6 +100,7 @@ help. Messages never contain the values from your data.
 | --- | --- |
 | `CREATE STREAM PIPELINE [IF NOT EXISTS] INTO <target> [PRIMARY KEY (<columns>)] [<properties>] AS <query>` | [Create a pipeline](/docs/sql/stream-pipelines#create-a-pipeline) |
 | `SHOW STREAM PIPELINES`, `DESCRIBE STREAM PIPELINE <name>`, `ALTER STREAM PIPELINE <name> SET ... \| SUSPEND \| RESUME \| REFRESH` | [Manage a pipeline](/docs/sql/stream-pipelines#manage-a-pipeline) |
+| `CREATE [OR REPLACE] TEST <name> FOR STREAM PIPELINE <pipeline> AS <query>`, `EXECUTE TESTS FOR STREAM PIPELINE <pipeline>`, `SHOW TESTS FOR STREAM PIPELINE <pipeline>`, `DROP TEST <name> FOR STREAM PIPELINE <pipeline>`, `CALL SYSTEM$PIPELINE_TEST_REPORT('<pipeline>')` | [Test a pipeline](/docs/sql/stream-pipelines#test-a-pipeline) |
 | `DROP STREAM PIPELINE <name>` | [Remove a pipeline](/docs/sql/stream-pipelines#remove-a-pipeline) |
 
 ## Connections and external catalogs

@@ -848,6 +848,52 @@ occurrence is a `compact` one: a binpack rewrite of the target's small and
 delete-heavy files, published with the source snapshots of the visible
 publication, under the occurrence's idempotency key.
 
+## 7a. Stream pipeline test `[v1]`
+
+```ebnf
+create_test ::= CREATE [ OR REPLACE ] TEST [ IF NOT EXISTS ] identifier
+                FOR STREAM PIPELINE object_name AS query
+drop_test ::= DROP TEST [ IF EXISTS ] identifier FOR STREAM PIPELINE object_name
+execute_tests ::= EXECUTE TESTS FOR STREAM PIPELINE object_name
+show_tests ::= SHOW TESTS FOR STREAM PIPELINE object_name
+test_report ::= CALL SYSTEM$PIPELINE_TEST_REPORT '(' string_literal ')'
+```
+
+- A test is a query kept with its pipeline (gateway migration
+  `0050_pipeline_tests.sql`). It passes when the query returns no row; each
+  row it returns is one violation. Its name is unique among the pipeline's
+  tests, and it goes with the pipeline when the pipeline is dropped.
+- `CREATE TEST` keeps the query with every table named in full, after
+  planning it under the creator's role (a query that does not plan is
+  refused). It is planned again at every run under the running role, so a
+  test never carries its creator's rights and reads with that role's
+  privileges, row access policies and masks.
+- `EXECUTE TESTS` runs every test of the pipeline in name order as the
+  caller and returns one row per test: `test`, `state` (`passed`, `failed`
+  or `error`), `violations`, `sample` (up to three violating rows, each cut
+  at 300 characters), `error_code`, `error_message`, `duration_ms` and
+  `run_id`. The sample and the message are shown, never stored.
+- After each refresh of the pipeline that publishes (not a `compact` run),
+  the gateway runs its tests in the refresh's session, as the pipeline's
+  run-as user and role. A test that fails or cannot run is recorded and
+  never fails the refresh.
+- Each run records its trigger (`manual` or `refresh`), state, number of
+  violations, error code, role, start and duration, never a value the query
+  read; each test keeps its newest 100 runs. `SHOW TESTS` lists each test
+  (`created_on`, `name`, `pipeline`, `query`, `created_by_role`) with its
+  newest run (`last_state`, `last_violations`, `last_trigger`,
+  `last_run_on`). `SHOW PIPELINE EVENTS` (§8) lists the runs with kind
+  `pipeline_test`.
+- `CALL SYSTEM$PIPELINE_TEST_REPORT('<pipeline>')` returns one row, `report`:
+  the newest run of each test as a JUnit XML `testsuite` named after the
+  pipeline. A failed test is a `failure` with its number of violating rows,
+  a test that could not run is an `error` with its error code, and a test
+  never run is `skipped`. The engine serves this procedure on every
+  connection.
+- Privileges: ownership of the pipeline creates, replaces and drops its
+  tests; `OPERATE` runs them; `MONITOR` or `OPERATE` lists them and their
+  report.
+
 ## 8. Pipeline events `[v1]`
 
 ```ebnf
@@ -858,10 +904,12 @@ show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
 
 - One newest-first list of what the pipelines did: task, pipe and alert
   runs (as `SHOW TASK RUNS`), loads (as `SHOW LOADS`), refreshes of dynamic
-  tables and stream pipelines, and notification deliveries.
+  tables and stream pipelines, runs of stream pipeline tests (§7a), and
+  notification deliveries.
   `information_schema.pipeline_events` holds the same rows.
 - Columns: `event_at`, `kind` (`task`, `pipe`, `alert`, `load`,
-  `dynamic_table`, `stream_pipeline`, `freshness` or `notification`), `database_name`,
+  `dynamic_table`, `stream_pipeline`, `pipeline_test`, `freshness` or
+  `notification`), `database_name`,
   `schema_name`, `name`, `event` (a run's trigger, a refresh's reason,
   `pipe` or `copy` for a load, a message's source), `state`, `error_code`
   (a message's last failure reason), `role` and `id`. Never a value a run
@@ -873,7 +921,8 @@ show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
 - Each source keeps its own visibility rule: runs of the tasks, pipes and
   alerts the role may monitor or operate; loads of the signed-in user or of
   pipes the role may monitor (`accountadmin` sees all); refreshes of the
-  dynamic tables and pipelines the role may monitor or operate; messages of
+  dynamic tables and pipelines the role may monitor or operate, and the
+  test runs of those pipelines; messages of
   the integrations the role may use. Each source is filtered before the
   newest are kept, so a hidden event never takes a visible one's place.
 - `IN DATABASE` and `IN SCHEMA` keep events of objects there. A message

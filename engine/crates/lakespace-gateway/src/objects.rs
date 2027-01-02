@@ -30,6 +30,7 @@ pub mod functions;
 mod graphs;
 pub mod loads;
 pub mod notifications;
+pub mod pipeline_tests;
 pub mod stages;
 pub mod tasks;
 

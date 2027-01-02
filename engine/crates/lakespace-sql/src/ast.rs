@@ -60,6 +60,9 @@ pub enum Statement {
     /// `CREATE | DROP | PROMOTE ENVIRONMENT name IN SCHEMA s`
     /// (grammar/ddl.md §3 (environments)).
     Environment(Environment),
+    /// `CREATE | DROP TEST`, `EXECUTE TESTS` and `SHOW TESTS ... FOR
+    /// STREAM PIPELINE p` (grammar/pipelines.md §7a).
+    PipelineTest(Box<PipelineTest>),
     Show(Show),
     ShowGrants(ShowGrants),
     Describe(Describe),
@@ -109,14 +112,19 @@ pub enum SystemProcedure {
     /// '<message>')`: queues one mail to some of an email integration's
     /// allowed recipients (ddl.md §5a). The engine serves it.
     SendEmail,
+    /// `SYSTEM$PIPELINE_TEST_REPORT('<pipeline>')`: the newest run of each
+    /// test of a stream pipeline as JUnit XML (pipelines.md §7a). The
+    /// engine serves it.
+    PipelineTestReport,
 }
 
 impl SystemProcedure {
-    pub const ALL: [SystemProcedure; 4] = [
+    pub const ALL: [SystemProcedure; 5] = [
         SystemProcedure::CreateSemanticViewFromOssieYaml,
         SystemProcedure::ReadOssieYamlFromSemanticView,
         SystemProcedure::SendNotification,
         SystemProcedure::SendEmail,
+        SystemProcedure::PipelineTestReport,
     ];
 
     /// The name as written, upper case.
@@ -130,6 +138,7 @@ impl SystemProcedure {
             }
             SystemProcedure::SendNotification => "SYSTEM$SEND_NOTIFICATION",
             SystemProcedure::SendEmail => "SYSTEM$SEND_EMAIL",
+            SystemProcedure::PipelineTestReport => "SYSTEM$PIPELINE_TEST_REPORT",
         }
     }
 
@@ -138,7 +147,9 @@ impl SystemProcedure {
     pub fn served_by_engine(self) -> bool {
         matches!(
             self,
-            SystemProcedure::SendNotification | SystemProcedure::SendEmail
+            SystemProcedure::SendNotification
+                | SystemProcedure::SendEmail
+                | SystemProcedure::PipelineTestReport
         )
     }
 
@@ -173,7 +184,8 @@ impl Call {
             SystemProcedure::CreateSemanticViewFromOssieYaml => {
                 matches!(self.arguments.get(2), Some(CallArgument::Boolean(true)))
             }
-            SystemProcedure::ReadOssieYamlFromSemanticView => true,
+            SystemProcedure::ReadOssieYamlFromSemanticView
+            | SystemProcedure::PipelineTestReport => true,
             SystemProcedure::SendNotification | SystemProcedure::SendEmail => false,
         }
     }
@@ -229,6 +241,12 @@ impl Statement {
                 EnvironmentAction::Create { .. } => "create environment".into(),
                 EnvironmentAction::Drop { .. } => "drop environment".into(),
                 EnvironmentAction::Promote => "promote environment".into(),
+            },
+            Statement::PipelineTest(t) => match t.action {
+                PipelineTestAction::Create { .. } => "create test".into(),
+                PipelineTestAction::Drop { .. } => "drop test".into(),
+                PipelineTestAction::Execute => "execute tests".into(),
+                PipelineTestAction::Show => "show tests".into(),
             },
             Statement::Show(_) | Statement::ShowGrants(_) => "show".into(),
             Statement::Describe(_) => "describe".into(),
@@ -1049,6 +1067,31 @@ pub struct Environment {
     pub schema: Option<ObjectName>,
 }
 
+/// A statement on the tests of one stream pipeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineTest {
+    pub pipeline: ObjectName,
+    pub action: PipelineTestAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PipelineTestAction {
+    /// `CREATE [OR REPLACE] TEST [IF NOT EXISTS] name FOR STREAM PIPELINE p
+    /// AS query`: `query` is one [`Statement::Query`].
+    Create {
+        name: Ident,
+        query: Box<Statement>,
+        or_replace: bool,
+        if_not_exists: bool,
+    },
+    /// `DROP TEST [IF EXISTS] name FOR STREAM PIPELINE p`.
+    Drop { name: Ident, if_exists: bool },
+    /// `EXECUTE TESTS FOR STREAM PIPELINE p`.
+    Execute,
+    /// `SHOW TESTS FOR STREAM PIPELINE p`.
+    Show,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvironmentAction {
     Create { if_not_exists: bool },
@@ -1598,6 +1641,40 @@ impl fmt::Display for Statement {
                 Use::Environment(Some(n)) => write!(f, "USE ENVIRONMENT {n}"),
                 Use::Environment(None) => f.write_str("USE ENVIRONMENT NONE"),
             },
+            Statement::PipelineTest(t) => {
+                match &t.action {
+                    PipelineTestAction::Create {
+                        name,
+                        or_replace,
+                        if_not_exists,
+                        ..
+                    } => {
+                        f.write_str("CREATE ")?;
+                        if *or_replace {
+                            f.write_str("OR REPLACE ")?;
+                        }
+                        f.write_str("TEST ")?;
+                        if *if_not_exists {
+                            f.write_str("IF NOT EXISTS ")?;
+                        }
+                        write!(f, "{name}")?;
+                    }
+                    PipelineTestAction::Drop { name, if_exists } => {
+                        f.write_str("DROP TEST ")?;
+                        if *if_exists {
+                            f.write_str("IF EXISTS ")?;
+                        }
+                        write!(f, "{name}")?;
+                    }
+                    PipelineTestAction::Execute => f.write_str("EXECUTE TESTS")?,
+                    PipelineTestAction::Show => f.write_str("SHOW TESTS")?,
+                }
+                write!(f, " FOR STREAM PIPELINE {}", t.pipeline)?;
+                if let PipelineTestAction::Create { query, .. } = &t.action {
+                    write!(f, " AS {query}")?;
+                }
+                Ok(())
+            }
             Statement::Environment(e) => {
                 let verb = match e.action {
                     EnvironmentAction::Create {

@@ -267,6 +267,7 @@ configured without write credentials.
 | NSQL-TASK-008 | v1.x | A block body stops at the first error; `BEGIN` inside a block is rejected |
 | NSQL-TASK-009 | v1.x | A string duration (`SCHEDULE = '5 MINUTES'`) is a syntax error with a hint |
 | NSQL-TASK-010 | v1.x | `SHOW TASK RUNS` and `information_schema.task_runs` list the runs of the tasks and pipes the role may monitor, newest first |
+| NSQL-TASK-011 | v1 | A stream pipeline test passes while its query returns no row; `EXECUTE TESTS` runs every test as the caller and shows a few violating rows; the tests run again as the pipeline's role after each published refresh; each run is recorded without the values it read, listed by `SHOW TESTS` and `SHOW PIPELINE EVENTS` and reported as JUnit XML by `SYSTEM$PIPELINE_TEST_REPORT` |
 
 ## DT: dynamic tables
 

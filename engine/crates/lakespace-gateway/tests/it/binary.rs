@@ -35,6 +35,7 @@ mod internal_databases;
 mod joined_change;
 mod merge_authorization;
 mod merge_recovery;
+mod pipeline_tests;
 mod read_only;
 mod refs;
 mod row_change;

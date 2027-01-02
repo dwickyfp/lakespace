@@ -2655,6 +2655,58 @@ impl TableDdl for IcebergDdl {
             .map_err(|e| ref_error(&e))
     }
 
+    async fn pipeline_tests(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+    ) -> LakeSpaceResult<Vec<lakespace_sql::plan::pipeline_tests::PipelineTestDefinition>> {
+        let (writer, _) = self.writer(pipeline)?;
+        writer.objects.pipeline_tests(id).await
+    }
+
+    async fn create_pipeline_test(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        test: &lakespace_sql::plan::pipeline_tests::PipelineTestDefinition,
+        replace: bool,
+    ) -> LakeSpaceResult<()> {
+        let (writer, _) = self.writer(pipeline)?;
+        writer.objects.create_pipeline_test(id, test, replace).await
+    }
+
+    async fn drop_pipeline_test(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        name: &str,
+    ) -> LakeSpaceResult<bool> {
+        let (writer, _) = self.writer(pipeline)?;
+        writer.objects.drop_pipeline_test(id, name).await
+    }
+
+    async fn record_pipeline_test_runs(
+        &self,
+        pipeline: &TableReference,
+        id: &str,
+        runs: &[lakespace_sql::plan::pipeline_tests::PipelineTestRun],
+    ) -> LakeSpaceResult<()> {
+        let (writer, _) = self.writer(pipeline)?;
+        writer.objects.record_pipeline_test_runs(id, runs).await
+    }
+
+    async fn pipeline_test_runs(
+        &self,
+        database: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> LakeSpaceResult<Vec<lakespace_sql::plan::pipeline_tests::PipelineTestRun>> {
+        match self.sources.get(database).and_then(|s| s.writer.clone()) {
+            Some(w) => w.objects.pipeline_test_runs(database, ids, limit).await,
+            None => Ok(vec![]),
+        }
+    }
+
     async fn materializations(&self, database: &str) -> LakeSpaceResult<Materializations> {
         let Some(writer) = self.sources.get(database).and_then(|s| s.writer.clone()) else {
             return Ok(Arc::default());

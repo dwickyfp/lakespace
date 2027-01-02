@@ -297,6 +297,51 @@ ALTER STREAM PIPELINE shop_order_cities REPLAY FROM TIMESTAMP => '2026-12-06T09:
 | `CHECK_INTERVAL` | `1 SECOND` | How often LakeSpace checks the sources. |
 | `REFRESH_MODE` | `AUTO` | `INCREMENTAL` or `FULL`; fixed at creation. |
 
+## Test a pipeline
+
+A **test** is a query that returns the rows that break a rule of the
+pipeline's target. It passes while the query returns no row:
+
+```sql
+CREATE TEST amounts_not_negative FOR STREAM PIPELINE shop_order_cities AS
+SELECT order_id, amount FROM shop_order_cities WHERE amount < 0;
+```
+
+Run every test of the pipeline now:
+
+```sql
+EXECUTE TESTS FOR STREAM PIPELINE shop_order_cities;
+```
+
+```text
+test                  state   violations  sample
+amounts_not_negative  passed  0
+```
+
+- A failed test shows `failed`, the number of rows the query returned in
+  `violations` and the first three of them in `sample`. A query that can't
+  run shows `error` with its error code and message.
+- The tests also run after each run of the pipeline that changes its target,
+  as the pipeline's role. A test that fails never stops the pipeline.
+- `SHOW TESTS FOR STREAM PIPELINE shop_order_cities` lists the tests with
+  the state of each one's last run. `SHOW PIPELINE EVENTS` lists every run
+  with kind `pipeline_test`. A run keeps its state and its number of
+  violating rows, never the rows themselves.
+- For a CI job, get the last run of each test as JUnit XML, which most CI
+  systems read:
+
+```sql
+CALL SYSTEM$PIPELINE_TEST_REPORT('shop_order_cities');
+```
+
+- `CREATE OR REPLACE TEST` changes a test. `DROP TEST amounts_not_negative
+  FOR STREAM PIPELINE shop_order_cities` removes it. Dropping the pipeline
+  removes its tests.
+- Creating or dropping a test needs `OWNERSHIP` on the pipeline, running
+  them needs `OPERATE`, and listing them or their report needs `MONITOR` or
+  `OPERATE`. A test reads with the running role's own access, so it never
+  sees rows that role can't.
+
 ## Remove a pipeline
 
 `DROP STREAM PIPELINE` removes the pipeline and its target table. It asks you
@@ -323,6 +368,7 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 | `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`, or rows fail an expectation with `ON VIOLATION FAIL`. Choose a key that is unique in the result, or fix the source rows. |
 | `quarantine table ... does not exist` or `... is NOT NULL and the result has no such column` | Create the quarantine table first, with the result's columns, and let every other column allow `NULL`. |
 | `expectation ... does not compile` | An `EXPECT` condition reads a column the result does not have, is not a true or false condition, or reads another table. |
+| `test ... of stream pipeline ... already exists` | A test of that name is already on the pipeline. Use `CREATE OR REPLACE TEST` to change it. |
 | `the stream pipeline query no longer produces column ...` | A column the query uses was dropped, renamed or changed type in a source. |
 
 - The target is read-only: only the pipeline changes it.
