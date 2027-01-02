@@ -3452,3 +3452,46 @@ fn nsql_ddl_034_write_to_a_branch_and_publish_it() {
         );
     }
 }
+
+#[test]
+fn nsql_ddl_035_environment_statements_parse_and_print() {
+    use lakespace_sql::parser::LakeSpaceParser;
+    let parse = |sql: &str| LakeSpaceParser::new().parse_one(sql);
+    for (written, printed) in [
+        (
+            "create environment dev in schema db.s",
+            "CREATE ENVIRONMENT dev IN SCHEMA db.s",
+        ),
+        (
+            "create environment if not exists dev",
+            "CREATE ENVIRONMENT IF NOT EXISTS dev",
+        ),
+        (
+            "drop environment if exists dev in schema s",
+            "DROP ENVIRONMENT IF EXISTS dev IN SCHEMA s",
+        ),
+        (
+            "promote environment dev in schema s",
+            "PROMOTE ENVIRONMENT dev IN SCHEMA s",
+        ),
+        ("use environment dev", "USE ENVIRONMENT dev"),
+        ("use environment none", "USE ENVIRONMENT NONE"),
+    ] {
+        assert_eq!(parse(written).unwrap().to_sql(), printed, "{written}");
+    }
+    assert_eq!(
+        parse("show environments in schema s").unwrap().to_sql(),
+        "SHOW ENVIRONMENTS IN SCHEMA s"
+    );
+    for bad in [
+        "promote dev",
+        "promote environment",
+        "create environment dev in database d",
+    ] {
+        assert_eq!(
+            parse(bad).unwrap_err().code,
+            ErrorCode::SyntaxError,
+            "{bad}"
+        );
+    }
+}

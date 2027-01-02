@@ -379,6 +379,14 @@ impl LakeSpaceSession {
         stmt: &ParsedStatement,
         params: &Parameters,
     ) -> Result<RecordBatch> {
+        if let (Some(environment), Statement::Dml(dml)) = (&self.environment, &stmt.statement)
+            && !matches!(dml.as_ref(), sqlparser::ast::Statement::Insert(_))
+        {
+            return Err(unsupported(&format!(
+                "UPDATE, DELETE and MERGE in environment {environment}"
+            ))
+            .with_hint("USE ENVIRONMENT NONE to change main, or INSERT into the environment"));
+        }
         if let Statement::Dml(dml) = &stmt.statement
             && let sqlparser::ast::Statement::Merge(merge) = dml.as_ref()
         {
@@ -394,7 +402,11 @@ impl LakeSpaceSession {
         }
         let insert = insert_of(stmt)?;
         let reference = self.full_name(&insert.table)?;
-        if stmt.write_branch.is_some() {
+        let branch = match &stmt.write_branch {
+            Some(branch) => Some(branch.clone()),
+            None => self.environment_branch(&reference).await,
+        };
+        if branch.is_some() {
             if insert.overwrite {
                 return Err(unsupported("INSERT OVERWRITE into a branch"));
             }
@@ -568,7 +580,7 @@ impl LakeSpaceSession {
             }
             return rows_result(ROWS_INSERTED, count);
         }
-        if let Some(branch) = &stmt.write_branch {
+        if let Some(branch) = &branch {
             if !consumes.is_empty() {
                 return Err(unsupported("INSERT into a branch that reads a stream"));
             }

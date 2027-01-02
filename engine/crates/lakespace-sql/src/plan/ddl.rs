@@ -541,6 +541,13 @@ pub trait TableDdl: Debug + Send + Sync {
         Err(unsupported("changing a dynamic table"))
     }
 
+    /// Whether `PUBLISH BRANCH branch` on `table` would succeed now, without
+    /// changing it (grammar/ddl.md §3 (environments)).
+    async fn publishable(&self, table: &TableReference, branch: &str) -> Result<()> {
+        let _ = (table, branch);
+        Err(unsupported("PROMOTE ENVIRONMENT"))
+    }
+
     /// The dynamic tables of `database` a query may be answered from
     /// ([`super::rewrite`]), by the definition's canonical text
     /// ([`super::rewrite::canonical_definition`]). It may lag the catalog by
