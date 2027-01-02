@@ -54,6 +54,7 @@ help. Messages never contain the values from your data.
 | `ALTER TABLE ... SET RETENTION = <n> DAYS`, `... AT (...)`, `... BEFORE (...)` | [Protect and restore data](/docs/administration/backup-and-restore) |
 | `ALTER TABLE ... OPTIMIZE`, `EXPIRE SNAPSHOTS`, `SHOW TABLE HEALTH` | [Keep tables fast](/docs/data/iceberg-catalogs#keep-tables-fast) |
 | `ALTER TABLE ... CREATE TAG \| BRANCH`, `DROP TAG \| BRANCH`, `SHOW BRANCHES IN TABLE`, `AT (TAG => ...)` | [Name a version with a tag or branch](/docs/data/iceberg-catalogs#name-a-version-with-a-tag-or-branch) |
+| `INSERT INTO ... AT (BRANCH => ...)`, `ALTER TABLE ... PUBLISH BRANCH` | [Check new rows on a branch before they go live](/docs/data/iceberg-catalogs#check-new-rows-on-a-branch-before-they-go-live) |
 | `CREATE [OR REPLACE] FUNCTION`, `SHOW USER FUNCTIONS`, `DROP FUNCTION` | [Create your own functions](/docs/sql/user-defined-functions) |
 | `DROP TABLE`, `UNDROP TABLE` | [Remove and restore tables](/docs/sql/databases-and-tables#remove-and-restore-tables) |
 | `SHOW TABLES`, `SHOW COLUMNS IN TABLE <name>`, `information_schema` views | [Look at what exists](/docs/sql/databases-and-tables#look-at-what-exists) |

@@ -3403,3 +3403,52 @@ fn nsql_ddl_033_branch_and_tag_forms() {
         );
     }
 }
+
+#[test]
+fn nsql_ddl_034_write_to_a_branch_and_publish_it() {
+    use lakespace_sql::parser::LakeSpaceParser;
+    let parse = |sql: &str| LakeSpaceParser::new().parse_one(sql);
+    let s = parse("insert into db.s.t at (branch => 'audit') values (1), (2)").unwrap();
+    assert_eq!(s.write_branch.as_deref(), Some("audit"));
+    assert_eq!(
+        s.to_sql(),
+        "INSERT INTO db.s.t AT (BRANCH => 'audit') VALUES (1), (2)"
+    );
+    let s = parse("insert into t at (branch => 'audit') by name select 1 as a").unwrap();
+    assert_eq!(s.write_branch.as_deref(), Some("audit"));
+    assert!(
+        s.to_sql()
+            .starts_with("INSERT INTO t AT (BRANCH => 'audit') BY NAME"),
+        "{}",
+        s.to_sql()
+    );
+    // The branch belongs to its own statement in a script.
+    let all = LakeSpaceParser::new()
+        .parse("insert into t values (1); insert into t at (branch => 'b') values (2)")
+        .unwrap();
+    assert_eq!(all[0].write_branch, None);
+    assert_eq!(all[1].write_branch.as_deref(), Some("b"));
+    assert_eq!(
+        parse("alter table t publish branch audit")
+            .unwrap()
+            .to_sql(),
+        "ALTER TABLE t PUBLISH BRANCH audit"
+    );
+    assert_eq!(
+        parse("insert into t at (tag => 'v1') values (1)")
+            .unwrap_err()
+            .code,
+        ErrorCode::FeatureUnsupported
+    );
+    for bad in [
+        "insert into t at (branch => audit) values (1)",
+        "insert into t at (snapshot => 1) values (1)",
+        "alter table t publish tag v1",
+    ] {
+        assert_eq!(
+            parse(bad).unwrap_err().code,
+            ErrorCode::SyntaxError,
+            "{bad}"
+        );
+    }
+}

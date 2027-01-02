@@ -36,6 +36,9 @@ pub struct ParsedStatement {
     /// Stages read as tables (`FROM @stage/path`), referenced from the
     /// upstream AST as the table `lakespace$stage$<n>` (see [`crate::parser`]).
     pub stage_reads: Vec<StageRead>,
+    /// The branch an `INSERT INTO t AT (BRANCH => 'name')` writes to
+    /// (grammar/dml.md §1); `None` writes to `main`.
+    pub write_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -899,6 +902,10 @@ pub enum TableAction {
         if_exists: bool,
         name: Ident,
     },
+    /// `PUBLISH BRANCH name`: moves `main` to the branch's head.
+    PublishBranch {
+        name: Ident,
+    },
 }
 
 /// A named reference to a snapshot of a table.
@@ -1376,6 +1383,7 @@ impl fmt::Display for TableAction {
                 "DROP {kind} {}{name}",
                 if *if_exists { "IF EXISTS " } else { "" }
             ),
+            TableAction::PublishBranch { name } => write!(f, "PUBLISH BRANCH {name}"),
         }
     }
 }

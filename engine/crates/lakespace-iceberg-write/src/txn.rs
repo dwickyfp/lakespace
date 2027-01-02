@@ -35,6 +35,8 @@ use crate::producer::{self, CONFLICT, Change, SpecFile, TXN_PROPERTY, find_txn_s
 use crate::rest::{CommitOutcome, CommitPort};
 
 pub const MAX_ATTEMPTS: u32 = 6;
+/// The marker of a write aimed at a name that is not a branch of the table.
+pub const NOT_A_BRANCH: &str = "LAKESPACE_NOT_A_BRANCH";
 /// Directory (under the write prefix) where writer tasks leave commit fragments.
 pub const FRAGMENT_DIR: &str = "_commit";
 
@@ -252,6 +254,27 @@ impl Coordinator {
         self.open(table, operation, ident, base).await
     }
 
+    /// [`Coordinator::begin`] for a write to the table's branch `branch`:
+    /// the transaction's base is the branch's head and its commit moves the
+    /// branch, never `main`. A name that is not a branch of the table is
+    /// refused before anything is recorded.
+    pub async fn begin_on_branch(&self, table: &str, operation: &str, branch: &str) -> Result<Txn> {
+        let ident = parse_ident(table)?;
+        let base = self.load(&ident).await?;
+        let refs = crate::expire::refs(base.metadata())?;
+        match refs.get(branch) {
+            Some(r) if r.is_branch() => {}
+            Some(_) => return Err(err(format!("{NOT_A_BRANCH}: {branch} is a tag"))),
+            None => {
+                return Err(err(format!(
+                    "{NOT_A_BRANCH}: the table has no branch {branch}"
+                )));
+            }
+        }
+        self.open_on(table, operation, ident, base, Some(branch))
+            .await
+    }
+
     /// Open an append only on the table identified by the gateway's lineage
     /// binding. A replacement returns None without persisting an intent.
     /// Concurrent appends to the same table may still advance its snapshot.
@@ -271,6 +294,17 @@ impl Coordinator {
         ident: TableIdent,
         base: Table,
     ) -> Result<Txn> {
+        self.open_on(table, operation, ident, base, None).await
+    }
+
+    async fn open_on(
+        &self,
+        table: &str,
+        operation: &str,
+        ident: TableIdent,
+        base: Table,
+        branch: Option<&str>,
+    ) -> Result<Txn> {
         let txn_id = Uuid::now_v7().to_string();
         let md = base.metadata();
         if legacy::contains(md.properties(), producer::DYNAMIC_OBJECT)
@@ -284,7 +318,10 @@ impl Coordinator {
             table: table.to_string(),
             operation: operation.to_string(),
             state: TxnState::Open,
-            base_snapshot_id: md.snapshot_for_ref(MAIN_BRANCH).map(|s| s.snapshot_id()),
+            base_snapshot_id: md
+                .snapshot_for_ref(branch.unwrap_or(MAIN_BRANCH))
+                .map(|s| s.snapshot_id()),
+            branch: branch.map(str::to_owned),
             base_schema_id: md.current_schema_id(),
             base_checks: md.properties().get(crate::checks::CHECKS).cloned(),
             // The table's data home: `<location>/data`, or the folder a
@@ -839,7 +876,7 @@ impl Coordinator {
                 base.verify_table(&table)?;
             }
             if let Some(id) = find_txn_snapshot(&table, &intent.txn_id) {
-                return self.mark_committed(intent, id, "found on main").await;
+                return self.mark_committed(intent, id, "found on the branch").await;
             }
             // An explicit COMMIT may observe a dispatched attempt, but cannot submit another.
             if intent.operation == EXPLICIT_APPEND && !intent.attempts.is_empty() {
@@ -893,14 +930,22 @@ impl Coordinator {
                     .await;
             }
             let number = intent.attempts.len() as u32 + 1;
-            let produced =
-                match producer::produce(&table, change, &props, commit_uuid, number).await {
-                    Ok(p) => p,
-                    Err(e) if is_conflict(&e) => {
-                        return self.abort_if_safe(intent, &table, &e.to_string()).await;
-                    }
-                    Err(e) => return Err(e),
-                };
+            let produced = match producer::produce(
+                &table,
+                change,
+                &props,
+                commit_uuid,
+                number,
+                intent.branch(),
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(e) if is_conflict(&e) => {
+                    return self.abort_if_safe(intent, &table, &e.to_string()).await;
+                }
+                Err(e) => return Err(e),
+            };
             // Fence, then persist the attempt, then send it. A coordinator
             // that lost the gate stops here; its intent stays recoverable.
             self.store
@@ -1109,7 +1154,7 @@ impl Coordinator {
         }
         let main = table
             .metadata()
-            .snapshot_for_ref(MAIN_BRANCH)
+            .snapshot_for_ref(intent.branch())
             .map(|s| s.snapshot_id());
         let live: Vec<u32> = intent
             .attempts

@@ -11,6 +11,7 @@ vectors.
 dml_stmt     ::= insert_stmt | update_stmt | delete_stmt | merge_stmt
 
 insert_stmt  ::= INSERT [ OVERWRITE ] INTO object_name
+                 [ AT '(' BRANCH '=>' string_literal ')' ]
                  [ '(' list(column_name) ')' | BY NAME ]
                  ( VALUES list('(' list(expr_or_default) ')') | query )
 expr_or_default ::= expr | DEFAULT
@@ -26,6 +27,16 @@ expr_or_default ::= expr | DEFAULT
   `NOT NULL` column with neither is an error before any data is written.
 - Multi-table insert (`INSERT ALL`, `INSERT FIRST`) is `[P2]`: it needs a
   multi-table commit.
+- `AT (BRANCH => 'b')` writes to branch `b` of the table ([ddl.md
+  §3](ddl.md#branches-and-tags)): the commit moves the branch and leaves
+  `main`, so the rows can be checked (`SELECT ... FROM t AT (BRANCH =>
+  'b')`) before `ALTER TABLE t PUBLISH BRANCH b` makes them `main`'s
+  (write, audit, publish; NSQL-DDL-034). It takes the same `INSERT`
+  privilege, defaults, casts, declared-type and `CHECK` rules as any
+  `INSERT`. A tag is `LAKESPACE_FEATURE_UNSUPPORTED` and a name the table
+  has no branch of `LAKESPACE_OBJECT_NOT_FOUND`. `OVERWRITE`, a stream as
+  the source and an open transaction are not served with a branch yet, and
+  neither are `UPDATE`, `DELETE` and `MERGE` on a branch.
 
 What the engine serves today (`lakespace-sql` with `lakespace-gateway`):
 

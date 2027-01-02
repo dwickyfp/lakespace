@@ -70,6 +70,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-DDL-031 | v1 | `UNDROP DATABASE d` makes the internal database dropped last under the name again, owned by the role that created it, with the schemas, tables and views its drop removed, while one of its schemas is inside its retention; a taken name or a database past retention restores nothing |
 | NSQL-DDL-032 | v1 | `UNDROP SCHEMA s` restores the schema dropped last under the name with the tables and views its `DROP SCHEMA` removed, within the schema's retention; a taken name restores nothing, and a failure part way takes back what it restored |
 | NSQL-DDL-033 | v1 | `ALTER TABLE ... CREATE BRANCH`, `CREATE TAG`, `DROP BRANCH` and `DROP TAG` name snapshots that `AT (BRANCH => ...)`, `AT (TAG => ...)` and `DIFF` read after `main` moves, listed by `SHOW BRANCHES`, kept by expiry, under the role's row filter; taken, missing, wrong-kind and `main` names are refused |
+| NSQL-DDL-034 | v1 | `INSERT INTO t AT (BRANCH => ...)` commits to the branch and leaves `main`; `ALTER TABLE ... PUBLISH BRANCH` moves `main` to the branch's head only when the branch's history holds `main`; a tag, a missing branch, `OVERWRITE` and a role without `INSERT` are refused |
 
 ## SHOW, DESCRIBE, USE and session (LANG-006)
 

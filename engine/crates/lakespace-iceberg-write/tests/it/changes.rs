@@ -322,9 +322,16 @@ async fn case(
 /// An unmarked commit, as an external writer makes one.
 async fn external_commit(c: &Coordinator, ident: &TableIdent, change: Change) {
     let t = c.load(ident).await.unwrap();
-    let p = producer::produce(&t, &change, &BTreeMap::new(), uuid::Uuid::new_v4(), 1)
-        .await
-        .unwrap();
+    let p = producer::produce(
+        &t,
+        &change,
+        &BTreeMap::new(),
+        uuid::Uuid::new_v4(),
+        1,
+        "main",
+    )
+    .await
+    .unwrap();
     let out = c
         .port
         .commit(ident, p.requirements, p.updates)

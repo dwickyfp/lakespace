@@ -245,3 +245,86 @@ fn report(table: &str) -> AlterReport {
         sends: 0,
     }
 }
+
+/// Whether snapshot `ancestor` is `id` or one of its ancestors.
+fn is_ancestor(md: &TableMetadata, ancestor: i64, id: i64) -> bool {
+    let mut cur = md.snapshot_by_id(id).cloned();
+    while let Some(s) = cur {
+        if s.snapshot_id() == ancestor {
+            return true;
+        }
+        cur = s
+            .parent_snapshot_id()
+            .and_then(|p| md.snapshot_by_id(p).cloned());
+    }
+    false
+}
+
+/// Publishes branch `name`: moves `main` to the branch's head, when `main`
+/// is that head or one of its ancestors (a fast-forward, so every snapshot
+/// on `main` stays in its history). The branch is kept. `Ok(None)` when
+/// `main` already is the branch's head; otherwise the snapshot `main` now
+/// names. A `main` that moved on since the branch left it is refused: the
+/// branch's changes were checked against rows that are no longer current.
+pub async fn publish(c: &Coordinator, table: &str, name: &str) -> Result<Option<i64>> {
+    check_name(name)?;
+    let ident = parse_ident(table)?;
+    let mut published = None;
+    gated(c, table, async |c: &Coordinator| {
+        let base = c.load(&ident).await?;
+        let md = base.metadata();
+        let refs = crate::expire::refs(md)?;
+        let head = match refs.get(name) {
+            Some(r) if r.is_branch() => r.snapshot_id,
+            Some(_) => {
+                return Err(invalid(format!(
+                    "{name} is a tag; only a branch is published"
+                )));
+            }
+            None => return Err(invalid(format!("the table has no branch {name}"))),
+        };
+        let main = refs.get(MAIN_BRANCH).cloned();
+        let main_id = main.as_ref().map(|r| r.snapshot_id);
+        if main_id == Some(head) {
+            published = None;
+            return Ok(report(table));
+        }
+        if let Some(m) = main_id
+            && !is_ancestor(md, m, head)
+        {
+            return Err(invalid(format!(
+                "main has changed since branch {name} left it; \
+                 publish only a branch whose history holds main's current snapshot"
+            )));
+        }
+        let retention = main
+            .map(|r| r.retention)
+            .unwrap_or_else(|| SnapshotRetention::branch(None, None, None));
+        let requirements = vec![
+            TableRequirement::UuidMatch { uuid: md.uuid() },
+            TableRequirement::RefSnapshotIdMatch {
+                r#ref: MAIN_BRANCH.to_string(),
+                snapshot_id: main_id,
+            },
+            TableRequirement::RefSnapshotIdMatch {
+                r#ref: name.to_string(),
+                snapshot_id: Some(head),
+            },
+        ];
+        let updates = vec![TableUpdate::SetSnapshotRef {
+            ref_name: MAIN_BRANCH.to_string(),
+            reference: SnapshotReference::new(head, retention),
+        }];
+        published = Some(head);
+        let landed = move |t: &Table| {
+            (t.metadata()
+                .snapshot_for_ref(MAIN_BRANCH)
+                .map(|s| s.snapshot_id())
+                == Some(head))
+            .then_some(0)
+        };
+        send(c, &ident, table, requirements, updates, landed).await
+    })
+    .await?;
+    Ok(published)
+}

@@ -93,6 +93,8 @@ struct Store {
     merges: Mutex<Vec<BoundMerge>>,
     /// Commits made: one per successful INSERT with rows.
     commits: Mutex<Vec<(bool, u64)>>,
+    /// Rows written to a branch, as `branch:id|name|qty`.
+    branch_rows: Mutex<Vec<String>>,
 }
 
 fn t_columns() -> Vec<InsertColumn> {
@@ -230,6 +232,26 @@ impl TableWrite for Store {
         }
         stored.extend(new);
         self.commits.lock().unwrap().push((overwrite, n));
+        Ok(n)
+    }
+
+    async fn insert_on_branch(
+        &self,
+        table: &TableReference,
+        branch: &str,
+        mut rows: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        assert_eq!(table.to_string(), "lakespace.public.t");
+        let mut batches = vec![];
+        while let Some(b) = rows.next().await {
+            batches.push(b.map_err(lakespace_sql::plan::engine_error)?);
+        }
+        let new = format_rows(&batches);
+        let n = new.len() as u64;
+        self.branch_rows
+            .lock()
+            .unwrap()
+            .extend(new.into_iter().map(|r| format!("{branch}:{r}")));
         Ok(n)
     }
 }
@@ -785,4 +807,37 @@ fn other_targets_and_forms_are_refused() {
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::FeatureUnsupported, "{e}");
     assert!(store.commits().is_empty());
+}
+
+/// `INSERT INTO t AT (BRANCH => 'b')` (NSQL-DDL-034) writes the shaped
+/// rows to the branch under the same INSERT privilege, and never to `main`.
+#[test]
+fn nsql_ddl_034_an_insert_into_a_branch_leaves_main() {
+    let store = Arc::new(Store::default());
+    assert_eq!(
+        ok(
+            &store,
+            "writer",
+            "insert into t at (branch => 'audit') (id, name) values (1, 'ana')"
+        ),
+        ["1"]
+    );
+    assert_eq!(*store.branch_rows.lock().unwrap(), ["audit:1|ana|NULL"]);
+    assert!(store.rows().is_empty() && store.commits().is_empty());
+    assert_eq!(
+        code(run(
+            &store,
+            "reader",
+            "insert into t at (branch => 'audit') values (2, 'bo', 1)"
+        )),
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        code(run(
+            &store,
+            "overwriter",
+            "insert overwrite into t at (branch => 'audit') values (2, 'bo', 1)"
+        )),
+        ErrorCode::FeatureUnsupported
+    );
 }

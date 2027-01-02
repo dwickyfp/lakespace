@@ -204,6 +204,7 @@ impl LakeSpaceParser {
         let tokens = rewrite_offset_durations(tokens);
         let (tokens, stage_reads) = rewrite_stage_reads(&self.dialect, tokens)?;
         let tokens = rewrite_diffs(&self.dialect, tokens)?;
+        let (tokens, write_branches) = rewrite_write_branches(tokens)?;
         let tokens = rewrite_merge_by_name(tokens)?;
         let mut parser = Parser::new(&self.dialect).with_tokens_with_locations(tokens);
         let mut out = Vec::new();
@@ -235,6 +236,10 @@ impl LakeSpaceParser {
                     features: ctx.features,
                     type_refs: type_refs.clone(),
                     stage_reads: stage_reads.clone(),
+                    write_branch: write_branches
+                        .iter()
+                        .find(|(at, _)| *at == start)
+                        .map(|(_, b)| b.clone()),
                 },
                 bytes,
             });
@@ -378,6 +383,18 @@ fn normalize_names(mut tokens: Vec<TokenWithSpan>) -> Vec<TokenWithSpan> {
 }
 
 impl ParsedStatement {
+    /// The target of an `INSERT`, as written.
+    fn insert_table(&self) -> Option<String> {
+        match &self.statement {
+            crate::ast::Statement::InsertByName { table, .. } => Some(table.to_string()),
+            crate::ast::Statement::Dml(s) => match s.as_ref() {
+                sqlparser::ast::Statement::Insert(i) => Some(i.table.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// `MERGE WITH SCHEMA EVOLUTION`: the parser records the form among the
     /// statement's features.
     pub fn evolves_schema(&self) -> bool {
@@ -396,6 +413,13 @@ impl ParsedStatement {
         }
         for (i, r) in self.stage_reads.iter().enumerate().rev() {
             sql = sql.replace(&format!("{STAGE_PREFIX}{i}"), &r.to_string());
+        }
+        if let Some(branch) = &self.write_branch
+            && let Some(table) = self.insert_table()
+        {
+            let at = format!("INTO {table}");
+            let branch = branch.replace('\'', "''");
+            sql = sql.replacen(&at, &format!("{at} AT (BRANCH => '{branch}')"), 1);
         }
         if let crate::ast::Statement::Dml(dml) = &self.statement
             && matches!(dml.as_ref(), sqlparser::ast::Statement::Merge(_))
@@ -818,6 +842,99 @@ pub const DIFF_TO: &str = "lakespace$diff$to";
 /// lakespace$diff$to)`, which the planner expands once it knows both
 /// inputs' columns ([`crate::plan`], `diff`). Each input is a table, with
 /// `AT`/`BEFORE` if wanted, or a query in parentheses.
+/// `INSERT [OVERWRITE] INTO name AT (BRANCH => 'b')` (grammar/dml.md §1):
+/// the `AT (...)` is taken out, and the branch kept by the position of the
+/// statement's `INSERT`, where [`ParsedStatement::write_branch`] finds it.
+#[allow(clippy::type_complexity)]
+fn rewrite_write_branches(
+    mut tokens: Vec<TokenWithSpan>,
+) -> Result<(Vec<TokenWithSpan>, Vec<(Position, String)>)> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < tokens.len() {
+        if !is_word(&tokens[i], "INSERT") {
+            i += 1;
+            continue;
+        }
+        let insert = i;
+        let mut n = next_non_ws(&tokens, i + 1);
+        if n.is_some_and(|k| is_word(&tokens[k], "OVERWRITE")) {
+            n = n.and_then(|k| next_non_ws(&tokens, k + 1));
+        }
+        let Some(into) = n.filter(|&k| is_word(&tokens[k], "INTO")) else {
+            i += 1;
+            continue;
+        };
+        // The dotted name.
+        let mut last = next_non_ws(&tokens, into + 1);
+        let mut end = None;
+        while let Some(k) = last {
+            if !matches!(tokens[k].token, Token::Word(_)) {
+                break;
+            }
+            end = Some(k);
+            match next_non_ws(&tokens, k + 1) {
+                Some(dot) if tokens[dot].token == Token::Period => {
+                    last = next_non_ws(&tokens, dot + 1);
+                }
+                _ => break,
+            }
+        }
+        let Some(end) = end else {
+            i += 1;
+            continue;
+        };
+        let Some(at) = next_non_ws(&tokens, end + 1).filter(|&k| is_word(&tokens[k], "AT")) else {
+            i = end + 1;
+            continue;
+        };
+        let open = next_non_ws(&tokens, at + 1).filter(|&k| tokens[k].token == Token::LParen);
+        let Some(open) = open else {
+            return Err(syntax_at(
+                &tokens[at],
+                "AT is followed by (BRANCH => 'name')",
+            ));
+        };
+        let close = matching_paren(&tokens, open)
+            .ok_or_else(|| syntax_at(&tokens[open], "AT has no closing )"))?;
+        let inner: Vec<&TokenWithSpan> = tokens[open + 1..close]
+            .iter()
+            .filter(|t| !is_ws(t))
+            .collect();
+        let branch = match inner.as_slice() {
+            [w, arrow, value] if is_word(w, "BRANCH") && arrow.token == Token::RArrow => {
+                match &value.token {
+                    Token::SingleQuotedString(b) => b.clone(),
+                    _ => {
+                        return Err(syntax_at(
+                            value,
+                            "a branch is named by a string: BRANCH => 'name'",
+                        ));
+                    }
+                }
+            }
+            [w, ..] if is_word(w, "TAG") => {
+                return Err(LakeSpaceError::new(
+                    ErrorCode::FeatureUnsupported,
+                    "a tag names a fixed snapshot and takes no writes",
+                )
+                .with_hint("write to a branch: INSERT INTO t AT (BRANCH => 'name')")
+                .at(location(w)));
+            }
+            _ => {
+                return Err(syntax_at(
+                    &tokens[open],
+                    "an INSERT writes AT (BRANCH => 'name')",
+                ));
+            }
+        };
+        out.push((location(&tokens[insert]), branch));
+        tokens.drain(at..=close);
+        i = at;
+    }
+    Ok((tokens, out))
+}
+
 fn rewrite_diffs(
     dialect: &LakeSpaceDialect,
     mut tokens: Vec<TokenWithSpan>,

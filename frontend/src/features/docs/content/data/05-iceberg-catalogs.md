@@ -151,9 +151,10 @@ FROM iceberg_demo.sales.orders AT (OFFSET => -1 MINUTE);
 ### Name a version with a tag or branch
 
 A **tag** is a name you give one version of a table, such as the version
-before a cleanup. A **branch** is a name for a version too; writing to a
-branch is not available yet. Both stay until you drop them, and the version
-they name is never removed from the table's history while they exist:
+before a cleanup. A **branch** is a name for a version that you can also
+write to, apart from the table itself. Both stay until you drop them, and
+the version they name is never removed from the table's history while they
+exist:
 
 ```sql
 ALTER TABLE iceberg_demo.sales.orders CREATE TAG before_cleanup;
@@ -182,6 +183,31 @@ ALTER TABLE iceberg_demo.sales.orders DROP BRANCH review;
   what reading the table needs, and your role's row filters and masks apply.
 - A name the table already has, or does not have, is refused, and so is
   `main`: that is the table itself.
+
+### Check new rows on a branch before they go live
+
+Write new rows to a branch, check them there, then publish the branch so
+the table shows them. Readers of the table see nothing until you publish:
+
+```sql
+ALTER TABLE iceberg_demo.sales.orders CREATE BRANCH staging;
+
+INSERT INTO iceberg_demo.sales.orders AT (BRANCH => 'staging') VALUES
+  (10, 20, TIMESTAMP '2026-11-18 10:00:00', 42.00, 'south');
+
+SELECT COUNT(*) AS on_staging FROM iceberg_demo.sales.orders AT (BRANCH => 'staging');
+SELECT COUNT(*) AS in_table FROM iceberg_demo.sales.orders;
+
+ALTER TABLE iceberg_demo.sales.orders PUBLISH BRANCH staging;
+ALTER TABLE iceberg_demo.sales.orders DROP BRANCH staging;
+```
+
+- `PUBLISH BRANCH` works when no one changed the table since the branch was
+  created. If the table changed, publishing is refused: create a new branch
+  and write the rows again.
+- Writing to a branch needs `INSERT` on the table, and publishing needs
+  `ALTER` and `INSERT`. Only `INSERT` writes to a branch for now, without
+  `OVERWRITE`; a tag can't be written to.
 
 To restore earlier rows or a dropped table, see
 [Protect and restore data](/docs/administration/backup-and-restore). To

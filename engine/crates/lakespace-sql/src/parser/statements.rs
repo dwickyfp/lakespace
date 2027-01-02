@@ -1418,6 +1418,17 @@ fn parse_table_action(p: &mut Parser, ctx: &mut Ctx) -> Result<AlterAction> {
             if_exists,
             name: parse_ident(p)?,
         }
+    } else if peek_is(p, "PUBLISH") {
+        ctx.use_feature("ddl.table_refs", &tok)?;
+        p.next_token();
+        let kind_tok = p.peek_token();
+        if !eat(p, "BRANCH") {
+            return Err(syntax_at(&kind_tok, "expected PUBLISH BRANCH name")
+                .with_hint("only a branch is published; a tag names a fixed snapshot"));
+        }
+        TableAction::PublishBranch {
+            name: parse_ident(p)?,
+        }
     } else if eat_all(p, &["DROP", "CONSTRAINT"]) {
         let if_exists = eat_all(p, &["IF", "EXISTS"]);
         TableAction::DropConstraint {
