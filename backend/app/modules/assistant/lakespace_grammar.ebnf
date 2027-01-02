@@ -266,12 +266,19 @@ create_connection ::= CREATE [ OR REPLACE ] CONNECTION [ IF NOT EXISTS ] object_
 create_notification_integration ::= CREATE [ OR REPLACE ] NOTIFICATION INTEGRATION [ IF NOT EXISTS ]
                                     object_name property+
 -- required: TYPE = WEBHOOK, URL = string (an https:// webhook URL)
+--       or: TYPE = EMAIL, SMTP_URL = string (smtps:// or smtp://),
+--           FROM_ADDRESS = string, ALLOWED_RECIPIENTS = ( string, ... )
 -- optional: ALLOWED_ROLES = ( role_name, ... ), COMMENT
 
 -- source: ddl.md#5a-notification-integration-v1
 alter_notification_integration ::= ALTER NOTIFICATION INTEGRATION [ IF EXISTS ] object_name
                                    ( SET property+ | UNSET name ( ',' name )* )
--- SET URL | ALLOWED_ROLES | COMMENT; UNSET ALLOWED_ROLES | COMMENT
+-- SET URL | SMTP_URL | FROM_ADDRESS | ALLOWED_RECIPIENTS | ALLOWED_ROLES | COMMENT
+-- (the properties of the integration's TYPE); UNSET ALLOWED_ROLES | COMMENT
+
+-- source: ddl.md#5a-notification-integration-v1
+send_email ::= CALL SYSTEM$SEND_EMAIL ( string , string , string , string )
+-- the integration, comma-separated recipients, the subject, the message
 
 -- source: ddl.md#6-model-v1-and-semantic-view-p2
 create_model ::= CREATE [ OR REPLACE ] MODEL [ IF NOT EXISTS ] object_name
@@ -379,7 +386,7 @@ delete_stmt ::= DELETE FROM object_name [ alias ]
                 [ WHERE expr ]
 
 -- source: dml.md#4-merge-v1
-merge_stmt   ::= MERGE INTO object_name [ alias ]
+merge_stmt   ::= MERGE [ WITH SCHEMA EVOLUTION ] INTO object_name [ alias ]
                  USING ( object_name [ time_travel ] | '(' query ')' ) [ alias ]
                  ON expr
                  merge_when+
@@ -387,12 +394,16 @@ merge_stmt   ::= MERGE INTO object_name [ alias ]
 -- source: dml.md#4-merge-v1
 merge_when   ::= WHEN MATCHED [ AND expr ] THEN matched_action
                | WHEN NOT MATCHED [ BY TARGET ] [ AND expr ] THEN not_matched_action
-               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN matched_action      -- [P2]
+               | WHEN NOT MATCHED BY SOURCE [ AND expr ] THEN by_source_action
 
 -- source: dml.md#4-merge-v1
 matched_action ::= UPDATE SET list(column_name '=' expr_or_default)
                  | UPDATE ALL BY NAME
                  | DELETE
+
+-- source: dml.md#4-merge-v1
+by_source_action ::= UPDATE SET list(column_name '=' expr_or_default)
+                   | DELETE
 
 -- source: dml.md#4-merge-v1
 not_matched_action ::= INSERT [ '(' list(column_name) ')' ] VALUES '(' list(expr_or_default) ')'
@@ -682,6 +693,7 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 
 -- source: pipelines.md#7-stream-pipeline-v1
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
+                         | REPLAY FROM TIMESTAMP '=>' string
 
 -- source: pipelines.md#8-pipeline-events-v1
 show_pipeline_events ::= SHOW PIPELINE EVENTS [ LIKE string_literal ]
