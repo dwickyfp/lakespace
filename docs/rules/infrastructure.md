@@ -188,7 +188,7 @@ in [data-safety.md](data-safety.md).
 - **Scope:** `deploy/production/`
 - **Rule:** PostgreSQL 18 for `lakespace_control.lakespace_meta`, critical Redis, cache Redis and each owning workload MUST run as separate services, with analytical data in the engine and payloads with their storage owner.
 - **Why:** A shared service couples failure, eviction and credentials of workloads that must fail and recover independently.
-- **Check:** Review
+- **Check:** CI `production-compose`; Script `deploy/production/check-startup.sh`; Review
 - **Exceptions:** None.
 
 ### INF-020 · Metadata PostgreSQL is not a user connection

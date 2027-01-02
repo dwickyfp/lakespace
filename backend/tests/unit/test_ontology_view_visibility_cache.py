@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.core.config import settings
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.modules.intelligence import semantic_views
 from app.modules.ontology.representations import SemanticViewCatalog
 
@@ -33,6 +33,8 @@ def user(role: str = "ANALYST", version: int = 3) -> dict:
 def engine(monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(session_store, "_redis", redis)
+    answers = FakeRedis()
+    monkeypatch.setattr(cache_store, "client", answers)
     monkeypatch.setattr(settings, "CATALOG_VISIBILITY_CACHE_SECONDS", 60)
     state = {"view": {"status": "ACTIVE", "active_version": 1}, "checks": 0, "answer": True,
              "error": None}
@@ -49,7 +51,7 @@ def engine(monkeypatch):
     service = semantic_views.semantic_view_service
     monkeypatch.setattr(service, "_get", get)
     monkeypatch.setattr(service, "is_visible", is_visible)
-    return state, redis
+    return state, answers
 
 
 async def test_the_same_caller_context_reuses_the_answer(engine):
@@ -93,12 +95,12 @@ async def test_a_new_published_version_checks_again(engine):
 
 
 async def test_an_engine_failure_is_not_cached(engine):
-    state, redis = engine
+    state, answers = engine
     catalog = SemanticViewCatalog()
     state["error"] = ConnectionError("engine down")
     with pytest.raises(ConnectionError):
         await catalog.visible("v1", user())
-    assert not [key for key in redis.data if "semantic-view" in key]
+    assert not [key for key in answers.data if "semantic-view" in key]
     state["error"] = None
     assert await catalog.visible("v1", user()) is True
 

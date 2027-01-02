@@ -12,6 +12,11 @@ epoch that every access change made through LakeSpace advances. A role switch, a
 session, a re-pressed edition or a policy change therefore cannot find an old
 entry. A change made directly in the policy store is bounded by the entry's
 lifetime.
+
+Entries live in the cache Redis (``cache_store``), which may evict them. The
+access epoch, the settling flag and the list of readers live in the session
+store's Redis, which never evicts, so an evicted epoch or flag cannot make an
+older entry valid again.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import logging
 from time import time
 
 from app.core.config import settings
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.modules.intelligence.contracts import fingerprint
 
 logger = logging.getLogger(__name__)
@@ -39,13 +44,22 @@ Digests = dict[tuple[str, str, str | None], tuple[str, int]]
 
 
 class ProofCache:
-    def __init__(self, client=None, clock=time):
+    def __init__(self, client=None, clock=time, entries=None):
         self._client = client
         self._clock = clock
+        # One injected client serves both roles (tests); a running process
+        # keeps entries in the cache Redis.
+        self._entries = entries if entries is not None else client
 
     @property
     def client(self):
+        """The Redis of the epoch, the settling flag and the readers."""
         return self._client if self._client is not None else session_store._redis
+
+    @property
+    def entries(self):
+        """The Redis of the cached proofs."""
+        return self._entries if self._entries is not None else cache_store.client
 
     @property
     def enabled(self) -> bool:
@@ -92,7 +106,7 @@ class ProofCache:
         try:
             if await self.settling():
                 return None
-            raw = await self.client.get(self._key(user, view_id, edition, await self.epoch()))
+            raw = await self.entries.get(self._key(user, view_id, edition, await self.epoch()))
         except Exception:
             return None
         if not raw:
@@ -121,7 +135,7 @@ class ProofCache:
         try:
             if await self.settling():
                 return
-            await self.client.set(
+            await self.entries.set(
                 self._key(user, view_id, edition, await self.epoch()),
                 json.dumps(entry),
                 ex=settings.NEWS_PROOF_CACHE_SECONDS,

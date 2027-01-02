@@ -18,7 +18,7 @@ OWN_IMAGES = {"lakespace-backend", "lakespace-frontend", "lakespace-gateway"}
 #: Services that start as root and switch to their own user, or that are
 #: one-shots handing files to other users, or that hold the Docker socket.
 ROOT_START = {
-    "lakespace-metadata-db", "lakespace-catalog-db", "lakespace-redis",
+    "lakespace-metadata-db", "lakespace-catalog-db", "lakespace-redis", "lakespace-redis-cache",
     "lakespace-volume-init", "lakespace-lake-init", "lakespace-engine-bootstrap",
     "lakespace-opensandbox",
     # Writes the inline configuration into the `config` volume; Compose

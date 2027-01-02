@@ -165,8 +165,16 @@ class Settings(BaseSettings):
     LLM_GATEWAY_MAX_CONCURRENCY: int = Field(default=32, ge=1)
     LLM_USAGE_FLUSH_SECONDS: float = 30.0
 
-    # --- Redis (session store) ---
+    # --- Redis ---
+    #: Critical state: sessions, locks, wakeups, consent, runtime state and the
+    #: epochs that invalidate cached answers. Never evicts (production runs it
+    #: with ``noeviction`` and the append-only file).
     REDIS_URL: str = "redis://localhost:6379/0"
+    #: Cached answers only: values that are recomputed on a miss and expire on
+    #: their own. Production runs a separate instance that evicts under memory
+    #: pressure and keeps nothing on disk; development uses database 1 of the
+    #: local Redis.
+    REDIS_CACHE_URL: str = "redis://localhost:6379/1"
 
     QUERY_AUTOPILOT_LOCAL_LOG_FIXTURES: dict[str, list[Path]] = {}
 

@@ -9,6 +9,10 @@ covers the principal, active role, and security-context version, plus a global
 epoch. Switching role, a new security context, any managed access change, or a
 catalog create/alter/drop/refresh therefore never reads an older answer. Only
 names are cached, never data. Without Redis, every call asks the engine.
+
+The answers live in the cache Redis (``cache_store``), which may evict them;
+the epoch lives in the session store's Redis, which never evicts, so losing
+the epoch cannot make an earlier answer valid again.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from app.core.config import settings
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.modules.access_control.security_context import SecurityContext
 
 log = logging.getLogger(__name__)
@@ -34,7 +38,13 @@ _EPOCH = "lakespace:catalog:visible:epoch"
 
 
 def _client() -> Any:
+    """The Redis that holds the epoch, or ``None`` when the cache is off."""
     return session_store._redis if settings.CATALOG_VISIBILITY_CACHE_SECONDS > 0 else None
+
+
+def _values() -> Any:
+    """The Redis that holds cached answers."""
+    return cache_store.client
 
 
 async def _key(user: dict, scope: str) -> str | None:
@@ -79,9 +89,12 @@ async def _cached(user: dict, scope: str, load, *, fresh: bool = False):  # type
     except Exception:  # noqa: BLE001 - a cache fault never blocks the answer
         log.debug("Catalog visibility cache unavailable", exc_info=True)
         key = None
+    values = _values()
+    if values is None:
+        key = None
     if key is not None and not fresh:
         try:
-            raw = await session_store._redis.get(key)  # type: ignore[union-attr]
+            raw = await values.get(key)
             if raw:
                 return json.loads(raw)
         except Exception:  # noqa: BLE001
@@ -94,7 +107,7 @@ async def _cached(user: dict, scope: str, load, *, fresh: bool = False):  # type
         return uncached.value
     if key is not None:
         try:
-            await session_store._redis.set(  # type: ignore[union-attr]
+            await values.set(
                 key, json.dumps(value), ex=settings.CATALOG_VISIBILITY_CACHE_SECONDS
             )
         except Exception:  # noqa: BLE001

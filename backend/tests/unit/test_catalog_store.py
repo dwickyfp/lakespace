@@ -594,7 +594,9 @@ def _opener(counter):
 
 async def test_visibility_is_cached_per_security_context(monkeypatch):
     redis = FakeRedis()
+    answers = FakeRedis()
     monkeypatch.setattr(visibility.session_store, "_redis", redis)
+    monkeypatch.setattr(visibility.cache_store, "client", answers)
     opened: list[str] = []
     opener = _opener(opened)
 
@@ -611,7 +613,21 @@ async def test_visibility_is_cached_per_security_context(monkeypatch):
     await visibility.bump()
     await visibility.visible_catalogs(ADMIN, opener)
     assert opened[-1] == "ACCOUNTADMIN" and len(opened) == 8
-    assert all("SECRET" not in value for value in redis.data.values())
+    assert all("SECRET" not in value for value in answers.data.values())
+    # Answers live in the cache Redis, which may evict them; the epoch that
+    # retires them stays in the session store's Redis, which never evicts.
+    assert set(redis.data) == {"lakespace:catalog:visible:epoch"}
+    assert answers.data
+    assert all(key.startswith("lakespace:catalog:visible:") for key in answers.data)
+
+
+async def test_without_the_cache_redis_every_call_asks_the_engine(monkeypatch):
+    monkeypatch.setattr(visibility.session_store, "_redis", FakeRedis())
+    monkeypatch.setattr(visibility.cache_store, "client", None)
+    opened: list[str] = []
+    await visibility.visible_catalogs(ADMIN, _opener(opened))
+    await visibility.visible_catalogs(ADMIN, _opener(opened))
+    assert len(opened) == 4
 
 
 async def test_without_redis_every_call_asks_the_engine(monkeypatch):
@@ -926,6 +942,7 @@ async def test_fresh_visibility_skips_the_cached_answer(monkeypatch):
 
     redis = FakeRedis()
     monkeypatch.setattr(visibility.session_store, "_redis", redis)
+    monkeypatch.setattr(visibility.cache_store, "client", redis)
     monkeypatch.setattr(visibility.settings, "CATALOG_VISIBILITY_CACHE_SECONDS", 60)
     answers = [["sales"], ["sales", "events"]]
 
@@ -1220,6 +1237,7 @@ async def test_an_unreachable_source_is_not_cached_as_empty(monkeypatch):
     """A Snowflake catalog that timed out lists no databases once, not for the TTL."""
     redis = FakeRedis()
     monkeypatch.setattr(visibility.session_store, "_redis", redis)
+    monkeypatch.setattr(visibility.cache_store, "client", redis)
     monkeypatch.setattr(visibility.settings, "CATALOG_VISIBILITY_CACHE_SECONDS", 60)
     answers = [None, ["SALES"]]  # None: the source timed out on the first ask
     opened: list[str] = []
@@ -1257,6 +1275,7 @@ async def test_a_failing_source_does_not_uncache_the_others(monkeypatch):
     """One unreachable catalog is asked again; the reachable ones stay cached."""
     redis = FakeRedis()
     monkeypatch.setattr(visibility.session_store, "_redis", redis)
+    monkeypatch.setattr(visibility.cache_store, "client", redis)
     monkeypatch.setattr(visibility.settings, "CATALOG_VISIBILITY_CACHE_SECONDS", 60)
     asked: list[str] = []
 

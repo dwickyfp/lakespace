@@ -75,8 +75,11 @@ rules CI applies to both files. The accepted scope and migration state are in
 the [acceptance contract](../docs/architecture/production-refactor/ACCEPTANCE.md)
 and [traceability](../docs/architecture/production-refactor/TRACEABILITY.md).
 
-The template currently runs one Redis service (`lakespace-redis`, with
-`noeviction`); the target separates critical and cache Redis (`INF-019`).
+The template runs two Redis services (`INF-019`): `lakespace-redis` for
+critical state and cache epochs (`noeviction`, append-only file in
+`redis_data`) and `lakespace-redis-cache` for cached answers (`allkeys-lru`,
+nothing on disk). The app reads them as `REDIS_URL` and `REDIS_CACHE_URL`;
+the development stack uses databases 0 and 1 of its one Redis.
 
 ## Rules for this scope
 

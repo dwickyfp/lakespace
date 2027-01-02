@@ -32,7 +32,7 @@ from app.core.metadata_process import (
     pool_config,
     watch_metadata,
 )
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.modules.task_orchestration.process_health import WorkerProcessHeartbeat
 from app.observability.metrics import set_service_up, start_metrics_server
 from app.sql_frontend.engine.lakespace import GatewayNotReady
@@ -293,6 +293,8 @@ async def _run(role: str = "task") -> None:
         if role != "outbox":
             cleanup.push_async_callback(session_store.close)
             await session_store.init()
+            cleanup.push_async_callback(cache_store.close)
+            await cache_store.init()
 
         async def prepare() -> Workload:
             await client.ping()
