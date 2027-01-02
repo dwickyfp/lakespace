@@ -33,14 +33,14 @@ ballista = { version = "=56.0.0", default-features = false }
 ballista-core = { version = "=56.0.0" }
 ballista-scheduler = { version = "=56.0.0", default-features = false }
 ballista-executor = { version = "=56.0.0", default-features = false }
-# iceberg-rust core only (no iceberg-datafusion): main as of 2026-12-02, on Arrow 60, with v3
+# iceberg-rust core only (no iceberg-datafusion): main as of 2026-12-30, on Arrow 60, with v3
 # deletion-vector read (#3035, #3145), row lineage read (#3058), variant read (#2880) and
 # shredded variant read (#3683), before the breaking catalog and cache changes (#3784, #3870).
 # v0.11.0 on crates.io is on Arrow 58 and cannot share Arrow types with DataFusion 56.
-iceberg = { git = "https://github.com/apache/iceberg-rust", rev = "1d4c20a03f03d9480dce13440b1511cf93dbfbc5" }
+iceberg = { git = "https://github.com/apache/iceberg-rust", rev = "222ce2cc59b18ec268ab4f291eaac6d912913a8d" }
 # Polaris (REST catalog) and S3 storage, from the same pinned revision.
-iceberg-catalog-rest = { git = "https://github.com/apache/iceberg-rust", rev = "1d4c20a03f03d9480dce13440b1511cf93dbfbc5" }
-iceberg-storage-opendal = { git = "https://github.com/apache/iceberg-rust", rev = "1d4c20a03f03d9480dce13440b1511cf93dbfbc5", default-features = false, features = ["opendal-fs", "opendal-s3"] }
+iceberg-catalog-rest = { git = "https://github.com/apache/iceberg-rust", rev = "222ce2cc59b18ec268ab4f291eaac6d912913a8d" }
+iceberg-storage-opendal = { git = "https://github.com/apache/iceberg-rust", rev = "222ce2cc59b18ec268ab4f291eaac6d912913a8d", default-features = false, features = ["opendal-fs", "opendal-s3"] }
 # Same opendal as iceberg-storage-opendal; used only to list a transaction's files.
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3"] }
 prost = "0.14"

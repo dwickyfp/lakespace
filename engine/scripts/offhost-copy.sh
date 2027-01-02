@@ -28,7 +28,8 @@ export LAKESPACE_DR_COPY_ACCESS_KEY_ID LAKESPACE_DR_COPY_SECRET_ACCESS_KEY
 export LAKESPACE_DR_COPY_BUCKET=lakespace-dr-copies
 copy_store=$(RUSTFS_ACCESS_KEY=$LAKESPACE_DR_COPY_ACCESS_KEY_ID \
     RUSTFS_SECRET_KEY=$LAKESPACE_DR_COPY_SECRET_ACCESS_KEY \
-    docker run -d --rm --publish 127.0.0.1::9000 --tmpfs /data:rw,size=1g,uid=10001,gid=10001 \
+    docker run -d --rm --publish 127.0.0.1::9000 \
+    --tmpfs "/data:rw,size=${LAKESPACE_DR_COPY_STORE_SIZE:-1g},uid=10001,gid=10001" \
     -e RUSTFS_ACCESS_KEY -e RUSTFS_SECRET_KEY \
     -e RUSTFS_CONSOLE_ENABLE=false -e RUSTFS_REGION=us-east-1 -e RUSTFS_OBS_LOG_DIRECTORY= \
     --health-cmd 'curl -fsS http://localhost:9000/health/ready' --health-interval 1s \

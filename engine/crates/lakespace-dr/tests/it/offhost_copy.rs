@@ -94,7 +94,18 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     let stack = CatalogStack::load();
     let dr_stack = Stack::load(&CatalogStack::dir(), None).await.unwrap();
     let run = uuid::Uuid::now_v7().simple().to_string();
-    let (writer, ident) = super::drill::seeded_orders(&stack, &format!("offhost_{run}"), 0).await;
+    // The CI drill copies 80 orders; LAKESPACE_DR_ORDERS runs it at a larger
+    // size (OPS-7), written in commits of at most five million rows.
+    let orders: i64 = env::var("LAKESPACE_DR_ORDERS").ok().map_or(80, |v| {
+        v.parse().expect("LAKESPACE_DR_ORDERS is a row count")
+    });
+    let seeded = Instant::now();
+    let (writer, ident) = if orders == 80 {
+        super::drill::seeded_orders(&stack, &format!("offhost_{run}"), 0).await
+    } else {
+        super::drill::many_orders(&stack, &format!("offhost_{run}"), orders, 5_000_000).await
+    };
+    let seed_ms = seeded.elapsed().as_millis() as u64;
     let table = ident.to_string();
     let io = writer.load(&ident).await.unwrap().file_io().clone();
     let work = tempfile::tempdir().unwrap();
@@ -255,7 +266,11 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
         report["confirmed_snapshots"][&table],
         pinned["current_snapshot"]
     );
-    super::service_loss::assert_native_orders(&pinned, None, 0..80).await;
+    if orders == 80 {
+        super::service_loss::assert_native_orders(&pinned, None, 0..80).await;
+    } else {
+        super::service_loss::assert_native_order_totals(&pinned, orders).await;
+    }
     let loss_to_read_ms = loss_started.elapsed().as_millis() as u64;
     assert!(recovered_ms <= loss_to_read_ms);
     lakespace_dr::discard(&dr_stack, &run).await.unwrap();
@@ -301,6 +316,8 @@ async fn a_checkpoint_survives_host_loss_through_an_off_host_copy() {
     if let Some(dir) = env::var_os("LAKESPACE_DR_EVIDENCE_DIR") {
         let evidence = json!({
             "drill": "off-host copy",
+            "orders": orders,
+            "seed_ms": seed_ms,
             "checkpoint_id": id,
             "objects": copy["objects"],
             "bytes_copied": copy["bytes"],
