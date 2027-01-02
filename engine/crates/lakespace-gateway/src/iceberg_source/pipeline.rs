@@ -1036,7 +1036,7 @@ impl super::IcebergDdl {
             ),
             _ => None,
         };
-        let Some(change) = self
+        let Some(mut change) = self
             .pipeline_change(
                 session, prepared, previous, expected, &strategy, output, target,
             )
@@ -1059,6 +1059,19 @@ impl super::IcebergDdl {
             .iter()
             .map(|b| expectations.check(b))
             .collect::<LakeSpaceResult<Vec<_>>>()?;
+        // No row left to write, for keys the target does not hold (a new
+        // key whose row an expectation leaves out, a new key's delete):
+        // the run changes nothing, and records no change.
+        if let Some(snapshot) = base.snapshot_id
+            && rows.iter().all(|b| b.num_rows() == 0)
+        {
+            let target = self
+                .pipeline_target(writer, &claim.name.database, ident, snapshot)
+                .await?;
+            if !holds_any(session, target, &change.key_names, &change.touched).await? {
+                change.touched = vec![];
+            }
+        }
         writer
             .objects
             .prepare_refresh_write(claim, prepared, base, strategy.mode())
@@ -1165,6 +1178,49 @@ fn restrict(
     let LogicalPlan::Aggregate(aggregate) = below(plan, depth) else {
         return Err(engine("the grouped pipeline lost its aggregate"));
     };
+    let built = (|| -> datafusion::common::Result<LogicalPlan> {
+        let joined = semi_join(
+            aggregate.input.as_ref(),
+            aggregate.group_expr.clone(),
+            keys,
+            key_schema,
+        )?;
+        let new_aggregate = LogicalPlan::Aggregate(Aggregate::try_new(
+            Arc::new(joined),
+            aggregate.group_expr.clone(),
+            aggregate.aggr_expr.clone(),
+        )?);
+        replace_below(plan, depth, new_aggregate)
+    })();
+    built.map_err(lakespace_sql::plan::engine_error)
+}
+
+/// `plan`'s rows whose output columns at `positions` are among `keys`.
+fn restrict_rows(
+    plan: &LogicalPlan,
+    positions: &[usize],
+    keys: &[RecordBatch],
+    key_schema: &SchemaRef,
+) -> LakeSpaceResult<LogicalPlan> {
+    let left: Vec<Expr> = positions
+        .iter()
+        .map(|i| {
+            Expr::Column(datafusion::common::Column::from(
+                plan.schema().qualified_field(*i),
+            ))
+        })
+        .collect();
+    semi_join(plan, left, keys, key_schema).map_err(lakespace_sql::plan::engine_error)
+}
+
+/// `input`'s rows whose `left` expressions equal a row of `keys`, `NULL`
+/// matching `NULL`.
+fn semi_join(
+    input: &LogicalPlan,
+    left: Vec<Expr>,
+    keys: &[RecordBatch],
+    key_schema: &SchemaRef,
+) -> datafusion::common::Result<LogicalPlan> {
     let renamed: Vec<_> = (0..key_schema.fields().len())
         .map(|i| {
             datafusion::arrow::datatypes::Field::new(
@@ -1175,12 +1231,10 @@ fn restrict(
         })
         .collect();
     let keys_schema = Arc::new(Schema::new(renamed));
-    let batch = concat_batches(key_schema, keys).map_err(engine)?;
-    let batch =
-        RecordBatch::try_new(keys_schema.clone(), batch.columns().to_vec()).map_err(engine)?;
-    let table = MemTable::try_new(keys_schema.clone(), vec![vec![batch]])
-        .map_err(lakespace_sql::plan::engine_error)?;
-    let built = (|| -> datafusion::common::Result<LogicalPlan> {
+    let batch = concat_batches(key_schema, keys)?;
+    let batch = RecordBatch::try_new(keys_schema.clone(), batch.columns().to_vec())?;
+    let table = MemTable::try_new(keys_schema.clone(), vec![vec![batch]])?;
+    {
         let keys_plan = LogicalPlanBuilder::scan(
             "lakespace$pipeline_keys",
             provider_as_source(Arc::new(table)),
@@ -1188,9 +1242,8 @@ fn restrict(
         )?
         .build()?;
         // The keys arrive as the output column types; compare as the
-        // grouping expressions' own types.
-        let input_schema = aggregate.input.schema();
-        let left: Vec<Expr> = aggregate.group_expr.clone();
+        // key expressions' own types.
+        let input_schema = input.schema();
         let right: Vec<Expr> = left
             .iter()
             .enumerate()
@@ -1206,24 +1259,52 @@ fn restrict(
                 )))
             })
             .collect::<datafusion::common::Result<_>>()?;
-        let joined = LogicalPlanBuilder::from(aggregate.input.as_ref().clone())
+        let joined = LogicalPlanBuilder::from(input.clone())
             .join_with_expr_keys(keys_plan, JoinType::LeftSemi, (left, right), None)?
             .build()?;
-        let joined = match joined {
+        Ok(match joined {
             LogicalPlan::Join(mut join) => {
                 join.null_equality = NullEquality::NullEqualsNull;
                 LogicalPlan::Join(join)
             }
             other => other,
-        };
-        let new_aggregate = LogicalPlan::Aggregate(Aggregate::try_new(
-            Arc::new(joined),
-            aggregate.group_expr.clone(),
-            aggregate.aggr_expr.clone(),
-        )?);
-        replace_below(plan, depth, new_aggregate)
-    })();
-    built.map_err(lakespace_sql::plan::engine_error)
+        })
+    }
+}
+
+/// Whether `target` holds a row of one of `keys` (columns `names`).
+async fn holds_any(
+    session: &LakeSpaceSession,
+    target: Arc<dyn TableProvider>,
+    names: &[String],
+    keys: &[RecordBatch],
+) -> LakeSpaceResult<bool> {
+    let Some(first) = keys.first() else {
+        return Ok(false);
+    };
+    let key_schema = first.schema();
+    let scan = LogicalPlanBuilder::scan("lakespace$target", provider_as_source(target), None)
+        .and_then(|b| b.build())
+        .map_err(lakespace_sql::plan::engine_error)?;
+    let positions = names
+        .iter()
+        .map(|n| {
+            scan.schema()
+                .fields()
+                .iter()
+                .position(|f| f.name() == n)
+                .ok_or_else(|| engine(format!("the target has no key column {n}")))
+        })
+        .collect::<LakeSpaceResult<Vec<_>>>()?;
+    let stored = restrict_rows(&scan, &positions, keys, &key_schema)?;
+    let limited = LogicalPlanBuilder::from(stored)
+        .limit(0, Some(1))
+        .and_then(|b| b.build())
+        .map_err(lakespace_sql::plan::engine_error)?;
+    Ok(collect(session, limited)
+        .await?
+        .iter()
+        .any(|b| b.num_rows() > 0))
 }
 
 /// `rows` without repeats; two different rows of one key fail the run.
