@@ -62,7 +62,6 @@ from .contracts.calculations import (
     CalculationProblem,
     CalculationResult,
 )
-from .contracts.common import LogicalType
 from .contracts.dashboards import DashboardDefinition
 from .contracts.dashboards_v2 import DashboardDefinitionV2
 from .contracts.datasets import (
@@ -221,27 +220,8 @@ async def _source(provider: LakeSpaceCatalogProvider, name: TableName) -> BoundT
 def _field(dataset_id: UUID, table: BoundTable, column: BoundColumn) -> DatasetField:
     if len(column.name) > 128 or len(column.data_type) > 128:
         raise SemanticError("Selected source metadata exceeds the dataset contract limits")
-    data_type = column.sql_type
-    logical: LogicalType
-    if data_type.kind == "INTEGER" and data_type.bits is not None and data_type.bits <= 64:
-        logical = "integer"
-    elif (
-        data_type.kind == "DECIMAL"
-        and data_type.precision is not None
-        and data_type.precision <= 38
-    ):
-        logical = "decimal"
-    elif data_type.kind in {"CHAR", "VARCHAR"}:
-        logical = "string"
-    elif data_type.kind == "BOOLEAN":
-        logical = "boolean"
-    elif data_type.kind in {"FLOAT", "DOUBLE"}:
-        logical = "float"
-    elif data_type.kind == "DATE":
-        logical = "date"
-    elif data_type.kind == "DATETIME":
-        logical = "timestamp"
-    else:
+    logical = column.logical
+    if logical is None:
         raise SemanticError("A selected source type is not supported by the dataset contract")
     if column.nullable is None:
         raise SemanticError("Source nullability is unavailable")
@@ -390,7 +370,8 @@ class NativeDatasetService:
         else:
             execution = selection
         columns = tuple(
-            BoundColumn(f.source_column, f.physical_type, index, f.nullable)
+            BoundColumn(f.source_column, f.physical_type, index, f.nullable,
+                        logical=f.logical_type)
             for index, f in enumerate(document.fields, 1)
         )
         if isinstance(execution, SqlInspect):
@@ -403,7 +384,7 @@ class NativeDatasetService:
             inner = f"SELECT * FROM {name}"
         names = [_native_identifier(c.name) for c in columns]
         projections = [
-            f"SUBSTRING({n},1,4097) AS {n}" if c.sql_type.kind in {"CHAR", "VARCHAR"} else n
+            f"SUBSTRING({n},1,4097) AS {n}" if c.logical == "string" else n
             for n, c in zip(names, columns, strict=True)
         ]
         sql = (f"SELECT {','.join(projections)} FROM ({inner}\n) AS preview "

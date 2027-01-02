@@ -1,6 +1,7 @@
 """Dataset authoring binds empty sources, privileges and immutable identity."""
 
 import asyncio
+import base64
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -33,6 +34,7 @@ from app.modules.viz.contracts.authoring import (
 from app.modules.viz.contracts.datasets import DatasetDefinition
 from app.modules.viz.contracts.parameters import Parameter, ParameterInput
 from app.sql_frontend.binding.models import BoundColumn, BoundTable, TableName
+from app.sql_frontend.binding.types import logical_type
 from app.sql_frontend.engine import current_engine
 from app.sql_frontend.engine.dataset import FORMAT as DATASET_FORMAT
 from app.sql_frontend.engine.dataset import DatasetQuery
@@ -48,14 +50,28 @@ ARROW_TYPES = {
     "BOOLEAN": pa.bool_(), "TINYINT": pa.int8(), "SMALLINT": pa.int16(), "INT": pa.int32(),
     "BIGINT": pa.int64(), "FLOAT": pa.float32(), "DOUBLE": pa.float64(), "DATE": pa.date32(),
     "DATETIME": pa.timestamp("us"), "VARCHAR": pa.string(),
+    # The engine's own names for a query's columns.
+    "REAL": pa.float32(), "TIMESTAMP": pa.timestamp("us"),
+    "TIMESTAMPTZ": pa.timestamp("us", "UTC"),
 }
 
 
 def arrow_type(data_type: str) -> pa.DataType:
-    if data_type.startswith("DECIMAL("):
-        precision, scale = data_type[len("DECIMAL("):-1].split(",")
+    """The Arrow type the gateway sends for a test's type name; a type that
+    datasets do not take reads as binary."""
+    name = data_type.upper().replace(" ", "")
+    if name.startswith("DECIMAL("):
+        precision, scale = name[len("DECIMAL("):-1].split(",")
         return pa.decimal128(int(precision), int(scale))
-    return ARROW_TYPES[data_type]
+    if name.startswith("VARCHAR("):
+        return pa.string()
+    return ARROW_TYPES.get(name, pa.binary())
+
+
+def column(name: str, data_type: str, ordinal: int, nullable: bool | None) -> BoundColumn:
+    """A catalog column as the engine client reads it from Arrow."""
+    return BoundColumn(name, data_type, ordinal, nullable,
+                       logical=logical_type(arrow_type(data_type)))
 
 
 def arrow_schema(columns) -> pa.Schema:
@@ -63,10 +79,17 @@ def arrow_schema(columns) -> pa.Schema:
     return pa.schema([pa.field(c.name, arrow_type(c.data_type), c.nullable) for c in columns])
 
 
+def _schema_stream(columns) -> str:
+    sink = pa.BufferOutputStream()
+    pa.ipc.new_stream(sink, arrow_schema(columns)).close()
+    return base64.b64encode(sink.getvalue().to_pybytes()).decode()
+
+
 def dataset_query(sql, columns, relations=(("analytics", "public", "orders"),)):
     """The gateway's binding of a dataset's SQL (``PrepareDatasetQuery``)."""
     return DatasetQuery.read({
         "format": DATASET_FORMAT, "inner": sql, "prepared": sql, "digest": "d" * 64,
+        "schema": _schema_stream(columns),
         "columns": [{"name": c.name, "type": c.data_type, "nullable": c.nullable}
                     for c in columns],
         "relations": [list(relation) for relation in relations],
@@ -312,9 +335,9 @@ def source():
         TableName("orders", database="analytics", schema="public"),
         "BASE TABLE",
         columns=(
-            BoundColumn("id", "BIGINT", 1, False),
-            BoundColumn("amount", "DECIMAL(38,12)", 2, True),
-            BoundColumn("created_at", "DATETIME", 3, True),
+            column("id", "BIGINT", 1, False),
+            column("amount", "DECIMAL(38,12)", 2, True),
+            column("created_at", "DATETIME", 3, True),
         ),
         physical_id="10081",
         schema_version="a" * 64,
@@ -382,7 +405,7 @@ def caller_session(setup, source, monkeypatch):
     session = SimpleNamespace(
         opened=[],
         describe=AsyncMock(return_value=arrow_schema(source.columns)),
-        dataset_columns=(BoundColumn("total", "DECIMAL(38,12)", 1, True),),
+        dataset_columns=(column("total", "DECIMAL(38,12)", 1, True),),
         select_database=AsyncMock(),
         select_schema=AsyncMock(),
     )
@@ -458,7 +481,7 @@ async def test_selection_preserves_requested_order_and_engine_spelling(
 async def test_supported_source_types_need_no_sample_rows(
     setup, caller_session, inspection_request, source, data_type
 ):
-    table = replace(source, columns=(BoundColumn("value", data_type, 1, True),))
+    table = replace(source, columns=(column("value", data_type, 1, True),))
     setup.provider.get_source_schema.return_value = table
     caller_session.describe.return_value = arrow_schema(table.columns)
     result = await setup.service.inspect(setup.user, inspection_request)
@@ -474,7 +497,7 @@ async def test_unrepresentable_types_fail_before_query_instead_of_guessing(
 ):
     setup.provider.get_source_schema.return_value = replace(
         source,
-        columns=(BoundColumn("value", data_type, 1, True),),
+        columns=(column("value", data_type, 1, True),),
     )
     with pytest.raises(LakeSpaceException) as error:
         await setup.service.inspect(setup.user, inspection_request)
@@ -868,9 +891,24 @@ async def test_sql_replaced_source_is_refused_after_engine_inspection(
         await setup.service.inspect(setup.user, sql_request)
 
 
+@pytest.mark.parametrize("data_type,logical", [
+    ("TIMESTAMP", "timestamp"), ("TIMESTAMPTZ", "timestamp"), ("REAL", "float"),
+    ("VARCHAR(16)", "string"), ("INT", "integer"),
+])
+async def test_a_sql_dataset_reads_column_types_from_the_engine_schema(
+    setup, caller_session, sql_request, data_type, logical
+):
+    # The engine names a query's columns its own way (TIMESTAMP, REAL); the
+    # dataset type comes from the Arrow schema, not from that name.
+    caller_session.dataset_columns = (column("total", data_type, 1, True),)
+    result = await setup.service.inspect(setup.user, sql_request)
+    assert result.fields[0].logical_type == logical
+    assert result.fields[0].physical_type == data_type
+
+
 async def test_sql_schema_change_alters_fingerprint(setup, caller_session, sql_request):
     first = await setup.service.inspect(setup.user, sql_request)
-    caller_session.dataset_columns = (BoundColumn("total", "BIGINT", 1, True),)
+    caller_session.dataset_columns = (column("total", "BIGINT", 1, True),)
     second = await setup.service.inspect(setup.user, sql_request)
     assert first.schema_fingerprint != second.schema_fingerprint
     assert first.fields[0].field_id == second.fields[0].field_id

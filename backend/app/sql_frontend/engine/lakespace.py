@@ -726,9 +726,11 @@ def _string(value: str) -> str:
 
 def _bound_columns(schema: pa.Schema) -> tuple[BoundColumn, ...]:
     from app.sql_frontend.binding.models import BoundColumn
+    from app.sql_frontend.binding.types import logical_type
 
     return tuple(
-        BoundColumn(field.name, column_type(field), index, field.nullable)
+        BoundColumn(field.name, column_type(field), index, field.nullable,
+                    logical=logical_type(field.type))
         for index, field in enumerate(schema, 1)
     )
 

@@ -31,7 +31,9 @@ a source also contains other types. Unsupported types are refused explicitly.
 Integrations can also inspect and save a dataset from one read-only `SELECT`
 or `WITH ... SELECT` query over governed tables and views. LakeSpace validates the
 query, resolves its source identities and obtains output types and nullability
-from the SQL analyzer. It does not guess types from a sample of rows.
+from the SQL analyzer. It does not guess types from a sample of rows. A query's
+columns take the same types as a table's, so `TIMESTAMP`, `TIMESTAMPTZ` and
+`REAL` columns are accepted as timestamps and floating-point numbers.
 
 Use unique column names and aliases for expressions. Saving checks the query
 and source schema again; a changed source requires a new inspection. SQL
