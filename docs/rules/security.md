@@ -433,12 +433,12 @@ object store, engine state and sandbox volumes; SEC-044 covers those.
 - **Why:** The owner decision covers all data on disk, and these volumes hold user data, credentials and sessions in the clear.
 - **Check:** Review
 - **Exceptions:** Disposable CI and development stacks.
-- **Source:** Owner, 14 Dec 2026 (all data on disk encrypted) and 2 Jan 2027 (host encryption for these volumes, plus server-side encryption in the object store).
+- **Source:** Owner, 14 Dec 2026 (all data on disk encrypted) and 2 Jan 2027 (host encryption covers these volumes; server-side encryption in the object store was considered and dropped).
 
-The owner also decided on 2 January 2027 that the object store encrypts the
-lake itself with server-side encryption. That is separate work; its pull
-request adds the rule for it and moves `object_store_data` out of SEC-044
-once existing objects are readable under it.
+Encrypted host storage is how a production deployment meets encryption at
+rest for these volumes, the lake in `object_store_data` included. The object
+store does not encrypt objects itself, so there is no server-side encryption
+key to keep or rotate.
 
 ### SEC-045 · Archives that scripts write are encrypted
 
