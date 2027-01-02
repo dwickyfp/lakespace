@@ -411,6 +411,50 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             } else {
                 vec![]
             };
+            let changes = if word_upper(&p.peek_token()).as_deref() == Some("APPLY") {
+                let at = p.next_token();
+                ctx.use_feature("pipeline.apply_changes", &at)?;
+                expect_word(p, "CHANGES")?;
+                expect_word(p, "KEYS")?;
+                let keys = parse_paren_ident_list(p)?;
+                expect_word(p, "SEQUENCE")?;
+                expect_word(p, "BY")?;
+                let sequence = parse_ident(p)?;
+                let delete = if eat_all(p, &["APPLY", "AS", "DELETE", "WHEN"]) {
+                    Some(Box::new(parse_expr(p)?))
+                } else {
+                    None
+                };
+                let except = if eat(p, "COLUMNS") {
+                    let star = p.next_token();
+                    if star.token != Token::Mul {
+                        return Err(syntax_at(&star, "expected * after COLUMNS"));
+                    }
+                    expect_word(p, "EXCEPT")?;
+                    parse_paren_ident_list(p)?
+                } else {
+                    vec![]
+                };
+                let scd_type = if eat_all(p, &["STORED", "AS", "SCD", "TYPE"]) {
+                    let n = p.next_token();
+                    match &n.token {
+                        Token::Number(v, _) if v == "1" => 1,
+                        Token::Number(v, _) if v == "2" => 2,
+                        _ => return Err(syntax_at(&n, "STORED AS SCD TYPE takes 1 or 2")),
+                    }
+                } else {
+                    1
+                };
+                Some(ApplyChanges {
+                    keys,
+                    sequence,
+                    delete,
+                    except,
+                    scd_type,
+                })
+            } else {
+                None
+            };
             let mut expectations = vec![];
             while word_upper(&p.peek_token()).as_deref() == Some("CONSTRAINT") {
                 let at = p.next_token();
@@ -458,6 +502,7 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
                 columns,
                 partition_by,
                 primary_key,
+                changes,
                 expectations,
                 properties,
                 query: parse_query(p)?,

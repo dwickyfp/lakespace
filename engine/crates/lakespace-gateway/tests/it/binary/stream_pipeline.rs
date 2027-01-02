@@ -978,3 +978,177 @@ async fn expectations_keep_drop_and_fail_result_rows() {
     drop(gateway);
     std::fs::remove_dir(directory).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn apply_changes_fold_late_and_deleted_changes_by_key() {
+    let stack = CatalogStack::load();
+    let read = stack.catalog_config(PLANNER);
+    let write = stack.catalog_config(WRITER);
+    let catalog = catalog::connect(&write).await.unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !catalog.namespace_exists(&ns).await.unwrap() {
+        catalog
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let suffix = uuid::Uuid::now_v7().simple();
+    let database = format!("chg_{suffix}");
+    let schema = format!("{database}.{WRITE_NS}");
+    let changes = format!("{schema}.changes_{suffix}");
+    let latest = format!("{schema}.latest_{suffix}");
+    let history = format!("{schema}.history_{suffix}");
+    let dynamic = |name: &str| {
+        ["ownership", "select", "operate", "monitor"]
+            .map(|p| json!({"kind": "dynamic_table", "privilege": p, "on": name}))
+    };
+    let mut privileges = vec![
+        json!({"privilege": "create", "on": schema}),
+        json!({"privilege": "create dynamic table", "on": schema}),
+        json!({"privilege": "ownership", "on": changes}),
+    ];
+    privileges.extend(dynamic(&latest));
+    privileges.extend(dynamic(&history));
+    let settings = json!({
+        "listen": "127.0.0.1:0",
+        "coordinator": {"db":stack.engine_db_config(),"name":database},
+        "databases": [{"name": database, "iceberg": {
+            "uri": read.uri, "warehouse": read.warehouse, "credential": read.credential,
+            "scope": read.scope, "lake_root": stack.lake_root(),
+            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
+            "ddl_credential": write.credential, "engine_db": stack.engine_db_config()
+        }}],
+        "users": [
+            {"name": "owner", "salt": "0a0b", "password_sha256": password_hash("0a0b","owner-pw"),
+             "default_role": "builder", "roles": ["builder"]}
+        ],
+        "roles": [
+            {"name": "builder", "grants": [{"table": changes}, {"table": latest},
+                {"table": history}], "privileges": privileges}
+        ]
+    });
+    let (pg, connection) =
+        tokio_postgres::connect(&stack.engine_db_config(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let directory = dir();
+    let config = directory.join("gateway.json");
+    let (gateway, mut c) = owner(&config, &settings).await;
+    let clause = "APPLY CHANGES KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN op = 'D' \
+                  COLUMNS * EXCEPT (op)";
+    for sql in [
+        format!("CREATE TABLE {changes} (id BIGINT, name VARCHAR, seq BIGINT, op VARCHAR)"),
+        format!("INSERT INTO {changes} VALUES (1,'a',1,'U'),(2,'x',1,'U'),(3,'p',1,'U')"),
+        format!(
+            "CREATE STREAM PIPELINE INTO {latest} {clause} \
+             AS SELECT id, name, seq, op FROM {changes}"
+        ),
+        format!(
+            "CREATE STREAM PIPELINE INTO {history} {clause} STORED AS SCD TYPE 2 \
+             AS SELECT id, name, seq, op FROM {changes}"
+        ),
+    ] {
+        query(&mut c, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    let read_latest = format!("SELECT * FROM {latest} ORDER BY id");
+    let read_history = format!("SELECT * FROM {history} ORDER BY id, valid_from");
+    let mut runs_so_far = 1;
+    let mut step = async |c: &mut FlightSqlServiceClient<Channel>,
+                          insert: Option<&str>,
+                          one: &[&str],
+                          two: &[&str]| {
+        if let Some(values) = insert {
+            query(c, &format!("INSERT INTO {changes} VALUES {values}"))
+                .await
+                .unwrap();
+            runs_so_far += 1;
+        }
+        let mode = if runs_so_far == 1 { "full" } else { "keyed" };
+        assert_eq!(succeeded(&pg, &latest, runs_so_far).await, mode);
+        assert_eq!(succeeded(&pg, &history, runs_so_far).await, mode);
+        assert_eq!(must_read(c, &read_latest).await, one, "{insert:?}");
+        assert_eq!(must_read(c, &read_history).await, two, "{insert:?}");
+    };
+    step(
+        &mut c,
+        None,
+        &["1|a|1", "2|x|1", "3|p|1"],
+        &["1|a|1|1|NULL", "2|x|1|1|NULL", "3|p|1|1|NULL"],
+    )
+    .await;
+    // An update, a delete, and a change that repeats its key's values.
+    step(
+        &mut c,
+        Some("(1,'b',3,'U'),(2,NULL,2,'D'),(3,'p',2,'U')"),
+        &["1|b|3", "3|p|2"],
+        &["1|a|1|1|3", "1|b|3|3|NULL", "2|x|1|1|2", "3|p|1|1|NULL"],
+    )
+    .await;
+    // A late change lands in its place in the history.
+    step(
+        &mut c,
+        Some("(1,'c',2,'U')"),
+        &["1|b|3", "3|p|2"],
+        &[
+            "1|a|1|1|2",
+            "1|c|2|2|3",
+            "1|b|3|3|NULL",
+            "2|x|1|1|2",
+            "3|p|1|1|NULL",
+        ],
+    )
+    .await;
+    // A new key's delete changes nothing; a deleted key comes back.
+    step(
+        &mut c,
+        Some("(8,NULL,1,'D'),(2,'y',5,'U')"),
+        &["1|b|3", "2|y|5", "3|p|2"],
+        &[
+            "1|a|1|1|2",
+            "1|c|2|2|3",
+            "1|b|3|3|NULL",
+            "2|x|1|1|2",
+            "2|y|5|5|NULL",
+            "3|p|1|1|NULL",
+        ],
+    )
+    .await;
+    step(
+        &mut c,
+        Some("(8,NULL,2,'D')"),
+        &["1|b|3", "2|y|5", "3|p|2"],
+        &[
+            "1|a|1|1|2",
+            "1|c|2|2|3",
+            "1|b|3|3|NULL",
+            "2|x|1|1|2",
+            "2|y|5|5|NULL",
+            "3|p|1|1|NULL",
+        ],
+    )
+    .await;
+    let described = query(&mut c, &format!("DESCRIBE STREAM PIPELINE {history}"))
+        .await
+        .unwrap();
+    assert!(
+        described.iter().any(|r| r.starts_with("apply_changes|")
+            && r.contains("KEYS (id) SEQUENCE BY seq")
+            && r.contains("SCD TYPE 2")),
+        "{described:?}"
+    );
+
+    for target in [&latest, &history] {
+        query(&mut c, &format!("DROP STREAM PIPELINE {target}"))
+            .await
+            .unwrap();
+    }
+    query(&mut c, &format!("DROP TABLE {changes}"))
+        .await
+        .unwrap();
+    drop(gateway);
+    std::fs::remove_dir(directory).unwrap();
+}

@@ -701,9 +701,16 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
                            [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
                            [ PARTITION BY '(' list(partition_transform) ')' ]
                            [ PRIMARY KEY '(' list(column_name) ')' ]
+                           [ apply_changes ]
                            expectation*
                            property*
                            AS query
+
+-- source: pipelines.md#7-stream-pipeline-v1
+apply_changes ::= APPLY CHANGES KEYS '(' list(column_name) ')' SEQUENCE BY column_name
+                  [ APPLY AS DELETE WHEN expr ]
+                  [ COLUMNS '*' EXCEPT '(' list(column_name) ')' ]
+                  [ STORED AS SCD TYPE ( 1 | 2 ) ]
 
 -- source: pipelines.md#7-stream-pipeline-v1
 expectation ::= CONSTRAINT name EXPECT '(' expr ')'

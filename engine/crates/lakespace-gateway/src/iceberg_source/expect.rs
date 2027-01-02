@@ -22,14 +22,9 @@ use datafusion::arrow::array::{Array, BooleanArray};
 use datafusion::arrow::compute::filter_record_batch;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_expr::PhysicalExpr;
 use lakespace_sql::error::{ErrorCode, LakeSpaceError, Result};
-use lakespace_sql::plan::LakeSpaceSession;
 use lakespace_sql::plan::dynamic::ExpectationSpec;
-
-/// The table the conditions are compiled over.
-const ROWS: &str = "lakespace_expected_rows";
 
 /// What a failing row does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,65 +95,17 @@ fn refused(name: &str, e: &LakeSpaceError) -> LakeSpaceError {
 impl Expectations {
     /// Compiles `specs` over rows of `output`. An empty list checks nothing.
     pub(crate) async fn compile(specs: &[ExpectationSpec], output: &SchemaRef) -> Result<Self> {
-        let session = LakeSpaceSession::new();
-        session
-            .context()
-            .register_table(
-                ROWS,
-                Arc::new(datafusion::catalog::empty::EmptyTable::new(output.clone())),
-            )
-            .map_err(lakespace_sql::plan::engine_error)?;
         let mut compiled = vec![];
         for spec in specs {
-            let sql = format!("SELECT ({}) FROM {ROWS}", spec.condition);
-            let statement = lakespace_sql::parse(&sql)
-                .map_err(|e| refused(&spec.name, &e))?
-                .pop()
-                .ok_or_else(|| {
-                    LakeSpaceError::new(ErrorCode::SyntaxError, "an empty EXPECT condition")
-                })?;
-            lakespace_sql::validate(&statement, &lakespace_sql::ValidationContext::default())
-                .map_err(|e| refused(&spec.name, &e))?;
-            let plan = session
-                .plan(&statement)
-                .await
-                .map_err(|e| refused(&spec.name, &e))?;
-            let LogicalPlan::Projection(projection) = &plan else {
-                return Err(refused(
-                    &spec.name,
-                    &LakeSpaceError::new(ErrorCode::SyntaxError, "it is not one condition"),
-                ));
-            };
-            let ([expr], LogicalPlan::TableScan(_)) =
-                (projection.expr.as_slice(), projection.input.as_ref())
-            else {
-                return Err(refused(
-                    &spec.name,
-                    &LakeSpaceError::new(
-                        ErrorCode::FeatureUnsupported,
-                        "it reads more than the result row",
-                    ),
-                ));
-            };
-            let input = projection.input.schema();
-            let condition = session
-                .context()
+            let (expr, schema) =
+                lakespace_sql::plan::dynamic::row_condition(&spec.condition, output)
+                    .await
+                    .map_err(|e| refused(&spec.name, &e))?;
+            let condition = datafusion::execution::context::SessionContext::new()
                 .state()
-                .create_physical_expr(expr.clone(), input)
+                .create_physical_expr(expr, &schema)
                 .map_err(lakespace_sql::plan::engine_error)
                 .map_err(|e| refused(&spec.name, &e))?;
-            let ty = condition
-                .data_type(output)
-                .map_err(lakespace_sql::plan::engine_error)?;
-            if ty != datafusion::arrow::datatypes::DataType::Boolean {
-                return Err(refused(
-                    &spec.name,
-                    &LakeSpaceError::new(
-                        ErrorCode::TypeMismatch,
-                        format!("it is {ty}, not BOOLEAN"),
-                    ),
-                ));
-            }
             let action = Action::parse(&spec.action)?;
             if (action == Action::Quarantine) != spec.quarantine.is_some() {
                 return Err(LakeSpaceError::new(
@@ -338,7 +285,7 @@ impl super::IcebergDdl {
     /// any other column must allow NULL. One append per table.
     pub(super) async fn write_quarantined(
         &self,
-        session: &LakeSpaceSession,
+        session: &lakespace_sql::plan::LakeSpaceSession,
         run_id: &str,
         quarantined: Vec<Quarantined>,
     ) -> Result<()> {

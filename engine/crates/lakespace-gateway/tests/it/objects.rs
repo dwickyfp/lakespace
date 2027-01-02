@@ -1484,6 +1484,7 @@ async fn check_compaction_fairness(stack: CatalogStack, schema: String) {
             check_interval: 60,
             primary_key: vec!["id".into()],
             expectations: vec![],
+            changes: None,
         }),
     }));
     let dt = app.create(&dynamic).await.unwrap();

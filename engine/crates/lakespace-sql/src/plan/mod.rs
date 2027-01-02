@@ -21,6 +21,7 @@ pub mod alerts;
 mod arrays;
 mod asof;
 pub mod autoload;
+pub mod changes;
 pub mod checks;
 mod clones;
 pub mod cluster;

@@ -738,10 +738,45 @@ pub struct CreateStreamPipeline {
     pub columns: Vec<ViewColumn>,
     pub partition_by: Vec<PartitionTransform>,
     pub primary_key: Vec<Ident>,
+    /// `APPLY CHANGES KEYS (...) SEQUENCE BY column ...`.
+    pub changes: Option<ApplyChanges>,
     /// `CONSTRAINT name EXPECT (condition) [ON VIOLATION DROP ROW | FAIL]`.
     pub expectations: Vec<Expectation>,
     pub properties: Vec<Property>,
     pub query: Box<Query>,
+}
+
+/// A stream pipeline's `APPLY CHANGES` clause (pipelines.md §7): the query
+/// returns change rows, and the target keeps, per key, the latest row
+/// (`SCD TYPE 1`) or every version with its validity (`SCD TYPE 2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyChanges {
+    pub keys: Vec<Ident>,
+    pub sequence: Ident,
+    /// `APPLY AS DELETE WHEN condition`.
+    pub delete: Option<Box<Expr>>,
+    /// `COLUMNS * EXCEPT (...)`: query columns the target leaves out.
+    pub except: Vec<Ident>,
+    /// `STORED AS SCD TYPE 1 | 2`; 1 when omitted.
+    pub scd_type: u8,
+}
+
+impl fmt::Display for ApplyChanges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "APPLY CHANGES KEYS ({}) SEQUENCE BY {}",
+            comma(&self.keys),
+            self.sequence
+        )?;
+        if let Some(d) = &self.delete {
+            write!(f, " APPLY AS DELETE WHEN {d}")?;
+        }
+        if !self.except.is_empty() {
+            write!(f, " COLUMNS * EXCEPT ({})", comma(&self.except))?;
+        }
+        write!(f, " STORED AS SCD TYPE {}", self.scd_type)
+    }
 }
 
 /// One `EXPECT` of a stream pipeline (pipelines.md §7): a condition every
@@ -1855,6 +1890,9 @@ impl fmt::Display for Create {
                 }
                 if !d.primary_key.is_empty() {
                     write!(f, " PRIMARY KEY ({})", comma(&d.primary_key))?;
+                }
+                if let Some(c) = &d.changes {
+                    write!(f, " {c}")?;
                 }
                 for e in &d.expectations {
                     write!(f, " {e}")?;

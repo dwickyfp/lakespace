@@ -243,6 +243,83 @@ pipeline again. A pipeline with expectations runs its `GROUP BY` as
 `grouped` rather than `aggregate`, since a group left out would lose its
 running totals.
 
+## Keep the latest row or the history of each key
+
+When a source table holds changes, such as the rows a change data capture
+tool writes, `APPLY CHANGES` turns them into a table of the current rows, or
+of every version of each row. Each change row names its key, carries a
+sequence value that orders the changes of that key, and is an update unless
+`APPLY AS DELETE WHEN` says it is a delete.
+
+```sql
+CREATE TABLE shop_customer_changes (
+  customer_id BIGINT, city VARCHAR, changed_at BIGINT, op VARCHAR
+);
+INSERT INTO shop_customer_changes VALUES
+  (1, 'Jakarta', 1, 'U'), (2, 'Bandung', 1, 'U'), (1, 'Surabaya', 3, 'U');
+
+CREATE STREAM PIPELINE INTO shop_customer_latest
+  APPLY CHANGES KEYS (customer_id) SEQUENCE BY changed_at
+    APPLY AS DELETE WHEN op = 'D'
+    COLUMNS * EXCEPT (op)
+AS SELECT customer_id, city, changed_at, op FROM shop_customer_changes;
+```
+
+```sql waits
+SELECT * FROM shop_customer_latest ORDER BY customer_id;
+```
+
+```text
+customer_id  city      changed_at
+1            Surabaya  3
+2            Bandung   1
+```
+
+`STORED AS SCD TYPE 2` keeps every version instead, with two more columns:
+`valid_from`, the sequence value the version starts at, and `valid_to`, the
+one it ends at, or `NULL` for the current version.
+
+```sql
+CREATE STREAM PIPELINE INTO shop_customer_history
+  APPLY CHANGES KEYS (customer_id) SEQUENCE BY changed_at
+    APPLY AS DELETE WHEN op = 'D'
+    COLUMNS * EXCEPT (op)
+    STORED AS SCD TYPE 2
+AS SELECT customer_id, city, changed_at, op FROM shop_customer_changes;
+
+INSERT INTO shop_customer_changes VALUES (1, 'Medan', 2, 'U'), (2, NULL, 4, 'D');
+```
+
+```sql waits
+SELECT * FROM shop_customer_history ORDER BY customer_id, valid_from;
+```
+
+```text
+customer_id  city      changed_at  valid_from  valid_to
+1            Jakarta   1           1           2
+1            Medan     2           2           3
+1            Surabaya  3           3           NULL
+2            Bandung   1           1           4
+```
+
+- Changes are applied in sequence order, not in the order they arrive. The
+  late change to Medan lands between Jakarta and Surabaya, and the latest
+  row of customer 1 stays Surabaya.
+- A delete removes the key from `SCD TYPE 1` and ends its current version in
+  `SCD TYPE 2`. A later change brings the key back.
+- In `SCD TYPE 2`, a change that repeats the values of the version before it
+  starts no new version.
+- `COLUMNS * EXCEPT` leaves query columns out of the target. The delete
+  condition can still read them. The keys and the sequence column stay.
+- A change whose sequence value is `NULL` is skipped. When two changes of a
+  key share a sequence value, a delete wins; otherwise the one whose other
+  columns sort last wins. Exact repeats count once.
+- The target always equals the fold of the change rows in the source. If
+  you delete change rows from the source, the keys they belong to are
+  folded again from what is left.
+- Each run reads the changes of the keys it touches again, across all the
+  source's rows for those keys.
+
 ## Compaction
 
 Each run that changes rows adds a few small files to the target. With
@@ -307,6 +384,9 @@ DROP STREAM PIPELINE shop_order_copy;
 DROP STREAM PIPELINE shop_checked_orders;
 DROP STREAM PIPELINE shop_kept_orders;
 DROP TABLE shop_bad_orders;
+DROP STREAM PIPELINE shop_customer_latest;
+DROP STREAM PIPELINE shop_customer_history;
+DROP TABLE shop_customer_changes;
 DROP STREAM PIPELINE shop_order_cities;
 DROP STREAM PIPELINE shop_city_revenue;
 DROP TABLE shop_orders;
@@ -322,6 +402,9 @@ A table that a pipeline reads cannot be dropped until you drop the pipeline.
 | `the stream pipeline cannot apply changes incrementally` | `REFRESH_MODE = INCREMENTAL` was given for a query that runs as `full`. Change the query or leave out `REFRESH_MODE`. |
 | `LAKESPACE_CONSTRAINT_VIOLATION` | Two rows of the result have the same `PRIMARY KEY`, or rows fail an expectation with `ON VIOLATION FAIL`. Choose a key that is unique in the result, or fix the source rows. |
 | `quarantine table ... does not exist` or `... is NOT NULL and the result has no such column` | Create the quarantine table first, with the result's columns, and let every other column allow `NULL`. |
+| `the APPLY CHANGES key ... is not a column of the pipeline query` | `KEYS`, `SEQUENCE BY` and `COLUMNS * EXCEPT` name columns of the query's `SELECT` list. |
+| `an SCD TYPE 2 target adds the column valid_from` | The query already returns `valid_from` or `valid_to`. Rename it with `AS`, or leave it out with `COLUMNS * EXCEPT`. |
+| `an APPLY CHANGES stream pipeline takes its key from KEYS, not PRIMARY KEY` | Leave out `PRIMARY KEY` and the column list. `SCHEMA_EVOLUTION` is not available with `APPLY CHANGES` either. |
 | `expectation ... does not compile` | An `EXPECT` condition reads a column the result does not have, is not a true or false condition, or reads another table. |
 | `the stream pipeline query no longer produces column ...` | A column the query uses was dropped, renamed or changed type in a source. |
 
