@@ -795,10 +795,9 @@ setiap lingkungan.
 - [x] #897 tercantum di panduan Tasks dan referensi SQL.
 - [ ] Pengetahuan Astro untuk alert, notifikasi dan pipeline events
 - [x] Perbaiki `AI_EMBED` di halaman AI providers (FEAT-35)
-- [ ] Cocokkan baris I10 dan I9 pada dokumen riset eksternal dengan #897 dan #904. Pencocokan selesai 2 Jan 2027, dokumen riset belum diperbarui (menunggu izin pemilik):
-  - I9 (#904, di main): dokumen menulis `SET FRESHNESS = '1 hour'`; grammar di main memakai durasi tanpa tanda kutip (`SET FRESHNESS = 1 HOUR`), ditambah `FRESHNESS_INTEGRATION`, `SHOW FRESHNESS` dan `information_schema.table_freshness` ([ddl.md](docs/architecture/native-engine/grammar/ddl.md)). Baris status dokumen masih menulis "I9 sedang dikerjakan".
-  - I10 (#897, di main): dokumen menulis tabel `lakespace.pipeline_events` dengan lag, baris masuk/keluar, baris karantina dan durasi per run; di main datanya ada di `SHOW PIPELINE EVENTS` dan `information_schema.pipeline_events` dengan kolom `event_at`, `kind`, `event`, `state`, `error_code`, `role`, `id` dan satu `row_count` ([events.rs](engine/crates/lakespace-sql/src/plan/events.rs)). Lag, baris karantina dan durasi belum ada.
-  - Sisa: perbarui kedua baris di dokumen riset sesuai main.
+- [x] Cocokkan baris I10 dan I9 pada dokumen riset eksternal dengan #897 dan #904. Dicocokkan (#953) dan dokumen riset diperbarui 2 Jan 2027 atas izin pemilik, revisi dokumen 18:
+  - I9 (#904, di main): dokumen sekarang menulis `SET FRESHNESS = 1 HOUR`, `SHOW FRESHNESS`, `information_schema.table_freshness` dan notifikasi lewat `FRESHNESS_INTEGRATION`, sesuai [ddl.md](docs/architecture/native-engine/grammar/ddl.md). Baris status menulis I9 selesai.
+  - I10 (#897, di main): dokumen sekarang menulis `SHOW PIPELINE EVENTS` dan `information_schema.pipeline_events` dengan kolom yang ada di [events.rs](engine/crates/lakespace-sql/src/plan/events.rs), termasuk baris yang gagal tiap expectation sebagai event `expectation` dengan `row_count` (#947), dan mencatat bahwa lag dan durasi per run belum ada.
 
 ### DOC-3: kesehatan kode
 
