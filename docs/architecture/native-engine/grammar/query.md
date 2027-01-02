@@ -531,3 +531,28 @@ or distributed; there is no second geospatial engine.
   ellipsoid.
 - There is no spatial index yet: a filter such as `ST_DWITHIN` reads every
   row the other predicates leave.
+
+### 3.6 Vectors `[v1]`
+
+`VECTOR(FLOAT, n)` and `VECTOR(INT, n)` hold exactly `n` numbers (1 to
+4096), for example an embedding. A `VECTOR(FLOAT, n)` column is an Iceberg
+`list<float>`, `VECTOR(INT, n)` a `list<int>`, recorded in
+`lakespace.declared-types` like `VARCHAR(n)`; every write checks that each
+value has `n` elements, none `NULL`, and for `FLOAT` none infinite or NaN
+(`LAKESPACE_INVALID_CAST`). Reads return the column as the `VECTOR` type.
+
+- `CAST(x AS VECTOR(FLOAT, n))` and `x::VECTOR(INT, n)` take an `ARRAY` of
+  numbers or the text of a JSON array such as `'[0.1, 0.2]'`. A wrong
+  length, a `NULL` element, a non-finite `FLOAT` or a non-integer `INT` is
+  `LAKESPACE_INVALID_CAST`; `TRY_CAST` gives `NULL`.
+- `VECTOR_COSINE_SIMILARITY`, `VECTOR_L2_DISTANCE`, `VECTOR_INNER_PRODUCT`
+  and `VECTOR_L1_DISTANCE` take two `VECTOR`s or `ARRAY`s of numbers of one
+  length (else `LAKESPACE_INVALID_PROPERTY`) and return a `DOUBLE`. A
+  `NULL` vector or element gives `NULL`, and so does the cosine similarity
+  of a zero vector. One implementation serves both types
+  (`src/plan/vectors.rs`): it reads `REAL` and `DOUBLE` elements in place,
+  reads a constant query vector once per batch, and sums in `DOUBLE`.
+- A nearest-neighbour search is a top-k:
+  `ORDER BY VECTOR_COSINE_SIMILARITY(e, q) DESC LIMIT k` runs as a sort with
+  a limit over the rows the other predicates and the role's policies leave.
+  There is no ANN index yet, so the search reads every such row.

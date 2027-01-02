@@ -61,6 +61,7 @@ fn shippable() -> Vec<ScalarUDF> {
         .chain(numeric::udfs())
         .chain(arrays::udfs())
         .chain(super::geo::udfs())
+        .chain(super::vectors::udfs())
         .chain(semistructured::udfs())
         .chain(object::udfs())
         .chain(flatten::udfs())

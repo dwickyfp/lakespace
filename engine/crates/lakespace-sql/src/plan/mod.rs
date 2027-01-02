@@ -101,6 +101,7 @@ pub mod types;
 mod unload;
 mod variant;
 mod variant_order;
+mod vectors;
 pub mod views;
 
 use std::collections::BTreeMap;
@@ -290,6 +291,7 @@ impl LakeSpaceSession {
             .chain(numeric::udfs())
             .chain(arrays::udfs())
             .chain(geo::udfs())
+            .chain(vectors::udfs())
             .chain(semistructured::udfs())
             .chain(object::udfs())
             .chain(flatten::udfs())

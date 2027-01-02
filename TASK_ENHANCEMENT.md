@@ -541,9 +541,11 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 
 #### FEAT-24: tipe VECTOR dan indeks ANN
 
-- [ ] Rancangan (tipe `VECTOR`, indeks ANN, hybrid search; kandidat Lance atau usearch)
+- [x] Rancangan: tipe `VECTOR(FLOAT|INT, n)` (list Iceberg + `lakespace.declared-types`), fungsi jarak satu implementasi di `lakespace-sql` (`plan/vectors.rs`)
 - [x] REV-5 — Setujui prototipe sesuai urutan di bagian 1.
-- [ ] Implementasi, tes, benchmark recall dan latensi, docs
+- [x] Tipe, cast, cek tulis, pencarian tepat top-k, tes (NSQL-TYPE-015), docs; A/B cosine 100k x 768: 164 ms vs 503 ms jalur DataFusion lama
+- [ ] Indeks ANN (HNSW per file data, Rust murni) dengan benchmark recall dan latensi
+- [ ] Hybrid search (vektor + teks)
 
 #### FEAT-25: geospasial
 

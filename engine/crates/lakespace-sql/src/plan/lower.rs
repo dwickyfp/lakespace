@@ -83,6 +83,35 @@ pub(crate) fn lower_expressions(
                     vec![value],
                 );
             }
+            // A cast to VECTOR checks the length and the elements.
+            Expr::Cast {
+                kind,
+                data_type: DataType::Custom(name, modifiers),
+                expr,
+                format: None,
+            } if modifiers.is_empty()
+                && let [ObjectNamePart::Identifier(id)] = name.0.as_slice()
+                && let Some(LakeSpaceType::Vector { int, dim }) = id
+                    .value
+                    .strip_prefix(TYPE_REF_PREFIX)
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|i| refs.get(i)) =>
+            {
+                let lenient = matches!(
+                    kind,
+                    sqlparser::ast::CastKind::TryCast | sqlparser::ast::CastKind::SafeCast
+                );
+                let value = std::mem::replace(expr.as_mut(), Expr::value(Value::Null));
+                *e = call(
+                    super::vectors::TO_VECTOR,
+                    vec![
+                        value,
+                        Expr::value(Value::Number(dim.to_string(), false)),
+                        Expr::value(Value::Boolean(*int)),
+                        Expr::value(Value::Boolean(lenient)),
+                    ],
+                );
+            }
             Expr::Cast { data_type, .. } => {
                 if let DataType::Custom(name, modifiers) = data_type
                     && let [ObjectNamePart::Identifier(id)] = name.0.as_slice()

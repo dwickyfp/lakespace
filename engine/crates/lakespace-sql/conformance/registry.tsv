@@ -117,6 +117,7 @@ NSQL-TYPE-011	v1	pass	gateway:binary/types.rs	-
 NSQL-TYPE-012	v1	pass	tests/it/frontend.rs	-
 NSQL-TYPE-013	v1	pass	gateway:binary/types.rs	-
 NSQL-TYPE-014	v1	pass	gateway:binary/types.rs	-
+NSQL-TYPE-015	v1	pass	tests/it/vectors.rs	-
 NSQL-FN-001	v1	pass	tests/it/planner.rs	-
 NSQL-FN-002	v1	pass	tests/it/frontend.rs	-
 NSQL-FN-003	v1	pass	tests/it/frontend.rs	-

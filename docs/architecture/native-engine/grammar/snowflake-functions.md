@@ -529,10 +529,10 @@ Implementation order: after the current performance work, on the same branch. Th
 | Function | Status | LakeSpace | Batch | Note |
 | --- | --- | --- | --- | --- |
 | VECTOR_AVG | exists |  |  | on ARRAYs of numbers |
-| VECTOR_COSINE_SIMILARITY | exists |  |  |  |
-| VECTOR_INNER_PRODUCT | exists |  |  | on ARRAYs of numbers |
-| VECTOR_L1_DISTANCE | exists |  |  | on ARRAYs of numbers |
-| VECTOR_L2_DISTANCE | exists |  |  |  |
+| VECTOR_COSINE_SIMILARITY | exists |  |  | on VECTORs and ARRAYs of numbers ([query.md §3.6](query.md#36-vectors-v1)) |
+| VECTOR_INNER_PRODUCT | exists |  |  | on VECTORs and ARRAYs of numbers ([query.md §3.6](query.md#36-vectors-v1)) |
+| VECTOR_L1_DISTANCE | exists |  |  | on VECTORs and ARRAYs of numbers ([query.md §3.6](query.md#36-vectors-v1)) |
+| VECTOR_L2_DISTANCE | exists |  |  | on VECTORs and ARRAYs of numbers ([query.md §3.6](query.md#36-vectors-v1)) |
 | VECTOR_MAX | exists |  |  | on ARRAYs of numbers |
 | VECTOR_MIN | exists |  |  | on ARRAYs of numbers |
 | VECTOR_NORMALIZE | exists |  |  | on ARRAYs of numbers; a zero vector gives NULL |

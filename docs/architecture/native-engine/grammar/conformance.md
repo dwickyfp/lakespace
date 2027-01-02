@@ -160,6 +160,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-TYPE-012 | v1 | Every rejected type synonym returns `LAKESPACE_SYNONYM_NOT_ALLOWED` with the canonical name |
 | NSQL-TYPE-013 | v1 | `UUID` round-trips as Iceberg `uuid` and Arrow `arrow.uuid` |
 | NSQL-TYPE-014 | v1 | Nested struct fields evolve by field ID after rename |
+| NSQL-TYPE-015 | v1 | `VECTOR(FLOAT, n)` and `VECTOR(INT, n)`: casts check the length and elements, writes refuse a wrong length or a `NULL` element, and the four vector distances rank a top-k |
 
 The gateway type suite writes the v1 column types to Iceberg v3 and reads them
 through Flight SQL. The scan reconstructs declared types by Iceberg field ID.

@@ -30,9 +30,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, ListArray};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Int64Array, ListArray};
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Field, FieldRef, Float64Type, Int64Type};
+use arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
 use datafusion::common::{Result as DfResult, ScalarValue};
 use datafusion::logical_expr::{
     ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
@@ -95,14 +95,12 @@ enum Op {
     Reverse,
     Zip,
     ToObject,
-    InnerProduct,
-    L1Distance,
     Normalize,
     Truncate,
 }
 
 impl Op {
-    const ALL: [Op; 21] = [
+    const ALL: [Op; 19] = [
         Op::Compact,
         Op::Except,
         Op::Intersection,
@@ -120,8 +118,6 @@ impl Op {
         Op::Reverse,
         Op::Zip,
         Op::ToObject,
-        Op::InnerProduct,
-        Op::L1Distance,
         Op::Normalize,
         Op::Truncate,
     ];
@@ -146,8 +142,6 @@ impl Op {
             Op::Reverse => "ARRAY_REVERSE",
             Op::Zip => "ARRAYS_ZIP",
             Op::ToObject => "ARRAYS_TO_OBJECT",
-            Op::InnerProduct => "VECTOR_INNER_PRODUCT",
-            Op::L1Distance => "VECTOR_L1_DISTANCE",
             Op::Normalize => "VECTOR_NORMALIZE",
             Op::Truncate => "VECTOR_TRUNCATE",
         }
@@ -172,8 +166,6 @@ impl Op {
             Op::Reverse => "lakespace$array_reverse",
             Op::Zip => "lakespace$arrays_zip",
             Op::ToObject => "lakespace$arrays_to_object",
-            Op::InnerProduct => "lakespace$vector_inner_product",
-            Op::L1Distance => "lakespace$vector_l1_distance",
             Op::Normalize => "lakespace$vector_normalize",
             Op::Truncate => "lakespace$vector_truncate",
         }
@@ -191,7 +183,6 @@ impl Op {
                 (&[1], &[0])
             }
             Op::Except | Op::Intersection | Op::Overlap | Op::ToObject => (&[2], &[0, 1]),
-            Op::InnerProduct | Op::L1Distance => (&[2], &[0, 1]),
             Op::GenerateRange => (&[2, 3], &[]),
             Op::Insert => (&[3], &[0]),
             Op::Position => (&[2], &[1]),
@@ -212,10 +203,7 @@ impl Op {
     }
 
     fn is_vector(self) -> bool {
-        matches!(
-            self,
-            Op::InnerProduct | Op::L1Distance | Op::Normalize | Op::Truncate
-        )
+        matches!(self, Op::Normalize | Op::Truncate)
     }
 
     /// Whether the function returns an array of the input's elements.
@@ -331,15 +319,8 @@ impl ArrayFn {
                     return Err(wrong("an ARRAY of VARCHAR keys"));
                 }
             }
-            Op::InnerProduct | Op::L1Distance | Op::Normalize | Op::Truncate => {
-                let n = if self.op == Op::InnerProduct || self.op == Op::L1Distance {
-                    2
-                } else {
-                    1
-                };
-                if !(0..n).all(|i| elem(i).is_none_or(|t| is_number(&t))) {
-                    return Err(wrong("ARRAYs of numbers"));
-                }
+            Op::Normalize | Op::Truncate if !elem(0).is_none_or(|t| is_number(&t)) => {
+                return Err(wrong("ARRAYs of numbers"));
             }
             _ => {}
         }
@@ -385,7 +366,6 @@ impl ArrayFn {
             Op::Position => DataType::Int64,
             Op::Repeat => list_of(first),
             Op::Zip | Op::ToObject => variant_field("").data_type().clone(),
-            Op::InnerProduct | Op::L1Distance => DataType::Float64,
             Op::Normalize => list_of(&DataType::Float64),
         }
     }
@@ -447,7 +427,6 @@ impl ScalarUDFImpl for ArrayFn {
             Op::ToObject => to_object(&arrays, rows)?,
             Op::GenerateRange => generate_range(&arrays, rows)?,
             Op::Repeat => repeat(&arrays, rows, args.return_field.data_type())?,
-            Op::InnerProduct | Op::L1Distance => distance(self.op, &arrays, rows)?,
             Op::Max | Op::Min if variant_mode => variant_extreme(self.op, &arrays[0], rows)?,
             Op::Max | Op::Min => {
                 let typed = per_row(self.op, &arrays, rows, &DataType::Null)?;
@@ -823,43 +802,6 @@ fn repeat(arrays: &[ArrayRef], rows: usize, out_type: &DataType) -> DfResult<Arr
         out.push(Some(vec![v; n as usize]));
     }
     build_lists(out, &item)
-}
-
-fn floats(a: &ArrayRef) -> DfResult<ListArray> {
-    lists(a, &list_of(&DataType::Float64))
-}
-
-fn distance(op: Op, arrays: &[ArrayRef], rows: usize) -> DfResult<ArrayRef> {
-    let (a, b) = (floats(&arrays[0])?, floats(&arrays[1])?);
-    let name = op.shown();
-    let mut out = Vec::with_capacity(rows);
-    for r in 0..rows {
-        if a.is_null(r) || b.is_null(r) {
-            out.push(None);
-            continue;
-        }
-        let (x, y) = (a.value(r), b.value(r));
-        if x.len() != y.len() {
-            return Err(fail(
-                ErrorCode::InvalidProperty,
-                format!("{name} takes vectors of the same length"),
-            ));
-        }
-        if x.null_count() > 0 || y.null_count() > 0 {
-            out.push(None);
-            continue;
-        }
-        let (x, y) = (
-            x.as_primitive::<Float64Type>(),
-            y.as_primitive::<Float64Type>(),
-        );
-        let pairs = x.values().iter().zip(y.values().iter());
-        out.push(Some(match op {
-            Op::InnerProduct => pairs.map(|(p, q)| p * q).sum(),
-            _ => pairs.map(|(p, q)| (p - q).abs()).sum(),
-        }));
-    }
-    Ok(Arc::new(Float64Array::from(out)))
 }
 
 /// The elements of an array column as variants, by position in its values.

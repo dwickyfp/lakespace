@@ -245,6 +245,7 @@ Iceberg v3 type in managed tables
 | `VARIANT` | `arrow.parquet.variant` (metadata and value, optionally shredded) | `variant` | v3 type. SQL `NULL` and variant null are different values. Must default to null in Iceberg. LakeSpace writes it unshredded, as a Parquet `VARIANT` group (NSQL-TYPE-009). A value written to a `VARIANT` column becomes a variant, as a cast to `VARIANT` would make it. |
 | `GEOGRAPHY` | Binary (WKB) + `lakespace.type` = `GEOGRAPHY` | `binary`, declared in `lakespace.declared-types` | WGS 84 longitude and latitude. Every write checks that the bytes are WKB with longitude in -180..180 and latitude in -90..90 (NSQL-FN-009). Functions: [query.md §3.5](grammar/query.md#35-geography-functions-v1). |
 | `GEOMETRY` | WKB | `geometry` | Phase 3; rejected with a hint to use `GEOGRAPHY`. |
+| `VECTOR(FLOAT, n)`, `VECTOR(INT, n)` | List(Float32) or List(Int32) + `lakespace.type` | `list<float>`, `list<int>`, declared in `lakespace.declared-types` | Exactly `n` elements (1 to 4096), none `NULL`, checked on every write (NSQL-TYPE-015). Functions: [query.md §3.6](grammar/query.md#36-vectors-v1). |
 | `INTERVAL` | Interval | — | Expressions only (durations and date arithmetic); not a column type. |
 
 Iceberg v3 features that surface in the dialect:

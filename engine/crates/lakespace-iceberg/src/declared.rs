@@ -21,6 +21,9 @@ pub enum Declared {
     Varchar(u32),
     /// Stored as `binary`: a WKB shape in longitude and latitude.
     Geography,
+    /// Stored as a `list` of `float` (or `int`): exactly `dim` elements,
+    /// none `NULL`.
+    Vector { int: bool, dim: u32 },
 }
 
 impl fmt::Display for Declared {
@@ -29,6 +32,9 @@ impl fmt::Display for Declared {
             Declared::SmallInt => f.write_str("SMALLINT"),
             Declared::Varchar(n) => write!(f, "VARCHAR({n})"),
             Declared::Geography => f.write_str("GEOGRAPHY"),
+            Declared::Vector { int, dim } => {
+                write!(f, "VECTOR({}, {dim})", if *int { "INT" } else { "FLOAT" })
+            }
         }
     }
 }
@@ -40,6 +46,19 @@ impl Declared {
         }
         if text == "GEOGRAPHY" {
             return Some(Declared::Geography);
+        }
+        if let Some(inner) = text
+            .strip_prefix("VECTOR(")
+            .and_then(|t| t.strip_suffix(')'))
+        {
+            let (elem, dim) = inner.split_once(", ")?;
+            let int = match elem {
+                "FLOAT" => false,
+                "INT" => true,
+                _ => return None,
+            };
+            let dim = dim.parse().ok().filter(|d| *d > 0)?;
+            return Some(Declared::Vector { int, dim });
         }
         let n = text.strip_prefix("VARCHAR(")?.strip_suffix(')')?;
         n.parse().ok().filter(|n| *n > 0).map(Declared::Varchar)
@@ -126,6 +145,11 @@ fn read_field(field: &FieldRef, types: &DeclaredTypes) -> FieldRef {
         ) => {
             let mut field = field.as_ref().clone();
             field.metadata_mut().insert("lakespace.type", "GEOGRAPHY");
+            return Arc::new(field);
+        }
+        (DataType::List(_) | DataType::LargeList(_), Some(v @ Declared::Vector { .. })) => {
+            let mut field = field.as_ref().clone();
+            field.metadata_mut().insert("lakespace.type", v.to_string());
             return Arc::new(field);
         }
         (DataType::Struct(fields), _) => {

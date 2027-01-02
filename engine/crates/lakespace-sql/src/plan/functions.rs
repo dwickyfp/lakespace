@@ -59,6 +59,9 @@ fn provision(canonical: &str) -> Provision {
     if let Some(internal) = super::geo::internal_name(canonical) {
         return Renamed(internal);
     }
+    if let Some(internal) = super::vectors::internal_name(canonical) {
+        return Renamed(internal);
+    }
     match canonical {
         "COALESCE" | "NULLIF" | "GREATEST" | "LEAST" | "LENGTH" | "UPPER" | "LOWER" | "INITCAP"
         | "CONCAT" | "LTRIM" | "RTRIM" | "REPLACE" | "REVERSE" | "REPEAT" | "LPAD" | "RPAD"
@@ -84,7 +87,6 @@ fn provision(canonical: &str) -> Provision {
         "DATE_FROM_PARTS" => Renamed("make_date"),
         "APPROX_COUNT_DISTINCT" => Renamed("approx_distinct"),
         "APPROX_PERCENTILE" => Renamed("approx_percentile_cont"),
-        "VECTOR_L2_DISTANCE" => Renamed("array_distance"),
         "IFF"
         | "EQUAL_NULL"
         | "MOD"
@@ -116,7 +118,6 @@ fn provision(canonical: &str) -> Provision {
         | "MASK_YEAR"
         | "PERCENTILE_DISC"
         | "OBJECT_AGG"
-        | "VECTOR_COSINE_SIMILARITY"
         | "ZEROIFNULL"
         | "NULLIFZERO"
         | "NVL2"
@@ -1036,16 +1037,6 @@ fn lower(f: &mut Function, canonical: &str) -> Result<Expr, LakeSpaceError> {
             let a = positional(f, canonical)?;
             arity(&a, canonical, &[1])?;
             call(datetime::MASK_YEAR, a)
-        }
-        // DataFusion has the cosine distance; the similarity is one minus it.
-        "VECTOR_COSINE_SIMILARITY" => {
-            let a = positional(f, canonical)?;
-            arity(&a, canonical, &[2])?;
-            nested(Expr::BinaryOp {
-                left: Box::new(Expr::value(Value::Number("1".into(), false))),
-                op: BinaryOperator::Minus,
-                right: Box::new(call("cosine_distance", a)),
-            })
         }
         // DataFusion's signum is a float; SIGN is -1, 0 or 1 as an INT.
         "SIGN" => {

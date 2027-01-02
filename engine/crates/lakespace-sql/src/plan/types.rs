@@ -46,6 +46,21 @@ pub(crate) fn is_geography(field: &Field) -> bool {
         == Some(GEOGRAPHY_METADATA.1)
 }
 
+/// The `VECTOR` type a list field's metadata declares, as
+/// `lakespace.type = VECTOR(FLOAT, n)`.
+pub(crate) fn vector_of(field: &Field) -> Option<LakeSpaceType> {
+    let text = field.metadata().get(GEOGRAPHY_METADATA.0)?;
+    let inner = text.strip_prefix("VECTOR(")?.strip_suffix(')')?;
+    let (elem, dim) = inner.split_once(", ")?;
+    let int = match elem {
+        "FLOAT" => false,
+        "INT" => true,
+        _ => return None,
+    };
+    let dim = dim.parse().ok().filter(|d| *d > 0)?;
+    Some(LakeSpaceType::Vector { int, dim })
+}
+
 pub(crate) fn is_uuid(field: &Field) -> bool {
     field.extension_type_name() == Some(UuidType::NAME)
 }
@@ -75,6 +90,13 @@ pub fn lakespace_type(field: &Field) -> Option<LakeSpaceType> {
         )
     {
         return Some(LakeSpaceType::Geography);
+    }
+    if matches!(
+        field.data_type(),
+        DataType::List(_) | DataType::LargeList(_)
+    ) && let Some(v) = vector_of(field)
+    {
+        return Some(v);
     }
     Some(match field.data_type() {
         DataType::Boolean => LakeSpaceType::Boolean,
@@ -176,6 +198,20 @@ pub fn arrow_field(name: &str, t: &LakeSpaceType) -> Field {
         }
         // The validator gates this to a later phase before planning.
         LakeSpaceType::Geometry => plain(DataType::BinaryView),
+        LakeSpaceType::Vector { int, .. } => {
+            let item = Field::new_list_field(
+                if *int {
+                    DataType::Int32
+                } else {
+                    DataType::Float32
+                },
+                true,
+            );
+            let mut f = plain(DataType::List(Arc::new(item)));
+            f.metadata_mut()
+                .insert(GEOGRAPHY_METADATA.0.to_owned(), t.to_string());
+            f
+        }
     }
 }
 

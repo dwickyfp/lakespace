@@ -965,6 +965,7 @@ pub(crate) fn clusterable(t: &LakeSpaceType) -> bool {
             | LakeSpaceType::Struct(_)
             | LakeSpaceType::Geometry
             | LakeSpaceType::Geography
+            | LakeSpaceType::Vector { .. }
     )
 }
 

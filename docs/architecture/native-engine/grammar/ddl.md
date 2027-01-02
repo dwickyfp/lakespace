@@ -235,6 +235,11 @@ column_change ::= SET DATA TYPE data_type      -- only Iceberg-safe promotions
   latitude in -90..90; anything else is `LAKESPACE_INVALID_CAST`
   (NSQL-FN-009). Reads return the column as `GEOGRAPHY`. `GEOMETRY` is a
   Phase 3 type and is refused with a hint to use `GEOGRAPHY`.
+- `VECTOR(FLOAT, n)` and `VECTOR(INT, n)` columns are stored as Iceberg
+  `list<float>` and `list<int>` and recorded in `lakespace.declared-types`;
+  every write checks the length and the elements ([query.md
+  §3.6](query.md#36-vectors-v1)). A vector column cannot be a clustering
+  key.
 - `CREATE [OR REPLACE] TABLE [IF NOT EXISTS] t CLONE s [AT | BEFORE (...)]`
   (NSQL-DDL-029) is a zero-copy clone: `t` gets new metadata and no new
   data. The manifests of the source snapshot (the current one, or the one
