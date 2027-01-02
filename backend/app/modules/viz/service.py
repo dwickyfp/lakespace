@@ -21,10 +21,10 @@ from uuid import NAMESPACE_URL, uuid5
 
 from app.modules.agents.artifact_repository import artifact_repository
 from app.modules.query.service import query_service
-from app.modules.viz.calc.analyzer import DataType
 from app.modules.viz.compiler import (
     PROBE_ROWS,
     CompileError,
+    DataType,
     compile_worksheet,
     infer_column_types,
     source_probe_sql,

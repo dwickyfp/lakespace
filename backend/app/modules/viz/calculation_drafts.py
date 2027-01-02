@@ -18,7 +18,7 @@ from uuid import UUID
 
 from app.core.exceptions import LakeSpaceException
 
-from .calc import catalog
+from .calculated import function_catalog
 from .contracts.calculations import CalculationCheck, CalculationDraft, CalculationDraftRequest
 from .contracts.datasets import DatasetDefinition
 from .contracts.queries import DatasetQueryRequest, QueryMeasure
@@ -78,7 +78,8 @@ async def draft_calculation(
                               if item.dataset_id == document.dataset_id],
         "parameters": [item.parameter_id for item in dashboard.parameters
                        if item.kind == "what_if"],
-        "functions": [item["syntax"] for item in catalog() if item["kind"] in {"row", "aggregate"}],
+        "functions": [item["syntax"] for item in function_catalog()
+                      if item["kind"] in {"row", "aggregate"}],
         "description": request.description,
     }
     client = provider or assistant_provider

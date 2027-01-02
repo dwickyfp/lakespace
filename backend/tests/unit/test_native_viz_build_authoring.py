@@ -14,8 +14,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.viz.aggregate import plan_aggregate
-from app.modules.viz.calc.syntax import CalcError
 from app.modules.viz.calculated import (
+    CalcError,
     Calculations,
     chart_calculations,
     dataset_calculations,

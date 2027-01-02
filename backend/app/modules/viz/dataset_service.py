@@ -37,8 +37,7 @@ from app.sql_frontend.errors import SemanticError, SQLFrontendError
 from app.sql_frontend.parameters import BoundParameters, ParameterSpec
 
 from .aggregate import _identifier, plan_aggregate
-from .calc import CalcError
-from .calculated import Calculations, dataset_calculations
+from .calculated import CalcError, Calculations, dataset_calculations
 from .canvas import upcast_dashboard
 from .contracts.authoring import (
     DashboardDatasetCreate,

@@ -81,6 +81,7 @@ def test_legacy_dashboard_artifact_ids_are_deterministic() -> None:
     assert legacy_dashboard_artifact_id("d1") != legacy_dashboard_artifact_id("d2")
 
 
+@pytest.mark.requires_gateway
 @pytest.mark.asyncio
 async def test_dashboard_zone_over_a_pre_worksheet_chart_still_computes(monkeypatch) -> None:
     legacy = {

@@ -498,16 +498,23 @@ _LOWERED_CALCULATIONS = [
 
 async def test_dataviz_calculations_lower_to_sql_the_gateway_runs(lakespace, audited) -> None:
     """Every calculation function lowers to LakeSpace SQL that runs on the gateway."""
-    from app.modules.viz.calc import analyze_calculations
-    from app.modules.viz.calc.lower import Lowerer, infer_types
+    import re
+
+    from app.modules.viz.compiler import compile_worksheet
+    from app.modules.viz.spec import WorksheetSpec
 
     columns = {"dept": "string", "name": "string", "salary": "number"}
     user = _studio_user()
     for formula, expected in _LOWERED_CALCULATIONS:
-        node = analyze_calculations(columns, {"f": formula})["f"].expanded
-        lowered = Lowerer(
-            types=infer_types(node, columns), column=lambda name: f'"{name}"'
-        ).sql(node)
+        spec = WorksheetSpec.model_validate({
+            "source": {"kind": "sql", "sql": "SELECT * FROM lakespace.public.emp"},
+            "columns": [{"field": "f"}],
+            "calculations": [{"name": "f", "formula": formula}],
+        })
+        sql = compile_worksheet(spec, known_columns=list(columns), column_types=columns).sql
+        match = re.match(r"SELECT (.*) AS `f` FROM \(SELECT", sql, re.S)
+        assert match is not None, (formula, sql)
+        lowered = match.group(1)
         result = await _run(
             user, f"SELECT {lowered} AS v FROM lakespace.public.emp ORDER BY name"
         )

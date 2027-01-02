@@ -186,7 +186,7 @@ class TableCalc(BaseModel):
 
 
 class CalculatedField(BaseModel):
-    """A named formula (see :mod:`app.modules.viz.calc`).
+    """A named formula in the calculation language (the engine's ``lakespace_sql::calc``).
 
     ``addressing`` sets the direction of table calculations in the formula:
     the view dimensions they run along. The remaining view dimensions

@@ -35,8 +35,8 @@ semantics only; no third-party product code or assets are used.
 | Layer | Module | Responsibility |
 | --- | --- | --- |
 | Document model | `viz/spec.py` | `WorksheetSpec`: column/row shelves of field pills, marks card (color/size/label/detail/angle), filters, sort, top-N, quick table calculations, calculated fields. `DashboardSpec`: a 24-column tiled zone layout over chart artifacts with quick filters and filter/highlight actions |
-| Calculation language | `viz/calc/` | Formulas: tokenizer and parser (`syntax.py`), function catalog (`functions.py`), type and level checker (`analyzer.py`), SQL lowering (`lower.py`) |
-| Query compiler | `viz/compiler.py` | The worksheet as one layered `SELECT` |
+| Calculation language | engine `lakespace_sql::calc` | Formulas: tokenizer and parser (`syntax.rs`), function catalog (`functions.rs`), type and level checker (`analyzer.rs`), SQL lowering (`lower.rs`) |
+| Query compiler | engine `lakespace_sql::calc::worksheet`; client `viz/compiler.py` | The worksheet as one layered `SELECT`, compiled by the `worksheet` mode of the `AnalyzeCalculations` gateway action; the app sends the specification and the sampled columns |
 | Chart catalog | `viz/showme.py` | Show Me: chart-type requirements and ranking, and the field-placement engine that turns a chart intent into a worksheet |
 | Presentation model | `viz/presmodel.py` | Classified columns, axes, legend and totals for the renderer; computes in memory for chat results and passes engine-computed rows through |
 | Service | `viz/service.py` | Probe, compile, execute, derive a worksheet for older charts, dashboard composition (read-only) |
@@ -58,7 +58,7 @@ Calculated fields (`WorksheetSpec.calculations`: name, formula, optional
   calculations (`RUNNING_*`, `WINDOW_*`, `LOOKUP`, `TOTAL`, `INDEX`, `FIRST`,
   `LAST`, `SIZE`, `RANK*`).
 
-`GET /studio/viz/calc/functions` serves the catalog with syntax and
+`GET /viz/calculations/functions` serves the engine's catalog with syntax and
 descriptions. Every function lowers to an engine built-in (for example `MEDIAN` → `PERCENTILE_CONT(CAST(x AS DOUBLE),
 0.5)`; `DATEDIFF` counts part boundaries by comparing truncated dates).
 

@@ -219,6 +219,7 @@ def test_chart_dimensions_are_bounded() -> None:
     assert "height" not in spec
 
 
+@pytest.mark.requires_gateway
 def test_no_model_chart_prefers_bars_for_a_category_comparison() -> None:
     # With no model answer the ShowMe engine still builds a chart: a category
     # comparison becomes bars aggregated over the measure, never rotated labels
