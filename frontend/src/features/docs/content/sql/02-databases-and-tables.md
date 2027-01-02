@@ -357,6 +357,10 @@ from `VARCHAR(20)` to `VARCHAR(50)`, with
 `ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`. Other type changes need a
 new table made with `CREATE TABLE ... AS`.
 
+Adding, renaming or widening a column doesn't rewrite the table's files.
+Queries usually read the files written before the change as quickly as the
+ones written after it.
+
 ## Remove and restore tables
 
 `DROP TABLE` asks you to confirm. A dropped table can be restored with

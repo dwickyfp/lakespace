@@ -114,6 +114,90 @@ pub fn eligible<'a>(
     })
 }
 
+/// Whether a scan of `schema` reading `field_ids` may read delete-free
+/// ranges through the decoded column cache, which finds each column in a
+/// data file by its field id ([`crate::decoded`]). `history` is every schema
+/// the table has had.
+///
+/// Every read column is a plain top-level column of `schema`, and in every
+/// earlier schema the field with its id is missing (added later: a file
+/// without it reads its initial default, or null) or has a type the
+/// current one promotes without loss (`int` to `long`, `float` to `double`,
+/// a decimal to more digits at the same scale). Its name may have changed.
+/// A name mapping (files written without field ids) or row lineage keeps
+/// the scan on the field-id reader.
+pub fn mapped_by_id<'a>(
+    history: impl IntoIterator<Item = &'a Schema>,
+    schema: &Schema,
+    field_ids: &[i32],
+    identity_sources: &[i32],
+    name_mapping: bool,
+    row_lineage: bool,
+) -> bool {
+    if name_mapping || row_lineage || field_ids.is_empty() {
+        return false;
+    }
+    let top = schema.as_struct().fields();
+    let Some(read) = field_ids
+        .iter()
+        .map(|id| top.iter().find(|f| f.id == *id).map(|f| f.as_ref()))
+        .collect::<Option<Vec<&NestedField>>>()
+    else {
+        return false;
+    };
+    let primitive = |f: &NestedField| match f.field_type.as_ref() {
+        Type::Primitive(p) => Some(p.clone()),
+        _ => None,
+    };
+    if !read
+        .iter()
+        .all(|f| primitive(f).is_some_and(|p| plain(&p)) && default_is_plain(f))
+    {
+        return false;
+    }
+    history.into_iter().all(|old| {
+        let fields = old.as_struct().fields();
+        read.iter()
+            .all(|f| match fields.iter().find(|o| o.id == f.id) {
+                // A file written before the column existed lacks it. For an
+                // identity partition source the value then comes from the
+                // file's partition data, which only the general reader has.
+                None => !identity_sources.contains(&f.id),
+                Some(o) => match (primitive(o), primitive(f)) {
+                    (Some(from), Some(to)) => promotes(&from, &to),
+                    _ => false,
+                },
+            })
+    })
+}
+
+fn default_is_plain(f: &NestedField) -> bool {
+    matches!(
+        &f.initial_default,
+        None | Some(iceberg::spec::Literal::Primitive(_))
+    )
+}
+
+/// Whether values written as `from` read as `to` exactly.
+fn promotes(from: &PrimitiveType, to: &PrimitiveType) -> bool {
+    match (from, to) {
+        (a, b) if a == b => true,
+        (PrimitiveType::Int, PrimitiveType::Long) => true,
+        (PrimitiveType::Float, PrimitiveType::Double) => true,
+        (
+            PrimitiveType::Decimal {
+                precision: p1,
+                scale: s1,
+            },
+            PrimitiveType::Decimal {
+                precision: p2,
+                scale: s2,
+            },
+        ) => s1 == s2 && p1 <= p2,
+        _ => false,
+    }
+}
+
 fn plain(p: &PrimitiveType) -> bool {
     matches!(
         p,
@@ -213,7 +297,17 @@ fn column(name: &str, schema: &SchemaRef) -> Option<(Expr, DataType)> {
 
 /// An Iceberg literal as a scalar of the column's Arrow type.
 fn scalar(datum: &Datum, ty: &DataType) -> Option<ScalarValue> {
-    let value = match (datum.data_type(), datum.literal()) {
+    scalar_of(datum.data_type(), datum.literal(), ty)
+}
+
+/// `literal` of Iceberg type `primitive` as a value of Arrow type `ty`, when
+/// it converts exactly.
+pub(crate) fn scalar_of(
+    primitive: &PrimitiveType,
+    literal: &PrimitiveLiteral,
+    ty: &DataType,
+) -> Option<ScalarValue> {
+    let value = match (primitive, literal) {
         (PrimitiveType::Boolean, PrimitiveLiteral::Boolean(v)) => ScalarValue::Boolean(Some(*v)),
         (PrimitiveType::Int, PrimitiveLiteral::Int(v)) => ScalarValue::Int32(Some(*v)),
         (PrimitiveType::Long, PrimitiveLiteral::Long(v)) => ScalarValue::Int64(Some(*v)),
@@ -795,20 +889,62 @@ pub(crate) fn read_partition(
         .filter_map(|f| over_table(f, output, &table_schema))
         .collect();
     let mut file_io = file_io;
-    file_io.by_name = Some(Arc::new(
-        descriptor
-            .projected_field_ids
-            .iter()
-            .filter_map(|id| {
-                schema
-                    .as_struct()
-                    .fields()
-                    .iter()
-                    .find(|f| f.id == *id)
-                    .map(|f| (f.name.clone(), f.id))
-            })
-            .collect(),
-    ));
+    // A table whose names may have changed is read through the decoded
+    // cache, which finds each file's columns by field id.
+    let by_id = (!descriptor.names_stable)
+        .then(|| {
+            descriptor
+                .projected_field_ids
+                .iter()
+                .map(|id| {
+                    let field = schema.as_struct().fields().iter().find(|f| f.id == *id);
+                    let default = field.and_then(|f| {
+                        let Some(iceberg::spec::Literal::Primitive(value)) = &f.initial_default
+                        else {
+                            return None;
+                        };
+                        let Type::Primitive(p) = f.field_type.as_ref() else {
+                            return None;
+                        };
+                        let ty = table_schema.field_with_name(&f.name).ok()?.data_type();
+                        scalar_of(p, value, ty)
+                    });
+                    match (field, &field.and_then(|f| f.initial_default.as_ref())) {
+                        (Some(_), Some(_)) if default.is_none() => Err(DataFusionError::Internal(
+                            format!("the initial default of field {id} does not convert"),
+                        )),
+                        (Some(_), _) => Ok(crate::decoded::ById { id: *id, default }),
+                        (None, _) => Err(DataFusionError::Internal(format!(
+                            "projected field {id} is not in the schema"
+                        ))),
+                    }
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    if by_id.is_some() && !crate::io_cache::decoded_cache_on() {
+        return Err(DataFusionError::Internal(
+            "a scan whose column names may have changed needs the decoded cache to read by \
+             field id"
+                .into(),
+        ));
+    }
+    file_io.by_name = descriptor.names_stable.then(|| {
+        Arc::new(
+            descriptor
+                .projected_field_ids
+                .iter()
+                .filter_map(|id| {
+                    schema
+                        .as_struct()
+                        .fields()
+                        .iter()
+                        .find(|f| f.id == *id)
+                        .map(|f| (f.name.clone(), f.id))
+                })
+                .collect(),
+        )
+    });
     add(Counter::PlainRanges, works.len() as u64);
     if crate::io_cache::decoded_cache_on() {
         let ranges = works
@@ -825,6 +961,7 @@ pub(crate) fn read_partition(
             ranges,
             table_schema.clone(),
             &projection,
+            by_id.map(Arc::new),
             physical,
             dynamic,
             trial.clone(),
@@ -1338,6 +1475,84 @@ mod tests {
         let history = [&first, &optional];
         assert!(!eligible(history, &optional, &[1], false, false));
         assert!(eligible(history, &optional, &[2], false, false));
+    }
+
+    /// With the decoded cache, every column an evolved table has is found
+    /// by field id: added, renamed, promoted, reused names and columns made
+    /// optional. A narrowing or an unrelated type change is not.
+    #[test]
+    fn evolved_columns_are_mapped_by_id() {
+        let long = || Type::Primitive(PrimitiveType::Long);
+        let int = || Type::Primitive(PrimitiveType::Int);
+        let string = || Type::Primitive(PrimitiveType::String);
+        let decimal =
+            |precision, scale| Type::Primitive(PrimitiveType::Decimal { precision, scale });
+        let first = evolved(vec![
+            NestedField::required(1, "id", long()),
+            NestedField::optional(2, "name", string()),
+            NestedField::optional(3, "score", int()),
+            NestedField::optional(6, "price", decimal(9, 2)),
+        ]);
+        let now = evolved(vec![
+            NestedField::optional(1, "id", long()),
+            NestedField::optional(2, "label", string()),
+            NestedField::optional(3, "score", long()),
+            NestedField::optional(5, "name", string()),
+            NestedField::optional(6, "price", decimal(12, 2)),
+            NestedField::optional(7, "tier", string())
+                .with_initial_default(iceberg::spec::Literal::string("basic")),
+        ]);
+        let history = [&first, &now];
+        assert!(mapped_by_id(
+            history,
+            &now,
+            &[1, 2, 3, 5, 6, 7],
+            &[],
+            false,
+            false
+        ));
+        assert!(
+            !mapped_by_id(history, &now, &[1], &[], true, false),
+            "name mapping"
+        );
+        assert!(
+            !mapped_by_id(history, &now, &[1], &[], false, true),
+            "row lineage"
+        );
+        assert!(!mapped_by_id(history, &now, &[], &[], false, false));
+
+        let narrowed = evolved(vec![NestedField::optional(3, "score", int())]);
+        let wide = evolved(vec![NestedField::optional(3, "score", long())]);
+        assert!(!mapped_by_id(
+            [&wide, &narrowed],
+            &narrowed,
+            &[3],
+            &[],
+            false,
+            false
+        ));
+        let rescaled = evolved(vec![NestedField::optional(6, "price", decimal(12, 3))]);
+        assert!(!mapped_by_id(
+            [&first, &rescaled],
+            &rescaled,
+            &[6],
+            &[],
+            false,
+            false
+        ));
+        let retyped = evolved(vec![NestedField::optional(2, "name", long())]);
+        assert!(!mapped_by_id(
+            [&first, &retyped],
+            &retyped,
+            &[2],
+            &[],
+            false,
+            false
+        ));
+        // tier is missing from the first files: as an identity partition
+        // source its value would come from their partition data.
+        assert!(!mapped_by_id(history, &now, &[1, 7], &[7], false, false));
+        assert!(mapped_by_id(history, &now, &[1, 7], &[1], false, false));
     }
 
     #[test]

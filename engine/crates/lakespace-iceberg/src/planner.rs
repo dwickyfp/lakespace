@@ -453,6 +453,21 @@ pub async fn plan_scan_limited(
         !descriptor.name_mapping_json.is_empty(),
         binding.row_lineage,
     );
+    let identity_sources: Vec<i32> = table
+        .metadata()
+        .partition_specs_iter()
+        .flat_map(|spec| spec.fields().iter())
+        .filter(|f| f.transform == iceberg::spec::Transform::Identity)
+        .map(|f| f.source_id)
+        .collect();
+    descriptor.ids_mapped = crate::parquet_read::mapped_by_id(
+        table.metadata().schemas_iter().map(|s| s.as_ref()),
+        snap_schema.as_ref(),
+        &descriptor.read_field_ids,
+        &identity_sources,
+        !descriptor.name_mapping_json.is_empty(),
+        binding.row_lineage,
+    );
 
     // Every range must rebuild into exactly the task iceberg-rust planned.
     let decoder = TaskDecoder::new(&descriptor)?;

@@ -139,6 +139,12 @@ pub struct ScanDescriptor {
     /// which stays in the gateway's session; executors read it here.
     #[prost(bool, tag = "13")]
     pub for_write: bool,
+    /// Every column read can be found in each data file by its field id
+    /// with a type the current one promotes exactly, though its name may
+    /// have changed or older files may lack it ([`crate::parquet_read::mapped_by_id`]):
+    /// ranges without deletes may be read through the decoded cache.
+    #[prost(bool, tag = "14")]
+    pub ids_mapped: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]

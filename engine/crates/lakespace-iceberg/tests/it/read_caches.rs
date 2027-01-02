@@ -554,7 +554,9 @@ async fn plain_ranges_go_to_the_datafusion_reader() {
             .await
     );
 
-    // SELECT * includes a renamed column and must resolve field IDs.
+    // SELECT * includes a renamed column and tier, an identity partition
+    // source the oldest files lack: its value comes from their partition
+    // data, so the scan stays on the general field-id reader.
     let t = m.table("ice005_evolve");
     let expected = t.snapshots.last().unwrap().rows;
     let before = plain();

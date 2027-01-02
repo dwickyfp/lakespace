@@ -386,6 +386,7 @@ Dari [ADAPTIVE_ENGINE_REVIEW](docs/architecture/native-engine/ADAPTIVE_ENGINE_RE
   - 2 Januari 2027: penolakan memori hash join yang terulang di beban campuran SF5 ternyata berasal dari plan tersimpan yang menahan hash table, bukan dari join yang butuh spill. Setelah diperbaiki, 64 sesi lulus tanpa penolakan, jadi R13 tetap menunggu.
 - [ ] R14. [SUM parsial lokal](engine/crates/lakespace-gateway/src/run_sum.rs) sudah tersedia untuk kunci bersebelahan. Ukur CPU, reservasi dan spill tahap akhir Q18 saat kueri berjalan bersamaan. Periksa hasil untuk kunci berulang lintas batch dan partisi.
 - [ ] R16 fast scan untuk tabel dengan delete file (setelah filter posisi terverifikasi)
+  - 2 Januari 2027: tabel yang skemanya pernah diubah (kolom ditambah dengan atau tanpa DEFAULT, di-rename, INT→BIGINT, REAL→DOUBLE, presisi desimal) kini dibaca lewat jalur cepat dengan mencari kolom lewat field id. Di lineitem SF1, kolom hasil rename 45 ms (tabel biasa 44 ms, sebelumnya 154 ms) dan kolom yang dilebarkan 21 ms (22 ms, sebelumnya 43 ms). Kolom partisi identity yang ditambah belakangan dan tabel dengan delete file tetap lewat pembaca umum.
 - [ ] R17. Ukur pemangkasan lewat indeks halaman di SSB sebelum menambah Bloom filter saat tulis. Tindak lanjut FEAT-30 memakai hasil yang sama.
 - [ ] R18 matriks layout file di workflow Benchmarks sebelum mengubah default
 - [ ] R19–R21 clustering dan compaction lanjutan
@@ -425,8 +426,10 @@ tunggu masuk dashboard hanya 5 µs, sedangkan p95 menuju batch pertama
   - 2 Januari 2027: 588 permintaan benar tanpa penolakan atau timeout, p95 dashboard 924 ms dan kueri berat 11,7 detik. Q21 antre p95 6,3 detik dan dieksekusi p95 5,5 detik; Q18 antre 6,4 detik dan dieksekusi 5,6 detik.
 - [x] **SF5, 64 sesi.** Ukur batas dan pemulihan setelah 32 sesi lulus. Semua kelas tetap maju. Setiap kegagalan harus cocok dengan penolakan antrean terukur (`queue_full` atau `queue_timeout`). Kueri pemeriksaan harus benar dalam ≤ 2 detik setelah dikirim. Laporkan jeda sebelum pengirimannya terpisah.
   - 2 Januari 2027: 674 permintaan benar tanpa penolakan, semua kelas maju, kueri pemeriksaan dikirim 8 ms setelah antrean kosong dan benar dalam 20 ms. Uji laju tetap 50/80/100/120% dari 10,69/detik juga lulus.
-- [ ] **SF10.** Ulangi urutan 1, 8, 32, 64 sesi. Periksa waktu menuju batch pertama pada agregasi bulanan `orders` di 8 sesi sebelum menaikkan beban.
-- [ ] Untuk setiap skala yang lulus, catat hasil uji laju tetap 50/80/100/120% dari throughput acuan dan uji durasi panjang pada tingkat stabil. Periksa CPU per hasil, memori setelah antrean kosong, spill, I/O dan kemajuan kueri berat.
+- [x] **SF10.** Ulangi urutan 1, 8, 32, 64 sesi. Periksa waktu menuju batch pertama pada agregasi bulanan `orders` di 8 sesi sebelum menaikkan beban.
+  - 2 Januari 2027, Iceberg lokal SF10 dengan cache produk: semua gerbang lulus. Agregasi bulanan `orders` di 8 sesi mengirim batch pertama dalam p50 202 ms dan p95 497 ms. 1/8/32 sesi: 4,63/3,91/3,85 permintaan per detik, semua benar, p95 dashboard 25 ms, 518 ms dan 1,23 detik, p95 kueri berat 1,2, 9,5 dan 25,3 detik. 64 sesi: 383 dari 401 benar, 18 sisanya `queue_timeout` yang tercatat di penghitung antrean, p95 dashboard 1,01 detik, kueri pemeriksaan benar dalam 55 ms.
+- [ ] Untuk setiap skala yang lulus, catat hasil uji laju tetap 50/80/100/120% dari throughput acuan dan uji durasi panjang pada tingkat stabil.
+  - 2 Januari 2027: uji laju tetap tercatat untuk SF5 (5,35/8,43/8,84/9,63 per detik dari acuan 10,69) dan SF10 (2,32/3,59/3,70/3,42 per detik dari acuan 4,63), semua jawaban benar. Uji durasi panjang belum dijalankan. Periksa CPU per hasil, memori setelah antrean kosong, spill, I/O dan kemajuan kueri berat.
 
 Jika suatu fase gagal, catat `limited_at` dan hentikan kenaikan beban.
 Angka p95 hanya mencakup permintaan yang selesai dengan benar. Baca bersama
