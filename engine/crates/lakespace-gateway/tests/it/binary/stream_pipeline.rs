@@ -751,6 +751,32 @@ async fn extremes_and_having_keep_aggregate_state() {
         .await
         .unwrap();
     caught_up(&mut c, &totals, &ordered).await;
+    // A run that finds no source change (one queued for a source snapshot
+    // that its read of the sources does not yet show) keeps the totals
+    // and publishes them again, instead of computing them in full.
+    let published = runs(&pg, &totals)
+        .await
+        .iter()
+        .filter(|r| r.1 == "succeeded")
+        .count();
+    let queued = pg
+        .execute(
+            "INSERT INTO lakespace_engine.engine_dynamic_refreshes
+               (run_id, object_id, definition_revision, reason, owner_principal, run_role,
+                policy_revision, state)
+             SELECT gen_random_uuid(), d.object_id, o.revision, 'change', d.creator, d.run_role,
+                    'awaiting admission', 'pending'
+             FROM lakespace_engine.engine_dynamic_tables d
+             JOIN lakespace_engine.engine_objects o ON o.object_id = d.object_id
+             WHERE o.database_name || '.' || o.schema_name || '.' || o.object_name = $1
+               AND o.dropped_at IS NULL",
+            &[&totals],
+        )
+        .await
+        .unwrap();
+    assert_eq!(queued, 1);
+    assert_eq!(succeeded(&pg, &totals, published + 1).await, "aggregate");
+    caught_up(&mut c, &totals, &ordered).await;
     let all = runs(&pg, &totals).await;
     assert!(all.iter().all(|r| r.1 != "failed"), "{all:?}");
     let modes: Vec<_> = all

@@ -1044,12 +1044,9 @@ impl super::IcebergDdl {
         else {
             return Ok(false);
         };
-        // Nothing to apply (a REFRESH with no source change, or changes
-        // that cancel out): the whole query publishes the sources' current
-        // snapshots, since a commit needs at least one change.
-        if change.touched.iter().all(|b| b.num_rows() == 0) {
-            return Ok(false);
-        }
+        // Nothing to apply (a REFRESH with no source change, changes that
+        // cancel out, or a source's compaction, which changes no row).
+        let nothing = change.touched.iter().all(|b| b.num_rows() == 0);
         // The rows the run writes meet the pipeline's expectations, or are
         // left out or fail the run as each says.
         let expectations =
@@ -1059,10 +1056,12 @@ impl super::IcebergDdl {
             .iter()
             .map(|b| expectations.check(b))
             .collect::<LakeSpaceResult<Vec<_>>>()?;
-        // No row left to write, for keys the target does not hold (a new
-        // key whose row an expectation leaves out, a new key's delete):
-        // the run changes nothing, and publishes the target as it is.
+        // Nothing to apply, or no row left to write for keys the target
+        // does not hold (a new key whose row an expectation leaves out, a
+        // new key's delete): the run publishes the target it found with
+        // the sources' current snapshots, since a commit needs a change.
         let unchanged = match base.snapshot_id {
+            Some(snapshot) if nothing => Some(snapshot),
             Some(snapshot) if rows.iter().all(|b| b.num_rows() == 0) => {
                 let target = self
                     .pipeline_target(writer, &claim.name.database, ident, snapshot)
