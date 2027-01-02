@@ -63,7 +63,7 @@ impl LakeSpaceSession {
         if explain.analyze {
             return self.explain_analyze(&inner, parameters).await;
         }
-        let plan = self.plan_ungoverned(&inner, parameters).await?;
+        let plan = self.plan_answered(&inner, parameters).await?;
         // Authorizes the query as running it would; the governed plan is
         // not shown.
         let (_, governed) = self.govern(plan.clone()).await?;
@@ -89,9 +89,9 @@ impl LakeSpaceSession {
         inner: &ParsedStatement,
         parameters: &Parameters,
     ) -> Result<RecordBatch> {
-        let ungoverned = self.plan_ungoverned(inner, parameters).await?;
+        let ungoverned = self.plan_answered(inner, parameters).await?;
         let (_, governed) = self.govern(ungoverned).await?;
-        let (plan, access) = self.prepare_read(inner, parameters).await?;
+        let (plan, access) = self.prepare_answer(inner, parameters).await?;
         let plan = params::bind_values(plan, parameters)?;
         let plan = self.pin_read_inputs(plan)?;
         let started = Instant::now();

@@ -76,6 +76,7 @@ pub mod queries;
 pub mod references;
 pub mod refs;
 pub mod result_cache;
+pub mod rewrite;
 pub mod row_change;
 mod sample;
 mod sandbox;
@@ -785,6 +786,43 @@ impl LakeSpaceSession {
         params: &Parameters,
     ) -> Result<LogicalPlan> {
         Ok(self.plan_reading(stmt, params).await?.0)
+    }
+
+    /// [`Self::plan_ungoverned`] for a query a client runs: answered from a
+    /// dynamic table whose published snapshot answers it now
+    /// ([`rewrite`]). Refreshes and definitions plan their queries as
+    /// written.
+    async fn plan_answered(
+        &self,
+        stmt: &ParsedStatement,
+        params: &Parameters,
+    ) -> Result<LogicalPlan> {
+        let plan = self.plan_ungoverned(stmt, params).await?;
+        // Boxed: most queries have no dynamic table to read, and keep a small future.
+        Ok(
+            match Box::pin(self.answer_from_dynamic_table(stmt, &plan)).await? {
+                Some(answered) => answered,
+                None => plan,
+            },
+        )
+    }
+
+    /// [`Self::prepare_read`] from [`Self::plan_answered`].
+    async fn prepare_answer(
+        &self,
+        stmt: &ParsedStatement,
+        params: &Parameters,
+    ) -> Result<(LogicalPlan, Option<result_cache::Access>)> {
+        use crate::prepare_timing::{Part, add};
+        self.admit_transaction_read()?;
+        let started = std::time::Instant::now();
+        // Boxed: the statement's future stays as small as a plain read's.
+        let plan = Box::pin(self.plan_answered(stmt, params)).await?;
+        add(Part::Logical, started);
+        let started = std::time::Instant::now();
+        let governed = self.guard_materialized_plan(plan).await;
+        add(Part::Govern, started);
+        governed
     }
 
     /// Plans a validated query like [`Self::plan_with`], and returns the
@@ -2149,7 +2187,7 @@ impl LakeSpaceSession {
                 } else {
                     None
                 };
-                let (plan, access) = self.prepare_read(stmt, params).await?;
+                let (plan, access) = self.prepare_answer(stmt, params).await?;
                 let plan = params::bind_values(plan, params)
                     .map_err(|e| e.at_if_unset(Some(stmt.position)))?;
                 let plan = self.pin_read_inputs(plan)?;

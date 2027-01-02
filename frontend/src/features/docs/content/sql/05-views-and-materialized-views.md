@@ -136,6 +136,32 @@ chose and used, and the state and time of the last refresh.
 - `INITIALIZE = ON_SCHEDULE` waits for the first scheduled refresh instead of
   refreshing at once.
 
+## Queries answered from a dynamic table
+
+When you run the same query a dynamic table is defined with, LakeSpace reads
+the dynamic table's stored rows instead of running the query again, as long
+as those rows are the answer right now:
+
+```sql
+SELECT c.city, SUM(o.amount) AS revenue, COUNT(*) AS orders
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+GROUP BY c.city;
+```
+
+- The query must be the same as the definition. Case and spacing don't
+  matter, and neither does naming a table with or without its schema.
+  Another column, filter, alias or an `ORDER BY` makes it a different query.
+- The dynamic table must be up to date with every table it reads. After a
+  change to `orders`, the query reads `orders` again until the next refresh.
+- Your role must be allowed to read the dynamic table with no row filter or
+  mask of its own, and see its sources with the same row filters and masks
+  that produced the stored rows. Otherwise the query runs as written, under
+  your role's policies.
+
+The result is the same either way. `EXPLAIN` shows whether the query reads
+the dynamic table.
+
 ## Who may read a dynamic table
 
 Your active role needs `SELECT` on the dynamic table and, at the time you

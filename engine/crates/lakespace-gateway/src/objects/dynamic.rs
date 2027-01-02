@@ -3,6 +3,14 @@ use super::*;
 use crate::dynamic_refresh::PreparedRefresh;
 use lakespace_iceberg_write::producer::RefreshBase;
 
+/// A published dynamic table's name, its definition, and each table it reads
+/// by the name as written and its current name.
+pub type PublishedDefinition = (
+    ObjectName,
+    String,
+    std::collections::BTreeMap<String, ObjectName>,
+);
+
 #[derive(Debug, Clone)]
 pub struct Definition {
     pub creator: String,
@@ -611,6 +619,66 @@ impl ObjectCatalog {
             name: ObjectName::new(database, r.get(6), r.get(7)),
             purpose: r.get(8),
         }))
+    }
+
+    /// Every published dynamic table and stream pipeline of `database`:
+    /// its name, its definition, and each table it reads by the name as
+    /// written and its current full name. One with a dropped source is left out.
+    pub async fn published_definitions(
+        &self,
+        database: &str,
+    ) -> Result<
+        Vec<(
+            ObjectName,
+            String,
+            std::collections::BTreeMap<String, ObjectName>,
+        )>,
+    > {
+        let sql=format!("SELECT d.object_id::text,o.schema_name,o.object_name,d.definition,dep.written_name,s.database_name,s.schema_name,s.object_name
+            FROM {definitions} d JOIN {objects} o ON o.object_id=d.object_id
+            LEFT JOIN {schema}.engine_dynamic_sources dep ON dep.object_id=d.object_id
+            LEFT JOIN {objects} s ON s.object_id=dep.source_id AND s.dropped_at IS NULL
+            WHERE o.database_name=$1 AND o.dropped_at IS NULL AND d.lifecycle='active'
+              AND d.target_uuid IS NOT NULL AND d.visible_snapshot IS NOT NULL
+            ORDER BY d.object_id",
+            definitions=self.dynamic_tables(),objects=self.objects(),schema=self.schema);
+        let client = self.client().await?;
+        let rows = client.query(&sql, &[&database]).await.map_err(pg)?;
+        // The definition's object ID, the definition, and whether every source is there.
+        let mut out: Vec<(String, PublishedDefinition, bool)> = vec![];
+        for row in rows {
+            let id: String = row.get(0);
+            if out.last().is_none_or(|last| last.0 != id) {
+                out.push((
+                    id,
+                    (
+                        ObjectName::new(database, row.get::<_, &str>(1), row.get::<_, &str>(2)),
+                        row.get(3),
+                        Default::default(),
+                    ),
+                    true,
+                ));
+            }
+            let entry = out.last_mut().expect("pushed above");
+            match (
+                row.get::<_, Option<String>>(4),
+                row.get::<_, Option<String>>(5),
+            ) {
+                (Some(written), Some(db)) => {
+                    entry.1.2.insert(
+                        written,
+                        ObjectName::new(&db, row.get::<_, &str>(6), row.get::<_, &str>(7)),
+                    );
+                }
+                (Some(_), None) => entry.2 = false,
+                _ => {}
+            }
+        }
+        Ok(out
+            .into_iter()
+            .filter(|e| e.2)
+            .map(|(_, definition, _)| definition)
+            .collect())
     }
 
     pub async fn refresh_definition(&self, claim: &RefreshClaim) -> Result<RefreshDefinition> {

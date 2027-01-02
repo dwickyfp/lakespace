@@ -565,9 +565,10 @@ rewrite query ke MV. Tiap fitur mulai dengan rancangan yang dikirim ke Wave.
 
 #### FEAT-27: rewrite query ke materialized view
 
-- [ ] Rancangan: kesetaraan persis, aturan freshness, governance, A/B
+- [x] Rancangan: kesetaraan persis, aturan freshness, governance, A/B
 - [x] REV-4 — Izinkan rewrite hanya untuk plan yang setara persis dengan sumber, snapshot dan kebijakan yang sama. Periksa akses ke sumber dan MV. Gunakan plan awal bila MV terlambat atau bukti tidak lengkap.
-- [ ] Implementasi di optimizer DataFusion berdasarkan dynamic table yang cocok, tes, benchmark A/B, docs
+- [x] Implementasi v1 di planner Rust (`lakespace-sql` `plan/rewrite.rs`): query utuh yang teksnya (nama tabel lengkap, huruf kecil, tanpa spasi) sama dengan definisi dynamic table dibaca dari snapshot terbitnya, bila snapshot sumber sama persis dengan yang diikat query, role boleh membaca DT tanpa filter atau mask DT sendiri, dan digest kebijakan sumber sama. Selain itu query berjalan apa adanya (NSQL-QRY-021, [tes sesi](engine/crates/lakespace-sql/tests/it/answered.rs), [tes stack](engine/crates/lakespace-gateway/tests/it/binary/answered.rs)). Docs grammar query.md §2.8 dan /docs "Queries answered from a dynamic table".
+- [ ] Rewrite sebagian: subquery atau query yang menambah filter, `ORDER BY`, `LIMIT` atau agregasi ulang di atas definisi.
 
 ### Celah lain yang belum dijadwalkan
 

@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use tonic::Code;
 use tonic::transport::Channel;
 
+mod answered;
 mod changes;
 mod cluster;
 mod composite_join;

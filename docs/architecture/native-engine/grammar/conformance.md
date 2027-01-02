@@ -117,6 +117,7 @@ SQL language spec (NOVA-SQL-002 §6) that the family contributes to.
 | NSQL-QRY-018 | v1 | Distributed execution rejects `ASOF JOIN` with `LAKESPACE_FEATURE_UNSUPPORTED` before submission |
 | NSQL-QRY-019 | P2 | `SEMANTIC_VIEW(...)` returns declared dimensions and metrics under the active role. Check aggregation, filters, safe joins, visibility and source identity in [session tests](../../../../engine/crates/lakespace-sql/tests/it/semantic.rs) and [Flight](../../../../backend/tests/integration/test_docs_examples_stack.py) |
 | NSQL-QRY-020 | v1 | `DIFF (a, b) KEY (...)` returns the inserted, deleted and updated rows with the changed columns, at a point in history and under the role's policies for each input; a missing key or a malformed form is refused |
+| NSQL-QRY-021 | v1 | a query whose text is a dynamic table's definition reads the table's stored rows when they were computed from the snapshots the query reads and under the role's policies, and runs as written when a source changed, the role's policies differ, the role may not read the table or the table has its own filter or mask |
 
 ## TT: time travel and changes (LANG-005)
 
