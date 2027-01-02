@@ -1,4 +1,4 @@
--- Reverses migrations/0049_column_lineage.sql. Run as the schema owner, in
+-- Reverses migrations/0050_column_lineage.sql. Run as the schema owner, in
 -- one transaction, then delete its row from the schema's schema_migrations.
 -- The column lineage recorded since is dropped; table lineage stays.
 CREATE OR REPLACE FUNCTION lakespace_engine.publish_query_lineage() RETURNS trigger

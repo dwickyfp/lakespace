@@ -74,8 +74,10 @@ const UP: &str = concat!(
     include_str!("../../migrations/0046_table_freshness.sql"),
     include_str!("../../migrations/0047_pipeline_replay.sql"),
     include_str!("../../migrations/0048_email_notifications.sql"),
+    include_str!("../../migrations/0049_pipeline_expectations.sql"),
 );
 const DOWN: &str = concat!(
+    include_str!("../../migrations/down/0049_pipeline_expectations.sql"),
     include_str!("../../migrations/down/0048_email_notifications.sql"),
     include_str!("../../migrations/down/0047_pipeline_replay.sql"),
     include_str!("../../migrations/down/0046_table_freshness.sql"),
@@ -1481,6 +1483,7 @@ async fn check_compaction_fairness(stack: CatalogStack, schema: String) {
             compact_every: 2,
             check_interval: 60,
             primary_key: vec!["id".into()],
+            expectations: vec![],
         }),
     }));
     let dt = app.create(&dynamic).await.unwrap();

@@ -730,8 +730,11 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
                            [ '(' list(column_name [ COMMENT '=' string_literal ]) ')' ]
                            [ PARTITION BY '(' list(partition_transform) ')' ]
                            [ PRIMARY KEY '(' list(column_name) ')' ]
+                           expectation*
                            property*
                            AS query
+expectation ::= CONSTRAINT name EXPECT '(' expr ')'
+                [ ON VIOLATION ( DROP ROW | FAIL ) ]
 -- optional: SCHEMA_EVOLUTION = ON | OFF        (default OFF)
 --           AUTO_COMPACT = ON | OFF            (default ON)
 --           COMPACT_EVERY = integer            (default 32 commits)
@@ -741,6 +744,20 @@ create_stream_pipeline ::= CREATE STREAM PIPELINE [ IF NOT EXISTS ] [ INTO ] obj
 stream_pipeline_action ::= REFRESH | SUSPEND | RESUME | SET property+
                          | REPLAY FROM TIMESTAMP '=>' string
 ```
+
+An `expectation` (feature `pipeline.expect`) is a condition over the
+result columns, kept with the pipeline options as LakeSpace SQL and
+compiled for each run over an empty table of the target's columns alone (a
+column the result lacks, a non-BOOLEAN condition or a subquery fails
+`CREATE`). Every row a run writes, full or keyed, is checked: false fails
+it, `NULL` passes. Without `ON VIOLATION` the row is written and counted;
+`DROP ROW` leaves it out and counts it; `FAIL` fails the occurrence with
+`LAKESPACE_CONSTRAINT_VIOLATION` before the commit. Each occurrence records
+`[{name, action, rows}]` in `engine_dynamic_refreshes.expectation_failures`
+(migration 0049), which `SHOW PIPELINE EVENTS` lists as kind `expectation`
+(event = name, state = action, `row_count`) for each expectation with
+failing rows. Expectations are fixed at `CREATE`; a pipeline with any runs
+a `GROUP BY` as `grouped`, never `aggregate`.
 
 `ALTER STREAM PIPELINE`, `DROP STREAM PIPELINE`, `SHOW STREAM PIPELINES` and
 `DESCRIBE STREAM PIPELINE` take the pipeline by its target's name. `SET` takes

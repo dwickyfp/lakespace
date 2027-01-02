@@ -1050,9 +1050,22 @@ impl super::IcebergDdl {
         if change.touched.iter().all(|b| b.num_rows() == 0) {
             return Ok(false);
         }
+        // The rows the run writes meet the pipeline's expectations, or are
+        // left out or fail the run as each says.
+        let expectations =
+            super::expect::Expectations::compile(&options.expectations, output).await?;
+        let rows = change
+            .rows
+            .iter()
+            .map(|b| expectations.check(b))
+            .collect::<LakeSpaceResult<Vec<_>>>()?;
         writer
             .objects
             .prepare_refresh_write(claim, prepared, base, strategy.mode())
+            .await?;
+        writer
+            .objects
+            .record_expectations(claim, &expectations.counts())
             .await?;
         let occurrence =
             uuid::Uuid::parse_str(&claim.id).map_err(|_| crate::dynamic_refresh::unverifiable())?;
@@ -1063,7 +1076,7 @@ impl super::IcebergDdl {
             occurrence,
             &change.key_names,
             change.touched,
-            change.rows,
+            rows,
         )
         .await
         .map_err(|e| super::write_failed(&e))?;
@@ -1435,6 +1448,7 @@ mod tests {
             compact_every: 32,
             check_interval: 1,
             primary_key: vec![],
+            expectations: vec![],
         };
         match evolution(&fields, &declared, &options).unwrap() {
             Evolution::Project(p) => assert_eq!(p, vec![0, 2]),

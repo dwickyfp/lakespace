@@ -409,12 +409,46 @@ fn parse_create(p: &mut Parser, ctx: &mut Ctx) -> Result<Statement> {
             } else {
                 vec![]
             };
+            let mut expectations = vec![];
+            while word_upper(&p.peek_token()).as_deref() == Some("CONSTRAINT") {
+                let at = p.next_token();
+                ctx.use_feature("pipeline.expect", &at)?;
+                let name = parse_ident(p)?;
+                expect_word(p, "EXPECT")?;
+                let open = p.peek_token();
+                if !p.consume_token(&Token::LParen) {
+                    return Err(syntax_at(&open, "expected ( after EXPECT"));
+                }
+                let condition = Box::new(parse_expr(p)?);
+                let close = p.peek_token();
+                if !p.consume_token(&Token::RParen) {
+                    return Err(syntax_at(&close, "expected ) after the EXPECT condition"));
+                }
+                let action = if eat_all(p, &["ON", "VIOLATION"]) {
+                    if eat_all(p, &["DROP", "ROW"]) {
+                        ExpectAction::Drop
+                    } else if eat(p, "FAIL") {
+                        ExpectAction::Fail
+                    } else {
+                        let next = p.peek_token();
+                        return Err(syntax_at(&next, "ON VIOLATION takes DROP ROW or FAIL"));
+                    }
+                } else {
+                    ExpectAction::Keep
+                };
+                expectations.push(Expectation {
+                    name,
+                    condition,
+                    action,
+                });
+            }
             let properties = parse_properties(p, table)?;
             expect_word(p, "AS")?;
             CreateBody::StreamPipeline(CreateStreamPipeline {
                 columns,
                 partition_by,
                 primary_key,
+                expectations,
                 properties,
                 query: parse_query(p)?,
             })

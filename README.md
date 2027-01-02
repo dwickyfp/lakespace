@@ -301,7 +301,7 @@ task router to each area's guide and the required checks. In short:
   cd engine && cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo deny check
   ```
 
-- New names follow the LakeSpace rebrand rules in [AGENTS.md](AGENTS.md#naming-lakespace).
+- New names follow the LakeSpace rebrand rules in [docs/rules/architecture.md](docs/rules/architecture.md#naming) (ARC-015 to ARC-019).
   `python .github/scripts/rebrand_guard.py` checks them.
 - User-visible changes update the matching `/docs` page in the same pull
   request ([authoring guide](frontend/src/features/docs/content/AUTHORING.md)).

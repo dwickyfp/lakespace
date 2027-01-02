@@ -1,11 +1,14 @@
 # Workspace metadata port
 
-Revision 0013 prepares `CONFIG_WORKSPACES` and `CONFIG_WORKSPACE_SHARES` in
-`lakespace_meta`. Revision 0014 prepares `CONFIG_WORKSPACE_ENTRIES` and
-`CONFIG_WORKSPACE_FILE_VERSIONS`. This is storage preparation for the
-all-domain cutover. Current HTTP and Notebook callers still use
-`SpaceRepository`, `WorkspaceRepository` and `WorkspaceService` against
-`LAKESPACE_SYSTEM`. No application starts a second metadata write path.
+Revision 0013 adds `CONFIG_WORKSPACES` and `CONFIG_WORKSPACE_SHARES` to
+`lakespace_meta`, and revision 0014 adds `CONFIG_WORKSPACE_ENTRIES` and
+`CONFIG_WORKSPACE_FILE_VERSIONS`. PostgreSQL is the only metadata store for
+Workspaces: `WorkspaceService` (`backend/app/modules/workspaces/service.py`)
+runs its file commands through `WorkspaceMetadataService`, and shared
+namespaces resolve through `SpaceService` (`spaces.py`). Payloads stay in
+Workspace object storage. The earlier `LAKESPACE_SYSTEM` store is retired;
+nothing reads or writes it (DAT-007 in
+[data-safety.md](../../rules/data-safety.md)).
 
 ## Ownership and permission contract
 
@@ -18,8 +21,8 @@ is refused. Exceptions and cancellation roll back the scope and clear its roles.
 
 The existing sharing behavior is preserved: a share matches any assigned role,
 with `edit` taking precedence over `view`. The active role is never changed by
-file sharing. SQL and Notebook data access retain their separate caller-role
-and Ranger checks. Only the workspace owner manages its name or shares; an
+file sharing. SQL and Notebook data access keep their own caller-role checks,
+which the gateway applies from the policy store. Only the workspace owner manages its name or shares; an
 administrator does not gain ownership of another user's files.
 
 Forced RLS exposes these stores to the web, query, agent and notebook workload
@@ -30,9 +33,11 @@ up the owner or shares. It does not return another workspace's data to a caller
 without an applicable share.
 
 This contract trusts authenticated role assignments supplied by the server.
-It does **not** solve the existing stale-session revocation finding in
-[the workspace review](WAVE_A_REVIEW.md). Role/session invalidation and its
-concurrency tests remain necessary before runtime cutover.
+Role changes now advance the affected sessions' context version
+(`backend/app/modules/auth/session_roles.py` and the session role fences that
+the outbox worker applies). The stale-session finding in
+[the workspace review](WAVE_A_REVIEW.md) predates that mechanism and has not
+been rechecked against it.
 
 ## Transactions and history
 
@@ -98,15 +103,14 @@ needs object verification and an explicit conflict manifest before cutover.
 Success audit records only the row ID and revision: names, paths, object keys
 and file contents are not copied into audit metadata.
 
-## Prepared caller port
+## Caller port
 
-`WorkspaceMetadataService` is the prepared replacement for `WorkspaceService`
-file commands. It keeps the method names and arguments that the Workspace router
-and Notebook callers use today (`create_file`, `create_file_bytes`,
-`create_folder`, `get_file`, `read_entry_bytes`, `update_file`, `rename_entry`,
-`delete_entry`, `list_entries`, version reads), so wiring it in at cutover does
-not change those callers. It is not wired in yet; nothing in the running
-application imports it.
+`WorkspaceMetadataService` carries the file commands that `WorkspaceService`
+exposes to the Workspace router and Notebook callers (`create_file`,
+`create_file_bytes`, `create_folder`, `get_file`, `read_entry_bytes`,
+`update_file`, `rename_entry`, `delete_entry`, `list_entries`, version reads).
+`WorkspaceService` delegates to it, so those callers kept their method names
+and arguments.
 
 Each command uses one actor-bound metadata transaction. Object effects go
 through the existing Workspace storage owner:
@@ -163,26 +167,31 @@ database was upgraded to schema 60 by the guarded procedure recorded in
 
 ## Remaining workspace and notebook work
 
-- At cutover, wire `WorkspaceMetadataService` into the router and Notebook
-  callers, pass the read revision from the editor so saves report 409 to users,
-  and update the Workspace user docs with the conflict message. Notebook
-  output objects (`internal_object_key` and its put/read) carry no metadata and
-  stay with `WorkspaceService`. One Notebook site reads
-  `workspace_repository.get_entry` directly and must move to the service.
+- Done: `WorkspaceService` delegates its file commands to
+  `WorkspaceMetadataService`, and no Notebook site reads a repository directly.
+- Open: the Workspace router does not yet pass the revision the editor read,
+  so a save does not report 409 to users; when it does, the Workspace user docs
+  need the conflict message. Notebook output objects (`internal_object_key`
+  and its put/read) carry no metadata and stay with `WorkspaceService`.
 - Version reservations made by this service publish in the same transaction, so
   it leaves no `reserved` rows. Orphaned objects are reconciled (see above). A
   `reserved` row left by another reserver still keeps its object and needs a
   recovery step that settles the row itself.
 - Produce the redacted duplicate-version conflict manifest and stop import until
   its reconciliation policy is applied.
-- Notebook runtime, execution and package metadata now have a prepared PG store
-  (revision 0015, [contract](PG_NOTEBOOKS.md)); wiring it in, durable execution
-  intent and generation fencing remain open.
-- Workspace UI preferences use the separately prepared preference store.
-- Session-role revocation (stale cached assignments) remains open.
-- Rehearse the full import, verify the migration manifest and all writers, then
-  activate PG authority once. Prepared repository tests are not migration or
-  whole-feature acceptance.
+- Notebook lifecycle records, finished executions and package metadata are
+  stored in PostgreSQL (revision 0015, [contract](PG_NOTEBOOKS.md),
+  `backend/app/modules/notebooks/repository.py`). Live sessions, queues and
+  leases are still in Redis; durable execution intent and generation fencing
+  in PostgreSQL remain open.
+- Workspace UI preferences use the preference store in
+  `backend/app/common/preferences.py`.
+- Recheck the stale cached assignment finding against the session role
+  fences described above.
+- PostgreSQL is the active authority. Importing Workspace history from an
+  earlier deployment still needs the verified migration manifest and the
+  duplicate-version manifest above. Repository fixture tests are not migration
+  or whole-feature acceptance.
 
 Validation is recorded in
 [the Workspace sharing checkpoint](../../reports/production-refactor/workspace-sharing/README.md)

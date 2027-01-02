@@ -241,6 +241,14 @@ impl TableDdl for Store {
             started_at: Some(at(minute)),
             finished_at: Some(at(minute)),
             error_code: None,
+            expectations: if id == "f1" {
+                vec![
+                    ("positive".into(), "drop".into(), 3),
+                    ("named".into(), "keep".into(), 0),
+                ]
+            } else {
+                vec![]
+            },
         };
         Ok([
             refresh("f1", "d1", "daily", 6),
@@ -349,12 +357,13 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         .await
         .unwrap();
     // Newest first: a message of `ops` placed in lake.sales, the visible
-    // refresh, the alert check, a run, the user's own load, a run. Not the
+    // refresh with the rows it dropped for an expectation, the alert
+    // check, a run, the user's own load, a run. Not the
     // task `secret`, the dynamic table `hidden`, bob's load, the integration
     // `secret`, a call outside a run, or a message of another database.
     assert_eq!(
         column(&out, "id"),
-        ["n1", "r4", "f1", "r2", "l1", "r1"].map(String::from),
+        ["n1", "r4", "f1", "f1", "r2", "l1", "r1"].map(String::from),
         "{:?}",
         column(&out, "kind")
     );
@@ -363,6 +372,7 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         [
             "notification",
             "alert",
+            "expectation",
             "dynamic_table",
             "task",
             "load",
@@ -375,6 +385,7 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         [
             "sent",
             "skipped",
+            "drop",
             "succeeded",
             "failed",
             "loaded",
@@ -383,11 +394,20 @@ async fn pipeline_events_list_what_the_role_may_see_newest_first() {
         .map(String::from)
     );
     assert_eq!(
-        column(&out, "error_code")[3],
+        column(&out, "error_code")[4],
         "LAKESPACE_CONSTRAINT_VIOLATION"
     );
     assert_eq!(column(&out, "name")[0], "ops");
-    assert_eq!(column(&out, "event")[2], "lag");
+    assert_eq!(column(&out, "event")[2], "positive");
+    assert_eq!(column(&out, "event")[3], "lag");
+    let counts = out[0]
+        .column_by_name("row_count")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow::array::Int64Array>()
+        .unwrap();
+    assert_eq!(counts.value(2), 3);
+    assert!(counts.is_null(3), "only an expectation event has a count");
 
     // In the account, a call outside a run and another database's message
     // show too; LIKE matches the object's name; LIMIT keeps the newest.

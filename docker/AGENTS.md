@@ -1,165 +1,197 @@
-# Infrastructure Agent Guide
+# Docker guide
 
-Inherit the [root contracts](../AGENTS.md). Paths below are repository-relative;
-commands run from the repository root unless stated otherwise. Read
-[HOW_TO_RUN.md](../HOW_TO_RUN.md) for local setup and operational prerequisites.
+Scope: `docker/`, `deploy/production/`, `dev.sh`. The [rulebook](../docs/rules/README.md) is binding here: read it and the rules listed below before you change this code.
 
-## Current development topology
+## What lives here
 
-- `docker/docker-compose-engine.yml` owns the local stack: Redis, one object
-  store (`lakespace-lake`, for the app's buckets and the engine's lake) and,
-  in its `lakespace-engine` profile, the LakeSpace engine. The backend and
-  workloads run on the host (`dev.sh`); as containers they run only in the
-  production template. Inspect `dev.sh`, the worker role registry and the run
-  guide for host-process ownership; do not infer scheduler or agent startup
-  from a Compose profile name. Process changes also follow the
-  [runtime guide](../backend/app/worker/AGENTS.md).
-- The `lakespace-engine` profile of `docker/docker-compose-engine.yml` runs the
-  Rust gateway, Polaris, the lake and the engine database
-  ([docker/lakespace-engine/README.md](lakespace-engine/README.md)). The gateway
-  governs every query from the LakeSpace policy store.
-- `LAKESPACE_PROCESS_ROLE` decides which startup duties a web or query
-  process runs. The integrated runtime requires a published PG schema
-  and epoch for each workload; it never migrates metadata at application
-  startup. Assistant and agent routes use the web metadata owner and are
-  pinned to one web replica per session because their consent and cancel
-  state is process-local; do not replace that rule with round robin.
-  `/api/v1/internal/` is never routed publicly.
-- `dev.sh` starts separate web (8000), query (8001), MySQL proxy (4406), scheduler
-  and supervised workload processes; Vite uses 5173. It checks workload
-  configuration before startup, then waits for role readiness and worker
-  heartbeats. It never publishes a metadata epoch. Compose/environment files
-  own deployment port bindings. The gateway publishes no host port; host
-  processes reach it as `docker/lakespace-engine/README.md` describes.
-- Use the current image/build pins. The gateway image is built from
-  `docker/lakespace-gateway.Dockerfile` at the delivered engine source.
-- Runtime metadata and task initialization only probe the installed PG
-  authority; they do not create metadata tables. Preserve engine role guards,
-  authentication defaults and Stream journals that commit with analytical data.
-  PG provisioning and installation belong to the separate restricted bootstrap
-  and one-shot migrator, as specified in the
-  [metadata guide](../backend/metadata_migrations/AGENTS.md).
-- Do not expose administrative engine access or operator credentials through
-  public LakeSpace paths.
-  Preserve health/readiness checks and existing safe development overrides.
+Paths are repository-relative; commands run from the repository root unless
+stated otherwise. [HOW_TO_RUN.md](../HOW_TO_RUN.md) covers local setup and
+operational prerequisites.
 
-## Production target and service changes
+### Development topology
 
-Follow the [accepted production scope](../docs/architecture/production-refactor/ACCEPTANCE.md)
-and [migration state](../docs/architecture/production-refactor/TRACEABILITY.md).
-The development Compose files and a successful config check are not a production
-deployment acceptance result.
+`docker/docker-compose-engine.yml` is the local stack. Its default services
+are Redis, one object store (`lakespace-lake`, for the app's buckets and the
+engine's lake) and the OpenSandbox server. Its `lakespace-engine` profile adds
+the LakeSpace engine: the Rust gateway, Polaris, the engine database and their
+bootstraps ([docker/lakespace-engine/README.md](lakespace-engine/README.md)).
+The `lakespace-cluster` profile adds the distributed worker roles
+(`lakespace-worker-scheduler`, `lakespace-executor`) and the `catalog-test`
+profile a PostgreSQL for catalog tests. The gateway
+governs every query from the LakeSpace policy store and publishes no host
+port; host processes reach it as that README describes.
 
-- The production template is [`deploy/production/compose.yaml`](../deploy/production/README.md):
-  secrets come from Compose secret files and `__REQUIRED__` values stop
-  startup. Change it, its `init-secrets.sh` and its CI checks together.
-- Deliver one Compose entrypoint with inline environment and reusable anchors
-  separated by privilege. Do not require `.env`, an override chain or opt-in
-  profiles to start required production roles. Existing development overrides
-  remain development tooling.
-- Use separate services for LakeSpace PG18 `lakespace_control.lakespace_meta`,
-  critical/cache Redis and owning workloads. Keep analytical data
-  in the LakeSpace engine (Iceberg tables in the Polaris catalog), and payloads
-  with their storage owner. Do not expose metadata PG through user connection settings.
-- Track only credential-free templates. Keep actual deployment values and TLS
-  material outside Git with restricted permissions. Share stable encryption and
-  signing values only with the services that need them; do not rotate them on
-  restart or expose expanded Compose configuration in logs/artifacts.
-- Pin images. Define private
-  management bindings, TLS, CPU/memory/PID/output limits, log rotation, quotas
-  and restart/shutdown behavior. Production capacity remains adjustable in this
-  single file; report measured local capacity separately.
-- Assign dependencies and credentials per role. Only the OpenSandbox controller
-  receives required Docker access. User-code runtimes and application workers
-  must not inherit the socket, host mounts or infrastructure credentials.
-- Wire initialization, one-shot migration and application readiness explicitly.
-  A healthy process heartbeat does not prove schema epoch, dependency access or
-  available capacity. Match shutdown grace to drain/termination budgets and test
-  failures after partial startup as well as clean startup.
-- Do not increase replicas based only on available CPU/RAM or a service label.
-  Follow runtime claim/fencing, session/consent and duplicate-effect checks before
-  changing affinity or ownership. Single-host Compose does not provide host HA.
-- Recovery requires PG base backup/WAL and a manifest for the engine catalog
-  and object storage, with off-host copies and tested restore/PITR.
-  A mounted backup directory on the same host is insufficient.
+The backend and its workloads run on the host through `dev.sh`; as
+containers they run only in the production template. Host-process ownership is
+in `dev.sh`, the worker role registry and the
+[runtime guide](../backend/app/worker/AGENTS.md), not in Compose profile names.
 
-For a service addition or replacement, update normal launchers, dependency order,
-network/credential scope, limits, health, metrics/alerts and the runbook together.
-Validate fresh initialization and existing-state compatibility on disposable
-infrastructure. Do not silently restart or reseed shared dependencies to do so.
+| Process (host, `dev.sh`) | Port |
+| --- | --- |
+| web | 8000 |
+| query | 8001 |
+| MySQL proxy | 4406 |
+| Vite frontend | 5173 |
+| scheduler and supervised workload processes | none |
 
-## Reuse running stacks
+`dev.sh` checks workload configuration before startup, then waits for role
+readiness and worker heartbeats. Compose and environment files own deployment
+port bindings.
 
-Local tests and checks run on the containers already up on the machine. Do not
-start another stack next to them.
+### Process startup
 
-- Find them first. `docker compose ls` lists each project with its compose
-  files; `docker ps` shows host ports. Use the project that runs the file you
-  need, whatever its name, and pass its `-p <project>` and the same `-f` files
-  on every compose command so the command acts on those containers.
-- Inspect selected test fixtures and scripts before running them: automatic
-  Compose/Testcontainers provisioning also counts as creating a stack. Set
-  their endpoints to existing compatible services and verify they will reuse
-  them without teardown. Unreachable default ports do not prove no stack exists.
-- Match the stack to the work. The `docker/docker-compose-engine.yml` project is
-  the governed development stack and holds development data: use it for live
-  Studio, policy and UI checks, never for suites that drop or reseed
-  data. Integration suites bring their own disposable PostgreSQL 18 and
-  gateway fixtures, as CI runs them. If only the governed stack is running, use
-  it for compatible, non-destructive checks. Report incompatible suite requirements and ask before creating a
-  separate test stack; a different compose file does not authorize duplication.
-- Apply new work to the running stack:
-  - Backend, worker, and frontend run as host processes in local development
-    (`dev.sh` or a local launch configuration). Restart them to load new
-    code only after the required metadata schema and epoch have been published.
-    Startup checks that state; restarting is not a PG migration or cutover.
-    Keep remaining engine-side initialization with its owning domain until
-    its verified cutover.
-  - For image, Dockerfile, patch, or service configuration changes, rebuild and
-    recreate only the changed service inside the same project:
-    `docker compose -p <project> -f <files> up -d --build --no-deps <service>`.
-    Its volumes and the other containers stay as they are. A profile service the
-    project lacks, such as the `lakespace-engine` profile, is added to that same project.
-  - If a compose file that `docker compose ls` lists for the project no longer
-    exists, ask before recreating any of its services, because recreating
-    without that override changes the service configuration.
-- A port conflict, leftover data, or another checkout is not a reason to start
-  a new project. Reuse compatible services at their actual ports; reseed only
-  an existing disposable test stack. Start a local stack automatically only
-  when no LakeSpace stack is running and initialization is safe; use its default
-  project name and leave it running for the next check. When a check needs
-  fresh initialization, a data reset on a shared stack, or a separate acceptance
-  stack, ask the user first. CI startup/teardown applies to its ephemeral runner,
-  not the developer's running stack.
-  The dedicated project names and shifted ports in
-  [HOW_TO_RUN.md](../HOW_TO_RUN.md) and
-  [governed Studio operations](../docs/governed-studio-operations.md) describe
-  how to start a stack when none runs, not a second stack beside a running one.
-- Helper containers that a test removes itself (`--rm`), such as the MySQL
-  client in proxy tests, are fine. Remove any helper container you start
-  yourself once the check is done.
+- `LAKESPACE_PROCESS_ROLE` (`all`, `web` or `query`, in
+  `backend/app/core/config.py`) decides which startup duties a web or query
+  process runs.
+- Each workload needs a published PostgreSQL schema and epoch. PG provisioning
+  and installation belong to the restricted bootstrap and the one-shot
+  migrator in the [metadata guide](../backend/metadata_migrations/AGENTS.md).
+- Assistant and agent routes use the web metadata owner. Their consent and
+  cancel state is process-local, and the front door
+  (`engine/crates/lakespace-server/src/upstream.rs`) keeps one session on one
+  web replica by an affinity key.
 
-## Validation and operational boundaries
+### Images
 
-Read [CI](../.github/workflows/ci.yml) and the
-[backend guide](../backend/AGENTS.md) when changing test infrastructure.
-Governed behavior is proven by the gateway stack tests.
+| Image | Built from |
+| --- | --- |
+| Gateway | `docker/lakespace-gateway.Dockerfile`, at the delivered engine source |
+| Backend | `docker/backend.Dockerfile` |
+| Frontend | `docker/frontend.Dockerfile` |
+| Notebook runtime | `docker/notebook-runtime/` |
+| Metadata test runtime (CI) | `docker/metadata-test.Dockerfile` |
 
-For Compose changes, validate interpolation without printing secret-bearing
-configuration, using the required local environment:
+### Production template
+
+The production template is `deploy/production/compose.yaml`
+([README](../deploy/production/README.md)): one file with inline environment
+and YAML anchors (`x-app`, `x-worker`, `x-app-secrets`, `x-unprivileged`, …).
+Secrets come from Compose secret files created by `init-secrets.sh`;
+`__REQUIRED__` values stop startup. Only `lakespace-edge` publishes ports (443
+and 4406), and it answers `/api/v1/internal/` with 404.
+`compose.multi-node.yaml` is generated from it by `multi-node.py` and adds the
+distributed engine workers on the same host. `check-compose.py` holds the static
+rules CI applies to both files. The accepted scope and migration state are in
+the [acceptance contract](../docs/architecture/production-refactor/ACCEPTANCE.md)
+and [traceability](../docs/architecture/production-refactor/TRACEABILITY.md).
+
+The template currently runs one Redis service (`lakespace-redis`, with
+`noeviction`); the target separates critical and cache Redis (`INF-019`).
+
+## Rules for this scope
+
+From [infrastructure.md](../docs/rules/infrastructure.md):
+- `INF-001` Application processes never migrate metadata at startup
+- `INF-002` Runtime initialization only probes the installed PG authority
+- `INF-003` Engine role guards, authentication defaults and Stream journals are preserved
+- `INF-004` Assistant and agent routes stay on one web replica per session
+- `INF-005` Internal API routes are never public
+- `INF-006` No administrative engine access through public paths
+- `INF-007` Health and readiness checks are preserved
+- `INF-008` Images are pinned
+- `INF-009` Production is one Compose file with inline environment
+- `INF-010` No `.env`, override chain or opt-in profiles for required production roles
+- `INF-011` Production secrets come from secret files and `__REQUIRED__` stops startup
+- `INF-012` The template, `init-secrets.sh` and their checks change together
+- `INF-013` Git holds only credential-free templates
+- `INF-014` The real deployment file stays outside Git with restricted permissions
+- `INF-015` Stable encryption and signing values stay stable and scoped
+- `INF-016` Expanded Compose configuration is never printed
+- `INF-017` Production services are bounded and privately bound
+- `INF-018` Production capacity stays adjustable and local capacity is reported separately
+- `INF-019` State owners run as separate services
+- `INF-020` Metadata PostgreSQL is not a user connection
+- `INF-021` Dependencies and credentials are assigned per role
+- `INF-022` Only the OpenSandbox controller gets the Docker socket
+- `INF-023` Initialization, migration and readiness are wired explicitly
+- `INF-024` Shutdown grace matches drain budgets and partial startup is tested
+- `INF-025` Replicas are not added on spare CPU or memory alone
+- `INF-026` Single-host Compose is not claimed as high availability
+- `INF-027` No KVM, Kata, Kubernetes or separate hosts without an approved scope change
+- `INF-028` Recovery needs off-host backups and a tested restore
+- `INF-029` Development checks are not production acceptance
+- `INF-030` A new or replaced service updates all its wiring together
+- `INF-031` Service changes prove fresh and existing-state startup on disposable infrastructure
+- `INF-032` Image and patch changes need patch verification and governed acceptance
+- `INF-033` Governed behavior is proven on the gateway
+- `INF-034` Compose changes are validated without printing secrets
+- `INF-035` Inspect running stacks before any container-dependent command
+- `INF-036` Test fixtures are inspected so they reuse running services
+- `INF-037` Compose commands name the project and its files
+- `INF-038` No duplicate stack because a port is busy
+- `INF-039` The governed development stack is not used for destructive suites
+- `INF-040` Ask before a separate stack, fresh initialization or a shared reset
+- `INF-041` Start a stack automatically only when none runs
+- `INF-042` Rebuild only the changed service inside its project
+- `INF-043` Ask before recreating a service whose compose file is gone
+- `INF-044` Host processes restart only after the schema and epoch are published
+- `INF-045` Helper containers are removed after the check
+- `INF-046` Shared data and other checkouts' volumes are never removed to pass tests
+
+From [rust-engine.md](../docs/rules/rust-engine.md):
+- `RST-005` A new engine migration takes the next number
+- `RST-024` Scan and write changes rerun the Iceberg Java oracle and stack gates
+
+From other areas that apply here:
+
+[data-safety.md](../docs/rules/data-safety.md):
+- `DAT-001` Destructive operations need the owner's explicit yes
+- `DAT-002` Shared data is never reset to make a test pass
+- `DAT-005` Old data volumes are kept until the owner releases them
+
+[security.md](../docs/rules/security.md):
+- `SEC-044` Volumes LakeSpace does not encrypt sit on encrypted storage
+- `SEC-045` Archives that scripts write are encrypted
+- `SEC-048` Only the OpenSandbox controller holds Docker access
+
+## Commands
+
+Find the running stacks first, then act on the project that runs the file you
+need, whatever its name:
+
+```bash
+docker compose ls          # each project and its compose files
+docker ps                  # containers and host ports
+```
+
+Apply a changed image, Dockerfile, patch or service configuration to that
+project, one service at a time:
+
+```bash
+docker compose -p <project> -f <files> up -d --build --no-deps <service>
+# a profile service the project lacks, in the same project
+docker compose -p <project> -f <files> --profile lakespace-engine up -d --build --no-deps <service>
+```
+
+Validate a development Compose change without printing secret-bearing
+configuration (with the required local environment), then run the affected
+startup, readiness and integration checks:
 
 ```bash
 docker compose -f docker/docker-compose-engine.yml config --quiet
 ```
 
-Then run the affected container startup/readiness and integration checks.
-Governed behavior additionally follows the
-[access-control guide](../backend/app/modules/access_control/AGENTS.md).
-Preserve the distinction between a successful policy write and enforcement
-observed on the gateway.
+Production template checks (CI job `production-compose`):
 
-Schema/seed changes require real-engine checks for fresh initialization and
-existing-state compatibility as applicable. Patch/image changes require patch
-verification and governed acceptance. Never reset shared data or remove another
-checkout's volumes to make tests pass; reuse the running stacks as described
-above. Documentation-only edits need documentation checks, not a deployment.
+```bash
+cd deploy/production
+docker compose -f compose.yaml config --format json | python3 check-compose.py
+python3 multi-node.py --check
+cd ../..
+bash deploy/production/check-startup.sh
+```
+
+CI jobs for this scope: `lakespace-engine-compose` (the `lakespace-engine`
+profile from a fresh volume and an in-place upgrade), `production-compose`,
+`production-full-stack`, and the gateway stack gates `engine-stack` and
+`engine-policy-store` for governed behavior. CI startup and teardown apply to
+its ephemeral runners, not to a developer's running stack.
+
+## Related guides
+
+- [Runtime guide](../backend/app/worker/AGENTS.md): process roles, admission, readiness and adding roles.
+- [Metadata guide](../backend/metadata_migrations/AGENTS.md): PG bootstrap, the one-shot migrator and epochs.
+- [Access control guide](../backend/app/modules/access_control/AGENTS.md): governed behavior checks.
+- [Backend guide](../backend/AGENTS.md): test infrastructure and backend gates.
+- [Engine guide](../engine/AGENTS.md): the gateway the `lakespace-engine` profile runs.
+- [Governed Studio operations](../docs/governed-studio-operations.md): starting a stack when none runs.

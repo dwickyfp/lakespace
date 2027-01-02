@@ -772,3 +772,166 @@ async fn extremes_and_having_keep_aggregate_state() {
     drop(gateway);
     std::fs::remove_dir(directory).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the catalog stack (engine/catalog-stack)"]
+async fn expectations_keep_drop_and_fail_result_rows() {
+    let stack = CatalogStack::load();
+    let read = stack.catalog_config(PLANNER);
+    let write = stack.catalog_config(WRITER);
+    let catalog = catalog::connect(&write).await.unwrap();
+    let ns = NamespaceIdent::new(WRITE_NS.into());
+    if !catalog.namespace_exists(&ns).await.unwrap() {
+        catalog
+            .create_namespace(&ns, Default::default())
+            .await
+            .unwrap();
+    }
+    let suffix = uuid::Uuid::now_v7().simple();
+    let database = format!("exp_{suffix}");
+    let schema = format!("{database}.{WRITE_NS}");
+    let orders = format!("{schema}.orders_{suffix}");
+    let customers = format!("{schema}.customers_{suffix}");
+    let totals = format!("{schema}.totals_{suffix}");
+    let settings = json!({
+        "listen": "127.0.0.1:0",
+        "coordinator": {"db":stack.engine_db_config(),"name":database},
+        "databases": [{"name": database, "iceberg": {
+            "uri": read.uri, "warehouse": read.warehouse, "credential": read.credential,
+            "scope": read.scope, "lake_root": stack.lake_root(),
+            "storage": {"s3.region": "us-east-1", "s3.path-style-access": "true"},
+            "ddl_credential": write.credential, "engine_db": stack.engine_db_config()
+        }}],
+        "users": [
+            {"name": "owner", "salt": "0a0b", "password_sha256": password_hash("0a0b","owner-pw"),
+             "default_role": "builder", "roles": ["builder"]}
+        ],
+        "roles": [
+            {"name": "builder", "grants": [{"table": orders}, {"table": customers},
+                {"table": totals}], "privileges": [
+                {"privilege": "create", "on": schema},
+                {"privilege": "create dynamic table", "on": schema},
+                {"privilege": "ownership", "on": orders},
+                {"privilege": "ownership", "on": customers},
+                {"kind": "dynamic_table", "privilege": "ownership", "on": totals},
+                {"kind": "dynamic_table", "privilege": "select", "on": totals},
+                {"kind": "dynamic_table", "privilege": "operate", "on": totals},
+                {"kind": "dynamic_table", "privilege": "monitor", "on": totals}
+            ]}
+        ]
+    });
+    let (pg, connection) =
+        tokio_postgres::connect(&stack.engine_db_config(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let directory = dir();
+    let config = directory.join("gateway.json");
+    let (gateway, mut c) = owner(&config, &settings).await;
+    let checked = format!(
+        "SELECT o.id, c.city, o.amount FROM {orders} o \
+         JOIN {customers} c ON c.customer_id = o.customer_id"
+    );
+    for sql in [
+        format!("CREATE TABLE {orders} (id BIGINT, customer_id BIGINT, amount BIGINT)"),
+        format!("CREATE TABLE {customers} (customer_id BIGINT, city VARCHAR)"),
+        format!("INSERT INTO {customers} VALUES (1,'Jakarta'),(2,NULL)"),
+        format!("INSERT INTO {orders} VALUES (10,1,100),(11,1,-5),(12,2,7),(13,1,NULL)"),
+        format!(
+            "CREATE STREAM PIPELINE INTO {totals} PRIMARY KEY (id) \
+             CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW \
+             CONSTRAINT named EXPECT (city IS NOT NULL) \
+             CONSTRAINT bounded EXPECT (amount < 1000) ON VIOLATION FAIL \
+             AS {checked}"
+        ),
+    ] {
+        query(&mut c, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    assert_eq!(succeeded(&pg, &totals, 1).await, "full");
+    let read = format!("SELECT * FROM {totals} ORDER BY id");
+    // -5 is dropped; NULL passes; the order without a city is kept.
+    assert_eq!(
+        must_read(&mut c, &read).await,
+        ["10|Jakarta|100", "12|NULL|7", "13|Jakarta|NULL"]
+    );
+    // event_at|kind|database|schema|name|event|state|error_code|role|id|row_count
+    let shown = must_read(
+        &mut c,
+        &format!("SHOW PIPELINE EVENTS IN DATABASE {database}"),
+    )
+    .await;
+    let mut expected: Vec<String> = shown
+        .iter()
+        .map(|r| r.split('|').collect::<Vec<_>>())
+        .filter(|f| f[1] == "expectation" && f[4] == format!("totals_{suffix}"))
+        .map(|f| format!("{}|{}|{}", f[5], f[6], f[10]))
+        .collect();
+    expected.sort();
+    assert_eq!(expected, ["named|keep|1", "positive|drop|1"], "{shown:?}");
+    // A keyed change run checks its rows the same way.
+    query(
+        &mut c,
+        &format!("INSERT INTO {orders} VALUES (14,1,-1),(15,2,3)"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(succeeded(&pg, &totals, 2).await, "keyed");
+    assert_eq!(
+        must_read(&mut c, &read).await,
+        [
+            "10|Jakarta|100",
+            "12|NULL|7",
+            "13|Jakarta|NULL",
+            "15|NULL|3"
+        ]
+    );
+    // A row that fails a FAIL expectation fails the run and writes nothing.
+    query(
+        &mut c,
+        &format!("INSERT INTO {orders} VALUES (16,1,5000),(17,1,8)"),
+    )
+    .await
+    .unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if runs(&pg, &totals).await.iter().any(|r| {
+                r.1 == "failed" && r.3.as_deref() == Some("LAKESPACE_CONSTRAINT_VIOLATION")
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await;
+    assert!(failed.is_ok(), "{:?}", runs(&pg, &totals).await);
+    assert_eq!(
+        must_read(&mut c, &read).await,
+        [
+            "10|Jakarta|100",
+            "12|NULL|7",
+            "13|Jakarta|NULL",
+            "15|NULL|3"
+        ]
+    );
+    let described = query(&mut c, &format!("DESCRIBE STREAM PIPELINE {totals}"))
+        .await
+        .unwrap();
+    assert!(
+        described
+            .iter()
+            .any(|r| r.starts_with("expectations|")
+                && r.contains("bounded EXPECT (amount < 1000) fail")),
+        "{described:?}"
+    );
+
+    query(&mut c, &format!("DROP STREAM PIPELINE {totals}"))
+        .await
+        .unwrap();
+    for table in [&orders, &customers] {
+        query(&mut c, &format!("DROP TABLE {table}")).await.unwrap();
+    }
+    drop(gateway);
+    std::fs::remove_dir(directory).unwrap();
+}
