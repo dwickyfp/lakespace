@@ -197,6 +197,7 @@ Contoh konfigurasi development:
 
 ```dotenv
 REDIS_URL=redis://:lakespace_redis_2026@localhost:6379/0
+REDIS_CACHE_URL=redis://:lakespace_redis_2026@localhost:6379/1
 
 SECRET_KEY=<hasil openssl rand -hex 32>
 # Wajib diisi. Backend menolak start bila kosong atau masih memakai nilai
@@ -604,6 +605,7 @@ Setting yang dibutuhkan (default sudah cukup untuk development):
 
 ```dotenv
 REDIS_URL=redis://:lakespace_redis_2026@localhost:6379/0
+REDIS_CACHE_URL=redis://:lakespace_redis_2026@localhost:6379/1
 
 SCHEDULER_POLL_INTERVAL_SECONDS=15
 SCHEDULER_LEADER_LOCK_TTL_SECONDS=60
@@ -677,6 +679,7 @@ Setting yang dibutuhkan (default sudah cukup untuk development):
 
 ```dotenv
 REDIS_URL=redis://:lakespace_redis_2026@localhost:6379/0
+REDIS_CACHE_URL=redis://:lakespace_redis_2026@localhost:6379/1
 
 TASK_STREAM_KEY=lakespace:tasks:graph_runs
 TASK_STREAM_GROUP=lakespace-workers
@@ -925,7 +928,7 @@ diagnosis, bukan pengganti startup harian ini.
 
 Job task memakai PG dan Redis wakeup.
 Penambahan replika harus mengikuti gate claim/fencing dan recovery workload. Pastikan
-backend dan worker memakai nilai `FERNET_KEY`, `REDIS_URL`, dan
+backend dan worker memakai nilai `FERNET_KEY`, `REDIS_URL`, `REDIS_CACHE_URL` dan
 `LAKESPACE_CONFIG_PATH` yang sama.
 Jika koneksi sumber memakai `secret_ref`, worker juga harus memiliki konfigurasi
 dan akses ke penyedia secret yang sama dengan backend. Worker membuka koneksi
@@ -1157,6 +1160,7 @@ Format URL Redis dengan password:
 
 ```dotenv
 REDIS_URL=redis://:PASSWORD@localhost:6379/0
+REDIS_CACHE_URL=redis://:PASSWORD@localhost:6379/1
 ```
 
 ### Login menghasilkan network error

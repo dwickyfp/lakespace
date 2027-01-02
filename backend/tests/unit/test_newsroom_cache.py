@@ -450,3 +450,25 @@ async def test_city_readers_keep_their_city_on_every_desk_with_the_cache_on(monk
         if row["slice"] and row["slice"]["dimension"] == "city"
     }
     assert cities == {"Bandung"}
+
+
+async def test_proofs_live_in_the_cache_redis_and_the_epoch_does_not():
+    from types import SimpleNamespace
+
+    clock = Clock()
+    critical, entries = Redis(clock), Redis(clock)
+    cache = ProofCache(critical, clock, entries=entries)
+    reader = {"username": "alice", "active_role": "ANALYST", "session_id": "s1",
+              "security_context_version": 1}
+    edition = SimpleNamespace(id="ed-1", revision=1)
+    await cache.put(reader, "view-1", edition, readable=True, digests={})
+    assert (await cache.get(reader, "view-1", edition))["readable"] is True
+    assert all(key.startswith(newsroom_cache._PREFIX) for key in entries.values)
+    assert not any(key.startswith(newsroom_cache._PREFIX) for key in critical.values)
+
+    # An access change advances the epoch where nothing is evicted, so the
+    # earlier proof is never read again, even though the cache still holds it.
+    await cache.bump()
+    clock.advance(newsroom_cache._SETTLING_SECONDS + 1)
+    assert newsroom_cache._EPOCH in critical.values
+    assert await cache.get(reader, "view-1", edition) is None

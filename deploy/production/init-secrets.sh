@@ -46,7 +46,7 @@ password() { openssl rand -hex 24; }
 # Reads an existing secret, so related files stay consistent on a rerun.
 value() { cat "$dir/$1"; }
 
-for name in redis_password metadata_admin_password catalog_db_admin_password \
+for name in redis_password redis_cache_password metadata_admin_password catalog_db_admin_password \
             engine_db_owner_password engine_db_app_password; do
   password | put "$name" "$ROOT" 600
 done
@@ -87,6 +87,8 @@ fi
 password | put app_s3_secret_key "$APP" 600
 password | put opensandbox_api_key "$APP" 600
 printf 'redis://:%s@lakespace-redis:6379/0' "$(value redis_password)" | put app_redis_url "$APP" 600
+# Cached answers have their own instance, which may evict (README, "Redis").
+printf 'redis://:%s@lakespace-redis-cache:6379/0' "$(value redis_cache_password)" | put app_redis_cache_url "$APP" 600
 
 # The metadata database's name: the LAKESPACE_METADATA_DATABASE setting of
 # the deployment's compose.yaml, read here so the connection strings match it.

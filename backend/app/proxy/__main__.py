@@ -26,7 +26,7 @@ from app.core.metadata_process import (
     open_process_metadata,
     watch_metadata,
 )
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.observability.metrics import PROXY_EXPECTED, start_metrics_server
 from app.proxy.server import MySQLProxyServer
 
@@ -60,6 +60,7 @@ async def _run_admitted(metadata: MetadataDatabase, readiness_interval: float) -
     await _engine_lifecycle().start()
     # Notebook and task sandboxes log in with data tokens bound to LakeSpace sessions in Redis.
     await session_store.init()
+    await cache_store.init()
     # Train the app SQL parser's prediction caches before the first connection.
     # The LakeSpace engine analyses statements itself (W5 R11).
     PROXY_EXPECTED.set(1)
@@ -98,6 +99,7 @@ async def _run_admitted(metadata: MetadataDatabase, readiness_interval: float) -
         await server.stop()
         telemetry_stop.set()
         await telemetry_task
+        await cache_store.close()
         await session_store.close()
         await _engine_lifecycle().stop()
 

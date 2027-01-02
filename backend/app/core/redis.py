@@ -462,3 +462,41 @@ class SessionStore:
 
 # Singleton — initialized in main.py lifespan
 session_store = SessionStore()
+
+
+#: Waits of the cache's Redis connection: a cache that stops answering costs a
+#: miss, never a stuck request.
+CACHE_CONNECT_TIMEOUT_SECONDS = 1.0
+CACHE_COMMAND_TIMEOUT_SECONDS = 2.0
+
+
+class CacheStore:
+    """The Redis that holds cached answers (``REDIS_CACHE_URL``).
+
+    Only values that are recomputed on a miss and carry their own expiry live
+    here: the instance may evict any key under memory pressure. The keys that
+    decide whether a cached answer is still valid (access epochs, settling
+    flags) stay in the session store's Redis, which never evicts, so an evicted
+    epoch cannot bring an earlier answer back.
+    """
+
+    def __init__(self, client: aioredis.Redis | None = None):
+        self.client: aioredis.Redis | None = client
+
+    async def init(self) -> None:
+        self.client = aioredis.from_url(
+            settings.REDIS_CACHE_URL,
+            decode_responses=True,
+            socket_connect_timeout=CACHE_CONNECT_TIMEOUT_SECONDS,
+            socket_timeout=CACHE_COMMAND_TIMEOUT_SECONDS,
+            health_check_interval=30,
+        )
+
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+
+
+# Singleton — initialized next to ``session_store`` by each process.
+cache_store = CacheStore()

@@ -65,7 +65,8 @@ starts the multi-node one.
 | `lakespace-scheduler`, `lakespace-*-worker` | The scheduler and one container per worker role | app, egress |
 | `lakespace-metadata-db` | PostgreSQL 18, the metadata database, TLS only | app |
 | `lakespace-metadata-bootstrap`, `lakespace-metadata-migrate` | One-shot: the metadata database's logins ([PG_BOOTSTRAP.md](../../docs/architecture/production-refactor/PG_BOOTSTRAP.md)) and its schema ([PG_MIGRATIONS.md](../../docs/architecture/production-refactor/PG_MIGRATIONS.md)) | app |
-| `lakespace-redis` | Sessions, caches and wakeups; append-only, no eviction | app |
+| `lakespace-redis` | Critical state: sessions, locks, wakeups, consent, runtime state and cache epochs; append-only, no eviction | app |
+| `lakespace-redis-cache` | Cached answers only (catalog visibility, News proofs); evicts least recently used keys, nothing on disk | app |
 | `lakespace-lake`, `lakespace-lake-init` | RustFS, the object store: the lake bucket, the app's bucket and their storage users | app, catalog |
 | `lakespace-catalog-db` | PostgreSQL 18: the Polaris database and the engine database | catalog |
 | `lakespace-polaris-bootstrap`, `lakespace-polaris` | The Iceberg REST catalog | catalog |
@@ -307,6 +308,31 @@ docker run --rm -v lakespace_redis_data:/data:ro -v "$PWD":/backup alpine \
 The archive holds sessions and caches in the clear; keep it on encrypted
 storage and delete it once the stack runs on Redis 8.
 
+### Critical and cache Redis
+
+Critical state and cached answers run in two Redis instances. `lakespace-redis`
+keeps what must not be lost (sessions, locks, wakeups, consent, runtime state
+and the epochs that retire cached answers), never evicts and writes its
+append-only file to `redis_data`. `lakespace-redis-cache` holds only answers
+the app recomputes on a miss; it evicts under memory pressure and keeps
+nothing on disk. An access epoch therefore never disappears, so a cached
+answer it retired cannot be used again.
+
+A deployment created before the split upgrades without a data step:
+
+1. Run `sudo sh init-secrets.sh <deployment directory>`. It only adds the
+   missing files, `redis_cache_password` and `app_redis_cache_url`; every
+   existing secret stays as it is.
+2. Start the stack as usual (`docker compose -f compose.yaml up -d`). The new
+   service starts empty; `lakespace-redis` keeps `redis_data` and everything
+   in it.
+
+Cached answers already in `lakespace-redis` are no longer read and expire on
+their own (catalog visibility after `CATALOG_VISIBILITY_CACHE_SECONDS`, News
+proofs after `NEWS_PROOF_CACHE_SECONDS`). Nothing needs to be deleted. Going
+back to the previous release needs no data step either: it reads only
+`lakespace-redis`, and the cache service can be left running or stopped.
+
 Redis 8 is offered under AGPLv3, RSALv2 or SSPLv1 (Redis 7.4 under RSALv2 or
 SSPLv1). LakeSpace runs the unmodified official image as its own service and
 links none of its code.
@@ -400,6 +426,7 @@ notification key matches the engine database it restores with.
 | `app_secret_key`, `app_fernet_key` | 10001 | Session signing and the encryption key for stored credentials |
 | `assertion_signing_key` | 10001 | The Ed25519 key the app signs identity assertions to the gateway with; the engine bootstrap gives the gateway its public half |
 | `app_redis_url` | 10001 | `redis://:<redis_password>@lakespace-redis:6379/0` |
+| `app_redis_cache_url` | 10001 | `redis://:<redis_cache_password>@lakespace-redis-cache:6379/0` |
 | `app_s3_secret_key` | 10001 | The app's storage user `lakespace-app` (its own bucket only) |
 | `opensandbox_api_key` | 10001 | The notebook runtime server's API key |
 | `worker_impersonation_password` | 10001 | **Owner supplies.** The password of `WORKER_IMPERSONATION_USER` |
@@ -408,7 +435,7 @@ notification key matches the engine database it restores with.
 | `metadata_login_<role>` | 10001 | One JSON file per workload with only that workload's metadata password |
 | `metadata_tls_ca` | 10001, 644 | The CA that metadata database clients verify against |
 | `metadata_tls_cert`, `metadata_tls_key` | 0 | The metadata database's server certificate (for `lakespace-metadata-db`) and key |
-| `metadata_admin_password`, `redis_password` | 0 | The metadata database's superuser and the Redis password |
+| `metadata_admin_password`, `redis_password`, `redis_cache_password` | 0 | The metadata database's superuser and the passwords of the critical and the cache Redis |
 | `catalog_db_admin_password`, `engine_db_owner_password`, `engine_db_app_password` | 0 | The catalog database's admin and the engine database's owner and gateway logins |
 | `polaris_owner_password`, `polaris_app_password`, `polaris_root_secret`, `polaris_token_key`, `polaris_s3_secret_key` | 10020 | Polaris's schema owner, server login, realm root, token signing key and storage user |
 | `lake_root_password` | 10001 | The object store's root login |
@@ -645,8 +672,6 @@ services after rotation.
 ## Open items
 
 - Acceptance on the production host is part of the W5 go decision.
-- Redis is one instance. The app reads one `REDIS_URL`, so critical state and
-  caches cannot be split yet.
 - Backups: `lakespace-dr` copies the catalog and engine databases and the
   lake off the host and restores them ([engine README](../../engine/README.md#run-a-recovery-drill));
   `backup-secrets.sh` backs up `secrets/`. The metadata database still needs

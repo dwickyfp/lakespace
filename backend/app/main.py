@@ -22,7 +22,7 @@ from app.core.metadata_process import (
     close_process_metadata,
     open_process_metadata,
 )
-from app.core.redis import session_store
+from app.core.redis import cache_store, session_store
 from app.core.studio_capabilities import log_studio_capabilities
 from app.modules.access_control.router import router as access_control_router
 from app.modules.agents.knowledge_router import router as knowledge_router
@@ -168,6 +168,7 @@ async def _serve(app: FastAPI, role: str, service: str):
     # The gateway must accept the configured zone, which each session takes.
     await current_engine().admin("engine_lifecycle").apply_global_time_zone()
     await session_store.init()
+    await cache_store.init()
     control = _owns_control_plane(role)
     if control:
         await _bootstrap_exclusively()
@@ -217,6 +218,7 @@ async def _serve(app: FastAPI, role: str, service: str):
     autopilot_stop.set()
     await autopilot_flush
     await llm_usage_flush
+    await cache_store.close()
     await session_store.close()
     await current_engine().admin("engine_lifecycle").stop()
 

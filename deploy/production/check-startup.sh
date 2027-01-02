@@ -69,6 +69,7 @@ done
 # `run --no-deps` skips the one-shot that writes the configuration volume.
 compose up --no-deps lakespace-config >/dev/null 2>&1 || fail "lakespace-config did not write the configuration"
 expect_refusal lakespace-redis "secret redis_password still holds __REQUIRED__"
+expect_refusal lakespace-redis-cache "secret redis_cache_password still holds __REQUIRED__"
 expect_refusal lakespace-metadata-db "still holds __REQUIRED__"
 expect_refusal lakespace-catalog-db "still holds __REQUIRED__"
 expect_refusal lakespace-lake "secret lake_root_password still holds __REQUIRED__"
@@ -100,7 +101,7 @@ sudo sh "$here/init-secrets.sh" "$work" >/dev/null
 # The long-running services first, then the one-shot storage setup, which
 # must exit 0: `up --wait` reports a listed one-shot that exits as a failure.
 if compose up -d --wait --wait-timeout 300 \
-    lakespace-redis lakespace-metadata-db lakespace-lake lakespace-catalog-db &&
+    lakespace-redis lakespace-redis-cache lakespace-metadata-db lakespace-lake lakespace-catalog-db &&
   compose up lakespace-lake-init --exit-code-from lakespace-lake-init >/dev/null; then
   pass "infrastructure services healthy"
 else
@@ -135,16 +136,32 @@ if compose exec -T lakespace-redis sh -c 'ps -o args | grep -v grep | grep -q re
 else
   pass "Redis password not on a command line"
 fi
+# The cache Redis: its own password, evicts under memory pressure, keeps
+# nothing on disk. The critical Redis never evicts.
+if compose exec -T lakespace-redis-cache sh -c 'redis-cli ping' 2>/dev/null | grep -q NOAUTH; then
+  pass "the cache Redis requires its password"
+else
+  fail "the cache Redis answered without a password"
+fi
+policy() {  # service password-secret setting
+  compose exec -T "$1" sh -c "REDISCLI_AUTH=\"\$(cat /run/secrets/$2)\" redis-cli config get $3" 2>/dev/null | sed -n 2p
+}
+[ "$(policy lakespace-redis-cache redis_cache_password maxmemory-policy)" = allkeys-lru ] \
+  && pass "the cache Redis evicts least recently used keys" || fail "cache Redis eviction policy"
+[ "$(policy lakespace-redis-cache redis_cache_password appendonly)" = no ] \
+  && pass "the cache Redis keeps no append-only file" || fail "cache Redis persistence"
+[ "$(policy lakespace-redis redis_password maxmemory-policy)" = noeviction ] \
+  && pass "the critical Redis never evicts" || fail "critical Redis eviction policy"
 status=$(docker inspect -f '{{.State.ExitCode}}' "$(compose ps -a -q lakespace-lake-init)")
 [ "$status" = 0 ] && pass "storage users created" || fail "lake-init exit $status"
-for service in lakespace-redis lakespace-metadata-db lakespace-lake lakespace-catalog-db; do
+for service in lakespace-redis lakespace-redis-cache lakespace-metadata-db lakespace-lake lakespace-catalog-db; do
   if docker port "$(compose ps -q "$service")" | grep -q .; then
     fail "$service publishes a port"
   fi
 done
 compose logs --no-color >"$work/logs.txt" 2>&1
 leaked=""
-for secret in redis_password metadata_admin_password lake_root_password catalog_db_admin_password; do
+for secret in redis_password redis_cache_password metadata_admin_password lake_root_password catalog_db_admin_password; do
   if sudo grep -q -F -f "$work/secrets/$secret" "$work/logs.txt"; then leaked="$leaked $secret"; fi
 done
 [ -z "$leaked" ] && pass "no secret value in the container logs" || fail "in the container logs:$leaked"
