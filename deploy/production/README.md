@@ -448,6 +448,17 @@ notification key matches the engine database it restores with.
 supplies. A service whose secret is missing, empty or still `__REQUIRED__`
 exits with code 78 and names the secret.
 
+## Encrypted disks
+
+LakeSpace seals the gateway's disk cache tiers itself, but it writes the
+`metadata_db`, `catalog_db`, `redis_data`, `object_store_data`,
+`engine_state` and `opensandbox_data` volumes in the clear. Put Docker's
+volume directory (or these volumes) on storage that the host encrypts at
+rest, such as a LUKS volume or an encrypted cloud disk, before the first
+start (SEC-044). The object store does not encrypt objects itself, so the lake
+is protected by that same disk encryption and there is no object store key to
+back up. The cache Redis keeps nothing on disk.
+
 ## First start
 
 1. Build and tag the three images for the release and set their tags. Copy
