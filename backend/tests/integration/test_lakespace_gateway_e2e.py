@@ -219,6 +219,9 @@ def gateway(
              "purposes": ["stream_writer"], "roles": ["reader"]},
             {"name": "task_worker", "kind": "service",
              "purposes": ["task_worker_impersonation"], "roles": ["reader"]},
+            # The app reads calculations and semantic plans as this principal.
+            {"name": "svc_syntax", "kind": "service",
+             "purposes": ["syntax_analysis"], "roles": ["syntax_analysis"]},
         ],
         "roles": [
             {"name": "analyst", "grants": [{"table": "lakespace.public.emp",
@@ -226,6 +229,7 @@ def gateway(
              "privileges": [{"privilege": "create model", "on": "lakespace.public"}]},
             {"name": "reader", "grants": []},
             {"name": "accountadmin", "grants": []},
+            {"name": "syntax_analysis", "grants": []},
         ],
         **gateway_extra,
     }
