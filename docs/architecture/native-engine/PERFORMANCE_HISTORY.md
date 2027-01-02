@@ -135,6 +135,44 @@ branches cut before #792 merged don't have it.
 
 ## Entries
 
+### Star joins order their filtered dimensions first
+
+On 2 January 2027 `lakespace-sql` gained `star_order.rs`, a logical rule
+that runs after DataFusion's own rules and before `EarlyDimension`. A chain
+of plain inner equijoins where every key pair joins one fact relation to one
+dimension, and no dimension's columns meet another join, is rebuilt with the
+dimensions that carry a filter on their own scan first, in written order,
+and the rest after them. The qualified output schema is restored exactly or
+the rewrite is declined. The rule starts only from the first node above a
+chain that is neither a join nor a projection passing columns on, so a star
+inside a longer chain (TPC-H Q21, whose `nation` joins `supplier`) keeps the
+order the other rules chose. SSB Q4.1 lists `dates` first; before this rule
+all six million fact rows at SF1 went through the join with the unfiltered
+`dates` before `customer`, `supplier` and `part` could drop any.
+
+The same change makes the decoded cache's dictionary lookup answer false
+for a null answer in one pass (the null-keeping variant from #930 wrote a
+second bitmap per row and slowed scan filters, Q10's by half), and writes a
+filter's answers for the rows an earlier conjunct kept through their
+positions instead of walking every row.
+
+**Measured** on the same local host and stack as the entry below, four
+alternating rounds of a fresh gateway, against the #930 build. All answers
+matched (704 TPC-H and 416 SSB per comparison).
+
+| Workload | Cold total | Warm total | Queries that moved (warm) |
+|---|---|---|---|
+| SSB SF1 | 1.61 → 1.63 s | 0.49 → 0.45 s | Q4.1 87 → 48 ms, Q2.3 35 → 29 ms |
+| TPC-H SF1 | 2.84 → 2.74 s | 1.15 → 1.18 s (within noise) | none beyond noise; Q21 plan unchanged |
+
+**Tried and dropped: a key bitmap in front of the join filter.** A hash
+join's dynamic filter carries DataFusion's `KeyRangeBitmap` of its build
+keys. Turning it into one bit a key over the filter's bounds and testing it
+before the exact lookup dropped 5,995,127 of Q17's 6,001,215 rows at SF1
+before the lookup ran, but the scan's dynamic filter time did not fall
+(41 ms before, 34 to 64 ms after, four rounds). The lookup through
+DataFusion's array map is already about a bit test; the code was removed.
+
 ### Decoded cache: dictionary filters by table, one-pass compaction, first reads without a copy
 
 On 1 January 2027 the decoded column cache (`lakespace-iceberg`
